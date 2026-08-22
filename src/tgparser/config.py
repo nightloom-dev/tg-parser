@@ -1,0 +1,62 @@
+"""Configuration, entirely from environment variables."""
+
+import os
+
+
+def _req(name: str) -> str:
+    v = os.environ.get(name)
+    if not v:
+        raise SystemExit(f"missing required env var: {name}")
+    return v
+
+
+def _ids(name: str) -> set[int]:
+    raw = os.environ.get(name, "")
+    return {int(x) for x in raw.replace(",", " ").split() if x.strip()}
+
+
+class Config:
+    # --- Telegram user account (reader) ---
+    api_id = int(_req("TG_API_ID")) if os.environ.get("TG_API_ID") else 0
+    api_hash = os.environ.get("TG_API_HASH", "")
+    # Generated once locally with scripts/login.py; VPS never sees a phone prompt.
+    session = os.environ.get("TG_SESSION", "")
+
+    # --- Telegram bot (delivery) ---
+    bot_token = os.environ.get("BOT_TOKEN", "")
+    # Only these user ids may run /add, /remove, /bind, /unbind.
+    admins = _ids("ADMIN_IDS")
+
+    # --- LLM (OpenAI-compatible, provider-agnostic) ---
+    llm_base_url = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1")
+    llm_api_key = os.environ.get("LLM_API_KEY", "")
+    model_cheap = os.environ.get("MODEL_CHEAP", "gpt-4o-mini")
+    model_smart = os.environ.get("MODEL_SMART", "gpt-4o")
+
+    # --- Behaviour knobs ---
+    db_path = os.environ.get("DB_PATH", "tgparser.db")
+    context_size = int(os.environ.get("CONTEXT_SIZE", "6"))
+    poll_interval = int(os.environ.get("POLL_INTERVAL", "75"))
+    sweep_interval = int(os.environ.get("SWEEP_INTERVAL", "180"))
+    classify_batch = int(os.environ.get("CLASSIFY_BATCH", "20"))
+    classify_wait = float(os.environ.get("CLASSIFY_WAIT", "8"))
+    dedup_window = int(os.environ.get("DEDUP_WINDOW", "1800"))
+    dedup_ratio = float(os.environ.get("DEDUP_RATIO", "0.72"))
+    # Mass-joining in a short window is the classic spam signature. Sources that
+    # are publicly readable never count against this — they are not joined.
+    max_joins_per_day = int(os.environ.get("MAX_JOINS_PER_DAY", "3"))
+
+    # Shadow mode: run the whole pipeline but log notifications instead of
+    # sending them. Everything upstream of Telegram is exercised for real.
+    dry_run = os.environ.get("DRY_RUN", "") not in ("", "0", "false")
+
+
+cfg = Config()
+
+
+def validate() -> None:
+    """Fail fast at startup rather than at first use."""
+    for name in ("TG_API_ID", "TG_API_HASH", "TG_SESSION", "BOT_TOKEN", "LLM_API_KEY"):
+        _req(name)
+    if not cfg.admins:
+        raise SystemExit("ADMIN_IDS is empty: nobody could manage the bot")

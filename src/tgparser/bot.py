@@ -1,0 +1,206 @@
+"""Bot side: management commands and notification delivery.
+
+Delivery fans out to two kinds of destination, rendered identically:
+  * group topics registered with /bind (chat_id + message_thread_id)
+  * direct chats of users who ran /start
+"""
+
+import asyncio
+import html
+import logging
+from collections.abc import Awaitable, Callable
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ChatType, ParseMode
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.filters import Command, CommandObject
+from aiogram.types import LinkPreviewOptions, Message
+
+from . import db
+from .config import cfg
+
+log = logging.getLogger(__name__)
+
+bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+dp = Dispatcher()
+NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+
+# Set by main(): resolves a chat reference and subscribes the reader to it.
+add_source: Callable[[str], Awaitable[str]]
+drop_source: Callable[[str], Awaitable[str]]
+
+
+def is_admin(m: Message) -> bool:
+    return bool(m.from_user and m.from_user.id in cfg.admins)
+
+
+# --- rendering ---------------------------------------------------------------
+
+def render(payload: dict, links: list[str]) -> str:
+    e = lambda v: html.escape(str(v))  # noqa: E731
+    lines = [f"<b>{e(payload.get('role') or 'Заказ')}</b>"]
+
+    if stack := payload.get("stack"):
+        lines.append(f"🧩 {e(', '.join(stack))}")
+    if budget := payload.get("budget"):
+        lines.append(f"💰 {e(budget)}")
+    if desc := payload.get("description"):
+        lines.append(f"\n{e(desc)}")
+    if flags := payload.get("red_flags"):
+        lines.append("\n⚠️ " + "\n⚠️ ".join(e(f) for f in flags))
+    if client := payload.get("client"):
+        lines.append(f"\n👤 {e(client)}")
+
+    if len(links) == 1:
+        lines.append(f'\n<a href="{e(links[0])}">Источник</a>')
+    elif links:
+        joined = " · ".join(f'<a href="{e(u)}">{i + 1}</a>' for i, u in enumerate(links))
+        lines.append(f"\n🔁 Найдено в {len(links)} чатах: {joined}")
+
+    text = "\n".join(lines)
+    return text if len(text) <= 4096 else text[:4090] + "…"
+
+
+# --- delivery ----------------------------------------------------------------
+
+def _destinations() -> list[tuple[int, int]]:
+    """(chat_id, thread_id) pairs. thread_id 0 means no topic."""
+    dests = [(t["chat_id"], t["thread_id"]) for t in db.list_targets()]
+    dests += [(uid, 0) for uid in db.list_subscribers()]
+    return dests
+
+
+async def _send(chat_id: int, thread_id: int, text: str) -> Message | None:
+    try:
+        return await bot.send_message(
+            chat_id, text,
+            message_thread_id=thread_id or None,
+            link_preview_options=NO_PREVIEW,
+        )
+    except TelegramRetryAfter as exc:
+        await asyncio.sleep(exc.retry_after + 1)
+        return await _send(chat_id, thread_id, text)
+    except TelegramForbiddenError:
+        # Blocked, kicked, or the topic was deleted: stop trying forever.
+        log.warning("dropping unreachable destination %s/%s", chat_id, thread_id)
+        db.remove_target(chat_id, thread_id)
+        db.remove_subscriber(chat_id)
+    except TelegramBadRequest:
+        log.exception("send failed for %s/%s", chat_id, thread_id)
+    return None
+
+
+async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
+    text = render(payload, links)
+    if cfg.dry_run:
+        log.info("[dry-run] would send order %s:\n%s\n", order_id, text)
+        return
+    for chat_id, thread_id in _destinations():
+        msg = await _send(chat_id, thread_id, text)
+        if msg:
+            db.record_delivery(order_id, chat_id, thread_id, msg.message_id)
+
+
+async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
+    """A repost showed up: rewrite the already-sent notification in place."""
+    text = render(payload, links)
+    if cfg.dry_run:
+        log.info("[dry-run] would edit order %s to %d links:\n%s\n", order_id, len(links), text)
+        return
+    for d in db.list_deliveries(order_id):
+        try:
+            await bot.edit_message_text(
+                text, chat_id=d["chat_id"], message_id=d["message_id"],
+                link_preview_options=NO_PREVIEW,
+            )
+        except TelegramRetryAfter as exc:
+            # ponytail: edits are rate-limited harder than sends; if reposts ever
+            # get bursty, batch link updates behind a short debounce instead.
+            await asyncio.sleep(exc.retry_after + 1)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            log.debug("edit skipped for order %s", order_id)
+
+
+# --- commands ----------------------------------------------------------------
+
+@dp.message(Command("start"), F.chat.type == ChatType.PRIVATE)
+async def cmd_start(m: Message) -> None:
+    db.add_subscriber(m.chat.id)
+    await m.answer("Подписка на заказы включена. /stop — отписаться.")
+
+
+@dp.message(Command("stop"), F.chat.type == ChatType.PRIVATE)
+async def cmd_stop(m: Message) -> None:
+    db.remove_subscriber(m.chat.id)
+    await m.answer("Отписан.")
+
+
+@dp.message(Command("bind"))
+async def cmd_bind(m: Message) -> None:
+    """Run inside the target topic — chat and thread ids are read off the message."""
+    if not is_admin(m):
+        return
+    if m.chat.type == ChatType.PRIVATE:
+        await m.answer("Отправь /bind внутри нужной ветки группы.")
+        return
+    # is_topic_message guards the forum case: in a plain group message_thread_id
+    # is also set on replies, and binding to one would post into nowhere.
+    thread_id = m.message_thread_id or 0 if m.is_topic_message else 0
+    title = m.chat.title or str(m.chat.id)
+    added = db.add_target(m.chat.id, thread_id, title)
+    where = f"ветка {thread_id}" if thread_id else "группа целиком"
+    await m.answer(f"{'Привязано' if added else 'Уже привязано'}: {where}.")
+
+
+@dp.message(Command("unbind"))
+async def cmd_unbind(m: Message) -> None:
+    if not is_admin(m) or m.chat.type == ChatType.PRIVATE:
+        return
+    removed = db.remove_target(m.chat.id, m.message_thread_id or 0 if m.is_topic_message else 0)
+    await m.answer("Отвязано." if removed else "Эта ветка не была привязана.")
+
+
+@dp.message(Command("add"))
+async def cmd_add(m: Message, command: CommandObject) -> None:
+    if not is_admin(m):
+        return
+    if not command.args:
+        await m.answer("Использование: /add @channel  (или t.me-ссылка)")
+        return
+    await m.answer(await add_source(command.args.strip()))
+
+
+@dp.message(Command("remove"))
+async def cmd_remove(m: Message, command: CommandObject) -> None:
+    if not is_admin(m):
+        return
+    if not command.args:
+        await m.answer("Использование: /remove @channel")
+        return
+    await m.answer(await drop_source(command.args.strip()))
+
+
+@dp.message(Command("list"))
+async def cmd_list(m: Message) -> None:
+    if not is_admin(m):
+        return
+    sources = db.list_sources()
+    lines = [f"<b>Источники ({len(sources)})</b>"]
+    lines += [
+        f"{'🔴' if s['mode'] == 'live' else '🔵'} {html.escape(s['title'])}"
+        f"{' @' + s['username'] if s['username'] else ''}"
+        for s in sources
+    ] or ["— пусто"]
+
+    targets = db.list_targets()
+    lines.append(f"\n<b>Ветки ({len(targets)})</b>")
+    lines += [
+        f"• {html.escape(t['title'] or str(t['chat_id']))}"
+        + (f" / thread {t['thread_id']}" if t["thread_id"] else "")
+        for t in targets
+    ] or ["— пусто"]
+
+    lines.append(f"\n<b>Личные подписки:</b> {len(db.list_subscribers())}")
+    lines.append("\n🔴 live (аккаунт вступил) · 🔵 опрос истории")
+    await m.answer("\n".join(lines), link_preview_options=NO_PREVIEW)
