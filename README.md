@@ -38,9 +38,9 @@ set -a && . ./.env && set +a && uv run python -m src.tgparser
 |---|---|---|---|
 | `/start`, `/stop` | DM | anyone | subscribe / unsubscribe your DM |
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
-| `/add <@chat>` | anywhere | admin | monitor a chat or channel |
-| `/remove <@chat>` | anywhere | admin | stop monitoring it |
-| `/list` | anywhere | admin | sources, topics, subscriber count |
+| `/add <@chat>` | anywhere | admin | monitor a chat, channel, or `t.me/+hash` invite |
+| `/remove <@chat\|id>` | anywhere | admin | stop monitoring it |
+| `/list` | anywhere | admin | sources with ids, topics, subscriber count |
 
 `/bind` reads `chat_id` and `message_thread_id` off the message it is sent in,
 so there are no ids to look up by hand. In a group without topics it binds the
@@ -51,7 +51,29 @@ group itself.
 A source is probed when added. Publicly readable chats are polled on a timer
 and the account never joins them (`🔵`). Chats that require membership are
 joined and consumed from the live update stream (`🔴`), with a periodic sweep
-covering disconnects.
+covering disconnects. Private invite links are always `🔴` and count against
+`MAX_JOINS_PER_DAY`; if the account is already a member, no join happens and
+the quota is untouched.
+
+`/remove` matches the stored list first — by id, `@username`, or title — so a
+chat that was deleted or that kicked the account can still be removed. Only if
+nothing matches does it resolve the reference over the network. `/list` prints
+each source's id for exactly that reason.
+
+## Why sources store an access_hash
+
+Telegram addresses a channel by `(id, access_hash)`, and Telethon can only turn
+a bare id into the pair through its session entity cache. `TG_SESSION` is read
+from the environment and never written back, so that cache starts empty on every
+restart — a source added in one run became unresolvable in the next, and the
+`ValueError` it raised is not an `RPCError`, so it escaped the poll loop and
+killed the whole process.
+
+So `sources.access_hash` is stored when a source is added, and the peer is
+rebuilt from the table instead of the session. Rows written before that column
+existed show `⚠️` in `/list` and fall back to their username; re-run `/add` on
+them to store the hash. A source that still cannot be resolved is now logged and
+skipped rather than taking the process down with it.
 
 ## Deployment
 

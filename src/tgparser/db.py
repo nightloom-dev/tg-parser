@@ -17,7 +17,12 @@ CREATE TABLE IF NOT EXISTS sources (
     username    TEXT,
     mode        TEXT NOT NULL DEFAULT 'poll',   -- 'live' (joined) | 'poll' (public history)
     cursor      INTEGER NOT NULL DEFAULT 0,     -- highest message id fetched
-    added_at    INTEGER NOT NULL
+    added_at    INTEGER NOT NULL,
+    -- Telethon can only turn a bare id into an InputPeer through its session
+    -- entity cache, and StringSession is read from env and never written back,
+    -- so that cache is empty after every restart. Keeping the hash here makes
+    -- this table self-sufficient. NULL only for rows written before this column.
+    access_hash INTEGER
 );
 
 -- Exact claim ledger. A watermark alone loses messages when a live event and a
@@ -72,6 +77,11 @@ def connect() -> sqlite3.Connection:
     _db.execute("PRAGMA journal_mode=WAL")
     _db.execute("PRAGMA synchronous=NORMAL")
     _db.executescript(SCHEMA)
+    # CREATE TABLE IF NOT EXISTS never adds a column to a table that already
+    # exists, so new columns need saying out loud.
+    columns = {r["name"] for r in _db.execute("PRAGMA table_info(sources)")}
+    if "access_hash" not in columns:
+        _db.execute("ALTER TABLE sources ADD COLUMN access_hash INTEGER")
     _db.commit()
     return _db
 
@@ -82,14 +92,22 @@ def now() -> int:
 
 # --- sources -----------------------------------------------------------------
 
-def add_source(tg_id: int, title: str, username: str | None, mode: str) -> bool:
+def add_source(
+    tg_id: int, title: str, username: str | None, mode: str, access_hash: int | None = None
+) -> bool:
     cur = _db.execute(
-        "INSERT OR IGNORE INTO sources (tg_id, title, username, mode, added_at)"
-        " VALUES (?,?,?,?,?)",
-        (tg_id, title, username, mode, now()),
+        "INSERT OR IGNORE INTO sources (tg_id, title, username, mode, added_at, access_hash)"
+        " VALUES (?,?,?,?,?,?)",
+        (tg_id, title, username, mode, now(), access_hash),
     )
     _db.commit()
     return cur.rowcount > 0
+
+
+def set_access_hash(tg_id: int, access_hash: int) -> None:
+    """Backfill for rows added before the hash was stored."""
+    _db.execute("UPDATE sources SET access_hash=? WHERE tg_id=?", (access_hash, tg_id))
+    _db.commit()
 
 
 def remove_source(tg_id: int) -> bool:

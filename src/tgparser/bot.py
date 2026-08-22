@@ -137,8 +137,8 @@ async def cmd_start(m: Message) -> None:
         text += (
             "\n\nАдмин-команды:\n"
             "/list — источники, ветки, подписки\n"
-            "/add @chat — добавить чат/канал в мониторинг\n"
-            "/remove @chat — убрать из мониторинга\n"
+            "/add @chat — добавить чат, канал или инвайт t.me/+hash\n"
+            "/remove @chat — убрать из мониторинга (можно по id из /list)\n"
             "/bind — привязать ветку для заказов (вызвать внутри ветки)\n"
             "/unbind — отвязать ветку"
         )
@@ -181,7 +181,10 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
     if not is_admin(m):
         return
     if not command.args:
-        await m.answer("Использование: /add @channel  (или t.me-ссылка)")
+        await m.answer(
+            "Использование: /add @channel — юзернейм, t.me-ссылка "
+            "или приватный инвайт t.me/+hash"
+        )
         return
     await m.answer(await add_source(command.args.strip()))
 
@@ -191,7 +194,7 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
     if not is_admin(m):
         return
     if not command.args:
-        await m.answer("Использование: /remove @channel")
+        await m.answer("Использование: /remove @channel — или id источника из /list")
         return
     await m.answer(await drop_source(command.args.strip()))
 
@@ -205,6 +208,8 @@ async def cmd_list(m: Message) -> None:
     lines += [
         f"{'🔴' if s['mode'] == 'live' else '🔵'} {html.escape(s['title'])}"
         f"{' @' + s['username'] if s['username'] else ''}"
+        f"{'' if s['access_hash'] is not None else ' ⚠️'}"
+        f" · <code>{s['tg_id']}</code>"
         for s in sources
     ] or ["— пусто"]
 
@@ -218,4 +223,6 @@ async def cmd_list(m: Message) -> None:
 
     lines.append(f"\n<b>Личные подписки:</b> {len(db.list_subscribers())}")
     lines.append("\n🔴 live (аккаунт вступил) · 🔵 опрос истории")
+    lines.append("⚠️ — нет access_hash, переподключи через /add")
+    lines.append("Удалить источник: /remove с его id или @username.")
     await m.answer("\n".join(lines), link_preview_options=NO_PREVIEW)

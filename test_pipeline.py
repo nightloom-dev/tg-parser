@@ -68,6 +68,32 @@ def test_ref_parsing():
     assert reader._parse_ref("-1001234567890") == ("ref", "-1001234567890")
 
 
+def test_peer_survives_restart():
+    """The crash this guards: a bare id needs an access_hash Telethon no longer has."""
+    from telethon.tl import types
+
+    db.add_source(-1004339003378, "Канал с хэшем", "hashed", "poll", access_hash=8899)
+    db.add_source(-4339003379, "Обычная группа", None, "poll")
+    db.add_source(-1004339003380, "Старая строка", "legacy", "poll")
+
+    by_id = {s["tg_id"]: s for s in db.list_sources()}
+
+    peer = reader._peer(by_id[-1004339003378])
+    assert isinstance(peer, types.InputPeerChannel)
+    assert (peer.channel_id, peer.access_hash) == (4339003378, 8899)
+
+    # Basic groups have no access_hash at all, so a missing one is not a defect.
+    assert reader._peer(by_id[-4339003379]) == types.InputPeerChat(4339003379)
+
+    # Written before the column existed: fall back to the username, not the id.
+    assert reader._peer(by_id[-1004339003380]) == "legacy"
+
+    # Re-adding it backfills the hash, and the fallback gives way to a real peer.
+    db.set_access_hash(-1004339003380, 4242)
+    repaired = reader._peer({s["tg_id"]: s for s in db.list_sources()}[-1004339003380])
+    assert (repaired.channel_id, repaired.access_hash) == (4339003380, 4242)
+
+
 def test_drop_needs_no_network():
     """A dead chat can no longer be resolved — that is exactly when /remove matters."""
     db.add_source(-1007777777777, "Приватный клуб", None, "live")
