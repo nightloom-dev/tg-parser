@@ -11,7 +11,9 @@ os.environ.update(
     ADMIN_IDS="7", LLM_API_KEY="x", DB_PATH=":memory:",
 )
 
-from src.tgparser import bot, db, pipeline  # noqa: E402
+import asyncio  # noqa: E402
+
+from src.tgparser import bot, db, pipeline, reader  # noqa: E402
 
 db.connect()
 
@@ -56,6 +58,28 @@ def test_join_throttle():
     for i in range(20):
         db.add_source(-900 - i, f"public {i}", f"pub{i}", "poll")
     assert db.joins_today() == 3
+
+
+def test_ref_parsing():
+    assert reader._parse_ref("https://t.me/+AbCdEf") == ("invite", "AbCdEf")
+    assert reader._parse_ref("t.me/joinchat/XyZ") == ("invite", "XyZ")
+    assert reader._parse_ref("http://telegram.me/py_jobs/") == ("ref", "py_jobs")
+    assert reader._parse_ref("@py_jobs") == ("ref", "py_jobs")
+    assert reader._parse_ref("-1001234567890") == ("ref", "-1001234567890")
+
+
+def test_drop_needs_no_network():
+    """A dead chat can no longer be resolved — that is exactly when /remove matters."""
+    db.add_source(-1007777777777, "Приватный клуб", None, "live")
+    db.add_source(-1008888888888, "Работа для Python", "py_jobs", "poll")
+
+    for ref in ("-1008888888888", "@py_jobs", "https://t.me/py_jobs", "PY_JOBS"):
+        assert reader._find_local(ref)["tg_id"] == -1008888888888, ref
+    assert reader._find_local("@nope") is None
+
+    # reader.client is None here, so any network call would raise instead of pass.
+    assert asyncio.run(reader.drop("-1007777777777")) == "Удалён «Приватный клуб»."
+    assert reader._find_local("-1007777777777") is None
 
 
 def test_render():

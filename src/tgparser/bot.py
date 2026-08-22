@@ -127,7 +127,22 @@ async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
 @dp.message(Command("start"), F.chat.type == ChatType.PRIVATE)
 async def cmd_start(m: Message) -> None:
     db.add_subscriber(m.chat.id)
-    await m.answer("Подписка на заказы включена. /stop — отписаться.")
+    text = (
+        "Подписка на заказы включена. ✅\n\n"
+        "Доступные команды:\n"
+        "/start — подписаться на заказы\n"
+        "/stop — отписаться"
+    )
+    if is_admin(m):
+        text += (
+            "\n\nАдмин-команды:\n"
+            "/list — источники, ветки, подписки\n"
+            "/add @chat — добавить чат/канал в мониторинг\n"
+            "/remove @chat — убрать из мониторинга\n"
+            "/bind — привязать ветку для заказов (вызвать внутри ветки)\n"
+            "/unbind — отвязать ветку"
+        )
+    await m.answer(text)
 
 
 @dp.message(Command("stop"), F.chat.type == ChatType.PRIVATE)
