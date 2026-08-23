@@ -28,10 +28,17 @@ CLASSIFY_PROMPT = """\
 You screen messages from freelance chats. Decide which ones are a CLIENT LOOKING \
 TO HIRE for IT work (development, design, devops, QA, data).
 
-Say yes for: job/order postings, "ищу разработчика", project briefs, RFPs, and \
-fragments that look like the start or continuation of one.
+Only development work counts: devops, frontend, backend, mobile, QA, data, \
+Telegram bots, and any other software-development role. UI/UX and product \
+design count only when bundled with frontend work. Never SMM, non-frontend \
+design, SEO, targeting/ads specialists, or other non-dev roles.
+
+Say yes for: freelance orders/project work, "ищу разработчика", project \
+briefs, RFPs, and fragments that look like the start or continuation of one.
 Say no for: freelancers advertising themselves, chatter, memes, job-seeker CVs, \
-vacancies for full-time office staff, ads for courses or services.
+ads for courses or services, and any non-development role above. \
+Full-time/office/in-house vacancies are ALWAYS no, even for a dev role — \
+only orders or project-based engagements qualify.
 
 Recall matters far more than precision: when in doubt, say yes.
 
