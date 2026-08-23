@@ -1,4 +1,4 @@
-"""Entry point. One process, one event loop, four long-running tasks."""
+"""Entry point. One process, one event loop, six long-running tasks."""
 
 import asyncio
 import logging
@@ -27,6 +27,7 @@ async def main() -> None:
         reader.poll_loop(),
         reader.sweep_loop(),
         pipeline.run(),
+        bot.recap_loop(),
     )
 
 

@@ -41,10 +41,40 @@ set -a && . ./.env && set +a && uv run python -m src.tgparser
 | `/add <@chat>` | anywhere | admin | monitor a chat, channel, or `t.me/+hash` invite |
 | `/remove <@chat\|id>` | anywhere | admin | stop monitoring it |
 | `/list` | anywhere | admin | sources with ids, topics, subscriber count |
+| `/stats [days]` | anywhere | admin | per-chat message counts by pipeline stage |
 
 `/bind` reads `chat_id` and `message_thread_id` off the message it is sent in,
 so there are no ids to look up by hand. In a group without topics it binds the
 group itself.
+
+## Stats and the daily recap
+
+Every message is counted per chat, per day, per stage, in the `stats` table:
+
+| Metric | Meaning |
+|---|---|
+| 📥 `seen` | claimed off the chat and queued |
+| 🪶 `cheap` → `passed` | went through the stage-1 classifier / survived it |
+| 🧠 `smart` | cost a stage-2 parse on the expensive model |
+| 📦 `orders` | became a new order |
+| 🔁 `dupes` | collapsed into an order already found elsewhere |
+
+Stage 1 batches messages from *different* chats into one request, so the cheap
+model is billed per request but counted per message — per-chat request counts
+would be meaningless. The gap between `cheap` and `passed` is what the batching
+saves; the gap between `smart` and `orders` is what the classifier lets through
+by design, since it is tuned for recall.
+
+`/stats` reports today by default, `/stats 7` the last seven days. The same
+report is pushed to every DM subscriber at `RECAP_HOUR` in `RECAP_TZ`, covering
+the previous full day. Bound group topics never receive it — they are order
+feeds, and a daily report there is noise for everyone but the admin. The send is
+claimed atomically per day, so restarting inside the recap hour cannot resend it.
+
+Counters are keyed by day and never pruned (a handful of rows per chat per day),
+unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week.
+That week-long horizon also means the 🧩 top-stack line in a long `/stats` range
+only reflects orders still on disk.
 
 ## Reading modes
 

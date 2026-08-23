@@ -8,7 +8,9 @@ Delivery fans out to two kinds of destination, rendered identically:
 import asyncio
 import html
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
@@ -17,7 +19,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.filters import Command, CommandObject
 from aiogram.types import LinkPreviewOptions, Message
 
-from . import db
+from . import config, db
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -58,8 +60,60 @@ def render(payload: dict, links: list[str]) -> str:
         joined = " · ".join(f'<a href="{e(u)}">{i + 1}</a>' for i, u in enumerate(links))
         lines.append(f"\n🔁 Найдено в {len(links)} чатах: {joined}")
 
+    return _clip(lines)
+
+
+def _clip(lines: list[str]) -> str:
+    """Telegram rejects anything over 4096 characters."""
     text = "\n".join(lines)
     return text if len(text) <= 4096 else text[:4090] + "…"
+
+
+def render_stats(
+    header: str, data: dict[int, dict[str, int]], titles: dict[int, str], payloads: list[dict]
+) -> str:
+    """One report shared by /stats and the daily recap."""
+    if not data:
+        return f"{header}\n\nНи одного сообщения за период."
+
+    def total(kind: str) -> int:
+        return sum(c.get(kind, 0) for c in data.values())
+
+    lines = [
+        header,
+        "",
+        f"📥 {total('seen')} сообщ · 🪶 {total('cheap')} → {total('passed')}"
+        f" · 🧠 {total('smart')} · 📦 {total('orders')}"
+        + (f" · 🔁 {total('dupes')}" if total("dupes") else ""),
+        "",
+    ]
+
+    # Sources that produced orders first — that is the number that decides
+    # whether a chat is worth keeping on the list.
+    ranked = sorted(
+        data.items(), key=lambda kv: (-kv[1].get("orders", 0), -kv[1].get("seen", 0))
+    )
+    for tg_id, c in ranked:
+        lines.append(f"• <b>{html.escape(titles.get(tg_id) or str(tg_id))}</b>")
+        lines.append(
+            f"  📥 {c.get('seen', 0)} · 🪶 {c.get('cheap', 0)} → {c.get('passed', 0)}"
+            f" · 🧠 {c.get('smart', 0)} · 📦 {c.get('orders', 0)}"
+            + (f" · 🔁 {c['dupes']}" if c.get("dupes") else "")
+        )
+
+    stacks = Counter(
+        tech.strip().lower()
+        for p in payloads
+        for tech in (p.get("stack") or [])
+        if isinstance(tech, str) and tech.strip()
+    )
+    if top := stacks.most_common(5):
+        lines.append("")
+        lines.append("🧩 " + " · ".join(f"{html.escape(t)} {n}" for t, n in top))
+
+    lines.append("")
+    lines.append("📥 прочитано · 🪶 дешёвая (всего → прошло) · 🧠 дорогая · 📦 заказы · 🔁 дубли")
+    return _clip(lines)
 
 
 # --- delivery ----------------------------------------------------------------
@@ -122,6 +176,47 @@ async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
             log.debug("edit skipped for order %s", order_id)
 
 
+# --- daily recap -------------------------------------------------------------
+
+async def _sleep_until_recap() -> None:
+    now = datetime.now(config.tz())
+    target = now.replace(hour=cfg.recap_hour, minute=0, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    # Never zero: waking a hair early would otherwise spin until the second ticks.
+    await asyncio.sleep(max(1.0, (target - now).total_seconds()))
+
+
+async def recap_loop() -> None:
+    """Yesterday's numbers, once a morning, to private chats only.
+
+    Bound group topics are order feeds — a daily report there is noise for
+    everyone except the one admin who asked for it, so they are skipped.
+    """
+    while True:
+        await _sleep_until_recap()
+        try:
+            yesterday = db.day(-1)
+            # A restart inside the recap hour must not send it twice.
+            if not db.claim_recap(yesterday):
+                continue
+            text = render_stats(
+                f"<b>Итоги за {yesterday}</b>",
+                db.stats_between(yesterday, yesterday),
+                db.source_titles(),
+                db.order_payloads(yesterday, yesterday),
+            )
+            if cfg.dry_run:
+                log.info("[dry-run] would send recap:\n%s\n", text)
+                continue
+            for user_id in db.list_subscribers():
+                await _send(user_id, 0, text)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("recap failed")
+
+
 # --- commands ----------------------------------------------------------------
 
 @dp.message(Command("start"), F.chat.type == ChatType.PRIVATE)
@@ -129,6 +224,7 @@ async def cmd_start(m: Message) -> None:
     db.add_subscriber(m.chat.id)
     text = (
         "Подписка на заказы включена. ✅\n\n"
+        f"Каждый день в {cfg.recap_hour}:00 сюда придут итоги за прошлые сутки.\n\n"
         "Доступные команды:\n"
         "/start — подписаться на заказы\n"
         "/stop — отписаться"
@@ -137,6 +233,7 @@ async def cmd_start(m: Message) -> None:
         text += (
             "\n\nАдмин-команды:\n"
             "/list — источники, ветки, подписки\n"
+            "/stats [дней] — сколько сообщений разобрано по каждому чату\n"
             "/add @chat — добавить чат, канал или инвайт t.me/+hash\n"
             "/remove @chat — убрать из мониторинга (можно по id из /list)\n"
             "/bind — привязать ветку для заказов (вызвать внутри ветки)\n"
@@ -197,6 +294,26 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
         await m.answer("Использование: /remove @channel — или id источника из /list")
         return
     await m.answer(await drop_source(command.args.strip()))
+
+
+@dp.message(Command("stats"))
+async def cmd_stats(m: Message, command: CommandObject) -> None:
+    if not is_admin(m):
+        return
+    days = 1
+    if command.args:
+        try:
+            days = max(1, min(90, int(command.args.split()[0])))
+        except ValueError:
+            await m.answer("Использование: /stats [дней], например /stats 7")
+            return
+    first, last = db.day(-(days - 1)), db.day()
+    header = "<b>Статистика за сегодня</b>" if days == 1 else f"<b>Статистика за {days} дн.</b>"
+    await m.answer(
+        render_stats(header, db.stats_between(first, last), db.source_titles(),
+                     db.order_payloads(first, last)),
+        link_preview_options=NO_PREVIEW,
+    )
 
 
 @dp.message(Command("list"))

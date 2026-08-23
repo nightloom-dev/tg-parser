@@ -7,7 +7,9 @@ the event loop instead of behind aiosqlite.
 import json
 import sqlite3
 import time
+from datetime import datetime, timedelta
 
+from . import config
 from .config import cfg
 
 SCHEMA = """
@@ -65,6 +67,17 @@ CREATE TABLE IF NOT EXISTS deliveries (
     message_id INTEGER NOT NULL,
     PRIMARY KEY (order_id, chat_id, thread_id)
 );
+
+-- Per-chat, per-day counters. Long format (one row per metric) so a new metric
+-- never needs an ALTER TABLE. Deliberately outside prune_seen: a few rows a day
+-- is nothing, and the whole point is comparing sources over time.
+CREATE TABLE IF NOT EXISTS stats (
+    day    TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
+    tg_id  INTEGER NOT NULL,    -- 0 for process-wide bookkeeping
+    kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | dupes
+    n      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, tg_id, kind)
+) WITHOUT ROWID;
 """
 
 _db: sqlite3.Connection
@@ -229,3 +242,72 @@ def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int
 
 def list_deliveries(order_id: int) -> list[sqlite3.Row]:
     return _db.execute("SELECT * FROM deliveries WHERE order_id=?", (order_id,)).fetchall()
+
+
+# --- stats -------------------------------------------------------------------
+
+def day(offset: int = 0) -> str:
+    """Bucket key. offset=-1 is yesterday, in the configured timezone."""
+    return (datetime.now(config.tz()) + timedelta(days=offset)).strftime("%Y-%m-%d")
+
+
+def bump(tg_id: int, kind: str, n: int = 1) -> None:
+    _db.execute(
+        "INSERT INTO stats (day, tg_id, kind, n) VALUES (?,?,?,?)"
+        " ON CONFLICT(day, tg_id, kind) DO UPDATE SET n = n + excluded.n",
+        (day(), tg_id, kind, n),
+    )
+    _db.commit()
+
+
+def bump_many(kind: str, counts: dict[int, int]) -> None:
+    """One statement for a whole batch, which spans many chats at once."""
+    if not counts:
+        return
+    today = day()
+    _db.executemany(
+        "INSERT INTO stats (day, tg_id, kind, n) VALUES (?,?,?,?)"
+        " ON CONFLICT(day, tg_id, kind) DO UPDATE SET n = n + excluded.n",
+        [(today, tg_id, kind, n) for tg_id, n in counts.items()],
+    )
+    _db.commit()
+
+
+def stats_between(first_day: str, last_day: str) -> dict[int, dict[str, int]]:
+    """{tg_id: {kind: n}} over an inclusive day range. tg_id 0 is excluded —
+    it holds process bookkeeping, not chat traffic."""
+    out: dict[int, dict[str, int]] = {}
+    rows = _db.execute(
+        "SELECT tg_id, kind, SUM(n) n FROM stats"
+        " WHERE day BETWEEN ? AND ? AND tg_id != 0 GROUP BY tg_id, kind",
+        (first_day, last_day),
+    )
+    for row in rows:
+        out.setdefault(row["tg_id"], {})[row["kind"]] = int(row["n"])
+    return out
+
+
+def order_payloads(first_day: str, last_day: str) -> list[dict]:
+    """Parsed orders created within an inclusive day range. Note that orders
+    older than prune_seen's window are gone, so long ranges under-report."""
+    start = datetime.strptime(first_day, "%Y-%m-%d").replace(tzinfo=config.tz())
+    end = datetime.strptime(last_day, "%Y-%m-%d").replace(tzinfo=config.tz()) + timedelta(days=1)
+    rows = _db.execute(
+        "SELECT payload FROM orders WHERE created_at >= ? AND created_at < ?",
+        (int(start.timestamp()), int(end.timestamp())),
+    )
+    return [json.loads(r["payload"]) for r in rows]
+
+
+def source_titles() -> dict[int, str]:
+    return {s["tg_id"]: s["title"] for s in list_sources()}
+
+
+def claim_recap(recap_day: str) -> bool:
+    """True if this day's recap has not been sent yet. Atomic, so a restart
+    inside the recap hour cannot send it twice."""
+    cur = _db.execute(
+        "INSERT OR IGNORE INTO stats (day, tg_id, kind, n) VALUES (?,0,'recap',1)", (recap_day,)
+    )
+    _db.commit()
+    return cur.rowcount > 0

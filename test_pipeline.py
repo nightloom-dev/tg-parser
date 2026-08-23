@@ -135,6 +135,43 @@ def test_destinations_cover_threads_and_dms():
     assert (-1001234567890, 42) not in bot._destinations()
 
 
+def test_stats_accumulate_per_chat():
+    db.bump(-1001, "cheap", 20)
+    db.bump(-1001, "cheap")
+    db.bump(-1001, "smart", 3)
+    db.bump(-1002, "cheap", 5)
+    db.bump(0, "recap")  # process bookkeeping, must never show up as a chat
+
+    today = db.day()
+    data = db.stats_between(today, today)
+    assert data[-1001] == {"cheap": 21, "smart": 3}, "counters must add, not overwrite"
+    assert data[-1002]["cheap"] == 5
+    assert 0 not in data, "tg_id 0 is bookkeeping, not chat traffic"
+
+    db.bump_many("passed", {-1001: 2, -1002: 1})
+    assert db.stats_between(today, today)[-1001]["passed"] == 2
+
+    # Yesterday has no rows, so a range that excludes today must come back empty.
+    assert db.stats_between(db.day(-1), db.day(-1)) == {}
+
+
+def test_recap_is_claimed_once():
+    assert db.claim_recap("2026-01-01") is True
+    assert db.claim_recap("2026-01-01") is False, "a restart must not resend the recap"
+    assert db.claim_recap("2026-01-02") is True
+
+
+def test_render_stats():
+    data = {-1001: {"seen": 40, "cheap": 40, "passed": 6, "smart": 6, "orders": 2, "dupes": 1},
+            -1002: {"seen": 9, "cheap": 9, "passed": 0, "smart": 0}}
+    text = bot.render_stats("<b>Итоги</b>", data, {-1001: "Фриланс <чат>"}, [ORDER, OTHER])
+    assert "Фриланс &lt;чат&gt;" in text, "chat titles must be HTML-escaped"
+    assert "-1002" in text, "an unknown source falls back to its id"
+    assert text.index("Фриланс") < text.index("-1002"), "chats with orders rank first"
+    assert "figma 1" in text.lower(), "top stack comes from the period's orders"
+    assert len(bot.render_stats("<b>x</b>", {}, {}, [])) < 200, "empty period stays short"
+
+
 for name, fn in sorted(globals().items()):
     if name.startswith("test_"):
         fn()

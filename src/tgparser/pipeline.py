@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from difflib import SequenceMatcher
 
 from . import bot, db, llm, reader
@@ -42,7 +43,7 @@ def find_duplicate(norm: str) -> int | None:
     return None
 
 
-async def _publish(payload: dict, link: str) -> None:
+async def _publish(payload: dict, link: str, tg_id: int) -> None:
     norm = normalize(payload)
     if not norm:
         return
@@ -50,9 +51,11 @@ async def _publish(payload: dict, link: str) -> None:
         existing = find_duplicate(norm)
         if existing is None:
             order_id = db.insert_order(norm, payload, [link])
+            db.bump(tg_id, "orders")
             await bot.deliver(order_id, payload, [link])
             return
         links = db.append_link(existing, link)
+        db.bump(tg_id, "dupes")
     if links:
         row = db.get_order(existing)
         if row:
@@ -61,12 +64,13 @@ async def _publish(payload: dict, link: str) -> None:
 
 async def _handle(item: dict) -> None:
     async with _parse_slots:
+        db.bump(item["tg_id"], "smart")
         payload = await llm.parse(item["context"], item["text"])
     if payload is None:
         return
     payload.setdefault("client", None)
     payload["client"] = payload.get("client") or item.get("sender")
-    await _publish(payload, item["link"])
+    await _publish(payload, item["link"], item["tg_id"])
 
 
 async def _next_batch() -> list[dict]:
@@ -88,8 +92,13 @@ async def run() -> None:
     while True:
         try:
             batch = await _next_batch()
+            # A batch deliberately spans chats, so the cheap model is billed per
+            # request but counted per message — that is the only per-chat number
+            # that means anything here.
+            db.bump_many("cheap", Counter(i["tg_id"] for i in batch))
             mask = await llm.classify([i["text"] for i in batch])
             hits = [item for item, keep in zip(batch, mask, strict=True) if keep]
+            db.bump_many("passed", Counter(i["tg_id"] for i in hits))
             log.info("stage-1: %d/%d passed", len(hits), len(batch))
             for item in hits:
                 asyncio.create_task(_handle(item))

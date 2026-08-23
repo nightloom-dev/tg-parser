@@ -75,6 +75,7 @@ async def run(path: Path) -> None:
             "link": reader.link_for(row["chat_id"], row.get("username"), row["msg_id"]),
             "sender": row.get("sender"),
             "chat": row.get("chat"),
+            "tg_id": row["chat_id"],
         })
         ctx.append(row["text"])
         counts[row["chat"] or "?"] += 1

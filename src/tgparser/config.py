@@ -1,6 +1,7 @@
 """Configuration, entirely from environment variables."""
 
 import os
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 def _req(name: str) -> str:
@@ -42,6 +43,10 @@ class Config:
     classify_wait = float(os.environ.get("CLASSIFY_WAIT", "8"))
     dedup_window = int(os.environ.get("DEDUP_WINDOW", "1800"))
     dedup_ratio = float(os.environ.get("DEDUP_RATIO", "0.72"))
+    # --- daily recap (direct messages only, never groups) ---
+    recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
+    recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")
+
     # Mass-joining in a short window is the classic spam signature. Sources that
     # are publicly readable never count against this — they are not joined.
     max_joins_per_day = int(os.environ.get("MAX_JOINS_PER_DAY", "3"))
@@ -53,6 +58,19 @@ class Config:
 
 cfg = Config()
 
+_tz: ZoneInfo | None = None
+
+
+def tz() -> ZoneInfo:
+    """Timezone the daily buckets and the recap clock are expressed in."""
+    global _tz
+    if _tz is None:
+        try:
+            _tz = ZoneInfo(cfg.recap_tz)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise SystemExit(f"bad RECAP_TZ {cfg.recap_tz!r}: {exc}") from exc
+    return _tz
+
 
 def validate() -> None:
     """Fail fast at startup rather than at first use."""
@@ -60,3 +78,6 @@ def validate() -> None:
         _req(name)
     if not cfg.admins:
         raise SystemExit("ADMIN_IDS is empty: nobody could manage the bot")
+    if not 0 <= cfg.recap_hour <= 23:
+        raise SystemExit(f"RECAP_HOUR must be 0-23, got {cfg.recap_hour}")
+    tz()

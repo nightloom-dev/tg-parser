@@ -73,12 +73,14 @@ async def _offer(source: sqlite3.Row, msg) -> None:
     if not db.claim(source["tg_id"], msg.id):
         return
     db.set_cursor(source["tg_id"], msg.id)
+    db.bump(source["tg_id"], "seen")
     await queue.put({
         "text": text,
         "context": context,
         "link": link_for(source["tg_id"], source["username"], msg.id),
         "sender": _sender_handle(msg),
         "chat": source["title"],
+        "tg_id": source["tg_id"],
     })
 
 
