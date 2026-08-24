@@ -13,7 +13,7 @@ os.environ.update(
 
 import asyncio  # noqa: E402
 
-from src.tgparser import bot, db, pipeline, reader  # noqa: E402
+from src.tgparser import bot, db, llm, pipeline, reader  # noqa: E402
 
 db.connect()
 
@@ -28,6 +28,13 @@ ORDER = {
 # Same order, reworded the way a repost actually is.
 REPOST = dict(ORDER, description="Требуется доработать REST API магазина и написать тесты.")
 OTHER = {"role": "UI/UX дизайнер", "stack": ["Figma"], "description": "Редизайн лендинга клиники."}
+
+# The two shapes that used to slip through: an ad with no code in it at all, and
+# a roundup where one entry happens to name a dev-adjacent role.
+BLAST = """Специалист по WhatsApp-рассылкам
+1 месяц стажировочный - зп 60 тыс + премии от 10 тыс.
+Ищется специалист в команду для долгосрочной WhatsApp-рассылки."""
+REAL = """Нужен телеграм-бот на python с оплатой через юкассу, бюджет 40к, срок 2 недели."""
 
 
 def test_dedup():
@@ -108,6 +115,34 @@ def test_drop_needs_no_network():
     assert reader._find_local("-1007777777777") is None
 
 
+def test_tier_needs_a_quote_from_the_text():
+    """A card only reaches the clean feed if the model can cite the task."""
+    quoted = {"reject": None, "dev_evidence": "телеграм-бот на python с оплатой через юкассу"}
+    assert llm.tier(quoted, REAL) == "a"
+
+    # Nothing buildable to cite: the model either invents a quote or returns none.
+    assert llm.tier({"reject": None, "dev_evidence": None}, BLAST) == "b"
+    assert llm.tier({"reject": None, "dev_evidence": "разработка бота"}, BLAST) == "b", \
+        "a quote that is not in the message must not pass"
+
+    # Whitespace and case differ between the message and the quote all the time.
+    assert llm.tier({"reject": None, "dev_evidence": "Телеграм-бот   НА Python"}, REAL) == "a"
+
+    # A stated reason outranks any quote — that is the digest and vacancy case.
+    assert llm.tier({"reject": "digest", "dev_evidence": "веб-дизайнер"}, REAL) == "b"
+    assert llm.tier({"reject": "nonsense", "dev_evidence": "телеграм-бот на python"}, REAL) == "a", \
+        "an unknown reason is not a reason"
+
+
+def test_tier_b_stays_out_of_group_feeds():
+    db.add_target(-1005555555555, 7, "Команда / Заказы")
+    db.add_subscriber(4242)
+    assert (-1005555555555, 7) in bot._destinations("a")
+    assert (-1005555555555, 7) not in bot._destinations("b"), "doubtful cards never hit a feed"
+    assert (4242, 0) in bot._destinations("b"), "but they do reach a private chat"
+    db.remove_target(-1005555555555, 7)
+
+
 def test_render():
     one = bot.render(ORDER, ["https://t.me/chat1/10"])
     assert "1500$" in one and "FastAPI" in one and "Источник" in one
@@ -120,6 +155,10 @@ def test_render():
 
     escaped = bot.render(dict(ORDER, role="<b>inject</b>"), [])
     assert "&lt;b&gt;inject" in escaped, "user text must be HTML-escaped"
+
+    doubtful = bot.render(dict(ORDER, tier="b", reject="vacancy"), [])
+    assert "Спорное" in doubtful and "вакансия" in doubtful, "tier B must say why"
+    assert "Спорное" not in one, "a clean order carries no banner"
 
 
 def test_destinations_cover_threads_and_dms():
@@ -162,14 +201,25 @@ def test_recap_is_claimed_once():
 
 
 def test_render_stats():
-    data = {-1001: {"seen": 40, "cheap": 40, "passed": 6, "smart": 6, "orders": 2, "dupes": 1},
-            -1002: {"seen": 9, "cheap": 9, "passed": 0, "smart": 0}}
-    text = bot.render_stats("<b>Итоги</b>", data, {-1001: "Фриланс <чат>"}, [ORDER, OTHER])
-    assert "Фриланс &lt;чат&gt;" in text, "chat titles must be HTML-escaped"
+    data = {-1001: {"seen": 40, "cheap": 40, "passed": 6, "smart": 6, "orders": 2,
+                    "maybe": 3, "dupes": 1, "dropped": 2, "rej:not_dev": 2, "rej:digest": 1},
+            -1002: {"seen": 9, "cheap": 9, "passed": 0, "smart": 0, "rej:not_dev": 4}}
+    blocks = bot.render_stats("Итоги", data, {-1001: "Фриланс <чат>"}, [ORDER, OTHER])
+    text = bot._plain(blocks)
+
+    assert "Фриланс <чат>" in text, "blocks carry plain strings, no markup to escape"
     assert "-1002" in text, "an unknown source falls back to its id"
     assert text.index("Фриланс") < text.index("-1002"), "chats with orders rank first"
     assert "figma 1" in text.lower(), "top stack comes from the period's orders"
-    assert len(bot.render_stats("<b>x</b>", {}, {}, [])) < 200, "empty period stays short"
+    assert "спорных 3" in text and "мимо 2" in text, "the new counters show up in the summary"
+    assert "не разработка 6" in text, "reject reasons are summed across sources"
+
+    # The wire format is what Telegram validates, so build it here too.
+    from aiogram.types import InputRichMessage
+    assert InputRichMessage(blocks=blocks).model_dump(exclude_none=True)["blocks"][0]["size"] == 2
+
+    empty = bot.render_stats("x", {}, {}, [])
+    assert len(bot._plain(empty)) < 200, "empty period stays short"
 
 
 for name, fn in sorted(globals().items()):

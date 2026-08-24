@@ -67,7 +67,13 @@ def tz() -> ZoneInfo:
     if _tz is None:
         try:
             _tz = ZoneInfo(cfg.recap_tz)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
+        except ZoneInfoNotFoundError as exc:
+            # Either a typo, or a stripped-down image with no /usr/share/zoneinfo.
+            raise SystemExit(
+                f"RECAP_TZ {cfg.recap_tz!r} not found: {exc}. Check the spelling,"
+                " or install the system tzdata package (`uv add tzdata` also works)."
+            ) from exc
+        except ValueError as exc:
             raise SystemExit(f"bad RECAP_TZ {cfg.recap_tz!r}: {exc}") from exc
     return _tz
 

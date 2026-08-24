@@ -2,11 +2,13 @@
 
 Stage 1 classifies a *batch* of bare messages (cheap model, no context) — one
 request per ~20 messages instead of one per message. Stage 2 re-reads only the
-survivors, this time with their preceding messages, and extracts fields.
+survivors with their preceding messages, applies the strict criteria, and
+extracts fields. Whatever fails those criteria is tiered down, never dropped.
 """
 
 import json
 import logging
+import re
 
 from openai import AsyncOpenAI
 
@@ -48,18 +50,75 @@ PARSE_PROMPT = """\
 Extract the client's order from the CANDIDATE message. The PRECEDING messages are \
 context from the same chat and may hold parts of the same order.
 
+Stage 1 was deliberately loose, so most of what reaches you is not an order. You \
+are the strict gate: apply the criteria below literally, never stretch them to fit.
+
+QUALIFIES: a client with a concrete software task, looking to pay someone to build \
+it — freelance orders, project work, briefs, RFPs. Software development only: \
+backend, frontend, mobile, devops, QA, data, Telegram bots, game dev, embedded. \
+UI/UX and product design count only when bundled with the frontend work they belong to.
+
+DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
+  "not_dev"    — the work is not software development: SMM, targeting and ads, \
+copywriting, SEO, WhatsApp or Telegram mass-mailing, cold calls, account farming, \
+standalone graphic design, moderation, support.
+  "vacancy"    — full-time, in-house or office employment: monthly salary, \
+probation month, staff position, fixed schedule. Applies even to developer roles.
+  "ad"         — advertising: a course or channel promo, a service offer, \
+a roundup of other channels, an affiliate or referral post.
+  "self_promo" — a freelancer or studio advertising themselves, or a CV.
+  "digest"     — several unrelated openings or offers bundled into one post. It is \
+not a single order, so it cannot be parsed as one, even if one entry looks like dev work.
+  "no_task"    — money, urgency or secrecy but no stated deliverable: "лёгкий \
+заработок", "временная работа, высокая оплата", "подробности в личке". Classic bait.
+Set "reject" to null only when none of them applies.
+
+"dev_evidence" must be a fragment copied VERBATIM out of the CANDIDATE or the \
+PRECEDING messages that names the concrete thing to build, or the technology to \
+build it with. Never paraphrase, never invent, never quote a bare role name on its \
+own. If no such fragment exists in the text, return null — that by itself means \
+this is not an order worth sending.
+
 Return JSON only, with exactly these keys:
 {
-  "is_order":    true | false,
-  "role":        "short role title, e.g. Backend-разработчик",
-  "stack":       ["technology", ...],
-  "budget":      "verbatim as stated, or null",
-  "description": "2-4 sentence summary of the task",
-  "red_flags":   ["concerns: no budget, unrealistic deadline, unpaid test task, vague scope"],
-  "client":      "@username or null"
+  "is_order":     true | false,
+  "reject":       null | "not_dev" | "vacancy" | "ad" | "self_promo" | "digest" | "no_task",
+  "dev_evidence": "verbatim fragment, or null",
+  "role":         "short role title, e.g. Backend-разработчик",
+  "stack":        ["technology", ...],
+  "budget":       "verbatim as stated, or null",
+  "description":  "2-4 sentence summary of the task",
+  "red_flags":    ["concerns: no budget, unrealistic deadline, unpaid test task, vague scope"],
+  "client":       "@username or null"
 }
-Set is_order false if, with context, this turns out not to be a client order.
+Set is_order false only when the message is nobody trying to get work done at all: \
+chatter, memes, news, questions, a job seeker's CV. Anything that IS an offer of \
+work but fails the criteria keeps is_order true and carries a "reject" instead.
 Write role/description in the language of the original message."""
+
+# Rejected reasons still reach a human, so they are labels rather than a blocklist.
+REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
+
+_WS = re.compile(r"\s+")
+
+
+def _flat(text: str) -> str:
+    return _WS.sub(" ", text).strip().lower()
+
+
+def tier(data: dict, haystack: str) -> str:
+    """'a' for the clean feed, 'b' for everything doubtful.
+
+    Nothing is dropped here — stage 1 already runs recall-first, and a rejected
+    message still goes to the operator's private chat. The verbatim quote is the
+    part a model cannot fake: a WhatsApp-blast ad or an "easy money" post has no
+    buildable deliverable to cite, so it lands in b no matter how confident the
+    wording was.
+    """
+    if data.get("reject") in REJECT_REASONS:
+        return "b"
+    quote = _flat(str(data.get("dev_evidence") or ""))
+    return "a" if len(quote) >= 8 and quote in _flat(haystack) else "b"
 
 
 async def _json_call(model: str, system: str, user: str) -> dict:
@@ -89,7 +148,8 @@ async def classify(texts: list[str]) -> list[bool]:
 
 
 async def parse(context: list[str], candidate: str) -> dict | None:
-    """Stage 2. Returns the parsed order, or None if it is not one after all."""
+    """Stage 2. The strict gate: same criteria stage 1 lists, applied for real,
+    plus a tier. None only when the message is not an offer of work at all."""
     ctx = "\n---\n".join(context[-cfg.context_size:]) or "(none)"
     user = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
     try:
@@ -99,4 +159,9 @@ async def parse(context: list[str], candidate: str) -> dict | None:
         return None
     if not data.get("is_order"):
         return None
+    if data.get("reject") not in REJECT_REASONS:
+        data["reject"] = None
+    # Checked against the same string the model was shown, so a quote it "found"
+    # outside the truncated window counts as not found.
+    data["tier"] = tier(data, user)
     return data

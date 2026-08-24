@@ -4,6 +4,11 @@ Telegram order-hunting bot. A user account reads freelance chats over MTProto,
 a two-stage LLM pipeline picks out real client orders, and a bot delivers each
 one to a group topic and to team members' DMs.
 
+Stage 1 is tuned for recall and lets almost anything through. Stage 2 is the
+strict gate, and it *tiers* rather than drops: a clean order goes to the group
+feed and to DMs, everything doubtful goes to DMs only. Nothing is thrown away,
+and the feed stays readable.
+
 See [PROJECT.md](PROJECT.md) for scope and rationale.
 
 ## Layout
@@ -53,11 +58,14 @@ Every message is counted per chat, per day, per stage, in the `stats` table:
 
 | Metric | Meaning |
 |---|---|
-| 📥 `seen` | claimed off the chat and queued |
-| 🪶 `cheap` → `passed` | went through the stage-1 classifier / survived it |
-| 🧠 `smart` | cost a stage-2 parse on the expensive model |
-| 📦 `orders` | became a new order |
-| 🔁 `dupes` | collapsed into an order already found elsewhere |
+| `seen` | claimed off the chat and queued |
+| `cheap` → `passed` | went through the stage-1 classifier / survived it |
+| `smart` | cost a stage-2 parse on the expensive model |
+| `orders` | became a new tier-A order |
+| `maybe` | became a new tier-B card (DMs only) |
+| `dupes` | collapsed into an order already found elsewhere |
+| `dropped` | stage 2 found no offer of work at all |
+| `rej:<reason>` | why stage 2 refused to call it an order — see below |
 
 Stage 1 batches messages from *different* chats into one request, so the cheap
 model is billed per request but counted per message — per-chat request counts
@@ -73,8 +81,38 @@ claimed atomically per day, so restarting inside the recap hour cannot resend it
 
 Counters are keyed by day and never pruned (a handful of rows per chat per day),
 unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week.
-That week-long horizon also means the 🧩 top-stack line in a long `/stats` range
+That week-long horizon also means the top-stack line in a long `/stats` range
 only reflects orders still on disk.
+
+The report is sent with `sendRichMessage`: a heading, a summary line, a table of
+sources, and a footer. If the server rejects it, delivery falls back to plain
+text with the same numbers.
+
+## The strict gate
+
+Stage 2 sees one message with its context on the expensive model, so it is where
+the criteria belong. It returns two extra fields:
+
+* `reject` — the first criterion the message fails, or null:
+
+  | Reason | What it catches |
+  |---|---|
+  | `not_dev` | SMM, ads, copywriting, SEO, mass-mailing, standalone design, support |
+  | `vacancy` | full-time in-house employment, even for a developer |
+  | `ad` | course or channel promos, service offers, affiliate posts |
+  | `self_promo` | a freelancer or studio advertising themselves, or a CV |
+  | `digest` | several unrelated openings in one post — not one order |
+  | `no_task` | money and urgency but no deliverable: the classic bait |
+
+* `dev_evidence` — a fragment copied verbatim out of the message that names the
+  thing to build or the stack to build it with.
+
+A card reaches tier A only when `reject` is null **and** the quote is found in
+the text the model was actually shown. That second half is the part a model
+cannot fake: an ad for WhatsApp-blasting work has no buildable deliverable to
+cite, so it lands in tier B however confidently it was written. Everything else
+is a label on the card, not a wastebasket — tier B still arrives in DMs, with a
+line saying which criterion it failed.
 
 ## Reading modes
 

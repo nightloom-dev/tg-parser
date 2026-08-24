@@ -74,7 +74,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
 CREATE TABLE IF NOT EXISTS stats (
     day    TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
     tg_id  INTEGER NOT NULL,    -- 0 for process-wide bookkeeping
-    kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | dupes
+    kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
+                                -- | dupes | dropped | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, tg_id, kind)
 ) WITHOUT ROWID;

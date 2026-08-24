@@ -1,4 +1,8 @@
-"""Queue consumer: batch classify -> parse -> dedup -> notify."""
+"""Queue consumer: batch classify -> parse -> dedup -> notify.
+
+Stage 2 tiers what it parses instead of dropping it: tier A is a clean order and
+goes everywhere, tier B failed a criterion and goes to private chats only.
+"""
 
 import asyncio
 import json
@@ -51,7 +55,7 @@ async def _publish(payload: dict, link: str, tg_id: int) -> None:
         existing = find_duplicate(norm)
         if existing is None:
             order_id = db.insert_order(norm, payload, [link])
-            db.bump(tg_id, "orders")
+            db.bump(tg_id, "orders" if payload.get("tier") == "a" else "maybe")
             await bot.deliver(order_id, payload, [link])
             return
         links = db.append_link(existing, link)
@@ -67,7 +71,13 @@ async def _handle(item: dict) -> None:
         db.bump(item["tg_id"], "smart")
         payload = await llm.parse(item["context"], item["text"])
     if payload is None:
+        # Not an offer of work at all. Counted, because a source that produces
+        # nothing but these is the source worth removing.
+        db.bump(item["tg_id"], "dropped")
         return
+    if reason := payload.get("reject"):
+        # Per-reason, so /stats can show what the strict gate is actually catching.
+        db.bump(item["tg_id"], f"rej:{reason}")
     payload.setdefault("client", None)
     payload["client"] = payload.get("client") or item.get("sender")
     await _publish(payload, item["link"], item["tg_id"])

@@ -3,6 +3,10 @@
 Delivery fans out to two kinds of destination, rendered identically:
   * group topics registered with /bind (chat_id + message_thread_id)
   * direct chats of users who ran /start
+
+Tier decides which of the two a card reaches: a clean order goes to both, a
+doubtful one to private chats only, so the group feed stays readable without
+anything being thrown away.
 """
 
 import asyncio
@@ -17,7 +21,18 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType, ParseMode
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command, CommandObject
-from aiogram.types import LinkPreviewOptions, Message
+from aiogram.types import (
+    InputRichBlock,
+    InputRichBlockFooter,
+    InputRichBlockParagraph,
+    InputRichBlockSectionHeading,
+    InputRichBlockTable,
+    InputRichMessage,
+    LinkPreviewOptions,
+    Message,
+    RichBlockTableCell,
+    RichTextBold,
+)
 
 from . import config, db
 from .config import cfg
@@ -39,9 +54,25 @@ def is_admin(m: Message) -> bool:
 
 # --- rendering ---------------------------------------------------------------
 
+# Why stage 2 refused to call something an order. Shown on the card rather than
+# used to silently drop it — the operator is the one who decides.
+REJECT_LABELS = {
+    "not_dev": "не разработка",
+    "vacancy": "вакансия в штат, не заказ",
+    "ad": "реклама",
+    "self_promo": "самопиар или резюме",
+    "digest": "дайджест из нескольких вакансий",
+    "no_task": "нет задачи, только обещание денег",
+}
+
+
 def render(payload: dict, links: list[str]) -> str:
     e = lambda v: html.escape(str(v))  # noqa: E731
-    lines = [f"<b>{e(payload.get('role') or 'Заказ')}</b>"]
+    lines = []
+    if payload.get("tier") == "b":
+        reason = REJECT_LABELS.get(payload.get("reject"), "не подтверждено цитатой")
+        lines.append(f"<i>Спорное · {e(reason)}</i>")
+    lines.append(f"<b>{e(payload.get('role') or 'Заказ')}</b>")
 
     if stack := payload.get("stack"):
         lines.append(f"🧩 {e(', '.join(stack))}")
@@ -69,36 +100,69 @@ def _clip(lines: list[str]) -> str:
     return text if len(text) <= 4096 else text[:4090] + "…"
 
 
+# Header first, then the columns that answer "is this source worth keeping".
+STATS_COLUMNS = (
+    ("Источник", None),
+    ("Прочитано", "seen"),
+    ("Прошло", "passed"),
+    ("Заказы", "orders"),
+    ("Спорные", "maybe"),
+)
+# A phone renders maybe two dozen table rows before it stops being a report.
+STATS_ROWS = 25
+
+
+def _cell(text: str, first: bool = False, header: bool = False) -> RichBlockTableCell:
+    return RichBlockTableCell(
+        align="left" if first else "right", valign="middle", text=text, is_header=header or None
+    )
+
+
 def render_stats(
     header: str, data: dict[int, dict[str, int]], titles: dict[int, str], payloads: list[dict]
-) -> str:
-    """One report shared by /stats and the daily recap."""
+) -> list:
+    """One report shared by /stats and the daily recap, as rich message blocks.
+
+    Blocks carry their own structure, so nothing here is HTML: chat titles go
+    over the wire as plain strings and cannot inject markup.
+    """
+    blocks: list = [InputRichBlockSectionHeading(text=header, size=2)]
     if not data:
-        return f"{header}\n\nНи одного сообщения за период."
+        blocks.append(InputRichBlockParagraph(text="Ни одного сообщения за период."))
+        return blocks
 
     def total(kind: str) -> int:
         return sum(c.get(kind, 0) for c in data.values())
 
-    lines = [
-        header,
-        "",
-        f"📥 {total('seen')} сообщ · 🪶 {total('cheap')} → {total('passed')}"
-        f" · 🧠 {total('smart')} · 📦 {total('orders')}"
-        + (f" · 🔁 {total('dupes')}" if total("dupes") else ""),
-        "",
+    summary = [
+        f"{label} {total(kind)}"
+        for kind, label in (
+            ("seen", "прочитано"),
+            ("smart", "разобрано"),
+            ("orders", "заказов"),
+            ("maybe", "спорных"),
+            ("dupes", "дублей"),
+            ("dropped", "мимо"),
+        )
+        if total(kind)
     ]
+    blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Итого: "), " · ".join(summary)]))
 
     # Sources that produced orders first — that is the number that decides
     # whether a chat is worth keeping on the list.
     ranked = sorted(
         data.items(), key=lambda kv: (-kv[1].get("orders", 0), -kv[1].get("seen", 0))
     )
-    for tg_id, c in ranked:
-        lines.append(f"• <b>{html.escape(titles.get(tg_id) or str(tg_id))}</b>")
-        lines.append(
-            f"  📥 {c.get('seen', 0)} · 🪶 {c.get('cheap', 0)} → {c.get('passed', 0)}"
-            f" · 🧠 {c.get('smart', 0)} · 📦 {c.get('orders', 0)}"
-            + (f" · 🔁 {c['dupes']}" if c.get("dupes") else "")
+    cells = [[_cell(name, first=i == 0, header=True) for i, (name, _) in enumerate(STATS_COLUMNS)]]
+    for tg_id, c in ranked[:STATS_ROWS]:
+        cells.append(
+            [_cell(titles.get(tg_id) or str(tg_id), first=True)]
+            + [_cell(str(c.get(kind, 0))) for _, kind in STATS_COLUMNS[1:]]
+        )
+    blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
+    if len(ranked) > STATS_ROWS:
+        blocks.append(
+            InputRichBlockParagraph(text=f"Показаны {STATS_ROWS} источников из {len(ranked)}.")
         )
 
     stacks = Counter(
@@ -108,19 +172,64 @@ def render_stats(
         if isinstance(tech, str) and tech.strip()
     )
     if top := stacks.most_common(5):
-        lines.append("")
-        lines.append("🧩 " + " · ".join(f"{html.escape(t)} {n}" for t, n in top))
+        blocks.append(
+            InputRichBlockParagraph(
+                text=[RichTextBold(text="Стек: "), " · ".join(f"{t} {n}" for t, n in top)]
+            )
+        )
 
-    lines.append("")
-    lines.append("📥 прочитано · 🪶 дешёвая (всего → прошло) · 🧠 дорогая · 📦 заказы · 🔁 дубли")
-    return _clip(lines)
+    rejects = Counter()
+    for counters in data.values():
+        for kind, n in counters.items():
+            if kind.startswith("rej:"):
+                rejects[kind[4:]] += n
+    if rejects:
+        blocks.append(
+            InputRichBlockParagraph(
+                text=[
+                    RichTextBold(text="Отсеяно: "),
+                    " · ".join(
+                        f"{REJECT_LABELS.get(reason, reason)} {n}"
+                        for reason, n in rejects.most_common()
+                    ),
+                ]
+            )
+        )
+
+    blocks.append(
+        InputRichBlockFooter(
+            text="Заказы уходят в привязанные ветки и в личку, спорные — только в личку."
+        )
+    )
+    return blocks
+
+
+def _plain(node: object) -> str:
+    """Flat text of a block tree. Used for dry-run logs and as the fallback body
+    when the server will not take a rich message."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, list):
+        if node and isinstance(node[0], RichBlockTableCell):
+            sep = " · "  # a table row
+        else:
+            # Blocks stack, but a paragraph's own pieces are one line of text.
+            sep = "\n" if node and isinstance(node[0], InputRichBlock) else ""
+        return sep.join(filter(None, (_plain(n) for n in node)))
+    for attr in ("text", "cells", "blocks", "items"):
+        if (child := getattr(node, attr, None)) is not None:
+            return _plain(child)
+    return ""
 
 
 # --- delivery ----------------------------------------------------------------
 
-def _destinations() -> list[tuple[int, int]]:
-    """(chat_id, thread_id) pairs. thread_id 0 means no topic."""
-    dests = [(t["chat_id"], t["thread_id"]) for t in db.list_targets()]
+def _destinations(tier: str = "a") -> list[tuple[int, int]]:
+    """(chat_id, thread_id) pairs. thread_id 0 means no topic.
+
+    Tier B never reaches a bound group: those feeds are read by a whole team, and
+    a doubtful card there costs more attention than it saves."""
+    dests = [(t["chat_id"], t["thread_id"]) for t in db.list_targets()] if tier == "a" else []
     dests += [(uid, 0) for uid in db.list_subscribers()]
     return dests
 
@@ -145,12 +254,28 @@ async def _send(chat_id: int, thread_id: int, text: str) -> Message | None:
     return None
 
 
+async def _send_rich(chat_id: int, thread_id: int, blocks: list) -> None:
+    try:
+        await bot.send_rich_message(
+            chat_id, InputRichMessage(blocks=blocks), message_thread_id=thread_id or None
+        )
+    except TelegramRetryAfter as exc:
+        await asyncio.sleep(exc.retry_after + 1)
+        await _send_rich(chat_id, thread_id, blocks)
+    except (TelegramBadRequest, TelegramForbiddenError):
+        # Covers a server that does not know sendRichMessage yet. The numbers
+        # matter more than the layout, and _send handles a dead destination.
+        log.warning("rich send failed for %s/%s, falling back to text", chat_id, thread_id)
+        await _send(chat_id, thread_id, _plain(blocks))
+
+
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     text = render(payload, links)
+    tier = payload.get("tier", "a")
     if cfg.dry_run:
-        log.info("[dry-run] would send order %s:\n%s\n", order_id, text)
+        log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
         return
-    for chat_id, thread_id in _destinations():
+    for chat_id, thread_id in _destinations(tier):
         msg = await _send(chat_id, thread_id, text)
         if msg:
             db.record_delivery(order_id, chat_id, thread_id, msg.message_id)
@@ -200,17 +325,17 @@ async def recap_loop() -> None:
             # A restart inside the recap hour must not send it twice.
             if not db.claim_recap(yesterday):
                 continue
-            text = render_stats(
-                f"<b>Итоги за {yesterday}</b>",
+            blocks = render_stats(
+                f"Итоги за {yesterday}",
                 db.stats_between(yesterday, yesterday),
                 db.source_titles(),
                 db.order_payloads(yesterday, yesterday),
             )
             if cfg.dry_run:
-                log.info("[dry-run] would send recap:\n%s\n", text)
+                log.info("[dry-run] would send recap:\n%s\n", _plain(blocks))
                 continue
             for user_id in db.list_subscribers():
-                await _send(user_id, 0, text)
+                await _send_rich(user_id, 0, blocks)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -224,6 +349,8 @@ async def cmd_start(m: Message) -> None:
     db.add_subscriber(m.chat.id)
     text = (
         "Подписка на заказы включена. ✅\n\n"
+        "Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
+        "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые.\n\n"
         f"Каждый день в {cfg.recap_hour}:00 сюда придут итоги за прошлые сутки.\n\n"
         "Доступные команды:\n"
         "/start — подписаться на заказы\n"
@@ -308,12 +435,10 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
             await m.answer("Использование: /stats [дней], например /stats 7")
             return
     first, last = db.day(-(days - 1)), db.day()
-    header = "<b>Статистика за сегодня</b>" if days == 1 else f"<b>Статистика за {days} дн.</b>"
-    await m.answer(
-        render_stats(header, db.stats_between(first, last), db.source_titles(),
-                     db.order_payloads(first, last)),
-        link_preview_options=NO_PREVIEW,
-    )
+    header = "Статистика за сегодня" if days == 1 else f"Статистика за {days} дн."
+    blocks = render_stats(header, db.stats_between(first, last), db.source_titles(),
+                          db.order_payloads(first, last))
+    await _send_rich(m.chat.id, m.message_thread_id or 0, blocks)
 
 
 @dp.message(Command("list"))
