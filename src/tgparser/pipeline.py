@@ -1,7 +1,8 @@
 """Queue consumer: batch classify -> parse -> dedup -> notify.
 
-Stage 2 tiers what it parses instead of dropping it: tier A is a clean order and
-goes everywhere, tier B failed a criterion and goes to private chats only.
+Stage 2 tiers what it parses: tier A is a clean order and goes everywhere, tier B
+is doubtful and goes to private chats only. Anything rejected for a reason in
+llm.DROP_REASONS is not delivered at all.
 """
 
 import asyncio
@@ -78,6 +79,10 @@ async def _handle(item: dict) -> None:
     if reason := payload.get("reject"):
         # Per-reason, so /stats can show what the strict gate is actually catching.
         db.bump(item["tg_id"], f"rej:{reason}")
+        if reason in llm.DROP_REASONS:
+            # Not IT work for hire: self-promo, ads, digests, bait, non-dev roles.
+            # Counted, not delivered — nobody wants these in either feed.
+            return
     payload.setdefault("client", None)
     payload["client"] = payload.get("client") or item.get("sender")
     await _publish(payload, item["link"], item["tg_id"])

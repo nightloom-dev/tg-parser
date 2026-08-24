@@ -4,10 +4,11 @@ Telegram order-hunting bot. A user account reads freelance chats over MTProto,
 a two-stage LLM pipeline picks out real client orders, and a bot delivers each
 one to a group topic and to team members' DMs.
 
-Stage 1 is tuned for recall and lets almost anything through. Stage 2 is the
-strict gate, and it *tiers* rather than drops: a clean order goes to the group
-feed and to DMs, everything doubtful goes to DMs only. Nothing is thrown away,
-and the feed stays readable.
+Stage 1 is tuned for recall on IT orders and lets almost anything development-\
+shaped through. Stage 2 is the strict gate: a clean order goes to the group feed
+and to DMs, a doubtful one goes to DMs only, and anything it rejects as not-IT
+work for hire (self-promo, ads, digests, bait, non-dev roles) is counted in
+`/stats` but never delivered.
 
 See [PROJECT.md](PROJECT.md) for scope and rationale.
 
@@ -97,7 +98,7 @@ the criteria belong. It returns two extra fields:
 
   | Reason | What it catches |
   |---|---|
-  | `not_dev` | SMM, ads, copywriting, SEO, mass-mailing, standalone design, support |
+  | `not_dev` | SMM, ads, copywriting, SEO, mass-mailing, standalone/presentation design, marketplace managers, support |
   | `vacancy` | full-time in-house employment, even for a developer |
   | `ad` | course or channel promos, service offers, affiliate posts |
   | `self_promo` | a freelancer or studio advertising themselves, or a CV |
@@ -110,9 +111,13 @@ the criteria belong. It returns two extra fields:
 A card reaches tier A only when `reject` is null **and** the quote is found in
 the text the model was actually shown. That second half is the part a model
 cannot fake: an ad for WhatsApp-blasting work has no buildable deliverable to
-cite, so it lands in tier B however confidently it was written. Everything else
-is a label on the card, not a wastebasket — tier B still arrives in DMs, with a
-line saying which criterion it failed.
+cite, so it lands in tier B however confidently it was written.
+
+Reasons in `DROP_REASONS` (default `not_dev ad self_promo digest no_task`) end
+delivery there — the counter still moves, no card is sent. `vacancy` is the one
+reject that stays deliverable, as a tier-B card in DMs with the reason on it: an
+in-house dev role is still IT and the operator decides. Set `DROP_REASONS` to a
+different space-separated list, or to nothing, to change that.
 
 ## Reading modes
 

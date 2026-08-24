@@ -134,6 +134,28 @@ def test_tier_needs_a_quote_from_the_text():
         "an unknown reason is not a reason"
 
 
+def test_junk_is_never_delivered():
+    """Self-promo, ads and non-dev roles are counted but never sent anywhere."""
+    sent = []
+    orig_parse, orig_publish = llm.parse, pipeline._publish
+
+    async def fake_parse(context, candidate):
+        return dict(ORDER, tier="b", reject=candidate, is_order=True)
+
+    async def fake_publish(payload, link, tg_id):
+        sent.append(payload["reject"])
+
+    llm.parse, pipeline._publish = fake_parse, fake_publish
+    try:
+        for reason in ("self_promo", "not_dev", "no_task", "vacancy", None):
+            item = {"tg_id": -1009, "text": reason, "context": [], "link": "l", "sender": None}
+            asyncio.run(pipeline._handle(item))
+    finally:
+        llm.parse, pipeline._publish = orig_parse, orig_publish
+
+    assert sent == ["vacancy", None], f"only deliverable rejects pass through, got {sent}"
+
+
 def test_tier_b_stays_out_of_group_feeds():
     db.add_target(-1005555555555, 7, "Команда / Заказы")
     db.add_subscriber(4242)

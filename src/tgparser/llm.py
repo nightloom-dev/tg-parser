@@ -8,6 +8,7 @@ extracts fields. Whatever fails those criteria is tiered down, never dropped.
 
 import json
 import logging
+import os
 import re
 
 from openai import AsyncOpenAI
@@ -30,19 +31,24 @@ CLASSIFY_PROMPT = """\
 You screen messages from freelance chats. Decide which ones are a CLIENT LOOKING \
 TO HIRE for IT work (development, design, devops, QA, data).
 
-Only development work counts: devops, frontend, backend, mobile, QA, data, \
-Telegram bots, and any other software-development role. UI/UX and product \
-design count only when bundled with frontend work. Never SMM, non-frontend \
-design, SEO, targeting/ads specialists, or other non-dev roles.
+Only software development counts: backend, frontend, mobile, devops, QA, data, \
+Telegram bots, game dev, embedded, and other engineering roles. UI/UX and product \
+design count only when bundled with frontend work. Everything outside IT is no, \
+however well paid: SMM, targeting and ads, SEO, copywriting, presentation or \
+graphic design, marketplace and Avito managers, support, moderation, sales, \
+mass-mailing, account farming, cold calls, manual data entry.
 
 Say yes for: freelance orders/project work, "ищу разработчика", project \
 briefs, RFPs, and fragments that look like the start or continuation of one.
-Say no for: freelancers advertising themselves, chatter, memes, job-seeker CVs, \
-ads for courses or services, and any non-development role above. \
-Full-time/office/in-house vacancies are ALWAYS no, even for a dev role — \
-only orders or project-based engagements qualify.
+Say no, even when unsure, for: freelancers or studios advertising themselves, \
+portfolio and price-list posts, job-seeker CVs, course and channel ads, digests \
+of several openings, chatter, memes, and any non-IT role above. Also no for \
+posts that promise money with no stated task ("лёгкий заработок", "подробности \
+в личке"). Full-time/office/in-house vacancies are ALWAYS no, even for a dev \
+role — only orders or project-based engagements qualify.
 
-Recall matters far more than precision: when in doubt, say yes.
+Within IT orders, recall matters more than precision: when a message might be a \
+development order, say yes. That leniency never extends to the categories above.
 
 Return JSON only: {"ids": [<id of every message that qualifies>]}"""
 
@@ -61,7 +67,8 @@ UI/UX and product design count only when bundled with the frontend work they bel
 DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
   "not_dev"    — the work is not software development: SMM, targeting and ads, \
 copywriting, SEO, WhatsApp or Telegram mass-mailing, cold calls, account farming, \
-standalone graphic design, moderation, support.
+standalone graphic or presentation design, marketplace/Avito management, manual \
+data entry, moderation, support, sales.
   "vacancy"    — full-time, in-house or office employment: monthly salary, \
 probation month, staff position, fixed schedule. Applies even to developer roles.
   "ad"         — advertising: a course or channel promo, a service offer, \
@@ -96,8 +103,16 @@ chatter, memes, news, questions, a job seeker's CV. Anything that IS an offer of
 work but fails the criteria keeps is_order true and carries a "reject" instead.
 Write role/description in the language of the original message."""
 
-# Rejected reasons still reach a human, so they are labels rather than a blocklist.
 REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
+
+# Reasons that mean "not IT work for hire at all": dropped outright, never
+# delivered. `vacancy` stays deliverable — an in-house dev role is still IT, and
+# the operator decides. Override with DROP_REASONS in the environment.
+DROP_REASONS = frozenset(
+    x for x in os.environ.get(
+        "DROP_REASONS", "not_dev ad self_promo digest no_task"
+    ).replace(",", " ").split() if x in REJECT_REASONS
+)
 
 _WS = re.compile(r"\s+")
 
