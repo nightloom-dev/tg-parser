@@ -119,6 +119,16 @@ reject that stays deliverable, as a tier-B card in DMs with the reason on it: an
 in-house dev role is still IT and the operator decides. Set `DROP_REASONS` to a
 different space-separated list, or to nothing, to change that.
 
+## When the provider dies
+
+Every LLM failure is handled quietly by design — stage 1 passes the batch
+through, stage 2 returns nothing — so an expired subscription or a revoked key
+looks like a bot that simply stopped finding orders. After
+`LLM_ALERT_AFTER` consecutive failed requests (default 3) the admins get a DM
+with the error text, repeated every `LLM_ALERT_EVERY` seconds (default 1800)
+while it lasts, and once more when the provider answers again. Alerts never
+reach a bound topic, and a failed alert is logged rather than raised.
+
 ## Reading modes
 
 A source is probed when added. Publicly readable chats are polled on a timer

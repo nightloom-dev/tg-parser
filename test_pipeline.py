@@ -156,6 +156,62 @@ def test_junk_is_never_delivered():
     assert sent == ["vacancy", None], f"only deliverable rejects pass through, got {sent}"
 
 
+def test_llm_alerts_after_repeated_failures():
+    """A dead provider must reach the admins, once, and again only after the
+    cooldown — not on every request for six hours."""
+    sent = []
+    orig_alert, orig_client = bot.alert, llm.client
+    llm._fails, llm._alerted_at = 0, None
+
+    async def fake_alert(text):
+        sent.append(text)
+
+    class Boom:
+        class chat:
+            class completions:
+                @staticmethod
+                async def create(**kw):
+                    raise RuntimeError("401 subscription expired")
+
+    bot.alert, llm.client = fake_alert, lambda: Boom
+    try:
+        async def run():
+            for _ in range(6):
+                try:
+                    await llm._json_call("m", "s", "u")
+                except RuntimeError:
+                    pass
+            assert len(sent) == 1, f"one alert per outage window, got {len(sent)}"
+            assert "401 subscription expired" in sent[0]
+
+            # Cooldown elapsed: the outage is still on, so remind them.
+            llm._alerted_at -= llm.cfg.llm_alert_every
+            try:
+                await llm._json_call("m", "s", "u")
+            except RuntimeError:
+                pass
+            assert len(sent) == 2, "a lasting outage is re-reported after the cooldown"
+
+        asyncio.run(run())
+        assert llm._fails == 7
+
+        # And recovery closes the loop.
+        class Fine:
+            class chat:
+                class completions:
+                    @staticmethod
+                    async def create(**kw):
+                        return type("R", (), {"choices": [type("C", (), {
+                            "message": type("M", (), {"content": '{"ids": []}'})})]})
+        llm.client = lambda: Fine
+        assert asyncio.run(llm._json_call("m", "s", "u")) == {"ids": []}
+        assert llm._fails == 0 and llm._alerted_at is None
+        assert len(sent) == 3 and "снова" in sent[2]
+    finally:
+        bot.alert, llm.client = orig_alert, orig_client
+        llm._fails, llm._alerted_at = 0, None
+
+
 def test_tier_b_stays_out_of_group_feeds():
     db.add_target(-1005555555555, 7, "Команда / Заказы")
     db.add_subscriber(4242)

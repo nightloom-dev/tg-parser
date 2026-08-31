@@ -269,6 +269,22 @@ async def _send_rich(chat_id: int, thread_id: int, blocks: list) -> None:
         await _send(chat_id, thread_id, _plain(blocks))
 
 
+async def alert(text: str) -> None:
+    """Operational trouble, to the admins only — never to an order feed.
+
+    Delivery failures here are swallowed on purpose: an alert that cannot be
+    sent must not take down the caller that was already reporting a problem.
+    """
+    if cfg.dry_run:
+        log.info("[dry-run] alert: %s", text)
+        return
+    for user_id in cfg.admins:
+        try:
+            await _send(user_id, 0, text)
+        except Exception:
+            log.exception("alert to %s failed", user_id)
+
+
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     text = render(payload, links)
     tier = payload.get("tier", "a")

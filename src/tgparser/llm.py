@@ -6,6 +6,8 @@ survivors with their preceding messages, applies the strict criteria, and
 extracts fields. Whatever fails those criteria is tiered down, never dropped.
 """
 
+import asyncio
+import html
 import json
 import logging
 import os
@@ -13,6 +15,7 @@ import re
 
 from openai import AsyncOpenAI
 
+from . import bot
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -136,14 +139,52 @@ def tier(data: dict, haystack: str) -> str:
     return "a" if len(quote) >= 8 and quote in _flat(haystack) else "b"
 
 
-async def _json_call(model: str, system: str, user: str) -> dict:
-    resp = await client().chat.completions.create(
-        model=model,
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        response_format={"type": "json_object"},
-        temperature=0,
+_fails = 0
+_alerted_at: float | None = None
+
+
+async def _health(exc: BaseException | None) -> None:
+    """Watch the provider through the only signal we have: consecutive failures.
+
+    One failure is a bad response; a run of them is the account, the key or the
+    endpoint. Nothing else notices — every call site already falls back quietly —
+    so an expired subscription would otherwise only show up in the log.
+    """
+    global _fails, _alerted_at
+    now = asyncio.get_running_loop().time()
+    if exc is None:
+        _fails = 0
+        if _alerted_at is not None:
+            _alerted_at = None
+            await bot.alert("✅ LLM снова отвечает.")
+        return
+    _fails += 1
+    if _fails < cfg.llm_alert_after:
+        return
+    if _alerted_at is not None and now - _alerted_at < cfg.llm_alert_every:
+        return
+    _alerted_at = now
+    await bot.alert(
+        f"🚨 <b>LLM не отвечает</b>\n{_fails} ошибок подряд, разбор сообщений стоит.\n\n"
+        f"<code>{html.escape(f'{type(exc).__name__}: {exc}')[:600]}</code>\n\n"
+        f"Проверь ключ, подписку и {html.escape(cfg.llm_base_url)}"
     )
-    return json.loads(resp.choices[0].message.content or "{}")
+
+
+async def _json_call(model: str, system: str, user: str) -> dict:
+    try:
+        resp = await client().chat.completions.create(
+            model=model,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            response_format={"type": "json_object"},
+            temperature=0,
+        )
+        data = json.loads(resp.choices[0].message.content or "{}")
+    except Exception as exc:
+        await _health(exc)
+        raise
+    await _health(None)
+    return data
 
 
 async def classify(texts: list[str]) -> list[bool]:

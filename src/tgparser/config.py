@@ -33,6 +33,11 @@ class Config:
     llm_api_key = os.environ.get("LLM_API_KEY", "")
     model_cheap = os.environ.get("MODEL_CHEAP", "gpt-4o-mini")
     model_smart = os.environ.get("MODEL_SMART", "gpt-4o")
+    # A dead provider (expired key, expired subscription, endpoint down) looks
+    # exactly like a run of failed requests. Tell the admins instead of filling
+    # the log for hours, and keep reminding them while it stays down.
+    llm_alert_after = int(os.environ.get("LLM_ALERT_AFTER", "3"))
+    llm_alert_every = float(os.environ.get("LLM_ALERT_EVERY", "1800"))
 
     # --- Behaviour knobs ---
     db_path = os.environ.get("DB_PATH", "tgparser.db")
