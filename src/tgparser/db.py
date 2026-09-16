@@ -55,9 +55,15 @@ CREATE TABLE IF NOT EXISTS orders (
     norm      TEXT NOT NULL,          -- normalised text used for fuzzy dedup
     payload   TEXT NOT NULL,          -- json: parsed fields
     links     TEXT NOT NULL,          -- json: list of source links
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    -- Hash of the message as posted. A deleted-and-reposted message is the same
+    -- words under a new id, so this catches it exactly, before the fuzzy scan
+    -- and before either model is billed again.
+    text_hash TEXT,
+    -- Normalised client handle. Two orders naming the same client are held to a
+    -- lower similarity bar — that is the repost people actually make.
+    client    TEXT
 );
-CREATE INDEX IF NOT EXISTS orders_recent ON orders (created_at);
 
 -- Where each order was posted, so a later repost can edit instead of re-send.
 CREATE TABLE IF NOT EXISTS deliveries (
@@ -75,7 +81,7 @@ CREATE TABLE IF NOT EXISTS stats (
     day    TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
     tg_id  INTEGER NOT NULL,    -- 0 for process-wide bookkeeping
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
-                                -- | dupes | dropped | rej:<reason>
+                                -- | replies | dupes | dropped | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, tg_id, kind)
 ) WITHOUT ROWID;
@@ -93,9 +99,17 @@ def connect() -> sqlite3.Connection:
     _db.executescript(SCHEMA)
     # CREATE TABLE IF NOT EXISTS never adds a column to a table that already
     # exists, so new columns need saying out loud.
-    columns = {r["name"] for r in _db.execute("PRAGMA table_info(sources)")}
-    if "access_hash" not in columns:
-        _db.execute("ALTER TABLE sources ADD COLUMN access_hash INTEGER")
+    for table, column, decl in (
+        ("sources", "access_hash", "INTEGER"),
+        ("orders", "text_hash", "TEXT"),
+        ("orders", "client", "TEXT"),
+    ):
+        if column not in {r["name"] for r in _db.execute(f"PRAGMA table_info({table})")}:
+            _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    # After the migration, not in SCHEMA: an index cannot be declared on a column
+    # an already-existing table has only just grown.
+    _db.execute("CREATE INDEX IF NOT EXISTS orders_recent ON orders (created_at)")
+    _db.execute("CREATE INDEX IF NOT EXISTS orders_hash ON orders (text_hash)")
     _db.commit()
     return _db
 
@@ -157,7 +171,11 @@ def claim(tg_id: int, msg_id: int) -> bool:
 
 def prune_seen(max_age: int = 7 * 86400) -> None:
     _db.execute("DELETE FROM seen WHERE at < ?", (now() - max_age,))
-    _db.execute("DELETE FROM orders WHERE created_at < ?", (now() - max_age,))
+    # Orders have to outlive the dedup window, or a repost that lands just
+    # inside it would find nothing left to collapse into.
+    _db.execute(
+        "DELETE FROM orders WHERE created_at < ?", (now() - max(max_age, cfg.dedup_window),)
+    )
     _db.execute("DELETE FROM deliveries WHERE order_id NOT IN (SELECT id FROM orders)")
     _db.commit()
 
@@ -199,20 +217,45 @@ def list_targets() -> list[sqlite3.Row]:
 
 # --- orders ------------------------------------------------------------------
 
-def recent_orders(window: int) -> list[sqlite3.Row]:
+def recent_orders(window: int, limit: int = 600) -> list[sqlite3.Row]:
+    """Dedup candidates, newest first — the most likely match is the most recent."""
     return _db.execute(
-        "SELECT id, norm, links FROM orders WHERE created_at > ? ORDER BY id DESC",
-        (now() - window,),
+        "SELECT id, norm, client FROM orders WHERE created_at > ? ORDER BY id DESC LIMIT ?",
+        (now() - window, limit),
     ).fetchall()
 
 
-def insert_order(norm: str, payload: dict, links: list[str]) -> int:
+def order_by_hash(text_hash: str, window: int) -> int | None:
+    """The order this exact message already produced, if it is still in window."""
+    if not text_hash:
+        return None
+    row = _db.execute(
+        "SELECT id FROM orders WHERE text_hash=? AND created_at > ? ORDER BY id DESC LIMIT 1",
+        (text_hash, now() - window),
+    ).fetchone()
+    return int(row["id"]) if row else None
+
+
+def insert_order(
+    norm: str, payload: dict, links: list[str], text_hash: str = "", client: str | None = None
+) -> int:
     cur = _db.execute(
-        "INSERT INTO orders (norm, payload, links, created_at) VALUES (?,?,?,?)",
-        (norm, json.dumps(payload, ensure_ascii=False), json.dumps(links), now()),
+        "INSERT INTO orders (norm, payload, links, created_at, text_hash, client)"
+        " VALUES (?,?,?,?,?,?)",
+        (norm, json.dumps(payload, ensure_ascii=False), json.dumps(links), now(),
+         text_hash or None, client),
     )
     _db.commit()
     return int(cur.lastrowid)
+
+
+def update_payload(order_id: int, payload: dict) -> None:
+    """Rewrite the parsed fields of an order — used when a draft reply lands."""
+    _db.execute(
+        "UPDATE orders SET payload=? WHERE id=?",
+        (json.dumps(payload, ensure_ascii=False), order_id),
+    )
+    _db.commit()
 
 
 def get_order(order_id: int) -> sqlite3.Row | None:

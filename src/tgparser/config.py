@@ -33,6 +33,9 @@ class Config:
     llm_api_key = os.environ.get("LLM_API_KEY", "")
     model_cheap = os.environ.get("MODEL_CHEAP", "gpt-4o-mini")
     model_smart = os.environ.get("MODEL_SMART", "gpt-4o")
+    # Drafting a reply is a writing task, not a judgement call — the smart model
+    # by default, but worth pointing at a cheaper one if the bill says so.
+    model_reply = os.environ.get("MODEL_REPLY") or model_smart
     # A dead provider (expired key, expired subscription, endpoint down) looks
     # exactly like a run of failed requests. Tell the admins instead of filling
     # the log for hours, and keep reminding them while it stays down.
@@ -46,8 +49,32 @@ class Config:
     sweep_interval = int(os.environ.get("SWEEP_INTERVAL", "180"))
     classify_batch = int(os.environ.get("CLASSIFY_BATCH", "20"))
     classify_wait = float(os.environ.get("CLASSIFY_WAIT", "8"))
-    dedup_window = int(os.environ.get("DEDUP_WINDOW", "1800"))
+    # A day, not half an hour: the repost that matters is the one where a client
+    # deletes the message and posts it again hours later, or bumps it the next
+    # morning. Orders are kept at least this long (see db.prune_seen).
+    dedup_window = int(os.environ.get("DEDUP_WINDOW", "86400"))
     dedup_ratio = float(os.environ.get("DEDUP_RATIO", "0.72"))
+    # Same client, reposted: the usual case, and the one where the wording moves
+    # most, so it gets a lower bar than a copy-paste between two strangers' chats.
+    dedup_ratio_client = float(os.environ.get("DEDUP_RATIO_CLIENT", "0.6"))
+    # Share of one order's words the other has to contain before the expensive
+    # character match is worth running. Low on purpose: it is there to throw out
+    # the obviously unrelated, not to decide anything. Real reposts measure 0.5
+    # and up, unrelated orders 0.3 and down.
+    dedup_overlap = float(os.environ.get("DEDUP_OVERLAP", "0.34"))
+    # Ceiling on the fuzzy scan, so a busy day cannot turn dedup into the slow
+    # part of the loop. Newest orders are compared first.
+    dedup_scan = int(os.environ.get("DEDUP_SCAN", "600"))
+
+    # --- auto-drafted replies ---
+    # Which tiers get a ready-to-send first message to the client. Empty turns
+    # the feature off entirely; 'a b' drafts for doubtful cards too.
+    reply_tiers = frozenset(
+        x for x in os.environ.get("REPLY_TIERS", "a").replace(",", " ").split() if x in ("a", "b")
+    )
+    reply_timeout = float(os.environ.get("REPLY_TIMEOUT", "45"))
+    reply_max_chars = int(os.environ.get("REPLY_MAX_CHARS", "1200"))
+
     # --- daily recap (direct messages only, never groups) ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")
