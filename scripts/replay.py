@@ -7,8 +7,9 @@ real pipeline offline.
     # 2. replay as many times as you like while editing prompts
     uv run python scripts/replay.py run samples.jsonl
 
-Replay drives the actual pipeline module — batching, both LLM stages, dedup —
-so what it prints is what the bot would have posted. Nothing is sent.
+Replay drives the actual pipeline module — batching, both LLM stages, dedup and
+the drafted reply — so what it prints is what the bot would have posted. Nothing
+is sent.
 """
 
 import argparse
@@ -84,7 +85,10 @@ async def run(path: Path) -> None:
     worker = asyncio.create_task(pipeline.run())
     while not reader.queue.empty():
         await asyncio.sleep(0.5)
-    await asyncio.sleep(20)  # let in-flight stage-2 calls land
+    # Let in-flight stage-2 calls land, plus one draft per new order — a card is
+    # only logged once its draft has come back, so cutting this short would hide
+    # orders the run did find. REPLY_TIERS= skips that half entirely.
+    await asyncio.sleep(20 + (cfg.reply_timeout if cfg.reply_tiers else 0))
     worker.cancel()
 
     orders = db.recent_orders(10**9)

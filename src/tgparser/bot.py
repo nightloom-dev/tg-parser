@@ -7,10 +7,15 @@ Delivery fans out to two kinds of destination, rendered identically:
 Tier decides which of the two a card reaches: a clean order goes to both, a
 doubtful one to private chats only, so the group feed stays readable without
 anything being thrown away.
+
+A card carrying a drafted reply gets a button instead of the draft itself: the
+text is long, and whoever taps it gets it in their own DM, so a shared feed does
+not turn into two messages per order for everyone.
 """
 
 import asyncio
 import html
+import json
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -22,6 +27,9 @@ from aiogram.enums import ChatType, ParseMode
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     InputRichBlock,
     InputRichBlockFooter,
     InputRichBlockParagraph,
@@ -100,6 +108,27 @@ def _clip(lines: list[str]) -> str:
     return text if len(text) <= 4096 else text[:4090] + "…"
 
 
+def _keyboard(order_id: int, payload: dict) -> InlineKeyboardMarkup | None:
+    """The draft button, when there is a draft. Callback data is just the order
+    id — the text itself lives in the payload and outlives a restart."""
+    if not payload.get("reply"):
+        return None
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✍️ Черновик ответа", callback_data=f"reply:{order_id}")]
+        ]
+    )
+
+
+def render_draft(payload: dict) -> str:
+    """The draft as a code block: Telegram gives those a one-tap copy."""
+    return (
+        f"✍️ <b>Черновик ответа</b> — {html.escape(payload.get('role') or 'заказ')}\n"
+        f"<i>Сгенерирован по шаблону, перечитай перед отправкой.</i>\n\n"
+        f"<pre>{html.escape(str(payload.get('reply') or ''))}</pre>"
+    )
+
+
 # Header first, then the columns that answer "is this source worth keeping".
 STATS_COLUMNS = (
     ("Источник", None),
@@ -141,6 +170,7 @@ def render_stats(
             ("smart", "разобрано"),
             ("orders", "заказов"),
             ("maybe", "спорных"),
+            ("replies", "черновиков"),
             ("dupes", "дублей"),
             ("dropped", "мимо"),
         )
@@ -234,16 +264,19 @@ def _destinations(tier: str = "a") -> list[tuple[int, int]]:
     return dests
 
 
-async def _send(chat_id: int, thread_id: int, text: str) -> Message | None:
+async def _send(
+    chat_id: int, thread_id: int, text: str, markup: InlineKeyboardMarkup | None = None
+) -> Message | None:
     try:
         return await bot.send_message(
             chat_id, text,
             message_thread_id=thread_id or None,
             link_preview_options=NO_PREVIEW,
+            reply_markup=markup,
         )
     except TelegramRetryAfter as exc:
         await asyncio.sleep(exc.retry_after + 1)
-        return await _send(chat_id, thread_id, text)
+        return await _send(chat_id, thread_id, text, markup)
     except TelegramForbiddenError:
         # Blocked, kicked, or the topic was deleted: stop trying forever.
         log.warning("dropping unreachable destination %s/%s", chat_id, thread_id)
@@ -288,11 +321,14 @@ async def alert(text: str) -> None:
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     text = render(payload, links)
     tier = payload.get("tier", "a")
+    markup = _keyboard(order_id, payload)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
+        if payload.get("reply"):
+            log.info("[dry-run] draft reply for order %s:\n%s\n", order_id, payload["reply"])
         return
     for chat_id, thread_id in _destinations(tier):
-        msg = await _send(chat_id, thread_id, text)
+        msg = await _send(chat_id, thread_id, text, markup)
         if msg:
             db.record_delivery(order_id, chat_id, thread_id, msg.message_id)
 
@@ -303,11 +339,12 @@ async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
     if cfg.dry_run:
         log.info("[dry-run] would edit order %s to %d links:\n%s\n", order_id, len(links), text)
         return
+    markup = _keyboard(order_id, payload)
     for d in db.list_deliveries(order_id):
         try:
             await bot.edit_message_text(
                 text, chat_id=d["chat_id"], message_id=d["message_id"],
-                link_preview_options=NO_PREVIEW,
+                link_preview_options=NO_PREVIEW, reply_markup=markup,
             )
         except TelegramRetryAfter as exc:
             # ponytail: edits are rate-limited harder than sends; if reposts ever
@@ -360,6 +397,33 @@ async def recap_loop() -> None:
 
 # --- commands ----------------------------------------------------------------
 
+@dp.callback_query(F.data.startswith("reply:"))
+async def cb_reply(q: CallbackQuery) -> None:
+    """The draft goes to whoever asked for it, privately.
+
+    A card in a bound topic is read by the whole team, but only one of them is
+    going to write to that client — so the draft is pulled, not pushed.
+    """
+    order_id = q.data.removeprefix("reply:")
+    row = db.get_order(int(order_id)) if order_id.isdigit() else None
+    payload = json.loads(row["payload"]) if row else {}
+    if not payload.get("reply"):
+        await q.answer("Черновик не найден — заказ уже выпал из базы.", show_alert=True)
+        return
+    try:
+        await bot.send_message(
+            q.from_user.id, render_draft(payload), link_preview_options=NO_PREVIEW
+        )
+    except TelegramForbiddenError:
+        await q.answer("Сначала напиши мне в личку /start.", show_alert=True)
+        return
+    except Exception:
+        log.exception("draft delivery to %s failed", q.from_user.id)
+        await q.answer("Не удалось отправить черновик, посмотри логи.", show_alert=True)
+        return
+    await q.answer("Черновик в личке.")
+
+
 @dp.message(Command("start"), F.chat.type == ChatType.PRIVATE)
 async def cmd_start(m: Message) -> None:
     db.add_subscriber(m.chat.id)
@@ -367,6 +431,8 @@ async def cmd_start(m: Message) -> None:
         "Подписка на заказы включена. ✅\n\n"
         "Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
         "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые.\n\n"
+        "Под карточкой заказа есть кнопка «Черновик ответа» — нажми, и готовое "
+        "первое сообщение клиенту придёт сюда, в личку.\n\n"
         f"Каждый день в {cfg.recap_hour}:00 сюда придут итоги за прошлые сутки.\n\n"
         "Доступные команды:\n"
         "/start — подписаться на заказы\n"

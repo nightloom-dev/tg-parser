@@ -10,6 +10,9 @@ and to DMs, a doubtful one goes to DMs only, and anything it rejects as not-IT
 work for hire (self-promo, ads, digests, bait, non-dev roles) is counted in
 `/stats` but never delivered.
 
+Every order that survives all of that and turns out to be new also gets a
+drafted first message to the client, one button-tap away from the card.
+
 See [PROJECT.md](PROJECT.md) for scope and rationale.
 
 ## Layout
@@ -19,8 +22,8 @@ See [PROJECT.md](PROJECT.md) for scope and rationale.
 | `src/tgparser/config.py` | env-driven settings, fail-fast validation |
 | `src/tgparser/db.py` | SQLite schema and queries |
 | `src/tgparser/reader.py` | MTProto reader: live events + history polling |
-| `src/tgparser/llm.py` | stage 1 batch classifier, stage 2 parser |
-| `src/tgparser/pipeline.py` | batching, dedup, publish |
+| `src/tgparser/llm.py` | stage 1 batch classifier, stage 2 parser, reply drafter |
+| `src/tgparser/pipeline.py` | batching, dedup, drafting, publish |
 | `src/tgparser/bot.py` | commands and delivery |
 | `test_pipeline.py` | self-check, no framework |
 
@@ -48,6 +51,7 @@ set -a && . ./.env && set +a && uv run python -m src.tgparser
 | `/remove <@chat\|id>` | anywhere | admin | stop monitoring it |
 | `/list` | anywhere | admin | sources with ids, topics, subscriber count |
 | `/stats [days]` | anywhere | admin | per-chat message counts by pipeline stage |
+| ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 
 `/bind` reads `chat_id` and `message_thread_id` off the message it is sent in,
 so there are no ids to look up by hand. In a group without topics it binds the
@@ -64,7 +68,8 @@ Every message is counted per chat, per day, per stage, in the `stats` table:
 | `smart` | cost a stage-2 parse on the expensive model |
 | `orders` | became a new tier-A order |
 | `maybe` | became a new tier-B card (DMs only) |
-| `dupes` | collapsed into an order already found elsewhere |
+| `replies` | got a drafted reply to the client |
+| `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
 | `dropped` | stage 2 found no offer of work at all |
 | `rej:<reason>` | why stage 2 refused to call it an order — see below |
 
@@ -81,9 +86,10 @@ feeds, and a daily report there is noise for everyone but the admin. The send is
 claimed atomically per day, so restarting inside the recap hour cannot resend it.
 
 Counters are keyed by day and never pruned (a handful of rows per chat per day),
-unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week.
-That week-long horizon also means the top-stack line in a long `/stats` range
-only reflects orders still on disk.
+unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week
+— or after `DEDUP_WINDOW`, if that is set longer, because dedup cannot match
+against an order that is no longer there. That horizon also means the top-stack
+line in a long `/stats` range only reflects orders still on disk.
 
 The report is sent with `sendRichMessage`: a heading, a summary line, a table of
 sources, and a footer. If the server rejects it, delivery falls back to plain
@@ -128,6 +134,64 @@ looks like a bot that simply stopped finding orders. After
 with the error text, repeated every `LLM_ALERT_EVERY` seconds (default 1800)
 while it lasts, and once more when the provider answers again. Alerts never
 reach a bound topic, and a failed alert is logged rather than raised.
+
+## Reposts and duplicates
+
+The same order shows up more than once: copied between chats, bumped the next
+morning, or — the case that used to slip through — deleted and posted again a
+few hours later. A reposted message carries a new id and a new link, so nothing
+upstream recognises it, and `DEDUP_WINDOW` used to forget it after 30 minutes.
+It is a day now, and the matching runs in three passes, cheapest first:
+
+| Pass | Catches | Cost |
+|---|---|---|
+| `text_hash` of the message | a verbatim repost, incl. deleted-and-resent | one indexed lookup, **before** stage 2 |
+| stemmed word overlap | throws out everything unrelated | a set intersection per candidate |
+| `SequenceMatcher` on the parsed fields | a repost that was reworded | full ratio, only on what survived |
+
+The first pass is the one that pays for itself: an exact repost is folded into
+its original without the expensive model ever seeing it again. It hashes word
+characters only, so an added emoji, a swapped dash or re-flowed whitespace is
+still the same message; an appended "UP, ещё актуально" is not, and falls
+through to the fuzzy passes.
+
+The middle pass exists because `SequenceMatcher`'s own cheap bound is useless
+here — it compares character counts, and two unrelated Russian orders of similar
+length score about 0.7 on that, right at the threshold. Comparing the first five
+characters of each word (enough to survive Russian case endings) puts unrelated
+orders under 0.3 and real reposts over 0.5, which is what makes scanning a day
+of orders cost ~2 ms instead of ~150 ms.
+
+The last pass takes `DEDUP_RATIO_CLIENT` (0.6) instead of `DEDUP_RATIO` (0.72)
+when both orders name the same client: one person reposting their own task
+rewrites more of it than a copy-paste between two chats does.
+
+A repost never re-sends a card. It is appended to the original's link list and
+the card already sent is edited in place — which matters most exactly when the
+first message was deleted, since that link is now dead.
+
+## Drafted replies
+
+A new order also gets a first message to the client, drafted against the
+template in `llm.REPLY_TEMPLATE`: what the task is, why us, two or three
+questions, and an offer to come back with an estimate. The model keeps those
+four beats and fills every slot from this particular order — the thing to build
+named in the client's own terms, the areas that match it, and questions the
+message actually leaves open. It is told not to ask what the message already
+answers, and not to invent prices, deadlines or a track record.
+
+The draft does not go on the card. A bound topic is read by the whole team and
+only one of them writes to that client, so the card carries a **✍️ Черновик
+ответа** button instead: tapping it sends the draft to that person's DM as a
+code block, which Telegram gives a one-tap copy. Someone who has never run
+`/start` is told so rather than silently getting nothing.
+
+Drafting costs one more request on the expensive model, so it runs only for
+orders that are new (a repost is folded in long before) and only for the tiers
+in `REPLY_TIERS` — tier A alone by default. Set it to `a b` to draft for
+doubtful cards too, or leave it empty to turn the feature off. The call is
+capped by `REPLY_TIMEOUT`: delivery waits on the draft, so a provider that hangs
+loses the draft, never the order.
 
 ## Reading modes
 
