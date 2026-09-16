@@ -1,0 +1,13 @@
+[Unit]
+Description=tg-parser
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/tg-parser
+EnvironmentFile=/opt/tg-parser/.env
+ExecStart=/usr/bin/uv run python -m src.tgparser
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

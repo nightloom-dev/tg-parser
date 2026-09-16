@@ -160,22 +160,53 @@ skipped rather than taking the process down with it.
 
 ## Deployment
 
-```ini
-# /etc/systemd/system/tgparser.service
-[Unit]
-Description=tg-parser
-After=network-online.target
+The unit file lives in the repo at `deploy/tgparser.service` (expects a checkout
+in `/opt/tg-parser` with its `.env` beside it). First run:
 
-[Service]
-WorkingDirectory=/opt/tg-parser
-EnvironmentFile=/opt/tg-parser/.env
-ExecStart=/usr/bin/uv run python -m src.tgparser
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
+```bash
+sudo cp deploy/tgparser.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now tgparser
 ```
+
+After that, every update is one command on the VPS:
+
+```bash
+./scripts/deploy.sh
+```
+
+It pulls, `uv sync --frozen`s, runs the self-check, reinstalls the unit and
+`daemon-reload`s **only if `deploy/tgparser.service` changed**, restarts, and
+waits three seconds to confirm the process stayed up — a bad `.env` otherwise
+hides behind `Restart=always`. A failing self-check aborts before anything is
+restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
+deploy a second instance under another unit name.
+
+The repo is private, so `git pull` asks for credentials. The script leaves that
+to git itself: run by hand, git prompts for the username and token, hides the
+input, and stores nothing. Bake the username into the remote once to be asked
+for the token only:
+
+```bash
+git remote set-url origin https://nightloom-dev@github.com/nightloom-dev/tg-parser.git
+```
+
+The password prompt wants a personal access token (classic with `repo`, or
+fine-grained with `Contents: Read-only`), not the account password.
+
+Typing it every run means the deploy cannot run unattended: with no terminal the
+script turns prompts off, so a cron entry fails at the pull instead of hanging.
+For unattended updates the credential has to be stored somewhere, and a
+read-only deploy key is the safer way to do that:
+
+```bash
+ssh-keygen -t ed25519 -N '' -f /root/.ssh/tgparser_deploy -C tgparser-vps
+```
+
+Add the public key under the repo's Settings → Deploy keys **without** write
+access, point the remote at `git@github.com:nightloom-dev/tg-parser.git`, and
+cron can run `./scripts/deploy.sh` on a timer. Never put a token in `.env`: that
+file is loaded into the bot process wholesale via `EnvironmentFile`, and a
+classic PAT grants write access to every repository you own.
 
 ## Tests
 
