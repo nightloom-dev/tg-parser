@@ -567,6 +567,49 @@ def test_llm_alerts_after_repeated_failures():
         llm._fails, llm._alerted_at = 0, None
 
 
+def test_a_stray_model_costs_a_retry_not_the_batch():
+    """`openrouter/free` is a different model every call, and some of them are
+    not chat models at all — a content-safety classifier answers "User Safety:
+    safe" to any prompt. That used to send the whole batch past stage 1."""
+    replies = ["User Safety: safe", "```json\n{\"ids\": [1]}\n```"]
+    calls = []
+    orig_alert, orig_client = bot.alert, llm.client
+    llm._fails, llm._alerted_at = 0, None
+
+    async def fake_alert(text):
+        pass
+
+    def answering(queue):
+        class Fake:
+            class chat:
+                class completions:
+                    @staticmethod
+                    async def create(**kw):
+                        calls.append(kw["model"])
+                        content = queue.pop(0)
+                        return type("R", (), {"choices": [type("C", (), {
+                            "message": type("M", (), {"content": content})})]})
+        return Fake
+
+    bot.alert = fake_alert
+    try:
+        llm.client = lambda: answering(replies)
+        assert asyncio.run(llm.classify(["чат", "ищу разработчика"])) == [False, True]
+        assert len(calls) == 2, "the unusable answer is retried, not swallowed"
+        assert llm._fails == 0, "a retry that worked is not an outage"
+
+        # Fenced or prefixed, the object still gets dug out without a second call.
+        llm.client = lambda: answering(['Here you go:\n{"ids": [0]}'])
+        assert asyncio.run(llm.classify(["ищу бота"])) == [True]
+
+        # And when nothing parses, the old promise holds: recall over precision.
+        llm.client = lambda: answering(["nope"] * llm._JSON_ATTEMPTS)
+        assert asyncio.run(llm.classify(["a", "b"])) == [True, True]
+    finally:
+        bot.alert, llm.client = orig_alert, orig_client
+        llm._fails, llm._alerted_at = 0, None
+
+
 def test_tier_b_stays_out_of_group_feeds():
     db.add_target(-1005555555555, 7, "Команда / Заказы")
     db.add_subscriber(4242)

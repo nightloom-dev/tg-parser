@@ -253,20 +253,68 @@ async def _health(exc: BaseException | None) -> None:
     )
 
 
-async def _json_call(model: str, system: str, user: str) -> dict:
+# A model that answers in prose, or wraps the object in ```json, is still
+# answering — the object is in there and only needs digging out.
+_FENCE = re.compile(r"```(?:json)?\s*(.+?)\s*```", re.S)
+
+
+def _loads(raw: str) -> dict:
+    """json.loads, then the two ways a model gets JSON almost right."""
     try:
-        resp = await client().chat.completions.create(
-            model=model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            response_format={"type": "json_object"},
-            temperature=0,
-        )
-        data = json.loads(resp.choices[0].message.content or "{}")
-    except Exception as exc:
-        await _health(exc)
-        raise
-    await _health(None)
-    return data
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        pass
+    fenced = _FENCE.search(raw)
+    if fenced:
+        return json.loads(fenced.group(1))
+    start, end = raw.find("{"), raw.rfind("}")
+    if start != -1 and end > start:
+        return json.loads(raw[start:end + 1])
+    raise json.JSONDecodeError("no JSON object in the response", raw, 0)
+
+
+# `response_format` is a request, not a guarantee: a router alias like
+# `openrouter/free` picks a different model per call, and some of what it picks
+# are not general-purpose chat models at all — a content-safety classifier
+# answers "User Safety: safe" to any prompt on earth. Retrying is what fixes
+# that, because the next call lands on a different model; the attempt is cheap
+# next to the batch of messages that otherwise skips the stage entirely.
+_JSON_ATTEMPTS = max(1, int(os.environ.get("LLM_JSON_ATTEMPTS", "3")))
+
+
+async def _json_call(model: str, system: str, user: str) -> dict:
+    last: Exception | None = None
+    for attempt in range(_JSON_ATTEMPTS):
+        # Named before the call: httpx raises JSONDecodeError of its own when a
+        # provider answers with a non-JSON body, and that lands in the handler
+        # below with neither of these assigned.
+        raw, served_by = "", model
+        try:
+            resp = await client().chat.completions.create(
+                model=model,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                response_format={"type": "json_object"},
+                temperature=0,
+            )
+            served_by = getattr(resp, "model", None) or model
+            raw = resp.choices[0].message.content or "{}"
+            data = _loads(raw)
+        except json.JSONDecodeError as exc:
+            # The model answered something; naming it and quoting the answer is
+            # the only way to tell a bad prompt from a bad model in the log.
+            last = exc
+            log.warning(
+                "%s (attempt %d/%d) returned no JSON: %s: %.200r",
+                served_by, attempt + 1, _JSON_ATTEMPTS, type(exc).__name__, raw,
+            )
+            continue
+        except Exception as exc:
+            await _health(exc)
+            raise
+        await _health(None)
+        return data
+    await _health(last)
+    raise last  # type: ignore[misc]
 
 
 async def classify(texts: list[str]) -> list[bool]:
