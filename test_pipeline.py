@@ -312,7 +312,7 @@ def test_draft_reply_rides_along_with_the_order():
     async def fake_draft(payload, text):
         assert "Верстальщик" in json.dumps(payload, ensure_ascii=False), "fields reach the model"
         assert text == LANDING, "and so does the client's own wording"
-        return "Привет! Пишу по задаче на вёрстку пяти страниц.\n\n1. Есть ли макет?"
+        return "Привет! Увидел задачу на вёрстку пяти страниц по макету — это к нам."
 
     async def fake_deliver(order_id, payload, links):
         sent.append((order_id, payload))
@@ -329,7 +329,7 @@ def test_draft_reply_rides_along_with_the_order():
 
     assert len(sent) == 1
     order_id, payload = sent[0]
-    assert payload["reply"].startswith("Привет! Пишу по задаче на вёрстку")
+    assert payload["reply"].startswith("Привет! Увидел задачу на вёрстку")
     stored = json.loads(db.get_order(order_id)["payload"])
     assert stored["reply"] == payload["reply"], "a restart must not lose the draft"
     today = db.day()
@@ -373,11 +373,13 @@ def test_draft_is_only_drafted_for_the_configured_tiers():
     assert drafted == [], "tier b is outside REPLY_TIERS by default"
 
 
-def test_draft_reply_asks_the_model_for_the_operators_template():
-    """The template is the product here — the model fills its slots, not the
-    other way round — so what goes over the wire is worth pinning down."""
+def test_draft_reply_is_shaped_by_the_order_not_by_a_template():
+    """A landing page and a year of app development must not get the same
+    reply, so the prompt carries no template: only who we are, the range a
+    reply can take, and the order itself. What goes over the wire is the
+    product here, so it is worth pinning down."""
     seen = {}
-    body = {"reply": "Привет! Пишу по задаче на бота. " + "и так далее. " * 300}
+    body = {"size": "medium", "reply": "Привет! Увидел задачу на бота. " + "и так далее. " * 300}
 
     def responder():
         class Fake:
@@ -398,10 +400,29 @@ def test_draft_reply_asks_the_model_for_the_operators_template():
         draft = asyncio.run(llm.draft_reply(ORDER, REAL))
         assert len(draft) == cfg.reply_max_chars, "a draft nobody will read is trimmed"
         assert seen["model"] == cfg.model_reply
-        assert "Привет! Пишу по задаче на" in seen["system"], "the template itself is the prompt"
-        assert str(cfg.reply_max_chars) in seen["system"]
+        system = seen["system"]
+        assert "Пишу по задаче на" not in system, "no template: the shape is the model's call"
+        assert "Web3/Web2" in system, "who we are is the one fixed part, and it reaches the model"
+        assert llm.REPLY_ABOUT_US in system
+        for anchor in ("small", "medium", "large"):
+            assert anchor in system, f"the range of replies is spelled out ({anchor})"
+        assert "Never ask what" in system, "no asking what the post already answers"
+        assert str(cfg.reply_max_chars) in system
+        assert '"size"' in system, "the model commits to a size before it writes"
         assert REAL in seen["user"], "the client's own wording, where the gaps are"
         assert "FastAPI" in seen["user"], "and the parsed fields"
+
+        # A long brief is the order whose reply has to be sized up, so the model
+        # must see the same window stage 2 reads — not a 2000-character cut.
+        brief = "Нужно мобильное приложение доставки. " + "Подробности требований. " * 130
+        assert len(brief) > 3000
+        asyncio.run(llm.draft_reply(ORDER, brief))
+        assert brief in seen["user"], "a long brief reaches the model whole"
+
+        del body["size"]
+        assert asyncio.run(llm.draft_reply(ORDER, REAL)), "size is a hint for the log, not a gate"
+        body["size"] = "huge"
+        assert asyncio.run(llm.draft_reply(ORDER, REAL)), "and an unknown size is not fatal"
 
         body["reply"] = "   "
         assert asyncio.run(llm.draft_reply(ORDER, REAL)) is None, "an empty draft is no draft"

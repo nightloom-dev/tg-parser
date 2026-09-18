@@ -172,13 +172,36 @@ first message was deleted, since that link is now dead.
 
 ## Drafted replies
 
-A new order also gets a first message to the client, drafted against the
-template in `llm.REPLY_TEMPLATE`: what the task is, why us, two or three
-questions, and an offer to come back with an estimate. The model keeps those
-four beats and fills every slot from this particular order — the thing to build
-named in the client's own terms, the areas that match it, and questions the
-message actually leaves open. It is told not to ask what the message already
-answers, and not to invent prices, deadlines or a track record.
+A new order also gets a first message to the client. There is no template behind
+it, on purpose: a template fixes the shape — one paragraph on us, two or three
+questions — and the shape is exactly what should differ between "сверстать
+лендинг" and a year of app development. Three questions on a five-page landing
+read as a form letter; two sentences on a long-term product read as not having
+read the brief.
+
+So `llm.REPLY_PROMPT` describes a range instead, and makes the model place the
+order on it before writing:
+
+| The order reads as | The reply gets |
+|---|---|
+| a small, well-specified task — a landing, a fix, a script, a simple bot | two to four sentences, at most one question, the next step |
+| a medium project — a bot with integrations, a shop with a backend, an MVP | a short paragraph on the task and the fit, one to three pointed questions |
+| a large or long-term engagement — an app from scratch, ongoing development, a team | the scope in the client's terms, how we would approach it, the three to five questions that shape an estimate, an offer of a call |
+
+Those are anchors, not boxes: a big order with an exhaustive brief gets fewer
+questions than a two-line "нужно приложение". The model also answers what the
+post itself asks for — a portfolio, a rate, a form to fill — and acknowledges
+stated conditions like "только ИП". It is told to ask only what the message
+leaves open and what changes the estimate, never what the post already answers,
+and never to invent prices, deadlines or a track record.
+
+The one fixed part is `llm.REPLY_ABOUT_US`: who we are, what we do and how we
+talk. Every fact a draft states about the team comes from there, so a change of
+positioning is a change in that block, not in the prompt. The model returns its
+read of the order's size next to the draft; it is logged, not stored, so a
+replay run shows whether small orders are actually getting short replies.
+`REPLY_MAX_CHARS` (1200) is a ceiling for the largest orders, not a target — a
+small task is expected to land well under half of it.
 
 The draft does not go on the card. A bound topic is read by the whole team and
 only one of them writes to that client, so the card carries a **✍️ Черновик
