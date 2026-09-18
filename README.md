@@ -247,26 +247,32 @@ skipped rather than taking the process down with it.
 
 ## Deployment
 
-The unit file lives in the repo at `deploy/tgparser.service` (expects a checkout
-in `/opt/tg-parser` with its `.env` beside it). First run:
-
-```bash
-sudo cp deploy/tgparser.service /etc/systemd/system/ && sudo systemctl daemon-reload
-sudo systemctl enable --now tgparser
-```
-
-After that, every update is one command on the VPS:
+`deploy/tgparser.service.in` is a template, not a unit: `scripts/deploy.sh`
+renders `@WORKDIR@`, `@UV@` and `@HOME@` out of the checkout it is run from and
+installs the result. Nothing is copied by hand and nothing needs editing when
+the checkout does not live where the repo guessed, so first run and every run
+after it are the same command on the VPS:
 
 ```bash
 ./scripts/deploy.sh
 ```
 
 It pulls, `uv sync --frozen`s, runs the self-check, reinstalls the unit and
-`daemon-reload`s **only if `deploy/tgparser.service` changed**, restarts, and
-waits three seconds to confirm the process stayed up — a bad `.env` otherwise
-hides behind `Restart=always`. A failing self-check aborts before anything is
+`daemon-reload`s **only if the rendered unit changed**, restarts, and waits
+three seconds to confirm the process stayed up — a bad `.env` otherwise hides
+behind `Restart=always`. A failing self-check aborts before anything is
 restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
-deploy a second instance under another unit name.
+deploy a second instance under another unit name, or `SKIP_PULL=1` to redeploy
+the working tree as it stands without fetching.
+
+Those three paths are rendered rather than written into the repo because each
+one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
+that is not there resolves the default relative `DB_PATH` beside a database that
+does not exist, so the bot starts clean and simply never finds anything; a
+missing `EnvironmentFile`, or an `ExecStart` naming a `uv` that was installed
+somewhere else, makes systemd refuse to spawn the process at all — which under
+`Restart=always` is an invisible loop of ten-second failures rather than a
+crash anybody notices.
 
 The repo is private, so `git pull` asks for credentials. The script leaves that
 to git itself: run by hand, git prompts for the username and token, hides the

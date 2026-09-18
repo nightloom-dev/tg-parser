@@ -3,18 +3,33 @@
 #
 #     ./scripts/deploy.sh
 #
+# It also installs the unit on a first run, so there is nothing to copy by hand.
 # Idempotent — re-running it with nothing new just restarts the service.
+# SKIP_PULL=1 redeploys the working tree as it stands, without fetching.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+ROOT="$(pwd -P)"
 SERVICE="${SERVICE:-tgparser}"
 UNIT="/etc/systemd/system/$SERVICE.service"
+
+# The unit is rendered against this checkout rather than a path baked into the
+# repo: WorkingDirectory has to be right or DB_PATH resolves next to a database
+# that does not exist, and EnvironmentFile has to be right or systemd refuses to
+# spawn at all — both of which look like a bot that starts and does nothing.
+UV="$(command -v uv || true)"
+[ -n "$UV" ] || { echo "uv is not on PATH" >&2; exit 1; }
+[ -f "$ROOT/.env" ] || { echo "no .env in $ROOT — copy .env.example and fill it in" >&2; exit 1; }
 
 # The token is typed in here, at every run, and stored nowhere. Git's own prompt
 # does that already and hides the input, so there is nothing to implement — but
 # under cron there is no terminal to type into, and a prompt would hang forever.
-if [ -t 0 ]; then export GIT_TERMINAL_PROMPT=1; else export GIT_TERMINAL_PROMPT=0; fi
-git pull --ff-only
+if [ "${SKIP_PULL:-}" = "1" ]; then
+    echo "SKIP_PULL=1 — deploying the working tree, not fetching"
+else
+    if [ -t 0 ]; then export GIT_TERMINAL_PROMPT=1; else export GIT_TERMINAL_PROMPT=0; fi
+    git pull --ff-only
+fi
 uv sync --frozen
 
 # Never restart into a broken build. The self-check runs against DB_PATH=:memory:
@@ -23,10 +38,14 @@ uv run python test_pipeline.py
 
 # daemon-reload is only meaningful when the unit itself changed, so the unit
 # lives in the repo and this is the one place that installs it.
-if ! cmp -s deploy/tgparser.service "$UNIT"; then
-    sudo install -m 644 deploy/tgparser.service "$UNIT"
+RENDERED="$(mktemp)"
+trap 'rm -f "$RENDERED"' EXIT
+sed -e "s|@WORKDIR@|$ROOT|g" -e "s|@UV@|$UV|g" -e "s|@HOME@|$HOME|g" \
+    deploy/tgparser.service.in > "$RENDERED"
+if ! cmp -s "$RENDERED" "$UNIT"; then
+    sudo install -m 644 "$RENDERED" "$UNIT"
     sudo systemctl daemon-reload
-    echo "unit reinstalled"
+    echo "unit reinstalled for $ROOT"
 fi
 
 sudo systemctl restart "$SERVICE"

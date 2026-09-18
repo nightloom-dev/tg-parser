@@ -1,0 +1,18 @@
+# Template. scripts/deploy.sh renders the @PLACEHOLDERS@ from the checkout it is
+# run out of and installs the result — the paths are never guessed, so a checkout
+# that lives somewhere other than /opt cannot silently crash-loop on startup.
+[Unit]
+Description=tg-parser
+After=network-online.target
+
+[Service]
+WorkingDirectory=@WORKDIR@
+EnvironmentFile=@WORKDIR@/.env
+ExecStart=@UV@ run python -m src.tgparser
+# uv wants a home for its cache, and a system unit inherits none.
+Environment=HOME=@HOME@
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
