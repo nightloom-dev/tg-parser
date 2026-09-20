@@ -21,8 +21,8 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 # Shadow mode and a scratch database, so a replay never touches production
-# state or Telegram. Placeholder token: bot.py builds its Bot at import time
-# and never connects here.
+# state or Telegram. Placeholder token: the delivery module builds its Bot at
+# import time and never connects here.
 os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("DB_PATH", "replay.db")
 os.environ.setdefault("BOT_TOKEN", "123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")
@@ -32,12 +32,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import logging  # noqa: E402
 
-from src.tgparser import db, pipeline, reader  # noqa: E402
-from src.tgparser.config import cfg  # noqa: E402
+from src.tgparser.core import notify, pipeline, store  # noqa: E402
+from src.tgparser.core.config import cfg  # noqa: E402
+from src.tgparser.core.models import Post  # noqa: E402
+from src.tgparser.delivery import telegram as delivery  # noqa: E402
+from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
+
+# The same wiring __main__ does. Under DRY_RUN the delivery module logs the card
+# it would have sent, which is the entire output of a replay.
+notify.deliver, notify.refresh, notify.alert = (
+    delivery.deliver, delivery.refresh, delivery.alert
+)
+
+reader = tg.TelegramSource()
 
 
 async def dump(ref: str, limit: int, out: Path) -> None:
-    await reader.init().start()
+    await reader.client.start()
     ref = ref.removeprefix("https://").removeprefix("t.me/").removeprefix("@")
     entity = await reader.client.get_entity(ref)
     from telethon import utils
@@ -54,7 +65,7 @@ async def dump(ref: str, limit: int, out: Path) -> None:
                 "chat": utils.get_display_name(entity),
                 "username": getattr(entity, "username", None),
                 "msg_id": msg.id,
-                "sender": reader._sender_handle(msg),
+                "sender": tg._sender_handle(msg),
                 "text": text,
             }, ensure_ascii=False) + "\n")
             written += 1
@@ -63,27 +74,31 @@ async def dump(ref: str, limit: int, out: Path) -> None:
 
 
 async def run(path: Path) -> None:
-    db.connect()
+    store.connect()
     context: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=cfg.context_size + 1))
     counts: dict[str, int] = defaultdict(int)
 
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
     for row in rows:
         ctx = context[row["chat_id"]]
-        await reader.queue.put({
-            "text": row["text"],
-            "context": list(ctx),
-            "link": reader.link_for(row["chat_id"], row.get("username"), row["msg_id"]),
-            "sender": row.get("sender"),
-            "chat": row.get("chat"),
-            "tg_id": row["chat_id"],
-        })
+        # Straight onto the queue rather than through pipeline.sink: a replay is
+        # run over the same capture again and again, and the claim ledger would
+        # throw every message away after the first pass.
+        await pipeline.queue.put(Post(
+            source=tg.source_key(row["chat_id"]),
+            external_id=str(row["msg_id"]),
+            text=row["text"],
+            url=tg.link_for(row["chat_id"], row.get("username"), row["msg_id"]),
+            author=row.get("sender"),
+            context=tuple(ctx),
+            raw=row,
+        ))
         ctx.append(row["text"])
         counts[row["chat"] or "?"] += 1
 
     print(f"replaying {len(rows)} messages from {len(counts)} chat(s)\n")
     worker = asyncio.create_task(pipeline.run())
-    while not reader.queue.empty():
+    while not pipeline.queue.empty():
         await asyncio.sleep(0.5)
     # Let in-flight stage-2 calls land, plus one draft per new order — a card is
     # only logged once its draft has come back, so cutting this short would hide
@@ -91,7 +106,7 @@ async def run(path: Path) -> None:
     await asyncio.sleep(20 + (cfg.reply_timeout if cfg.reply_tiers else 0))
     worker.cancel()
 
-    orders = db.recent_orders(10**9)
+    orders = store.recent_orders(10**9)
     print(f"\n=== {len(orders)} distinct orders out of {len(rows)} messages ===")
 
 

@@ -1,33 +1,65 @@
-"""Entry point. One process, one event loop, six long-running tasks."""
+"""Entry point. One process, one event loop, one task per source plus the core.
+
+All the wiring between the three layers happens here and nowhere else: the core
+learns how to send a notification, the bot learns which sources exist, and the
+sources learn nothing about either.
+"""
 
 import asyncio
 import logging
 
-from . import bot, config, db, pipeline, reader
+from .core import config, logs, notify, pipeline, registry, store
+from .core.config import cfg
+from .delivery import telegram as delivery
+
+log = logging.getLogger(__name__)
+
+
+def _wire(sources: list[registry.Source]) -> None:
+    # The core reaches the outside world through these three names, which is
+    # the whole reason it never imports aiogram.
+    notify.deliver = delivery.deliver
+    notify.refresh = delivery.refresh
+    notify.alert = delivery.alert
+
+    # And the bot reaches the sources through these, so /list and /stats can
+    # report on platforms this module is the only one to have heard of.
+    delivery.source_titles = lambda: registry.titles(sources)
+    delivery.describe_sources = lambda: registry.describe(sources)
+    delivery.sources_legend = lambda: registry.legend(sources)
+
+    # /add and /remove belong to whichever source discovers its feeds at
+    # runtime. Only Telegram does; Reddit is configured in the environment.
+    managed = [s for s in sources if hasattr(s, "add") and hasattr(s, "drop")]
+    if managed:
+        if len(managed) > 1:
+            log.warning(
+                "several sources offer /add and /remove; using %s", managed[0].name
+            )
+        delivery.add_source = managed[0].add
+        delivery.drop_source = managed[0].drop
 
 
 async def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s"
-    )
+    logs.setup()
     config.validate()
-    db.connect()
+    delivery.validate()
+    store.connect()
 
-    # Bot commands manage the reader's source list.
-    bot.add_source = reader.add
-    bot.drop_source = reader.drop
+    sources = registry.load(cfg.sources)
+    for source in sources:
+        source.validate()
+    log.info("sources: %s", ", ".join(s.name for s in sources))
 
-    await reader.init().start()
-    me = await reader.client.get_me()
-    logging.info("reader signed in as %s", me.username or me.id)
+    _wire(sources)
 
     await asyncio.gather(
-        bot.dp.start_polling(bot.bot, handle_signals=False),
-        reader.client.run_until_disconnected(),
-        reader.poll_loop(),
-        reader.sweep_loop(),
+        delivery.dp.start_polling(delivery.bot, handle_signals=False),
+        delivery.recap_loop(),
         pipeline.run(),
-        bot.recap_loop(),
+        # One supervised task each: a source that crashes is restarted on its
+        # own, and the others never notice.
+        *(registry.supervise(source, pipeline.sink) for source in sources),
     )
 
 

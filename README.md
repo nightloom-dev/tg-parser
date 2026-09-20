@@ -1,8 +1,12 @@
 # tg-parser
 
-Telegram order-hunting bot. A user account reads freelance chats over MTProto,
-a two-stage LLM pipeline picks out real client orders, and a bot delivers each
-one to a group topic and to team members' DMs.
+Order-hunting aggregator. Several platforms are read in parallel, a two-stage
+LLM pipeline picks out real client orders, and a Telegram bot delivers each one
+to a group topic and to team members' DMs.
+
+Two sources ship today — Telegram chats over MTProto, and `r/forhire` scraped
+through Apify. They share everything downstream of the read: one normalised
+post, one classifier, one strict gate, one dedup ledger, one feed.
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
 shaped through. Stage 2 is the strict gate: a clean order goes to the group feed
@@ -17,21 +21,31 @@ See [PROJECT.md](PROJECT.md) for scope and rationale.
 
 ## Layout
 
+Three layers, and the dependencies only point inwards: sources and delivery
+both know about the core, the core knows about neither. Paths below are under
+`src/tgparser/`.
+
 | File | Role |
 |---|---|
-| `src/tgparser/config.py` | env-driven settings, fail-fast validation |
-| `src/tgparser/db.py` | SQLite schema and queries |
-| `src/tgparser/reader.py` | MTProto reader: live events + history polling |
-| `src/tgparser/llm.py` | stage 1 batch classifier, stage 2 parser, reply drafter |
-| `src/tgparser/pipeline.py` | batching, dedup, drafting, publish |
-| `src/tgparser/bot.py` | commands and delivery |
-| `test_pipeline.py` | self-check, no framework |
+| `core/models.py` | `Post` — the one shape every source produces |
+| `core/config.py` | neutral settings, fail-fast validation |
+| `core/store.py` | SQLite schema, the claim ledger, orders, stats |
+| `core/llm.py` | stage 1 batch classifier, stage 2 parser, reply drafter |
+| `core/dedup.py` | fingerprint, word overlap, fuzzy match |
+| `core/pipeline.py` | the sink, batching, dedup, drafting, publish |
+| `core/registry.py` | the `Source` protocol, loading by name, the supervisor |
+| `core/notify.py` | the three hooks the core reaches the outside world through |
+| `delivery/telegram.py` | the bot: commands, rendering, delivery, recap |
+| `sources/telegram/` | MTProto reader: live events + history polling |
+| `sources/reddit/` | one subreddit, scraped through Apify |
+| `__main__.py` | validation, wiring, one supervised task per source |
+| `test_pipeline.py` | self-check, no framework (repo root) |
 
 ## Setup
 
 ```bash
 uv sync
-cp .env.example .env    # fill in api_id/hash, bot token, admin ids, LLM key
+cp .env.example .env    # SOURCES, bot token, admin ids, LLM key, per-source keys
 uv run python scripts/login.py   # mint TG_SESSION, run locally once
 ```
 
@@ -41,29 +55,123 @@ Then:
 set -a && . ./.env && set +a && uv run python -m src.tgparser
 ```
 
+`SOURCES` decides what is read — `telegram` alone by default. Each source
+validates its own environment at startup, so a deployment that reads only
+Reddit never has to invent a `TG_SESSION`.
+
+> **Upgrading from the Telegram-only version:** the first start migrates the
+> `seen` and `stats` tables from Telegram-shaped keys to `(source,
+> external_id)`, carrying every existing row over. Nothing is replayed into the
+> feed and yesterday's numbers survive. It runs once, automatically — but take a
+> copy of the database first, as with any migration.
+
+## Sources
+
+A source is a package under `src/tgparser/sources/<name>/` whose `adapter`
+module exposes `build()`. The object it returns needs four things:
+
+```python
+class MySource:
+    name = "mysource"
+    def validate(self) -> None: ...          # fail fast on bad configuration
+    def titles(self) -> dict[str, str]: ...  # {Post.source: readable name}
+    async def run(self, sink) -> None: ...   # read forever, sink(post) each one
+```
+
+`run` hands every post to `sink` as a `core.models.Post`:
+
+| Field | Meaning |
+|---|---|
+| `source` | the feed, not the platform: `telegram:-1001234567890`, `reddit:forhire` |
+| `external_id` | the platform's own id for the post, unique within `source` |
+| `text`, `url`, `author`, `created_at` | the post itself |
+| `context` | preceding messages, for stage 2. Empty where a platform has none |
+| `raw` | the platform's payload, kept for debugging. Core never reads it |
+
+The sink returns `False` when that `(source, external_id)` has been handled
+before, and is the only place the claim ledger is written — so dedup is not
+something a new platform can get subtly wrong. Two optional methods,
+`describe()` and `legend()`, contribute lines to `/list`; two more, `add(ref)`
+and `drop(ref)`, wire up `/add` and `/remove` for a platform whose feeds are
+discovered at runtime rather than configured.
+
+Adding a platform is that package plus its name in `SOURCES`. The core never
+names one: `registry.load` resolves adapters by import at startup, and the test
+suite asserts that nothing under `core/` imports a platform SDK.
+
+Each source runs under `registry.supervise`, which restarts it on its own with
+backoff from 5s to 5 min. An expired Telegram session or an Apify outage takes
+down that adapter and nothing else — before, any unhandled exception killed the
+process and `Restart=always` was the retry loop.
+
+## Reddit
+
+`r/forhire` by default, scraped through an [Apify](https://apify.com/) actor
+rather than Reddit's own API: no Reddit app, no OAuth refresh, no per-account
+rate budget — one HTTP call returns the parsed listing.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `APIFY_TOKEN` | — | required when `reddit` is in `SOURCES` |
+| `APIFY_ACTOR_ID` | `trudax~reddit-scraper-lite` | any actor that scrapes a subreddit listing |
+| `REDDIT_SUBREDDIT` | `forhire` | `forhire`, `r/forhire` and the full URL all work |
+| `REDDIT_INTERVAL` | `300` | seconds between scrapes — each one is a billed actor run |
+| `REDDIT_LIMIT` | `50` | posts per scrape; repeats cost nothing, the ledger drops them |
+| `APIFY_TIMEOUT` | `180` | seconds one run may take (Apify's own ceiling is 300) |
+| `APIFY_RETRIES` | `3` | retries for a throttled or failed run |
+| `APIFY_INPUT` | — | raw JSON input, replacing the default entirely |
+
+A throttled or failing run is retried with exponential backoff, honouring
+Apify's own `Retry-After` when it sends one; after `APIFY_RETRIES` the interval
+is skipped and the next one tries again. A wrong token, a missing actor or an
+input the actor refuses is not retried at all — it goes to the supervisor, which
+logs it and backs off, instead of paying for the same rejected question every
+five minutes.
+
+Actors do not share an input schema, which is what `APIFY_INPUT` is for:
+switching to a different scraper is that variable, not a code change. The
+adapter reads several spellings of each field (`id`/`parsedId`,
+`body`/`text`/`selftext`, …) for the same reason, and recovers the post id from
+the permalink when an actor omits it.
+
+On `r/forhire` the title carries the tag and the headline — `[Hiring] Django
+dev for a 3-week build` — and plenty of posts say everything there, so it is
+part of the text the models read. Comments are skipped: they are answers to an
+order, not orders. Beyond that the selection is the same as Telegram's — the
+same stage-1 classifier, the same strict gate, the same dedup — so a `[For
+Hire]` post is rejected by the model as `self_promo`, not by a filter here. If
+the stage-1 bill on those ever matters, a tag prefilter in the adapter is the
+place for it.
+
 ## Commands
 
 | Command | Where | Who | Effect |
 |---|---|---|---|
 | `/start`, `/stop` | DM | anyone | subscribe / unsubscribe your DM |
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
-| `/add <@chat>` | anywhere | admin | monitor a chat, channel, or `t.me/+hash` invite |
+| `/add <@chat>` | anywhere | admin | monitor a Telegram chat, channel, or `t.me/+hash` invite |
 | `/remove <@chat\|id>` | anywhere | admin | stop monitoring it |
 | `/list` | anywhere | admin | sources with ids, topics, subscriber count |
-| `/stats [days]` | anywhere | admin | per-chat message counts by pipeline stage |
+| `/stats [days]` | anywhere | admin | per-source message counts by pipeline stage |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 
 `/bind` reads `chat_id` and `message_thread_id` off the message it is sent in,
 so there are no ids to look up by hand. In a group without topics it binds the
 group itself.
 
+`/add` and `/remove` belong to Telegram, the one source whose feeds are
+discovered at runtime. Reddit is configured in `.env` and appears in `/list`
+read-only.
+
 ## Stats and the daily recap
 
-Every message is counted per chat, per day, per stage, in the `stats` table:
+Every post is counted per source, per day, per stage, in the `stats` table.
+The key is the feed — `telegram:-1001234567890`, `reddit:forhire` — so two
+platforms sit in one report and each chat still keeps its own row:
 
 | Metric | Meaning |
 |---|---|
-| `seen` | claimed off the chat and queued |
+| `seen` | claimed off the source and queued |
 | `cheap` → `passed` | went through the stage-1 classifier / survived it |
 | `smart` | cost a stage-2 parse on the expensive model |
 | `orders` | became a new tier-A order |
@@ -73,9 +181,9 @@ Every message is counted per chat, per day, per stage, in the `stats` table:
 | `dropped` | stage 2 found no offer of work at all |
 | `rej:<reason>` | why stage 2 refused to call it an order — see below |
 
-Stage 1 batches messages from *different* chats into one request, so the cheap
-model is billed per request but counted per message — per-chat request counts
-would be meaningless. The gap between `cheap` and `passed` is what the batching
+Stage 1 batches messages from *different* sources — different platforms,
+even — into one request, so the cheap model is billed per request but counted
+per message; per-source request counts would be meaningless. The gap between `cheap` and `passed` is what the batching
 saves; the gap between `smart` and `orders` is what the classifier lets through
 by design, since it is tuned for recall.
 
@@ -85,7 +193,7 @@ the previous full day. Bound group topics never receive it — they are order
 feeds, and a daily report there is noise for everyone but the admin. The send is
 claimed atomically per day, so restarting inside the recap hour cannot resend it.
 
-Counters are keyed by day and never pruned (a handful of rows per chat per day),
+Counters are keyed by day and never pruned (a handful of rows per source per day),
 unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week
 — or after `DEDUP_WINDOW`, if that is set longer, because dedup cannot match
 against an order that is no longer there. That horizon also means the top-stack
@@ -216,9 +324,9 @@ doubtful cards too, or leave it empty to turn the feature off. The call is
 capped by `REPLY_TIMEOUT`: delivery waits on the draft, so a provider that hangs
 loses the draft, never the order.
 
-## Reading modes
+## Reading modes (Telegram)
 
-A source is probed when added. Publicly readable chats are polled on a timer
+A chat is probed when added. Publicly readable chats are polled on a timer
 and the account never joins them (`🔵`). Chats that require membership are
 joined and consumed from the live update stream (`🔴`), with a periodic sweep
 covering disconnects. Private invite links are always `🔴` and count against
@@ -230,7 +338,7 @@ chat that was deleted or that kicked the account can still be removed. Only if
 nothing matches does it resolve the reference over the network. `/list` prints
 each source's id for exactly that reason.
 
-## Why sources store an access_hash
+## Why Telegram sources store an access_hash
 
 Telegram addresses a channel by `(id, access_hash)`, and Telethon can only turn
 a bare id into the pair through its session entity cache. `TG_SESSION` is read

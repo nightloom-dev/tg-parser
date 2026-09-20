@@ -2,9 +2,14 @@
 
 Every write is a handful of microseconds at this volume, so it runs inline on
 the event loop instead of behind aiosqlite.
+
+Nothing here knows about a platform. A source that needs private state of its
+own — Telegram's access hashes and history cursors, say — declares its table
+through `apply_schema` and keeps it in its own package.
 """
 
 import json
+import logging
 import sqlite3
 import time
 from datetime import datetime, timedelta
@@ -12,28 +17,21 @@ from datetime import datetime, timedelta
 from . import config
 from .config import cfg
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS sources (
-    tg_id       INTEGER PRIMARY KEY,
-    title       TEXT NOT NULL,
-    username    TEXT,
-    mode        TEXT NOT NULL DEFAULT 'poll',   -- 'live' (joined) | 'poll' (public history)
-    cursor      INTEGER NOT NULL DEFAULT 0,     -- highest message id fetched
-    added_at    INTEGER NOT NULL,
-    -- Telethon can only turn a bare id into an InputPeer through its session
-    -- entity cache, and StringSession is read from env and never written back,
-    -- so that cache is empty after every restart. Keeping the hash here makes
-    -- this table self-sufficient. NULL only for rows written before this column.
-    access_hash INTEGER
-);
+log = logging.getLogger(__name__)
 
--- Exact claim ledger. A watermark alone loses messages when a live event and a
--- history sweep overlap, so each message id is claimed individually.
+# The `source` value that holds process-wide bookkeeping rather than one feed's
+# traffic: the recap claim. Excluded from every per-source report.
+GLOBAL = ""
+
+SCHEMA = """
+-- Exact claim ledger, keyed by (source, external_id). A watermark alone loses
+-- messages when a live event and a history sweep overlap, so each post is
+-- claimed individually.
 CREATE TABLE IF NOT EXISTS seen (
-    tg_id   INTEGER NOT NULL,
-    msg_id  INTEGER NOT NULL,
-    at      INTEGER NOT NULL,
-    PRIMARY KEY (tg_id, msg_id)
+    source      TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    PRIMARY KEY (source, external_id)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS subscribers (
@@ -74,20 +72,86 @@ CREATE TABLE IF NOT EXISTS deliveries (
     PRIMARY KEY (order_id, chat_id, thread_id)
 );
 
--- Per-chat, per-day counters. Long format (one row per metric) so a new metric
--- never needs an ALTER TABLE. Deliberately outside prune_seen: a few rows a day
--- is nothing, and the whole point is comparing sources over time.
+-- Per-source, per-day counters. Long format (one row per metric) so a new
+-- metric never needs an ALTER TABLE. Deliberately outside prune_seen: a few
+-- rows a day is nothing, and the whole point is comparing sources over time.
 CREATE TABLE IF NOT EXISTS stats (
     day    TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
-    tg_id  INTEGER NOT NULL,    -- 0 for process-wide bookkeeping
+    source TEXT NOT NULL,       -- GLOBAL ('') for process-wide bookkeeping
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
                                 -- | replies | dupes | dropped | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (day, tg_id, kind)
+    PRIMARY KEY (day, source, kind)
 ) WITHOUT ROWID;
 """
 
 _db: sqlite3.Connection
+
+
+def conn() -> sqlite3.Connection:
+    """The shared connection. Source adapters with a table of their own use it."""
+    return _db
+
+
+def apply_schema(sql: str) -> None:
+    """Let a source adapter declare its own tables on the shared connection.
+
+    Called from the adapter's constructor, after connect(). Keeps a platform's
+    private state — Telegram's access hashes, for instance — out of core's
+    schema without giving it a second database file.
+    """
+    _db.executescript(sql)
+    _db.commit()
+
+
+def _columns(table: str) -> set[str]:
+    return {r["name"] for r in _db.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_to_source_keys() -> None:
+    """One-time move from Telegram-shaped keys to (source, external_id).
+
+    `seen` is the only thing standing between a restart and every message in
+    history being replayed into the feed, so its rows are carried over rather
+    than left behind: chat -1001234 message 42 becomes ('telegram:-1001234',
+    '42'). Runs before SCHEMA, because CREATE TABLE IF NOT EXISTS would
+    otherwise quietly keep the old shape.
+    """
+    if "tg_id" in _columns("seen"):
+        log.info("migrating `seen` to (source, external_id) keys")
+        _db.executescript("""
+            ALTER TABLE seen RENAME TO seen_v1;
+            CREATE TABLE seen (
+                source      TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                at          INTEGER NOT NULL,
+                PRIMARY KEY (source, external_id)
+            ) WITHOUT ROWID;
+            INSERT OR IGNORE INTO seen (source, external_id, at)
+                SELECT 'telegram:' || tg_id, CAST(msg_id AS TEXT), at FROM seen_v1;
+            DROP TABLE seen_v1;
+        """)
+        _db.commit()
+
+    if "tg_id" in _columns("stats"):
+        log.info("migrating `stats` to source keys")
+        _db.executescript(f"""
+            ALTER TABLE stats RENAME TO stats_v1;
+            CREATE TABLE stats (
+                day    TEXT NOT NULL,
+                source TEXT NOT NULL,
+                kind   TEXT NOT NULL,
+                n      INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, source, kind)
+            ) WITHOUT ROWID;
+            INSERT OR IGNORE INTO stats (day, source, kind, n)
+                SELECT day,
+                       CASE WHEN tg_id = 0 THEN '{GLOBAL}' ELSE 'telegram:' || tg_id END,
+                       kind, n
+                FROM stats_v1;
+            DROP TABLE stats_v1;
+        """)
+        _db.commit()
 
 
 def connect() -> sqlite3.Connection:
@@ -96,15 +160,15 @@ def connect() -> sqlite3.Connection:
     _db.row_factory = sqlite3.Row
     _db.execute("PRAGMA journal_mode=WAL")
     _db.execute("PRAGMA synchronous=NORMAL")
+    _migrate_to_source_keys()
     _db.executescript(SCHEMA)
     # CREATE TABLE IF NOT EXISTS never adds a column to a table that already
     # exists, so new columns need saying out loud.
     for table, column, decl in (
-        ("sources", "access_hash", "INTEGER"),
         ("orders", "text_hash", "TEXT"),
         ("orders", "client", "TEXT"),
     ):
-        if column not in {r["name"] for r in _db.execute(f"PRAGMA table_info({table})")}:
+        if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
     # After the migration, not in SCHEMA: an index cannot be declared on a column
     # an already-existing table has only just grown.
@@ -118,52 +182,13 @@ def now() -> int:
     return int(time.time())
 
 
-# --- sources -----------------------------------------------------------------
+# --- the claim ledger --------------------------------------------------------
 
-def add_source(
-    tg_id: int, title: str, username: str | None, mode: str, access_hash: int | None = None
-) -> bool:
+def claim(source: str, external_id: str) -> bool:
+    """True if this post has not been processed before. Atomic."""
     cur = _db.execute(
-        "INSERT OR IGNORE INTO sources (tg_id, title, username, mode, added_at, access_hash)"
-        " VALUES (?,?,?,?,?,?)",
-        (tg_id, title, username, mode, now(), access_hash),
-    )
-    _db.commit()
-    return cur.rowcount > 0
-
-
-def set_access_hash(tg_id: int, access_hash: int) -> None:
-    """Backfill for rows added before the hash was stored."""
-    _db.execute("UPDATE sources SET access_hash=? WHERE tg_id=?", (access_hash, tg_id))
-    _db.commit()
-
-
-def remove_source(tg_id: int) -> bool:
-    cur = _db.execute("DELETE FROM sources WHERE tg_id=?", (tg_id,))
-    _db.commit()
-    return cur.rowcount > 0
-
-
-def list_sources() -> list[sqlite3.Row]:
-    return _db.execute("SELECT * FROM sources ORDER BY title").fetchall()
-
-
-def joins_today() -> int:
-    row = _db.execute(
-        "SELECT COUNT(*) c FROM sources WHERE mode='live' AND added_at > ?", (now() - 86400,)
-    ).fetchone()
-    return int(row["c"])
-
-
-def set_cursor(tg_id: int, msg_id: int) -> None:
-    _db.execute("UPDATE sources SET cursor=? WHERE tg_id=? AND cursor<?", (msg_id, tg_id, msg_id))
-    _db.commit()
-
-
-def claim(tg_id: int, msg_id: int) -> bool:
-    """True if this message has not been processed before. Atomic."""
-    cur = _db.execute(
-        "INSERT OR IGNORE INTO seen (tg_id, msg_id, at) VALUES (?,?,?)", (tg_id, msg_id, now())
+        "INSERT OR IGNORE INTO seen (source, external_id, at) VALUES (?,?,?)",
+        (source, external_id, now()),
     )
     _db.commit()
     return cur.rowcount > 0
@@ -295,39 +320,39 @@ def day(offset: int = 0) -> str:
     return (datetime.now(config.tz()) + timedelta(days=offset)).strftime("%Y-%m-%d")
 
 
-def bump(tg_id: int, kind: str, n: int = 1) -> None:
+def bump(source: str, kind: str, n: int = 1) -> None:
     _db.execute(
-        "INSERT INTO stats (day, tg_id, kind, n) VALUES (?,?,?,?)"
-        " ON CONFLICT(day, tg_id, kind) DO UPDATE SET n = n + excluded.n",
-        (day(), tg_id, kind, n),
+        "INSERT INTO stats (day, source, kind, n) VALUES (?,?,?,?)"
+        " ON CONFLICT(day, source, kind) DO UPDATE SET n = n + excluded.n",
+        (day(), source, kind, n),
     )
     _db.commit()
 
 
-def bump_many(kind: str, counts: dict[int, int]) -> None:
-    """One statement for a whole batch, which spans many chats at once."""
+def bump_many(kind: str, counts: dict[str, int]) -> None:
+    """One statement for a whole batch, which spans many sources at once."""
     if not counts:
         return
     today = day()
     _db.executemany(
-        "INSERT INTO stats (day, tg_id, kind, n) VALUES (?,?,?,?)"
-        " ON CONFLICT(day, tg_id, kind) DO UPDATE SET n = n + excluded.n",
-        [(today, tg_id, kind, n) for tg_id, n in counts.items()],
+        "INSERT INTO stats (day, source, kind, n) VALUES (?,?,?,?)"
+        " ON CONFLICT(day, source, kind) DO UPDATE SET n = n + excluded.n",
+        [(today, source, kind, n) for source, n in counts.items()],
     )
     _db.commit()
 
 
-def stats_between(first_day: str, last_day: str) -> dict[int, dict[str, int]]:
-    """{tg_id: {kind: n}} over an inclusive day range. tg_id 0 is excluded —
-    it holds process bookkeeping, not chat traffic."""
-    out: dict[int, dict[str, int]] = {}
+def stats_between(first_day: str, last_day: str) -> dict[str, dict[str, int]]:
+    """{source: {kind: n}} over an inclusive day range. GLOBAL is excluded —
+    it holds process bookkeeping, not feed traffic."""
+    out: dict[str, dict[str, int]] = {}
     rows = _db.execute(
-        "SELECT tg_id, kind, SUM(n) n FROM stats"
-        " WHERE day BETWEEN ? AND ? AND tg_id != 0 GROUP BY tg_id, kind",
-        (first_day, last_day),
+        "SELECT source, kind, SUM(n) n FROM stats"
+        " WHERE day BETWEEN ? AND ? AND source != ? GROUP BY source, kind",
+        (first_day, last_day, GLOBAL),
     )
     for row in rows:
-        out.setdefault(row["tg_id"], {})[row["kind"]] = int(row["n"])
+        out.setdefault(row["source"], {})[row["kind"]] = int(row["n"])
     return out
 
 
@@ -343,15 +368,12 @@ def order_payloads(first_day: str, last_day: str) -> list[dict]:
     return [json.loads(r["payload"]) for r in rows]
 
 
-def source_titles() -> dict[int, str]:
-    return {s["tg_id"]: s["title"] for s in list_sources()}
-
-
 def claim_recap(recap_day: str) -> bool:
     """True if this day's recap has not been sent yet. Atomic, so a restart
     inside the recap hour cannot send it twice."""
     cur = _db.execute(
-        "INSERT OR IGNORE INTO stats (day, tg_id, kind, n) VALUES (?,0,'recap',1)", (recap_day,)
+        "INSERT OR IGNORE INTO stats (day, source, kind, n) VALUES (?,?,'recap',1)",
+        (recap_day, GLOBAL),
     )
     _db.commit()
     return cur.rowcount > 0
