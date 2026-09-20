@@ -13,7 +13,6 @@ import os
 import re
 from datetime import datetime
 
-from ...core import config
 from ...core.models import Post
 from ...core.registry import Sink
 from .apify import Apify, ApifyError, ApifyFatal
@@ -57,12 +56,22 @@ SOURCE = f"{NAME}:{SUBREDDIT}"
 # a few costs nothing and saves a rewrite every time an actor is swapped.
 _ID_KEYS = ("id", "parsedId", "postId")
 _TEXT_KEYS = ("body", "text", "selftext", "content", "description")
-_URL_KEYS = ("url", "link", "postUrl", "permalink")
+# permalink first, deliberately: on a link submission most scrapers put the
+# outbound target in `url` and the thread in `permalink`, and the thread is what
+# the operator has to open to answer. It is also what `orders.links` stores and
+# compares, so getting it wrong makes one order look like two.
+_URL_KEYS = ("permalink", "url", "link", "postUrl")
 _AUTHOR_KEYS = ("username", "author", "userName", "authorName")
 _TIME_KEYS = ("createdAt", "created_utc", "createdUtc", "created", "date", "timestamp")
 
 # The post id inside any reddit permalink: /r/<sub>/comments/<id>/<slug>.
 _ID_IN_URL = re.compile(r"/comments/([a-z0-9]+)", re.IGNORECASE)
+
+# Rows that are not submissions. A deny-list rather than an allow-list: actors
+# disagree about what to call a post ("post", "submission", "t3", nothing at
+# all), and an allow-list that misses the local spelling drops every row while
+# reporting a cheerful "0 new of 50 fetched".
+_SKIP_KINDS = ("comment", "user", "profile", "community", "subreddit")
 
 
 def _first(item: dict, keys: tuple[str, ...]) -> str:
@@ -108,7 +117,7 @@ def normalize(item: dict) -> Post | None:
     """One scraped row as a Post, or None if it is not a post worth reading."""
     # Most scrapers can return comments and user profiles in the same dataset.
     kind = str(item.get("dataType") or item.get("type") or "post").lower()
-    if kind not in ("post", "submission", ""):
+    if any(skip in kind for skip in _SKIP_KINDS):
         return None
 
     title = _first(item, ("title",))
@@ -148,7 +157,12 @@ class RedditSource:
     name = NAME
 
     def validate(self) -> None:
-        config.req("APIFY_TOKEN")
+        # Checked against the value this module actually holds, not against the
+        # environment as it stands now: everything here is read at import, so
+        # validating the live environment could pass while the adapter runs on
+        # an empty token.
+        if not APIFY_TOKEN:
+            raise SystemExit("missing required env var: APIFY_TOKEN")
         if not APIFY_ACTOR_ID.strip():
             raise SystemExit("APIFY_ACTOR_ID is empty: there is no actor to run")
         if not SUBREDDIT:
@@ -210,16 +224,28 @@ class RedditSource:
             log.error("reddit: scrape failed, retrying at the next interval: %s", exc)
             return
 
-        fresh = 0
+        fresh, usable = 0, 0
         for item in items:
             try:
                 post = normalize(item)
             except Exception:
                 log.exception("reddit: could not read a row, skipped")
                 continue
-            if post is not None and await sink(post):
+            if post is None:
+                continue
+            usable += 1
+            if await sink(post):
                 fresh += 1
         log.info("reddit: %d new of %d fetched from r/%s", fresh, len(items), SUBREDDIT)
+        if items and not usable:
+            # Every row rejected is what swapping to an actor with a different
+            # output shape looks like, and it is otherwise indistinguishable
+            # from a quiet subreddit.
+            log.warning(
+                "reddit: none of the %d rows from %s looked like a post — check the"
+                " actor's output shape. First row: %s",
+                len(items), APIFY_ACTOR_ID, str(items[0])[:300],
+            )
 
 
 def build() -> RedditSource:

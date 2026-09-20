@@ -24,7 +24,6 @@ from telethon.errors import FloodWaitError, RPCError, UserAlreadyParticipantErro
 from telethon.sessions import StringSession
 from telethon.tl import types
 
-from ...core import config, store
 from ...core.config import cfg
 from ...core.models import Post
 from ...core.registry import Sink
@@ -134,8 +133,15 @@ class TelegramSource:
     # --- lifecycle ----------------------------------------------------------
 
     def validate(self) -> None:
-        for name in ("TG_API_ID", "TG_API_HASH", "TG_SESSION"):
-            config.req(name)
+        # Checked against the values this module actually holds, not against the
+        # environment as it stands now: everything here is read at import, so
+        # validating the live environment could pass while the client runs on
+        # empty credentials.
+        for name, value in (
+            ("TG_API_ID", API_ID), ("TG_API_HASH", API_HASH), ("TG_SESSION", SESSION)
+        ):
+            if not value:
+                raise SystemExit(f"missing required env var: {name}")
 
     @property
     def client(self) -> TelegramClient:
@@ -161,9 +167,20 @@ class TelegramSource:
         # two are cancelled with it, so the supervisor restarts a clean slate
         # instead of leaving a poll loop running against a dead connection.
         async with asyncio.TaskGroup() as group:
-            group.create_task(client.run_until_disconnected())
+            group.create_task(self._until_disconnected())
             group.create_task(self._poll_loop())
             group.create_task(self._sweep_loop())
+
+    async def _until_disconnected(self) -> None:
+        """Hold the connection, and make a clean disconnect an error.
+
+        A TaskGroup only cancels its siblings when a child *raises*. Left as a
+        bare await, a client that disconnects tidily — anything that calls
+        client.disconnect() — would return normally and leave the poll and
+        sweep loops running forever against a dead connection.
+        """
+        await self.client.run_until_disconnected()
+        raise ConnectionError("telegram client disconnected")
 
     def titles(self) -> dict[str, str]:
         return {source_key(s["tg_id"]): s["title"] for s in tg_store.list_sources()}
@@ -195,7 +212,8 @@ class TelegramSource:
         context = tuple(ctx)
         ctx.append(text)
 
-        assert self._sink is not None
+        if self._sink is None:
+            raise RuntimeError("_offer called before run() wired up the sink")
         post = Post(
             source=source_key(source["tg_id"]),
             external_id=str(msg.id),
@@ -254,7 +272,6 @@ class TelegramSource:
                 if source["mode"] == "live":
                     await self._catch_up(source, limit=50)
                     await asyncio.sleep(1)
-            store.prune_seen()
 
     async def _on_new(self, event) -> None:
         if self._sink is None:
@@ -320,7 +337,25 @@ class TelegramSource:
             return f"Вступил, но читать не выходит: {type(exc).__name__}"
         return await self._register(entity, "live", latest)
 
+    def _offline(self) -> str | None:
+        """Why a command that needs the network cannot run right now.
+
+        The client is built lazily and run() is a supervised task, so between
+        startup and a restart backoff there is a real window where an admin's
+        /add arrives with nothing connected. Telethon raises ConnectionError
+        there, which is not an RPCError, so without this the handler dies and
+        the admin gets no answer at all.
+        """
+        if self._client is None or not self._client.is_connected():
+            return (
+                "Аккаунт-читатель сейчас не подключён — идёт запуск или "
+                "переподключение. Попробуй через минуту."
+            )
+        return None
+
     async def add(self, ref: str) -> str:
+        if offline := self._offline():
+            return offline
         kind, value = _parse_ref(ref)
         if kind == "invite":
             return await self._add_by_invite(value)
@@ -358,6 +393,8 @@ class TelegramSource:
         kind, value = _parse_ref(ref)
         if kind == "invite":
             return "Инвайт-ссылку не сопоставить с источником. Возьми id из /list."
+        if offline := self._offline():
+            return offline
         try:
             tg_id = utils.get_peer_id(await self.client.get_entity(value))
         except (ValueError, RPCError):

@@ -16,7 +16,16 @@ log = logging.getLogger(__name__)
 
 
 async def _unwired(*args: object, **kwargs: object) -> None:
-    log.warning("notification dropped: no delivery channel wired up")
+    """Loud on purpose.
+
+    Returning quietly would make a missed `_wire` call invisible and permanent:
+    by the time delivery is attempted the post is already claimed in `seen` and
+    the order already in `orders`, so nothing would ever retry it and the order
+    would be lost for good. Better to fail where it can still be noticed.
+    """
+    raise RuntimeError(
+        "no delivery channel wired up — __main__._wire must run before the pipeline"
+    )
 
 
 # Send the card for a new order.

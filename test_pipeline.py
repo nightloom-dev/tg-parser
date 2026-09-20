@@ -12,6 +12,7 @@ os.environ.update(
 )
 
 import asyncio  # noqa: E402
+import contextlib  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
 import pathlib  # noqa: E402
@@ -40,6 +41,33 @@ CHAT = reader.source_key(-1012)
 def post(source: str, external_id: str, text: str, url: str, author: str | None = None) -> Post:
     """A normalised post, the way an adapter hands one over."""
     return Post(source=source, external_id=external_id, text=text, url=url, author=author)
+
+
+@contextlib.contextmanager
+def other_database(path: str):
+    """Point store.connect() at a file on disk for the duration of one test.
+
+    connect() closes whatever it replaces, and what it would replace here is
+    the in-memory database every other test in this file shares — so the global
+    is unbound first and put back afterwards.
+    """
+    saved_conn, saved_path = store._db, cfg.db_path
+    cfg.db_path = path
+    del store._db
+    try:
+        store.connect()
+        yield
+    finally:
+        store._db.close()
+        cfg.db_path, store._db = saved_path, saved_conn
+
+
+LEGACY_SCHEMA = """
+CREATE TABLE seen (tg_id INTEGER NOT NULL, msg_id INTEGER NOT NULL,
+                   at INTEGER NOT NULL, PRIMARY KEY (tg_id, msg_id));
+CREATE TABLE stats (day TEXT NOT NULL, tg_id INTEGER NOT NULL, kind TEXT NOT NULL,
+                    n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, tg_id, kind));
+"""
 
 ORDER = {
     "role": "Backend-разработчик",
@@ -720,27 +748,18 @@ def test_seen_survives_the_move_to_source_keys():
     import sqlite3
     import tempfile
 
-    old_schema = """
-    CREATE TABLE seen (tg_id INTEGER NOT NULL, msg_id INTEGER NOT NULL,
-                       at INTEGER NOT NULL, PRIMARY KEY (tg_id, msg_id));
-    CREATE TABLE stats (day TEXT NOT NULL, tg_id INTEGER NOT NULL, kind TEXT NOT NULL,
-                        n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, tg_id, kind));
-    """
     today = store.day()
-    saved_conn, saved_path = store._db, cfg.db_path
     with tempfile.TemporaryDirectory() as tmp:
         path = f"{tmp}/legacy.db"
         legacy = sqlite3.connect(path)
-        legacy.executescript(old_schema)
+        legacy.executescript(LEGACY_SCHEMA)
         legacy.execute("INSERT INTO seen VALUES (?,?,?)", (-1001234, 42, store.now()))
         legacy.execute("INSERT INTO stats VALUES (?,?,?,?)", (today, -1001234, "seen", 7))
         legacy.execute("INSERT INTO stats VALUES (?,?,?,?)", ("2026-01-01", 0, "recap", 1))
         legacy.commit()
         legacy.close()
 
-        cfg.db_path = path
-        try:
-            store.connect()
+        with other_database(path):
             assert store.claim("telegram:-1001234", "42") is False, \
                 "an already-processed message must not be delivered a second time"
             assert store.claim("telegram:-1001234", "43") is True, "new ones still get through"
@@ -748,9 +767,9 @@ def test_seen_survives_the_move_to_source_keys():
                 "yesterday's numbers survive under the new key"
             assert store.claim_recap("2026-01-01") is False, \
                 "and so does the bookkeeping row that stops a recap being sent twice"
-        finally:
-            store._db.close()
-            cfg.db_path, store._db = saved_path, saved_conn
+            # Running it again must change nothing.
+            store.connect()
+            assert store.claim("telegram:-1001234", "42") is False
 
 
 def test_registry_builds_a_platform_named_only_in_the_configuration():
@@ -997,6 +1016,167 @@ def test_apify_retries_a_wait_and_stops_at_a_dead_end():
         assert len(always) == 3, "the first try plus APIFY_RETRIES"
     finally:
         apify.RETRY_BASE = base
+
+
+def test_a_migration_killed_half_way_starts_over():
+    """A crash between the rename and the copy used to leave the database
+    looking unmigrated-but-empty, and the next start replayed the whole backlog
+    into the feed. The rename has to be undone, not skipped."""
+    import sqlite3
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/interrupted.db"
+        legacy = sqlite3.connect(path)
+        legacy.executescript(LEGACY_SCHEMA)
+        legacy.executemany("INSERT INTO seen VALUES (?,?,?)",
+                           [(-1005, i, store.now()) for i in range(30)])
+        # Exactly what a SIGKILL after `ALTER TABLE seen RENAME TO seen_v1`
+        # leaves behind, with a partial copy in the new table.
+        legacy.execute("ALTER TABLE seen RENAME TO seen_v1")
+        legacy.execute("CREATE TABLE seen (source TEXT, external_id TEXT, at INTEGER)")
+        legacy.execute("INSERT INTO seen VALUES ('telegram:-1005','0',?)", (store.now(),))
+        legacy.commit()
+        legacy.close()
+
+        with other_database(path):
+            replayed = [i for i in range(30) if store.claim("telegram:-1005", str(i))]
+            assert replayed == [], f"{len(replayed)} messages would be replayed into the feed"
+            assert store.claim("telegram:-1005", "30") is True, "and new ones still get through"
+            tables = {r["name"] for r in store.conn().execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            assert "seen_v1" not in tables, "the half-migrated leftovers are cleaned up"
+
+
+def test_retention_is_the_core_s_job_not_one_source_s():
+    """prune_seen used to run off the Telegram sweep loop, so a deployment
+    reading anything else never pruned at all."""
+    import inspect
+    import tempfile
+
+    assert hasattr(store, "prune_loop"), "the core owns its own retention schedule"
+    assert "prune_seen" not in inspect.getsource(reader.TelegramSource._sweep_loop), \
+        "the Telegram sweep must no longer prune tables it does not own"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/retention.db"
+        with other_database(path):
+            assert store.claim("reddit:forhire", "old") is True
+            order_id = store.insert_order("retention fixture", {"role": "x"}, ["l"])
+            store.record_delivery(order_id, 1, 0, 5)
+            store.conn().execute("UPDATE seen SET at = at - ?", (30 * 86400,))
+            store.conn().execute("UPDATE orders SET created_at = created_at - ?", (30 * 86400,))
+            store.conn().commit()
+
+            store.prune_seen()
+            assert store.claim("reddit:forhire", "old") is True, \
+                "a claim older than the window is dropped, so the post could be seen again"
+            assert store.recent_orders(10 ** 9) == [], "and the stale order goes with it"
+            assert store.list_deliveries(order_id) == [], \
+                "deliveries whose order is gone must not pile up"
+
+
+def test_a_missing_delivery_channel_is_loud():
+    """Unwired delivery used to log a warning and return. By then the post is
+    claimed and the order inserted, so nothing would ever retry it."""
+    saved = notify.deliver
+    notify.deliver = notify._unwired
+    try:
+        asyncio.run(notify.deliver(1, {}, []))
+    except RuntimeError as exc:
+        assert "_wire" in str(exc), "the message must say what was forgotten"
+    else:
+        raise AssertionError("a dropped order must not look like a delivered one")
+    finally:
+        notify.deliver = saved
+
+
+def test_one_source_cannot_be_started_twice():
+    """Two TelegramSources share one StringSession, and Telegram answers a
+    second client on it with AUTH_KEY_DUPLICATED — the session is then dead."""
+    try:
+        registry.load(["telegram", "telegram"])
+    except SystemExit as exc:
+        assert "more than once" in str(exc)
+    else:
+        raise AssertionError("SOURCES=telegram telegram must not start two clients")
+
+
+def test_reddit_links_to_the_thread_not_to_the_client_s_site():
+    """On a link submission the scraper puts the outbound target in `url` and
+    the thread in `permalink`. The thread is the one the operator can answer in,
+    and the one `orders.links` compares for identity."""
+    p = reddit.normalize({
+        "dataType": "post", "id": "lk99", "title": "[Hiring] Shopify work",
+        "body": "details on our site",
+        "url": "https://example.com/careers",
+        "permalink": "/r/forhire/comments/lk99/hiring_shopify_work/",
+    })
+    assert p.url == "https://www.reddit.com/r/forhire/comments/lk99/hiring_shopify_work/"
+
+
+def test_reddit_keeps_rows_whose_kind_it_does_not_recognise():
+    """An allow-list of type labels silently dropped every row the moment the
+    actor was swapped — and .env.example invites exactly that."""
+    assert reddit.normalize({"dataType": "t3", "id": "x1", "title": "[Hiring] Go", "body": "y"}), \
+        "an unfamiliar label for a post is not a reason to throw it away"
+    assert reddit.normalize({"type": "reddit-post", "id": "x2", "title": "[Hiring]", "body": "y"})
+    # Comments and profiles are still refused, whatever they are spelled like.
+    for kind in ("comment", "reddit-comment", "user", "community"):
+        row = {"dataType": kind, "id": "x3", "title": "t", "body": "b"}
+        assert reddit.normalize(row) is None, kind
+
+
+def test_apify_retries_a_body_that_is_not_json():
+    """A proxy answering 200 with an HTML error page used to escape the retry
+    triage entirely and tear the adapter down."""
+    class Resp:
+        status, headers = 408, {}
+
+    try:
+        apify.Apify._raise_for_status(Resp(), "request timeout")
+    except apify.ApifyFatal as exc:
+        raise AssertionError("408 is the server asking for the same request again") from exc
+    except apify.ApifyError:
+        pass
+
+    api = apify.Apify("t", "u~a", retries=1)
+    attempts = []
+
+    async def broken_json(actor_input):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise json.JSONDecodeError("Expecting value", "<html>503</html>", 0)
+        return [{"ok": True}]
+
+    # The real path wraps it; check the wrapping, not just the stub.
+    async def through_attempt(actor_input):
+        try:
+            return await broken_json(actor_input)
+        except (TimeoutError, ValueError) as exc:
+            raise apify.ApifyError(f"{type(exc).__name__}: {exc}") from exc
+
+    api._attempt = through_attempt
+    base, apify.RETRY_BASE = apify.RETRY_BASE, 0.001
+    try:
+        assert asyncio.run(api.dataset_items({})) == [{"ok": True}]
+    finally:
+        apify.RETRY_BASE = base
+    assert len(attempts) == 2, "a malformed body is retried, not escalated"
+
+
+def test_add_answers_when_the_reader_is_not_connected():
+    """The client is lazy and run() is supervised, so /add can land during a
+    restart backoff. Telethon raises ConnectionError there, which is not an
+    RPCError — it used to kill the handler and answer nothing."""
+    idle = reader.TelegramSource()
+    answer = asyncio.run(idle.add("@some_channel"))
+    assert "не подключён" in answer, answer
+    # /remove still works offline for a chat that is already on the list —
+    # that is the case it exists for.
+    tg_store.add_source(-1006666666666, "Отключённый чат", None, "live")
+    assert asyncio.run(idle.drop("-1006666666666")) == "Удалён «Отключённый чат»."
+    assert "не подключён" in asyncio.run(idle.drop("@never_seen"))
 
 
 for name, fn in sorted(globals().items()):

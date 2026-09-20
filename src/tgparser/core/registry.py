@@ -51,20 +51,35 @@ class Source(Protocol):
 
 def load(names: list[str]) -> list[Source]:
     """Import and build every named adapter, or explain which one is missing."""
+    root = __package__.rsplit(".", 1)[0]
     sources: list[Source] = []
     for name in names:
+        if any(existing.name == name for existing in sources):
+            # Two of one adapter is never what was meant, and for Telegram it is
+            # actively destructive: a second client on the same StringSession
+            # gets AUTH_KEY_DUPLICATED and the session is invalidated.
+            raise SystemExit(f"SOURCES lists {name!r} more than once")
+        package = f"{root}.sources.{name}"
         try:
-            module = importlib.import_module(f"..sources.{name}.adapter", __package__)
+            module = importlib.import_module(f"{package}.adapter")
         except ModuleNotFoundError as exc:
             missing = exc.name or ""
-            if missing.startswith(f"{__package__.rsplit('.', 1)[0]}.sources.{name}"):
+            if missing in (package, f"{package}.adapter", f"{root}.sources"):
                 raise SystemExit(
                     f"SOURCES lists {name!r}, but there is no"
                     f" tgparser/sources/{name}/adapter.py"
                 ) from exc
             # The adapter exists; something it imports does not. Saying which
-            # beats "no such source" for a missing optional dependency.
+            # beats "no such source" for a missing dependency or a typo in a
+            # sibling module's name.
             raise SystemExit(f"source {name!r} needs {missing!r}, which is not installed") from exc
+        except Exception as exc:
+            # Adapters read their settings at import, so a malformed value —
+            # TG_API_ID=abc — lands here. A traceback out of a dynamic import
+            # says nothing about which source is at fault.
+            raise SystemExit(
+                f"source {name!r} failed to load: {type(exc).__name__}: {exc}"
+            ) from exc
         if not hasattr(module, "build"):
             raise SystemExit(f"tgparser/sources/{name}/adapter.py has no build()")
         sources.append(module.build())

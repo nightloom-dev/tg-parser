@@ -564,7 +564,9 @@ async def cmd_list(m: Message) -> None:
     # What is worth saying about a feed is the source adapter's call: only it
     # knows whether "live" or an access hash mean anything on its platform.
     described = describe_sources()
-    lines = [f"<b>Источники ({len(described)})</b>"]
+    # Counted from the feeds, not from the lines: a source is free to print a
+    # header or a footnote of its own.
+    lines = [f"<b>Источники ({len(source_titles())})</b>"]
     lines += described or ["— пусто"]
 
     targets = store.list_targets()

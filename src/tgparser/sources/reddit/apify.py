@@ -96,7 +96,8 @@ class Apify:
         raise ApifyError(f"apify: giving up after {self._retries + 1} attempts: {last}")
 
     async def _attempt(self, actor_input: dict) -> list[dict]:
-        assert self._session is not None, "use Apify as an async context manager"
+        if self._session is None:
+            raise RuntimeError("use Apify as an async context manager")
         url = f"{API_BASE}/acts/{self._actor}/run-sync-get-dataset-items"
         params = {"timeout": str(int(self._run_timeout)), "clean": "true"}
         try:
@@ -104,9 +105,12 @@ class Apify:
                 body = await resp.text()
                 self._raise_for_status(resp, body)
                 data = await resp.json(content_type=None)
-        except (TimeoutError, aiohttp.ClientError) as exc:
-            # A dropped connection or a run that outlived the ceiling. Both are
-            # worth one more go.
+        except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
+            # A dropped connection, a run that outlived the ceiling, or a body
+            # that is not the JSON it claims to be — an HTML error page from a
+            # proxy, or a transfer cut short. ValueError covers both
+            # JSONDecodeError and UnicodeDecodeError. All are worth another go,
+            # and none of them should reach the supervisor as a fatal.
             raise ApifyError(f"{type(exc).__name__}: {exc}") from exc
         if isinstance(data, dict):
             # The endpoint answers with an object only to report a problem.
@@ -120,7 +124,10 @@ class Apify:
         if resp.status < 400:
             return
         detail = body.strip()[:300]
-        if resp.status == 429 or resp.status >= 500:
+        # 408 and 409 say "the same request, later" as much as 429 does; every
+        # other 4xx means the token, the actor or the input, which no amount of
+        # waiting fixes.
+        if resp.status in (408, 409, 429) or resp.status >= 500:
             exc = ApifyError(f"HTTP {resp.status}: {detail}")
             # Apify sets Retry-After when it means it; honour it over our own
             # backoff, which knows nothing about the queue on the other side.

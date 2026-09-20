@@ -8,6 +8,7 @@ own — Telegram's access hashes and history cursors, say — declares its table
 through `apply_schema` and keeps it in its own package.
 """
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -105,7 +106,54 @@ def apply_schema(sql: str) -> None:
 
 
 def _columns(table: str) -> set[str]:
+    # A missing table is not an error here: PRAGMA answers with nothing at all.
+    # Which is why _recover_interrupted() has to run first — a half-migrated
+    # database also has no columns to look at, and would sail past every check
+    # below straight into an empty `seen`.
     return {r["name"] for r in _db.execute(f"PRAGMA table_info({table})")}
+
+
+def _tables() -> set[str]:
+    return {r["name"] for r in _db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def _migrate_table(name: str, create: str, copy: str) -> None:
+    """Rebuild one table under a new key, in a single transaction.
+
+    DDL is transactional in SQLite, so a crash anywhere inside this rolls the
+    whole thing back and the migration simply runs again on the next start.
+    Individual statements rather than executescript, which commits before it
+    runs and would throw the transaction away.
+    """
+    log.info("migrating `%s` to source keys", name)
+    _db.execute("BEGIN")
+    _db.execute(f"ALTER TABLE {name} RENAME TO {name}_v1")
+    _db.execute(create)
+    _db.execute(copy)
+    _db.execute(f"DROP TABLE {name}_v1")
+    _db.commit()
+
+
+def _recover_interrupted() -> None:
+    """Undo a migration that died before it was transactional.
+
+    A leftover `<name>_v1` means the old table was renamed and the rest did not
+    finish. The old table is the authoritative one — the new one, if it exists
+    at all, holds however much of the copy got through — so the rename is put
+    back and the migration below runs again from the start. Without this the
+    database looks unmigrated-but-empty and the entire backlog is replayed into
+    the feed, which is the one thing the migration exists to prevent.
+    """
+    tables = _tables()
+    for name in ("seen", "stats"):
+        if f"{name}_v1" not in tables:
+            continue
+        log.warning("`%s` was left half-migrated; starting that migration over", name)
+        _db.execute("BEGIN")
+        if name in tables:
+            _db.execute(f"DROP TABLE {name}")
+        _db.execute(f"ALTER TABLE {name}_v1 RENAME TO {name}")
+        _db.commit()
 
 
 def _migrate_to_source_keys() -> None:
@@ -117,45 +165,45 @@ def _migrate_to_source_keys() -> None:
     '42'). Runs before SCHEMA, because CREATE TABLE IF NOT EXISTS would
     otherwise quietly keep the old shape.
     """
+    _recover_interrupted()
+
     if "tg_id" in _columns("seen"):
-        log.info("migrating `seen` to (source, external_id) keys")
-        _db.executescript("""
-            ALTER TABLE seen RENAME TO seen_v1;
-            CREATE TABLE seen (
+        _migrate_table(
+            "seen",
+            """CREATE TABLE seen (
                 source      TEXT NOT NULL,
                 external_id TEXT NOT NULL,
                 at          INTEGER NOT NULL,
                 PRIMARY KEY (source, external_id)
-            ) WITHOUT ROWID;
-            INSERT OR IGNORE INTO seen (source, external_id, at)
-                SELECT 'telegram:' || tg_id, CAST(msg_id AS TEXT), at FROM seen_v1;
-            DROP TABLE seen_v1;
-        """)
-        _db.commit()
+            ) WITHOUT ROWID""",
+            """INSERT OR IGNORE INTO seen (source, external_id, at)
+                SELECT 'telegram:' || tg_id, CAST(msg_id AS TEXT), at FROM seen_v1""",
+        )
 
     if "tg_id" in _columns("stats"):
-        log.info("migrating `stats` to source keys")
-        _db.executescript(f"""
-            ALTER TABLE stats RENAME TO stats_v1;
-            CREATE TABLE stats (
+        _migrate_table(
+            "stats",
+            """CREATE TABLE stats (
                 day    TEXT NOT NULL,
                 source TEXT NOT NULL,
                 kind   TEXT NOT NULL,
                 n      INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (day, source, kind)
-            ) WITHOUT ROWID;
-            INSERT OR IGNORE INTO stats (day, source, kind, n)
+            ) WITHOUT ROWID""",
+            f"""INSERT OR IGNORE INTO stats (day, source, kind, n)
                 SELECT day,
                        CASE WHEN tg_id = 0 THEN '{GLOBAL}' ELSE 'telegram:' || tg_id END,
                        kind, n
-                FROM stats_v1;
-            DROP TABLE stats_v1;
-        """)
-        _db.commit()
+                FROM stats_v1""",
+        )
 
 
 def connect() -> sqlite3.Connection:
     global _db
+    # Reconnecting is a test-only path, but leaking the old handle there leaks
+    # a file lock with it.
+    if (previous := globals().get("_db")) is not None:
+        previous.close()
     _db = sqlite3.connect(cfg.db_path, check_same_thread=False)
     _db.row_factory = sqlite3.Row
     _db.execute("PRAGMA journal_mode=WAL")
@@ -192,6 +240,25 @@ def claim(source: str, external_id: str) -> bool:
     )
     _db.commit()
     return cur.rowcount > 0
+
+
+# How often the retention sweep runs. It used to ride on the Telegram sweep
+# loop, which meant a deployment reading anything else pruned nothing at all —
+# `seen` grew a row per post forever and `deliveries` kept rows whose orders
+# were long gone.
+PRUNE_INTERVAL = 3600
+
+
+async def prune_loop() -> None:
+    """Retention, on its own schedule, independent of any source."""
+    while True:
+        await asyncio.sleep(PRUNE_INTERVAL)
+        try:
+            prune_seen()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("prune failed")
 
 
 def prune_seen(max_age: int = 7 * 86400) -> None:

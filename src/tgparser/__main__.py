@@ -57,6 +57,9 @@ async def main() -> None:
         delivery.dp.start_polling(delivery.bot, handle_signals=False),
         delivery.recap_loop(),
         pipeline.run(),
+        # Retention belongs to the core: it used to ride on the Telegram sweep,
+        # which left a deployment reading anything else pruning nothing.
+        store.prune_loop(),
         # One supervised task each: a source that crashes is restarted on its
         # own, and the others never notice.
         *(registry.supervise(source, pipeline.sink) for source in sources),
