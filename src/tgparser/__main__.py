@@ -21,6 +21,7 @@ def _wire(sources: list[registry.Source]) -> None:
     notify.deliver = delivery.deliver
     notify.refresh = delivery.refresh
     notify.alert = delivery.alert
+    notify.deliver_forum = delivery.deliver_forum
 
     # And the bot reaches the sources through these, so /list and /stats can
     # report on platforms this module is the only one to have heard of.

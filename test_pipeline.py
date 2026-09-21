@@ -1,4 +1,5 @@
-"""Self-check: dedup, drafted replies, rendering, claim atomicity, thread fan-out.
+"""Self-check: dedup, drafted replies, rendering, claim atomicity, thread fan-out,
+and the forum mailbox filter.
 
     uv run python test_pipeline.py
 """
@@ -23,6 +24,8 @@ from src.tgparser.core import dedup, llm, notify, pipeline, registry, store  # n
 from src.tgparser.core.config import cfg  # noqa: E402
 from src.tgparser.core.models import Post  # noqa: E402
 from src.tgparser.delivery import telegram as bot  # noqa: E402
+from src.tgparser.sources.mail import adapter as mail  # noqa: E402
+from src.tgparser.sources.mail import store as mail_store  # noqa: E402
 from src.tgparser.sources.reddit import adapter as reddit  # noqa: E402
 from src.tgparser.sources.reddit import apify  # noqa: E402
 from src.tgparser.sources.telegram import adapter as reader  # noqa: E402
@@ -30,6 +33,7 @@ from src.tgparser.sources.telegram import store as tg_store  # noqa: E402
 
 store.connect()
 tg_store.install()
+mail_store.install()
 
 # The Telegram reader as the registry builds it, minus the network.
 tg = reader.TelegramSource()
@@ -1177,6 +1181,651 @@ def test_add_answers_when_the_reader_is_not_connected():
     tg_store.add_source(-1006666666666, "Отключённый чат", None, "live")
     assert asyncio.run(idle.drop("-1006666666666")) == "Удалён «Отключённый чат»."
     assert "не подключён" in asyncio.run(idle.drop("@never_seen"))
+
+# --- forum mailbox -----------------------------------------------------------
+
+# A Discourse notification as it actually arrives: the post in markdown, then
+# the signature block that is identical on every letter.
+N8N_BODY = """Hi everyone,
+
+We run a self-hosted n8n on Hetzner behind Caddy and need someone to move the
+queue over to Redis and push finished orders into Postgres over a webhook.
+
+Long-term, paid hourly.
+
+---
+
+[Visit Topic](https://community.n8n.io/t/need-help/12345/1) or reply to this email to respond.
+
+To unsubscribe from these emails, [click here](https://community.n8n.io/email/unsubscribe/abc).
+"""
+
+
+def letter(body: str = N8N_BODY, **over) -> bytes:
+    """One forum letter. Keyword names are header names with dashes spelled as
+    underscores; a None value removes that header entirely."""
+    headers = {
+        "Date": "Sat, 20 Sep 2026 09:12:00 +0000",
+        "From": "n8n Community <noreply@community.n8n.io>",
+        "To": "nightloom@example.com",
+        "Subject": "[n8n Community] [Jobs] Need help moving the n8n queue to Redis",
+        "Message-Id": "<topic/12345/67890@community.n8n.io>",
+        "List-Id": "n8n Community | Jobs <jobs.community.n8n.io>",
+        "List-Archive": "<https://community.n8n.io/t/need-help/12345>",
+        "X-Discourse-Post-Id": "67890",
+        "X-Discourse-Post-Number": "1",
+        "X-Discourse-Topic-Id": "12345",
+        "X-Discourse-Category": "Jobs",
+        "X-Discourse-Sender": "acme_ops",
+        "Content-Type": 'text/plain; charset="UTF-8"',
+    }
+    for key, value in over.items():
+        name = "-".join(word.capitalize() for word in key.split("_"))
+        if value is None:
+            headers.pop(name, None)
+        else:
+            headers[name] = value
+    raw = "\r\n".join(f"{k}: {v}" for k, v in headers.items()) + "\r\n\r\n" + body
+    return raw.encode()
+
+
+def test_mail_reads_a_new_job_topic():
+    verdict, forum, item = mail.examine(letter())
+    assert verdict == "ok" and forum is mail.FORUMS[0]
+    assert item["title"] == "Need help moving the n8n queue to Redis", "tags are not the title"
+    assert item["topic_id"] == "12345" and item["sender"] == "acme_ops"
+    assert item["link"] == "https://community.n8n.io/t/need-help/12345", "List-Archive, unwrapped"
+    assert item["label"] == "ours", "self-hosted, Redis and Postgres are our work"
+    assert item["body"].startswith("Hi everyone,")
+    assert "Visit Topic" not in item["body"] and "unsubscribe" not in item["body"], \
+        "the signature is the same on every letter and would eat the 800 characters"
+    assert not item["body"].rstrip().endswith("-"), "and so is the rule above it"
+
+
+def test_mail_skips_everything_that_is_not_a_first_post():
+    """A reply carries In-Reply-To; a digest or an admin mail carries no post id
+    at all, which is a different thing and says so."""
+    assert mail.examine(letter(in_reply_to="<topic/12345/67000@community.n8n.io>"))[0] == "reply"
+    assert mail.examine(letter(x_discourse_post_number="7"))[0] == "reply"
+    assert mail.examine(letter(x_discourse_post_id=None))[0] == "not_a_post"
+
+
+def test_mail_skips_contractors_advertising_themselves():
+    for subject in (
+        "[n8n Community] [Jobs] [For Hire] Senior n8n developer, 5 years",
+        "[n8n Community] [Jobs] [Offer] n8n automation studio",
+        "[n8n Community] [Jobs] Experienced integrator for hire",
+        "[n8n Community] [Jobs] HIRE ME for your Make scenarios",
+    ):
+        assert mail.examine(letter(subject=subject))[0] == "self_promo", subject
+
+
+def test_mail_skips_our_own_posts():
+    assert mail.examine(letter(x_discourse_sender="nightloom"))[0] == "ours"
+    assert mail.examine(letter(x_discourse_sender="NightLoom"))[0] == "ours", "case is not identity"
+
+
+def test_mail_needs_one_of_the_watched_sections():
+    _, forum, _ = mail.examine(letter(
+        list_id="n8n Community | Questions <questions.community.n8n.io>",
+        x_discourse_category="Questions",
+    ))
+    assert forum is None, "the rest of the inbox is none of our business"
+
+    # The category says the same thing, for the day List-ID is built differently.
+    verdict, forum, _ = mail.examine(letter(list_id=None))
+    assert (verdict, forum) == ("ok", mail.FORUMS[0])
+
+
+def test_mail_reads_the_make_board_too():
+    verdict, forum, item = mail.examine(letter(
+        subject="[Make Community] [Hire a Pro/Hire Help] Stripe webhook into a Make scenario",
+        list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>",
+        list_archive="<https://community.make.com/t/stripe-webhook/777>",
+        x_discourse_category="Hire a Pro/Hire Help",
+        x_discourse_topic_id="777",
+        body="We need a scenario that verifies the Stripe signature before writing to Airtable.",
+    ))
+    assert verdict == "ok" and forum is mail.FORUMS[1]
+    assert item["title"] == "Stripe webhook into a Make scenario"
+    assert item["link"] == "https://community.make.com/t/stripe-webhook/777"
+
+
+def test_mail_subject_shape_is_not_a_gate():
+    """The headers have already said what the letter is. A forum that changes
+    its subject format must not quietly cost us orders."""
+    verdict, _, item = mail.examine(letter(subject="[n8n Community] Quick fix on a workflow"))
+    assert verdict == "ok"
+    assert item["title"] == "Quick fix on a workflow", "leading tags are still stripped"
+
+
+def test_mail_falls_back_to_a_link_it_can_build():
+    _, _, item = mail.examine(letter(list_archive=None))
+    assert item["link"] == "https://community.n8n.io/t/12345", "/t/<id> is what Discourse redirects"
+
+
+def test_mail_label_separates_our_work_from_the_rest():
+    assert mail.label("Self-hosted n8n on a VPS") == "ours"
+    assert mail.label("self hosted instance, docker compose") == "ours"
+    assert mail.label("Need help with monitoring and deployment") == "ours", "prefixes count"
+    assert mail.label("Looking for someone to redesign our landing") == "any"
+    assert mail.label("rapid therapist questionnaire") == "any", "'api' is not hiding in 'rapid'"
+
+
+def test_mail_body_is_trimmed_to_the_cap():
+    long_post = "word " * 400 + "\n---\n[Visit Topic](https://x) or reply to this email.\n"
+    _, _, item = mail.examine(letter(body=long_post))
+    assert len(item["body"]) <= mail.BODY_CHARS + 1, "800 characters, plus the ellipsis"
+    assert item["body"].endswith("…") and "Visit Topic" not in item["body"]
+
+
+def test_mail_topic_is_alerted_on_once():
+    assert mail_store.claim_topic("t-12345") is True
+    assert mail_store.claim_topic("t-12345") is False, "one topic is one alert, forever"
+    assert mail_store.claim_topic("t-12346") is True
+
+
+def test_mail_state_survives_a_rewrite():
+    mail_store.set_state("probe", "42")
+    mail_store.set_state("probe", "43")
+    assert mail_store.state("probe") == "43"
+    assert mail_store.state("never-written") is None
+
+
+def test_mail_delivers_once_and_counts_every_letter():
+    sent = []
+
+    async def fake_deliver(item):
+        sent.append(item)
+
+    source = mail.FORUMS[0].source
+    today = store.day()
+    before = store.stats_between(today, today).get(source, {})
+    saved = notify.deliver_forum
+    notify.deliver_forum = fake_deliver
+    try:
+        asyncio.run(mail._handle(letter(x_discourse_topic_id="55501")))
+        # The same topic again: a redelivered letter, or a restart mid-cycle.
+        asyncio.run(mail._handle(letter(x_discourse_topic_id="55501")))
+        asyncio.run(mail._handle(letter(
+            x_discourse_topic_id="55502",
+            subject="[n8n Community] [Jobs] [For Hire] n8n consultant",
+        )))
+        asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello"))
+    finally:
+        notify.deliver_forum = saved
+
+    after = store.stats_between(today, today)[source]
+    delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
+    assert len(sent) == 1, "a topic already alerted on must not be sent twice"
+    assert sent[0]["key"].startswith(f"{source}:"), "the ledger key names the forum"
+    assert delta["seen"] == 3, "a letter that belongs to no watched list is not counted at all"
+    assert delta["orders"] == 1 and delta["dupes"] == 1
+    assert delta["dropped"] == 1 and delta["rej:self_promo"] == 1
+
+
+def test_mail_first_run_does_not_replay_the_inbox():
+    """A fresh install starts at the newest letter. Replaying an inbox would be
+    a hundred alerts for topics that closed months ago."""
+    sent, calls = [], []
+
+    async def fake_deliver(item):
+        sent.append(item)
+
+    def fake_fetch(known_validity, last_uid):
+        calls.append((known_validity, last_uid))
+        if last_uid < 0:
+            return 99, 4321, []
+        return 99, last_uid, [(4322, letter(x_discourse_topic_id="9001"))]
+
+    store._db.execute("DELETE FROM mail_state")
+    store._db.commit()
+    saved = mail._fetch_new, notify.deliver_forum
+    mail._fetch_new, notify.deliver_forum = fake_fetch, fake_deliver
+    try:
+        asyncio.run(mail._cycle())
+        assert sent == [], "the first cycle only writes down where the mailbox is"
+        assert mail_store.state("last_uid") == "4321"
+        asyncio.run(mail._cycle())
+    finally:
+        mail._fetch_new, notify.deliver_forum = saved
+
+    assert len(sent) == 1 and sent[0]["topic_id"] == "9001"
+    assert mail_store.state("last_uid") == "4322", "the cursor moves per letter, not per cycle"
+    assert calls == [(0, -1), (99, 4321)], "the second cycle resumes where the first stopped"
+
+
+def test_render_forum_escapes_what_the_client_wrote():
+    text = bot.render_forum({
+        "forum": "n8n · Jobs", "title": "Need <b>help</b> & fast", "sender": "acme_ops",
+        "link": "https://community.n8n.io/t/x/1", "body": "Write to <ops@acme.io>",
+        "label": "ours",
+    })
+    assert "&lt;b&gt;help&lt;/b&gt;" in text and "&amp;" in text, "the body is markdown, not HTML"
+    assert "🎯 наш" in text and "n8n · Jobs" in text
+    assert '<a href="https://community.n8n.io/t/x/1">' in text
+    assert "общий" in bot.render_forum({"title": "Тема", "label": "any"}), \
+        "a card with nothing but a title still renders"
+
+
+class FakeIMAP:
+    """Just enough of imaplib to exercise the IMAP half offline, including the
+    two quirks the adapter has to get right: `response()` answers with the code
+    as its status, and `UID SEARCH n:*` is a range, not a lower bound."""
+
+    def __init__(self, letters: dict, fails: set = frozenset(), gone: set = frozenset(),
+                 validity: bytes = b"1234567"):
+        self.letters = letters
+        self.fails, self.gone = fails, gone
+        self.fetched, self.selected, self.logged_in = [], None, None
+        self.untagged = {"UIDVALIDITY": [validity]}
+
+    def login(self, user, password):
+        self.logged_in = (user, password)
+        return "OK", [b"LOGIN completed"]
+
+    def select(self, mailbox, readonly=False):
+        self.selected = (mailbox, readonly)
+        return "OK", [str(len(self.letters)).encode()]
+
+    def response(self, code):
+        # Not "OK": imaplib hands back the code itself as the status.
+        return code, self.untagged.pop(code, [None])
+
+    def logout(self):
+        return "BYE", [b""]
+
+    def noop(self):
+        return "OK", [b""]
+
+    def uid(self, command, *args):
+        args = [a for a in args if a is not None]
+        uids = sorted(self.letters)
+        if command == "SEARCH":
+            spec = " ".join(args).removeprefix("UID ").strip()
+            if spec == "*:*":
+                hits = uids[-1:]
+            else:
+                low = int(spec.split(":")[0])
+                # The quirk this exists for: a range starting past the newest uid
+                # is not empty, the server answers with that newest message.
+                hits = [u for u in uids if u >= low] or uids[-1:]
+            return "OK", [" ".join(str(u) for u in hits).encode()]
+        if command == "FETCH":
+            uid = int(args[0])
+            self.fetched.append((uid, args[1]))
+            if uid in self.fails:
+                return "NO", [None]
+            if uid in self.gone:
+                # Deleted between the search and the fetch: OK, and nothing in it.
+                return "OK", [None]
+            return "OK", [(f"1 (UID {uid} BODY[] ".encode(), self.letters[uid]), b")"]
+        raise AssertionError(command)
+
+
+def test_mail_search_survives_the_uid_range_quirk():
+    conn = FakeIMAP({10: letter(x_discourse_topic_id="810"), 11: letter(x_discourse_topic_id="811")})
+    saved = mail._conn
+    mail._conn = conn
+    try:
+        _, _, nothing = mail._fetch_new(mail._validity, 11)
+        assert nothing == [], "'12:*' answers with the newest letter; it is not a new one"
+        _, _, fresh = mail._fetch_new(mail._validity, 10)
+        assert [uid for uid, _ in fresh] == [11]
+        _, baseline, _ = mail._fetch_new(mail._validity, -1)
+        assert baseline == 11, "with no cursor, start at the newest letter"
+    finally:
+        mail._conn = saved
+    assert conn.fetched and all("PEEK" in spec for _, spec in conn.fetched), \
+        "a plain BODY[] fetch would mark the letter read on the server"
+
+
+def test_mail_connect_is_read_only_and_reads_the_uidvalidity():
+    """EXAMINE, and a UIDVALIDITY that is actually parsed: imaplib's response()
+    returns the code as its status, so checking it for "OK" silently left the
+    adapter unable to notice a rebuilt mailbox."""
+    conn = FakeIMAP({})
+    saved_cls, saved_conn, saved_validity = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity
+    mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: conn
+    mail._conn = None
+    try:
+        assert mail._connect() is conn
+        assert conn.selected == (mail.FOLDER, True), "read-only, so nothing can be flagged"
+        assert conn.logged_in == (mail.USER, mail.PASSWORD)
+        assert mail._validity == 1234567, "a validity of 0 would never re-baseline"
+    finally:
+        mail.imaplib.IMAP4_SSL, mail._conn, mail._validity = saved_cls, saved_conn, saved_validity
+
+
+def test_mail_topic_ids_do_not_collide_between_the_two_boards():
+    """Topic ids are per forum and both boards are in the same low range, so a
+    bare id as the ledger key would let one board silence the other."""
+    _, _, n8n = mail.examine(letter(x_discourse_topic_id="4120"))
+    _, _, make = mail.examine(letter(
+        subject="[Make Community] [Hire a Pro/Hire Help] Airtable sync",
+        list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>",
+        x_discourse_category="Hire a Pro/Hire Help",
+        x_discourse_topic_id="4120",
+    ))
+    assert n8n["key"] != make["key"] and n8n["topic_id"] == make["topic_id"] == "4120"
+    assert mail_store.claim_topic(n8n["key"]), "first board, first alert"
+    assert mail_store.claim_topic(make["key"]), "the other board's topic 4120 is a different topic"
+
+
+def test_mail_cursor_never_passes_a_letter_it_could_not_read():
+    conn = FakeIMAP({20: letter(), 21: letter()}, fails={21})
+    saved = mail._conn
+    mail._conn = conn
+    try:
+        try:
+            mail._fetch_new(mail._validity, 19)
+        except mail.imaplib.IMAP4.error:
+            pass
+        else:
+            raise AssertionError("a letter that answered NO must stop the cycle, not be skipped")
+
+        # A letter deleted from the phone between the search and the fetch is a
+        # different thing: it is gone, and waiting for it would wedge the loop.
+        conn = FakeIMAP({22: letter(), 23: letter()}, gone={22})
+        mail._conn = conn
+        _, _, letters = mail._fetch_new(mail._validity, 21)
+        assert [uid for uid, _ in letters] == [23]
+    finally:
+        mail._conn = saved
+
+
+def test_mail_gives_the_claim_back_when_the_send_fails():
+    """Telegram being down raises past the delivery channel. The topic must not stay
+    claimed, or the retry would count it as a duplicate and lose the order."""
+    async def boom(item):
+        raise RuntimeError("telegram is down")
+
+    raw = letter(x_discourse_topic_id="7700")
+    saved = notify.deliver_forum
+    notify.deliver_forum = boom
+    try:
+        asyncio.run(mail._handle(raw))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("the failure has to reach the cycle, which keeps the cursor back")
+    finally:
+        notify.deliver_forum = saved
+
+    _, _, item = mail.examine(raw)
+    assert mail_store.claim_topic(item["key"]), "the topic is free again for the next read"
+
+
+def test_mail_label_reads_the_whole_post_not_the_excerpt():
+    """Job posts put the stack in a requirements block at the bottom, which is
+    exactly what the 800-character clip cuts off."""
+    tail = "Stack: Postgres and Redis, self-hosted."
+    post = "We are a small agency looking for a long-term partner. " * 20 + tail
+    _, _, item = mail.examine(letter(body=post))
+    assert tail not in item["body"], "the stack sits past what the card shows"
+    assert item["label"] == "ours"
+
+
+def test_mail_first_letter_into_an_empty_inbox_is_delivered():
+    """A fresh mailbox baselines at uid 0, and a missing cursor is not uid 0:
+    reading them as the same swallows the first letter that ever arrives."""
+    sent = []
+
+    async def fake_deliver(item):
+        sent.append(item)
+
+    store._db.execute("DELETE FROM mail_state")
+    mail_store.set_state("uidvalidity", str(mail._validity))
+    store._db.commit()
+    saved_conn, saved_deliver = mail._conn, notify.deliver_forum
+    notify.deliver_forum = fake_deliver
+    try:
+        mail._conn = FakeIMAP({})
+        asyncio.run(mail._cycle())
+        assert sent == [] and mail_store.state("last_uid") == "0", \
+            "an empty inbox still writes down where it starts"
+        mail._conn = FakeIMAP({7: letter(x_discourse_topic_id="7007")})
+        asyncio.run(mail._cycle())
+    finally:
+        mail._conn, notify.deliver_forum = saved_conn, saved_deliver
+
+    assert [i["topic_id"] for i in sent] == ["7007"], "the first letter is an alert, not a baseline"
+    assert mail_store.state("last_uid") == "7"
+
+
+def test_mail_without_a_sender_is_not_mistaken_for_our_own_post():
+    """With MAIL_SELF left blank, comparing two empty strings would call every
+    letter our own and drop the entire feed."""
+    saved = mail.SELF
+    mail.SELF = ""
+    try:
+        verdict, _, item = mail.examine(letter(x_discourse_sender=None))
+        assert verdict == "ok" and item["sender"] is None
+    finally:
+        mail.SELF = saved
+
+
+def test_mail_reads_a_letter_shaped_the_way_discourse_sends_them():
+    """The fixtures above are single-part ASCII. The real thing is
+    multipart/alternative, quoted-printable, with an encoded subject."""
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["From"] = "n8n Community <noreply@community.n8n.io>"
+    msg["Subject"] = "[n8n Community] [Jobs] Café API sur un n8n self-hosted"
+    msg["List-Id"] = "n8n Community | Jobs <jobs.community.n8n.io>"
+    msg["List-Archive"] = "<https://community.n8n.io/t/cafe-api/4242>"
+    msg["X-Discourse-Post-Id"] = "9001"
+    msg["X-Discourse-Topic-Id"] = "4242"
+    msg["X-Discourse-Category"] = "Jobs"
+    msg["X-Discourse-Sender"] = "le_client"
+    msg.set_content(
+        "Nous avons besoin d'une API café déployée sur Docker.\n\n"
+        "---\n\n[Visit Topic](https://community.n8n.io/t/cafe-api/4242/1)"
+        " or reply to this email to respond.\n"
+    )
+    msg.add_alternative("<p>Nous avons besoin d'une API caf\u00e9.</p>", subtype="html")
+    raw = msg.as_bytes()
+    assert b"=?utf-8?" in raw.lower(), "the subject really is RFC 2047 encoded"
+
+    verdict, forum, item = mail.examine(raw)
+    assert verdict == "ok" and forum is mail.FORUMS[0]
+    assert item["title"] == "Café API sur un n8n self-hosted", "encoded subjects decode"
+    assert item["body"] == "Nous avons besoin d'une API café déployée sur Docker."
+    assert item["label"] == "ours"
+
+
+def test_mail_falls_back_to_the_html_part():
+    """Discourse sends both parts, but an HTML-only letter must not turn into a
+    card with nothing to read."""
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["Subject"] = "[n8n Community] [Jobs] Webhook work"
+    msg["List-Id"] = "n8n Community | Jobs <jobs.community.n8n.io>"
+    msg["X-Discourse-Post-Id"] = "3"
+    msg["X-Discourse-Topic-Id"] = "4243"
+    msg["X-Discourse-Sender"] = "client"
+    msg.set_content("<p>We need a <b>webhook</b> &amp; a queue worker.</p>", subtype="html")
+
+    _, _, item = mail.examine(msg.as_bytes())
+    assert "webhook" in item["body"] and "<b>" not in item["body"], "tags out, text kept"
+    assert "&amp;" not in item["body"] and "&" in item["body"], "entities are unescaped"
+    assert item["label"] == "ours"
+
+
+def test_forum_card_fails_only_when_nothing_got_through():
+    """The mailbox reader reads a raised send as "not delivered" and keeps the
+    letter, so a single dead destination must not look like an outage."""
+    from aiogram.exceptions import TelegramAPIError, TelegramMigrateToChat, TelegramNetworkError
+
+    store.add_subscriber(4242)
+    item = {"forum": "n8n · Jobs", "title": "Queue work", "body": "b", "label": "any",
+            "link": "https://community.n8n.io/t/x/1", "topic_id": "1", "key": "mail:n8n:1"}
+    tried = []
+
+    async def dead(chat_id, thread_id, text, markup=None):
+        tried.append(chat_id)
+        raise TelegramNetworkError(method=None, message="connection reset")
+
+    async def flaky(chat_id, thread_id, text, markup=None):
+        tried.append(chat_id)
+        if chat_id == 4242:
+            return object()  # one destination is enough to call it delivered
+        raise TelegramNetworkError(method=None, message="connection reset")
+
+    saved = bot._send
+    try:
+        bot._send = dead
+        try:
+            asyncio.run(bot.deliver_forum(item))
+        except TelegramAPIError:
+            pass
+        else:
+            raise AssertionError("nothing got through, so the letter has to be kept")
+        assert tried, "every destination is tried before giving up"
+
+        # One destination reachable is a delivery, not an outage: raising here
+        # would re-send the card to everyone who already got it.
+        bot._send = flaky
+        asyncio.run(bot.deliver_forum(item))
+
+        # And the case that actually wedges a feed: _send swallows a
+        # TelegramBadRequest — a deleted topic, a card the API will not take —
+        # and returns None without dropping the destination. Nothing got
+        # through, but retrying it every minute forever would stop the mailbox.
+        async def refused(chat_id, thread_id, text, markup=None):
+            # None is exactly what _send returns after a swallowed BadRequest.
+            tried.append(chat_id)
+
+        bot._send = refused
+        asyncio.run(bot.deliver_forum(item))
+
+        # The same thing arriving as an exception. A group Telegram upgraded to
+        # a supergroup answers TelegramMigrateToChat under its old id — forever,
+        # since nothing rewrites the bound target — and that is a sibling of
+        # TelegramBadRequest, not a subclass, so _send never sees it.
+        async def migrated(chat_id, thread_id, text, markup=None):
+            tried.append(chat_id)
+            raise TelegramMigrateToChat(
+                method=None, message="group upgraded", migrate_to_chat_id=-1009999999999
+            )
+
+        bot._send = migrated
+        asyncio.run(bot.deliver_forum(item))
+    finally:
+        bot._send = saved
+        store.remove_subscriber(4242)
+
+
+def test_mail_rebuilt_mailbox_starts_over_at_the_newest_letter():
+    """UIDVALIDITY is the only signal that the uids restarted. _connect reads
+    it and _fetch_new acts on it — this is the test that joins the two halves,
+    which is what made the broken read of it invisible before."""
+    sent = []
+
+    async def fake_deliver(item):
+        sent.append(item)
+
+    store._db.execute("DELETE FROM mail_state")
+    store._db.commit()
+    saved = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity, notify.deliver_forum
+    mail._conn = None
+    mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
+        {40: letter(x_discourse_topic_id="8001")}, validity=b"111"
+    )
+    notify.deliver_forum = fake_deliver
+    try:
+        asyncio.run(mail._cycle())
+        assert (mail_store.state("uidvalidity"), mail_store.state("last_uid")) == ("111", "40")
+
+        # The folder is rebuilt: same mailbox, new numbering from 1.
+        mail._conn = None
+        mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
+            {1: letter(x_discourse_topic_id="8002")}, validity=b"222"
+        )
+        asyncio.run(mail._cycle())
+    finally:
+        mail.imaplib.IMAP4_SSL, mail._conn, mail._validity, notify.deliver_forum = saved
+
+    assert mail_store.state("uidvalidity") == "222"
+    assert mail_store.state("last_uid") == "1", "the cursor follows the new numbering"
+    assert sent == [], "a rebuild re-baselines; it does not replay the folder"
+
+
+def test_mail_one_unreadable_letter_does_not_stop_the_feed_forever():
+    """The cursor waits for a letter the server refuses — but not indefinitely,
+    or one bad uid would hold up every order behind it."""
+    sent = []
+
+    async def fake_deliver(item):
+        sent.append(item)
+
+    store._db.execute("DELETE FROM mail_state")
+    mail_store.set_state("uidvalidity", str(mail._validity))
+    mail_store.set_state("last_uid", "49")
+    conn = FakeIMAP(
+        {50: letter(x_discourse_topic_id="8100"), 51: letter(x_discourse_topic_id="8101")},
+        fails={50},
+    )
+    saved = mail._conn, notify.deliver_forum, dict(mail._retries)
+    mail._conn, notify.deliver_forum = conn, fake_deliver
+    mail._retries.clear()
+    try:
+        for attempt in range(mail.RETRIES - 1):
+            try:
+                asyncio.run(mail._cycle())
+            except mail.imaplib.IMAP4.error:
+                pass
+            else:
+                raise AssertionError(f"attempt {attempt}: a refused fetch has to fail the cycle")
+            assert mail_store.state("last_uid") == "49", "the cursor stays behind the letter"
+            assert sent == [], "and nothing behind it is delivered out of order"
+        asyncio.run(mail._cycle())  # the last attempt gives up on uid 50
+    finally:
+        mail._conn, notify.deliver_forum = saved[0], saved[1]
+        mail._retries.clear()
+        mail._retries.update(saved[2])
+
+    assert [i["topic_id"] for i in sent] == ["8101"], "the letter behind it finally gets through"
+    assert mail_store.state("last_uid") == "51"
+
+
+def test_mail_gives_up_on_a_card_telegram_keeps_refusing():
+    """Which failures are permanent is not something a list of exception classes
+    can be trusted to know, so the retry is bounded whatever they say."""
+    from aiogram.exceptions import TelegramNetworkError
+
+    raw = letter(x_discourse_topic_id="7800")
+    key = f"{mail.FORUMS[0].source}:7800"
+
+    async def down(item):
+        raise TelegramNetworkError(method=None, message="connection reset")
+
+    def claimed():
+        row = store._db.execute("SELECT 1 FROM mail_seen WHERE topic_id=?", (key,)).fetchone()
+        return row is not None
+
+    saved_deliver, saved_fails = notify.deliver_forum, dict(mail._send_fails)
+    notify.deliver_forum = down
+    mail._send_fails.clear()
+    try:
+        for attempt in range(mail.RETRIES - 1):
+            try:
+                asyncio.run(mail._handle(raw))
+            except TelegramNetworkError:
+                pass
+            else:
+                raise AssertionError(f"attempt {attempt}: the cycle has to see the failure")
+            assert not claimed(), "the topic goes back, so the next cycle can deliver it"
+        asyncio.run(mail._handle(raw))  # the last one gives up instead of raising
+    finally:
+        notify.deliver_forum = saved_deliver
+        mail._send_fails.clear()
+        mail._send_fails.update(saved_fails)
+
+    assert claimed(), "the claim stays, so this card is not retried for ever"
+    assert mail._send_fails.get(key) is None, "and the counter does not leak"
 
 
 for name, fn in sorted(globals().items()):

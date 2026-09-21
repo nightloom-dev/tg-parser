@@ -30,7 +30,14 @@ from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType, ParseMode
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+    TelegramServerError,
+)
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     CallbackQuery,
@@ -161,6 +168,27 @@ def render_draft(payload: dict) -> str:
         f"<i>Сгенерирован по шаблону, перечитай перед отправкой.</i>\n\n"
         f"<pre>{html.escape(str(payload.get('reply') or ''))}</pre>"
     )
+
+
+# A topic off a forum job board, as it arrived by mail. No tier and no model
+# behind it: the letter is one topic, already written by the client.
+FORUM_LABELS = {"ours": "🎯 наш", "any": "общий"}
+
+
+def render_forum(item: dict) -> str:
+    """Card for a forum topic. Every field comes from the letter itself, so the
+    body is escaped rather than parsed — it is markdown, not HTML."""
+    e = lambda v: html.escape(str(v))  # noqa: E731
+    label = FORUM_LABELS.get(item.get("label", "any"), FORUM_LABELS["any"])
+    lines = [f"<i>{e(item.get('forum') or 'форум')} · {e(label)}</i>",
+             f"<b>{e(item.get('title') or 'Новая тема')}</b>"]
+    if who := item.get("sender"):
+        lines.append(f"👤 {e(who)}")
+    if body := item.get("body"):
+        lines.append(f"\n{e(body)}")
+    if link := item.get("link"):
+        lines.append(f'\n<a href="{e(link)}">Тема на форуме</a>')
+    return _clip(lines)
 
 
 # Header first, then the columns that answer "is this source worth keeping".
@@ -365,6 +393,43 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         msg = await _send(chat_id, thread_id, text, markup)
         if msg:
             store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
+
+
+async def deliver_forum(item: dict) -> None:
+    """A forum topic goes everywhere a clean order goes.
+
+    No deliveries row is kept: a mailed topic has no repost to fold into it
+    later, so there is never a card to edit.
+
+    Raises only when Telegram itself would not take the card — an outage, not a
+    destination that is simply gone. The mailbox reader reads a raised send as
+    "this letter was not delivered" and keeps it for another cycle, so the
+    distinction is what stands between a lost order and a feed that retries one
+    undeliverable card forever. A card `_send` rejects outright (a deleted topic
+    answers `TelegramBadRequest`, which does not drop the destination) is as
+    delivered as it will ever be: logged, and not worth stopping the mailbox for.
+    """
+    text = render_forum(item)
+    if cfg.dry_run:
+        log.info("[dry-run] would send forum topic %s:\n%s\n", item.get("topic_id"), text)
+        return
+    sent = retryable = 0
+    for chat_id, thread_id in _destinations("a"):
+        try:
+            sent += bool(await _send(chat_id, thread_id, text))
+        except (TelegramNetworkError, TelegramServerError):
+            # The two that say nothing about this card or this destination.
+            retryable += 1
+            log.warning("forum card to %s/%s failed, will retry", chat_id, thread_id)
+        except TelegramAPIError:
+            # Everything else aiogram raises past _send is permanent for this
+            # destination: a group migrated to a supergroup under its old id, a
+            # chat that is gone, a token that is not valid. All of them are
+            # siblings of TelegramBadRequest rather than subclasses, so none of
+            # them is swallowed upstream, and none of them improves by waiting.
+            log.exception("forum card to %s/%s refused", chat_id, thread_id)
+    if retryable and not sent:
+        raise TelegramAPIError(method=None, message="forum card reached no destination")
 
 
 async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
