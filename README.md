@@ -4,9 +4,9 @@ Order-hunting aggregator. Several platforms are read in parallel, a two-stage
 LLM pipeline picks out real client orders, and a Telegram bot delivers each one
 to a group topic and to team members' DMs.
 
-Two sources ship today — Telegram chats over MTProto, and `r/forhire` scraped
-through Apify. They share everything downstream of the read: one normalised
-post, one classifier, one strict gate, one dedup ledger, one feed.
+Two sources ship with the full pipeline — Telegram chats over MTProto, and
+`r/forhire` scraped through Apify. They share everything downstream of the read:
+one normalised post, one classifier, one strict gate, one dedup ledger, one feed.
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
 shaped through. Stage 2 is the strict gate: a clean order goes to the group feed
@@ -16,6 +16,11 @@ work for hire (self-promo, ads, digests, bait, non-dev roles) is counted in
 
 Every order that survives all of that and turns out to be new also gets a
 drafted first message to the client, one button-tap away from the card.
+
+A third, much simpler source rides alongside them: the n8n and Make community
+job boards, read out of a mailbox rather than off the sites. It is model-free —
+a letter is already one topic — so it skips both stages and delivers straight. See [forum job
+boards](#forum-job-boards-by-mail).
 
 See [PROJECT.md](PROJECT.md) for scope and rationale.
 
@@ -38,7 +43,9 @@ both know about the core, the core knows about neither. Paths below are under
 | `delivery/telegram.py` | the bot: commands, rendering, delivery, recap |
 | `sources/telegram/` | MTProto reader: live events + history polling |
 | `sources/reddit/` | one subreddit, scraped through Apify |
+| `sources/mail/` | forum job boards: IMAP reader, header filter, alerts |
 | `__main__.py` | validation, wiring, one supervised task per source |
+| `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter |
 | `test_pipeline.py` | self-check, no framework (repo root) |
 
 ## Setup
@@ -151,7 +158,7 @@ place for it.
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
 | `/add <@chat>` | anywhere | admin | monitor a Telegram chat, channel, or `t.me/+hash` invite |
 | `/remove <@chat\|id>` | anywhere | admin | stop monitoring it |
-| `/list` | anywhere | admin | sources with ids, topics, subscriber count |
+| `/list` | anywhere | admin | sources with ids (`📬` = a forum mailbox feed), topics, subscriber count |
 | `/stats [days]` | anywhere | admin | per-source message counts by pipeline stage |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 
@@ -160,8 +167,8 @@ so there are no ids to look up by hand. In a group without topics it binds the
 group itself.
 
 `/add` and `/remove` belong to Telegram, the one source whose feeds are
-discovered at runtime. Reddit is configured in `.env` and appears in `/list`
-read-only.
+discovered at runtime. Reddit and the mailbox are configured in `.env` and
+appear in `/list` read-only.
 
 ## Stats and the daily recap
 
@@ -323,6 +330,111 @@ in `REPLY_TIERS` — tier A alone by default. Set it to `a b` to draft for
 doubtful cards too, or leave it empty to turn the feature off. The call is
 capped by `REPLY_TIMEOUT`: delivery waits on the draft, so a provider that hangs
 loses the draft, never the order.
+
+## Forum job boards, by mail
+
+The n8n and Make communities both post client work in one section — `Jobs` and
+`Hire a Pro/Hire Help` — and both forbid reading the site with a script: their
+rules say so and `robots.txt` closes the section feeds and the search. So
+nothing here touches either site. Instead the account is subscribed to those
+sections, the forum mails it on every new topic, and `sources/mail/` reads that
+mailbox. Same for Reddit, Skool and Discord: their rules say no, so they are not
+read at all.
+
+Switch it on by adding `mail` to `SOURCES` and filling the `MAIL_*` block in
+`.env.example` (Gmail: IMAP enabled in settings, 2FA on, an **app password** —
+the account password will not do). It is a source like the others: not listed in
+`SOURCES` it is never loaded, so a host with no mailbox still runs the Telegram
+side, and a mailbox that will not open takes down its own adapter and nothing
+else.
+
+**Nothing in the inbox is ever modified.** The folder is opened with `EXAMINE`
+and every fetch is a `BODY.PEEK`, so the server itself refuses to set `\Seen`,
+and neither `STORE`, `DELETE` nor `CLOSE` is ever sent. The mailbox stays
+exactly as a human left it.
+
+A letter becomes a card when all of this holds:
+
+| Check | Why |
+|---|---|
+| `X-Discourse-Post-Id` present, no `In-Reply-To` | the first post of a topic; replies carry the reference, digests carry no post id |
+| `List-ID` names a watched section | `jobs.community.n8n.io` or `hire-help.hire-a-pro.community.make.com`, with `X-Discourse-Category` as the fallback |
+| subject is not an advert | `[for hire]`, `[offer]`, `for hire`, `hire me` — contractors selling themselves, not clients buying |
+| `X-Discourse-Sender` is not us | `MAIL_SELF`, default `nightloom` |
+| `X-Discourse-Topic-Id` is new | claimed in `mail_seen`, which `prune_seen` never touches. The key names the forum too (`-101:4120`): topic ids are per forum and both boards are in the same range, so a bare id would let one board silence the other |
+
+The subject's shape (`[n8n Community] [Jobs] <title>`) is used to lift the title
+out, not to reject anything: the headers have already said what the letter is,
+and a forum changing its subject format must not quietly cost us orders. A
+subject that does not match is logged and delivered anyway.
+
+The card carries the title, the author, the link from `List-Archive`, the first
+`MAIL_BODY_CHARS` (800) characters of the post with the forum's signature block
+cut off, and one label: **наш** when the title or the post names something we
+actually do — the list is `OURS_WORDS` in the adapter, overridable with `MAIL_OURS_WORDS`
+— or **общий** otherwise. The label reads the whole post, not the 800 characters
+shown, because a job post tends to put its stack in a requirements block at the
+bottom. Words match as prefixes, so `monitor` catches `monitoring`, while the
+left-hand boundary keeps `api` out of `rapid`; the cost of that is a rare false
+positive (`apiary`) and a spelling the list does not carry (`selfhosted` as one
+word), both cheap next to missing a real match.
+
+No model is involved and neither LLM bill moves: a forum letter is already one
+topic written by the client, so there is nothing to classify or parse — it is
+the one source that never calls the pipeline's `sink`. Both boards are feeds
+like any other (`📬` in `/list`, ids `mail:n8n` and `mail:make`), so `/stats`
+counts them the same way: `seen` letters from that section, `passed` first
+posts, `orders` cards sent, `dupes` topics already alerted on, `dropped`
+everything filtered out.
+
+The forum holds a new topic for about ten minutes before mailing it, which is
+its own setting and not worth working around — so the loop polls once a minute
+(`MAIL_POLL`) and IDLE would buy nothing that matters. Position is kept as
+`UIDVALIDITY` plus the highest uid handled; a first run starts at the newest
+letter rather than replaying the inbox as alerts, and a mailbox rebuilt under a
+new `UIDVALIDITY` re-baselines the same way. A mailbox with nothing in it yet
+still writes that baseline down, so the first letter to ever arrive is an alert
+and not a starting point.
+
+The cursor moves one letter at a time and only once that letter is done, so
+nothing is ever walked past: a `FETCH` the server refuses, or a send that fails
+because Telegram is down, ends the cycle with the cursor still behind the letter
+and the whole batch is read again a minute later. A claimed topic is given back
+when its send fails, for the same reason.
+
+Retrying is bounded on both sides, because one letter must not be able to stop
+the feed for good. A `FETCH` that keeps failing is given up on after
+`MAIL_RETRIES` (5) cycles with an `ERROR` naming the uid, and a card that keeps
+failing to send is given up on the same way, with the topic left claimed so it
+is not tried again.
+
+A card Telegram *refuses* does not even get that far: only a network or server
+error with no destination reached at all keeps the letter for another cycle.
+Everything else aiogram raises is permanent for that destination — a group
+Telegram upgraded to a supergroup answers `TelegramMigrateToChat` under its old
+id forever, a deleted topic answers `TelegramBadRequest`, and neither is a
+subclass of the other — so each is logged and treated as delivered as far as the
+mailbox is concerned. The `MAIL_RETRIES` bound sits underneath that on purpose:
+which failures are permanent is not something a list of exception classes can be
+trusted to know, and the feed must not depend on getting it right. A mailbox that stops answering reaches the admins exactly like a
+dead LLM provider does: after `MAIL_ALERT_AFTER` failed cycles, repeated every
+`MAIL_ALERT_EVERY` seconds — and the alert says whether it was the mailbox or
+something after it, so a Telegram outage does not send anyone looking at their
+app password.
+
+Before trusting the filter against a real inbox, dump one:
+
+```bash
+set -a && . ./.env && set +a && uv run python scripts/mailprobe.py 5
+```
+
+It prints the headers of the last few letters, the verdict each one gets and the
+card that would be built — read-only, like everything else here. `--all` prints
+every header, which is how to spot one the filter does not know about yet.
+
+Later, and deliberately not in this version: the monthly Hacker News "Freelancer?
+Seeking freelancer?" thread through `hn.algolia.com`, and a weekly Jobicy pull as
+a list of companies to write to.
 
 ## Reading modes (Telegram)
 
