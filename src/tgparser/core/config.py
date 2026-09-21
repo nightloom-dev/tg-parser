@@ -49,6 +49,10 @@ class Config:
     # the log for hours, and keep reminding them while it stays down.
     llm_alert_after = int(os.environ.get("LLM_ALERT_AFTER", "3"))
     llm_alert_every = float(os.environ.get("LLM_ALERT_EVERY", "1800"))
+    # A router alias serves a different model per call, and some of them
+    # cannot answer in JSON at all — retrying is what lands on one that
+    # can. See core.llm._json_call for why that beats the fallback.
+    llm_json_attempts = max(1, int(os.environ.get("LLM_JSON_ATTEMPTS", "3")))
 
     # --- Behaviour knobs ---
     db_path = os.environ.get("DB_PATH", "tgparser.db")

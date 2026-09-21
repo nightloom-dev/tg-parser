@@ -278,7 +278,7 @@ def _loads(raw: str) -> dict:
 # answers "User Safety: safe" to any prompt on earth. Retrying is what fixes
 # that, because the next call lands on a different model; the attempt is cheap
 # next to the batch of messages that otherwise skips the stage entirely.
-_JSON_ATTEMPTS = max(1, int(os.environ.get("LLM_JSON_ATTEMPTS", "3")))
+_JSON_ATTEMPTS = cfg.llm_json_attempts
 
 
 async def _json_call(model: str, system: str, user: str) -> dict:
