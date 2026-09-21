@@ -12,6 +12,7 @@ import os
 import re
 from datetime import datetime
 
+from ...core import registry
 from ...core.models import Post
 from ...core.registry import Sink
 from .rss import BASE, MAX_LIMIT, Reddit, RedditError, RedditFatal
@@ -264,6 +265,9 @@ class RedditSource:
             log.error("reddit: fetch failed, retrying at the next interval: %s", exc)
             return
 
+        # The listing arrived, which is the only thing "reddit is alive" can
+        # mean here — a quiet subreddit answers with the same 200 as a busy one.
+        registry.beat(NAME)
         fresh, usable = 0, 0
         found: set[str] = set()
         for item in items:

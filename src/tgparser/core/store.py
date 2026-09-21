@@ -279,9 +279,12 @@ def add_subscriber(user_id: int) -> None:
     _db.commit()
 
 
-def remove_subscriber(user_id: int) -> None:
-    _db.execute("DELETE FROM subscribers WHERE user_id=?", (user_id,))
+def remove_subscriber(user_id: int) -> bool:
+    """True when somebody was actually unsubscribed — which is what tells a
+    silent drop (blocked bot, deleted topic) from a no-op worth no alert."""
+    cur = _db.execute("DELETE FROM subscribers WHERE user_id=?", (user_id,))
     _db.commit()
+    return cur.rowcount > 0
 
 
 def list_subscribers() -> list[int]:
@@ -368,6 +371,14 @@ def append_link(order_id: int, link: str) -> list[str] | None:
     return links
 
 
+def last_orders(limit: int = 5) -> list[sqlite3.Row]:
+    """The newest orders, whole, so the bot can redraw a card that scrolled
+    away. Bounded by prune_seen like everything else in this table."""
+    return _db.execute(
+        "SELECT id, payload, links FROM orders ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+
 def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int) -> None:
     _db.execute(
         "INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)",
@@ -420,6 +431,26 @@ def stats_between(first_day: str, last_day: str) -> dict[str, dict[str, int]]:
     )
     for row in rows:
         out.setdefault(row["source"], {})[row["kind"]] = int(row["n"])
+    return out
+
+
+def stats_by_day(first_day: str, last_day: str, sources: list[str] | None = None) -> dict:
+    """{day: {kind: n}} over an inclusive range, optionally for a few feeds only.
+
+    The same rows stats_between reads, folded the other way: one sum per week
+    hides the day a source died, because the days it was alive cover for it.
+    """
+    out: dict[str, dict[str, int]] = {}
+    if sources is not None and not sources:
+        return out  # `IN ()` is not valid SQL, and the answer is empty anyway
+    sql = ("SELECT day, kind, SUM(n) n FROM stats"
+           " WHERE day BETWEEN ? AND ? AND source != ?")
+    args: list = [first_day, last_day, GLOBAL]
+    if sources is not None:
+        sql += f" AND source IN ({','.join('?' * len(sources))})"
+        args += sources
+    for row in _db.execute(sql + " GROUP BY day, kind", args):
+        out.setdefault(row["day"], {})[row["kind"]] = int(row["n"])
     return out
 
 

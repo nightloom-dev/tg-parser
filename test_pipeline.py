@@ -18,9 +18,10 @@ import json  # noqa: E402
 import logging  # noqa: E402
 import pathlib  # noqa: E402
 import re  # noqa: E402
+import time  # noqa: E402
 from difflib import SequenceMatcher  # noqa: E402
 
-from src.tgparser.core import dedup, llm, notify, pipeline, registry, store  # noqa: E402
+from src.tgparser.core import dedup, llm, logs, notify, pipeline, registry, store  # noqa: E402
 from src.tgparser.core.config import cfg  # noqa: E402
 from src.tgparser.core.models import Post  # noqa: E402
 from src.tgparser.delivery import telegram as bot  # noqa: E402
@@ -2165,6 +2166,402 @@ def test_mail_gives_up_on_a_card_telegram_keeps_refusing():
 
     assert claimed(), "the claim stays, so this card is not retried for ever"
     assert mail._send_fails.get(key) is None, "and the counter does not leak"
+
+
+# --- the operator's commands -------------------------------------------------
+
+class Msg:
+    """The handful of Message attributes the handlers actually touch.
+
+    A real aiogram Message needs a Bot, an update and a chat object; the
+    commands read four fields off it and answer, so this is the whole surface.
+    """
+
+    def __init__(self, user_id=7, chat_id=7, chat_type="private", thread_id=None, topic=False):
+        import types as _types
+        self.chat = _types.SimpleNamespace(id=chat_id, type=chat_type, title="Группа")
+        self.from_user = _types.SimpleNamespace(id=user_id)
+        self.message_thread_id = thread_id
+        self.is_topic_message = topic
+        self.replies: list[str] = []
+
+    async def answer(self, text, **_):
+        self.replies.append(text)
+
+
+def args(text: str):
+    """CommandObject as the handlers read it — only `.args` is ever touched."""
+    import types as _types
+    return _types.SimpleNamespace(args=text)
+
+
+def test_status_answers_the_question_that_used_to_need_ssh():
+    """Every number /status prints comes from somewhere that already knew it —
+    the point of the command is that nobody has to open journald to read them."""
+    saved = dict(registry.health)
+    registry.health.clear()
+    try:
+        registry.beat("reddit")
+        broken = registry._state("mail")
+        broken.update(started_at=time.time() - 3600, restarts=3,
+                      error="IMAP4.error: AUTHENTICATIONFAILED")
+        text = "\n".join(bot.status_lines())
+
+        assert "reddit" in text and "mail" in text, "every supervised source is named"
+        assert "перезапусков: 3" in text, "a source that keeps dying says how often"
+        assert "AUTHENTICATIONFAILED" in text, "and why, without opening the log"
+        assert "успешный опрос" in text, "the heartbeat is what tells quiet from dead"
+        assert "DRY_RUN" in text, "the one setting that looks exactly like no orders"
+        assert "очередь 0" in text, "queue depth comes from the pipeline itself"
+        assert bot.BOT_TOKEN not in text and cfg.llm_api_key not in text, \
+            "a secret must never reach a chat that outlives it"
+        assert "BOT_TOKEN задан" in text, "only whether it is set"
+        assert len(bot._clip(bot.status_lines())) <= 4096
+    finally:
+        registry.health.clear()
+        registry.health.update(saved)
+
+
+def test_supervise_shouts_when_a_source_will_not_stay_up():
+    """/status only answers when somebody asks it, and nobody asks until the
+    orders have already stopped."""
+    class Broken:
+        name = "broken"
+        runs = 0
+
+        async def run(self, sink):
+            Broken.runs += 1
+            raise RuntimeError("reddit said no")
+
+    sent = []
+
+    async def catch(text):
+        sent.append(text)
+
+    async def go():
+        task = asyncio.create_task(registry.supervise(Broken(), None))
+        for _ in range(2000):
+            if Broken.runs >= 4:
+                break
+            await asyncio.sleep(0)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    quiet = logging.getLogger("src.tgparser.core.registry")
+    level, saved_min, saved_max = quiet.level, registry.RESTART_MIN, registry.RESTART_MAX
+    saved_alert, saved_health = notify.alert, dict(registry.health)
+    quiet.setLevel(logging.CRITICAL)
+    registry.RESTART_MIN = registry.RESTART_MAX = 0.0
+    notify.alert = catch
+    try:
+        asyncio.run(go())
+    finally:
+        quiet.setLevel(level)
+        registry.RESTART_MIN, registry.RESTART_MAX = saved_min, saved_max
+        notify.alert = saved_alert
+        state = registry.health.pop("broken", {})
+        registry.health.update(saved_health)
+
+    assert Broken.runs >= 4, "the supervisor keeps restarting it"
+    assert len(sent) == 1, "one alert per run of crashes, not one per crash"
+    assert "broken" in sent[0] and "reddit said no" in sent[0]
+    assert state["restarts"] >= 4 and state["fails"] >= 4, "and /status keeps the count"
+
+
+def test_the_log_buffer_keeps_one_line_per_record():
+    """A traceback is dozens of lines and would push the rest of the tail out
+    for nothing: what the bot has to answer is which error it was."""
+    logs.setup()
+    logs.BUFFER.clear()
+    logging.getLogger("tgparser.sources.reddit.rss").warning("429 from reddit")
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        logging.getLogger("tgparser.core.pipeline").exception("stage 2 died")
+
+    assert len(logs.BUFFER) == 2, "the ring handler is installed by setup()"
+    only_reddit = logs.tail("reddit")
+    assert len(only_reddit) == 1 and "429 from reddit" in only_reddit[0]
+    assert "sources.reddit.rss" in only_reddit[0], "the line says which module said it"
+    trace = logs.tail("pipeline")[0]
+    assert "ValueError: boom" in trace, "the exception survives"
+    assert "\n" not in trace and "Traceback" not in trace, "the frames do not"
+    assert set(logs.services()) == {"reddit", "pipeline"}
+    assert logs.as_block(["<b>x"]) == "<pre>&lt;b&gt;x</pre>", "logs are escaped, not parsed"
+
+    for i in range(logs.BUFFER_SIZE + 10):
+        logging.getLogger("tgparser.core.llm").info("line %d", i)
+    assert len(logs.BUFFER) == logs.BUFFER_SIZE, "the buffer is bounded"
+    assert len(logs.tail("", 5)) == 5, "and the tail is the newest end of it"
+    logs.BUFFER.clear()
+
+
+def test_stats_table_keeps_a_row_for_every_platform():
+    """Sorting by orders and cutting at 25 rows cut off exactly the two
+    platforms the report exists to compare: a mailbox feed and a subreddit are
+    one low-volume row each against however many Telegram chats."""
+    data = {f"telegram:{-1000 - i}": {"seen": 90 - i, "orders": 9} for i in range(30)}
+    data["reddit:forhire"] = {"seen": 3, "orders": 0}
+    data["mail:n8n"] = {"seen": 2, "orders": 0}
+
+    text = bot._plain(bot.render_stats("Итоги", data, {}, [], "стек за 7 дн."))
+    assert "reddit:forhire" in text and "mail:n8n" in text, "every platform keeps a lane"
+    assert text.count("telegram:") == bot.STATS_ROWS - 2, "the rest of the room stays Telegram's"
+    assert "из 32" in text, "and the report says how much it is not showing"
+    assert "стек за 7 дн." in text, "a long range admits the stack line is shorter"
+
+
+def test_stats_for_one_source_shows_what_the_table_has_no_room_for():
+    """Five columns describe the Telegram pipeline. cheap, smart, replies,
+    dupes and dropped were counted per source and shown only as a grand total."""
+    data = {"mail:n8n": {"seen": 9, "passed": 4, "dupes": 2, "dropped": 3, "rej:self_promo": 3}}
+    blocks = bot.render_source_stats(
+        "«mail» за 7 дн.", data, {"mail:n8n": "n8n · Jobs"},
+        {"2026-01-01": {"seen": 9, "orders": 1}, "2026-01-02": {"seen": 0}},
+    )
+    text = bot._plain(blocks)
+    assert "n8n · Jobs" in text and "mail:n8n" in text, "the key too, to feed it back to /stats"
+    assert "дублей 2" in text and "мимо 3" in text, "counters the wide table has no column for"
+    assert "самопиар или резюме 3" in text, "and the reject buckets of this feed alone"
+    assert "01-01" in text and "01-02" in text, "day rows say when a feed went quiet"
+    assert "ничего не найдено" in bot._plain(bot.render_source_stats("x", {}, {}, {})).lower()
+
+
+def test_stats_by_day_does_not_let_live_days_cover_for_dead_ones():
+    feed = "demo:daily"
+    conn = store.conn()
+    conn.executemany(
+        "INSERT OR REPLACE INTO stats (day, source, kind, n) VALUES (?,?,?,?)",
+        [("2026-03-01", feed, "seen", 5), ("2026-03-02", feed, "seen", 0),
+         ("2026-03-01", "telegram:-1", "seen", 2)],
+    )
+    conn.commit()
+    try:
+        both = store.stats_by_day("2026-03-01", "2026-03-02")
+        assert both["2026-03-01"]["seen"] == 7, "days sum across every feed"
+        assert both["2026-03-02"]["seen"] == 0, "a dead day is a row, not a missing one"
+        one = store.stats_by_day("2026-03-01", "2026-03-02", [feed])
+        assert one["2026-03-01"]["seen"] == 5, "and can be narrowed to one feed"
+        assert store.stats_by_day("2026-03-01", "2026-03-02", []) == {}, \
+            "an empty filter is an empty answer, not invalid SQL"
+    finally:
+        conn.execute("DELETE FROM stats WHERE day IN ('2026-03-01','2026-03-02')")
+        conn.commit()
+
+
+def test_stats_routes_a_number_a_word_and_a_source_key():
+    captured = []
+
+    async def catch_rich(chat_id, thread_id, blocks):
+        captured.append(bot._plain(blocks))
+
+    store.bump("demo:routed", "seen", 4)
+    saved = bot._send_rich
+    bot._send_rich = catch_rich
+    try:
+        asyncio.run(bot.cmd_stats(Msg(), args("")))
+        assert "Статистика за сегодня" in captured[-1]
+
+        asyncio.run(bot.cmd_stats(Msg(), args("7 дни")))
+        assert "по дням" in captured[-1] and store.day()[5:] in captured[-1]
+
+        asyncio.run(bot.cmd_stats(Msg(), args("demo:routed")))
+        assert "demo:routed" in captured[-1] and "прочитано 4" in captured[-1]
+
+        missing = Msg()
+        asyncio.run(bot.cmd_stats(missing, args("нетакого")))
+        assert "ничего не нашлось" in missing.replies[0], "a typo gets an answer, not an empty table"
+    finally:
+        bot._send_rich = saved
+
+
+def test_mail_journal_reads_the_database_and_nothing_else():
+    """A command that opened its own IMAP connection would add logins and
+    fetches outside the schedule; every row here was read by a scheduled cycle."""
+    sent = []
+
+    async def keep(item):
+        sent.append(item)
+
+    conn = store.conn()
+    conn.execute("DELETE FROM mail_log")
+    conn.commit()
+    saved = notify.deliver_forum
+    notify.deliver_forum = keep
+    try:
+        asyncio.run(mail._handle(letter(x_discourse_topic_id="9001"), 42))
+        asyncio.run(mail._handle(
+            letter(subject="[n8n Community] [For Hire] Python dev", x_discourse_topic_id="9002")
+        ))
+        # Not from a watched forum: never counted against one, never journalled.
+        asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello"))
+    finally:
+        notify.deliver_forum = saved
+
+    rows = mail_store.recent_letters(10)
+    assert len(rows) == 2, "only letters from a watched forum are kept"
+    assert rows[0]["verdict"] == "self_promo", "newest first"
+    assert rows[1]["uid"] == 42 and rows[1]["subject"], "a delivered topic keeps its title"
+    assert rows[1]["topic_id"] == "9001"
+
+    lines = mail.MailSource().letters(10)
+    assert any("рекламирует" in line for line in lines), "a verdict with no title still reads"
+    assert all("<pre" not in line for line in lines)
+
+    for i in range(mail_store.LOG_KEEP + 5):
+        mail_store.log_letter("n8n · Jobs", "reply", uid=i)
+    kept = conn.execute("SELECT COUNT(*) n FROM mail_log").fetchone()["n"]
+    assert kept == mail_store.LOG_KEEP, "letters are personal data; the journal is a tail"
+    conn.execute("DELETE FROM mail_log")
+    conn.commit()
+
+
+def test_mail_command_says_why_it_is_empty():
+    m = Msg()
+    asyncio.run(bot.cmd_mail(m, args("")))
+    assert "не включён" in m.replies[0], "an empty journal has two causes, and both are named"
+
+
+def test_list_survives_a_wall_of_chats():
+    """The only message the bot assembled and sent past _clip. Forty chats put
+    it over 4096 characters, aiogram raised, and the command answered nothing."""
+    for i in range(60):
+        store.add_target(-100000 - i, 0, f"Чат с довольно длинным названием номер {i}")
+    m = Msg()
+    try:
+        asyncio.run(bot.cmd_list(m))
+    finally:
+        for i in range(60):
+            store.remove_target(-100000 - i, 0)
+    assert len(m.replies[0]) <= 4096, "clipped like every other long message"
+    assert "-100000" in m.replies[0], "and a bound chat prints the id needed to unbind it"
+
+
+def test_a_command_tells_a_stranger_that_it_exists():
+    """Every admin command used to exit through a bare `return`: from the other
+    side that is indistinguishable from a typo."""
+    stranger = Msg(user_id=999)
+    asyncio.run(bot.cmd_status(stranger))
+    assert "только для админов" in stranger.replies[0]
+
+    admin = Msg(user_id=7)
+    asyncio.run(bot.cmd_status(admin))
+    assert "Статус" in admin.replies[0]
+
+
+def test_help_names_every_command_and_works_in_a_group():
+    text = bot.help_text(admin=True)
+    for name, _ in bot.PUBLIC_COMMANDS + bot.ADMIN_COMMANDS:
+        assert f"/{name}" in text, f"/{name} is offered in the menu but not in /help"
+    assert "/status" not in bot.help_text(admin=False), "admin commands stay admin"
+
+    group = Msg(user_id=7, chat_id=-1009, chat_type="supergroup")
+    asyncio.run(bot.cmd_start(group))
+    assert "личк" in group.replies[0], "a group /start no longer answers with silence"
+    assert 7 not in store.list_subscribers(), "and does not subscribe the group either"
+
+    asyncio.run(bot.cmd_help(group))
+    assert "Команды:" in group.replies[-1], "help is the one справка a group has"
+
+
+def test_bind_promises_only_what_it_can_deliver():
+    """"Привязано" used to mean "written down": the first card then failed and
+    _send dropped the binding silently, so the feed simply never started."""
+    refused = Msg(user_id=7, chat_id=-1002, chat_type="supergroup", thread_id=9, topic=True)
+
+    async def no(chat_id, thread_id, text, markup=None):
+        return None
+
+    async def yes(chat_id, thread_id, text, markup=None):
+        return object()
+
+    saved = bot._send
+    try:
+        bot._send = no
+        asyncio.run(bot.cmd_bind(refused))
+        assert "Не привязано" in refused.replies[0]
+        assert (-1002, 9) not in bot._destinations(), "nothing is written down on a refusal"
+
+        bound = Msg(user_id=7, chat_id=-1002, chat_type="supergroup", thread_id=9, topic=True)
+        bot._send = yes
+        asyncio.run(bot.cmd_bind(bound))
+        assert "Привязано" in bound.replies[0]
+        assert (-1002, 9) in bot._destinations()
+    finally:
+        bot._send = saved
+        store.remove_target(-1002, 9)
+
+
+def test_a_destination_that_is_gone_tells_the_admins():
+    """The feed used to stop arriving in a group with no explanation anywhere
+    but the log — and the alert must not chase its own tail doing it."""
+    import types as _types
+
+    from aiogram.exceptions import TelegramForbiddenError
+
+    alerts = []
+
+    async def refuse(chat_id, text, **_):
+        raise TelegramForbiddenError(method=None, message="bot was kicked")
+
+    async def catch(text):
+        alerts.append(text)
+
+    store.add_target(-100777, 5, "Ушедшая группа")
+    saved_bot, saved_alert = bot.bot, bot.alert
+    bot.bot = _types.SimpleNamespace(send_message=refuse)
+    bot.alert = catch
+    try:
+        asyncio.run(bot._send(-100777, 5, "карточка"))
+        assert alerts and "Отвалилась доставка" in alerts[0]
+        assert (-100777, 5) not in bot._destinations(), "the dead destination is dropped"
+
+        alerts.clear()
+        asyncio.run(bot._send(-100777, 5, "карточка"))
+        assert alerts == [], \
+            "nothing was dropped this time, which is what stops alert() recursing"
+    finally:
+        bot.bot, bot.alert = saved_bot, saved_alert
+        store.remove_target(-100777, 5)
+
+
+def test_last_redraws_the_newest_orders():
+    cards = []
+
+    async def catch(chat_id, thread_id, text, markup=None):
+        cards.append(text)
+        return object()
+
+    first = store.insert_order("n1", dict(ORDER, role="Самый старый"), ["https://t.me/a/1"])
+    store.insert_order("n2", dict(BOT_ORDER, reply="привет"), ["https://t.me/a/2"])
+    saved = bot._send
+    bot._send = catch
+    try:
+        m = Msg()
+        asyncio.run(bot.cmd_last(m, args("2")))
+    finally:
+        bot._send = saved
+
+    assert len(cards) == 2, "two asked for, two redrawn"
+    assert "Telegram-ботов" in cards[-1], "the newest card ends up at the bottom"
+    assert store.last_orders(1)[0]["id"] > first, "and last_orders is newest first"
+
+
+def test_logs_command_answers_even_with_an_empty_buffer():
+    logs.setup()  # the service calls this at startup; nothing is buffered before it
+    logs.BUFFER.clear()
+    empty = Msg()
+    asyncio.run(bot.cmd_logs(empty, args("reddit")))
+    assert "Ничего не записано" in empty.replies[0]
+
+    logging.getLogger("tgparser.sources.mail.adapter").warning("mailbox cycle failed")
+    m = Msg()
+    asyncio.run(bot.cmd_logs(m, args("mail 5")))
+    assert "<pre>" in m.replies[0] and "mailbox cycle failed" in m.replies[0]
+    assert len(m.replies[0]) <= 4096
+    logs.BUFFER.clear()
+
 
 
 for name, fn in sorted(globals().items()):

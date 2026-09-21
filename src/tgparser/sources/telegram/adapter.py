@@ -24,6 +24,7 @@ from telethon.errors import FloodWaitError, RPCError, UserAlreadyParticipantErro
 from telethon.sessions import StringSession
 from telethon.tl import types
 
+from ...core import registry
 from ...core.config import cfg
 from ...core.models import Post
 from ...core.registry import Sink
@@ -257,12 +258,16 @@ class TelegramSource:
         while True:
             sources = [s for s in tg_store.list_sources() if s["mode"] == "poll"]
             if not sources:
+                # Connected, with nothing to poll: a live-only deployment is
+                # healthy here, and /status would otherwise call it silent.
+                registry.beat(NAME)
                 await asyncio.sleep(POLL_INTERVAL)
                 continue
             gap = max(1.0, POLL_INTERVAL / len(sources))
             for source in sources:
                 await self._catch_up(source)
                 await asyncio.sleep(gap)
+            registry.beat(NAME)
 
     async def _sweep_loop(self) -> None:
         """Safety net for live sources: covers restarts, drops and missed updates."""
@@ -272,6 +277,7 @@ class TelegramSource:
                 if source["mode"] == "live":
                     await self._catch_up(source, limit=50)
                     await asyncio.sleep(1)
+            registry.beat(NAME)
 
     async def _on_new(self, event) -> None:
         if self._sink is None:

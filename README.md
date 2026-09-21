@@ -179,20 +179,80 @@ adapter is the place for it.
 | Command | Where | Who | Effect |
 |---|---|---|---|
 | `/start`, `/stop` | DM | anyone | subscribe / unsubscribe your DM |
+| `/help` | anywhere | anyone | what the bot does, plus the admin list if you are one |
+| `/status` | anywhere | admin | are the sources alive, what is the queue, what is configured |
+| `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
+| `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
+| `/last [n]` | anywhere | admin | redraw the newest order cards |
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
 | `/add <@chat>` | anywhere | admin | monitor a Telegram chat, channel, or `t.me/+hash` invite |
 | `/remove <@chat\|id>` | anywhere | admin | stop monitoring it |
 | `/list` | anywhere | admin | sources with ids (`📬` = a forum mailbox feed), topics, subscriber count |
-| `/stats [days]` | anywhere | admin | per-source message counts by pipeline stage |
+| `/stats [days] [key\|дни]` | anywhere | admin | per-source message counts by pipeline stage |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
+
+The list is published to Telegram's own command menu at startup
+(`set_my_commands`), in three scopes: everyone in a DM sees the public
+commands, a group sees `/help`, and each id in `ADMIN_IDS` gets the full list
+in their own chat — so the admin commands are never advertised to a group.
+An admin who has never written to the bot has no chat to scope to; they get no
+menu until they do, which is the same reason alerts cannot reach them either.
 
 `/bind` reads `chat_id` and `message_thread_id` off the message it is sent in,
 so there are no ids to look up by hand. In a group without topics it binds the
-group itself.
+group itself. It posts a probe first and only writes the binding down if that
+went through: "Привязано" means "checked", not "noted".
 
 `/add` and `/remove` belong to Telegram, the one source whose feeds are
 discovered at runtime. Reddit and the mailbox are configured in `.env` and
-appear in `/list` read-only.
+appear in `/list` read-only — which is what a bare `/add` says out loud, since
+`/add r/forhire` otherwise went to the Telegram adapter and came back "not
+found".
+
+A non-admin running an admin command gets told so. It used to be a bare
+`return`, which from the other side is indistinguishable from a typo.
+
+## Is it running
+
+`/status` is the command that replaces ssh for the usual questions:
+
+* one line per source — 🟢 running, 🔴 crashed and not back yet, 🟡 never
+  reported a cycle — with how long it has been up, how long ago its last
+  successful cycle was, how many times it has been restarted, and the last
+  error;
+* process uptime, pipeline queue depth, whether the LLM provider is answering;
+* the configuration that decides what you see: `SOURCES`, `DRY_RUN` (a bot that
+  works perfectly and sends nothing looks exactly like a quiet day), reply
+  tiers, drop reasons, recap hour, model names, and whether each secret is set
+  — never its value.
+
+The heartbeat behind it is `registry.beat(name)`, called at the end of a cycle
+the source already runs: the reddit poll, the mailbox cycle, the Telegram poll
+and sweep loops. No extra request to anyone, and no change to any interval.
+`registry.supervise` records the crashes and, after two in a row, alerts the
+admins directly — otherwise `/status` only answers when somebody thinks to ask,
+and nobody asks until the orders have already stopped.
+
+The state is in memory: "restarts since this process started" is the number an
+operator wants, and it means nothing across a restart of the service anyway.
+
+`/logs [service] [n]` reads a ring buffer of the last 300 records, installed by
+`logs.setup()` next to stdout. Logger names are already per service, so the
+filter is the name: `/logs reddit`, `/logs mail`, `/logs pipeline`, `/logs llm`.
+Tracebacks are collapsed to one line each — the exception type and message,
+which is what identifies the failure; the frames stay in journald.
+
+`/mail [n]` prints the mailbox reader's own journal (`mail_log`): time, forum,
+sender, and either the topic title or what the letter was rejected as. It reads
+the database and never the mailbox — a command that opened its own IMAP
+connection would add logins and fetches outside the schedule, and `imaplib` is
+not thread-safe next to the poll loop. Only letters from a watched forum are
+journalled, and the table is capped at the last 200 rows: letters are personal
+data, and this is a recent-history view rather than an archive.
+
+Cards can also be brought back: `/last [n]` redraws the newest orders still in
+the database, with their draft buttons, so a card that scrolled out of a busy
+feed does not have to be hunted for in the chat history.
 
 ## Stats and the daily recap
 
@@ -218,7 +278,24 @@ per message; per-source request counts would be meaningless. The gap between `ch
 saves; the gap between `smart` and `orders` is what the classifier lets through
 by design, since it is tuned for recall.
 
-`/stats` reports today by default, `/stats 7` the last seven days. The same
+`/stats` reports today by default, `/stats 7` the last seven days. Two other
+shapes answer the questions one table cannot:
+
+* `/stats <key>` — one feed, with every counter above rather than the five the
+  table has columns for, plus its own reject buckets and a day-by-day table.
+  The argument matches a source key or a readable name, so `/stats reddit`
+  covers every subreddit at once;
+* `/stats 7 дни` — one row per day across all feeds. A weekly sum hides the day
+  a source died, because the days it was alive cover for it.
+
+The table itself picks its rows round-robin across platforms before grouping
+them, so the 25-row cut can no longer drop a whole platform: a mailbox feed and
+a subreddit are one low-volume row each next to however many Telegram chats,
+and sorting by order count put them last. A range longer than the order
+retention window says so in the footer — the counters go back further than the
+orders the top-stack line is computed from.
+
+The same
 report is pushed to every DM subscriber at `RECAP_HOUR` in `RECAP_TZ`, covering
 the previous full day. Bound group topics never receive it — they are order
 feeds, and a daily report there is noise for everyone but the admin. The send is

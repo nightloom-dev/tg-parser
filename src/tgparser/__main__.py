@@ -29,6 +29,13 @@ def _wire(sources: list[registry.Source]) -> None:
     delivery.describe_sources = lambda: registry.describe(sources)
     delivery.sources_legend = lambda: registry.legend(sources)
 
+    # /mail belongs to whichever source keeps a journal of what it read. Only
+    # the mailbox does — the others hand everything to the pipeline, which has
+    # /stats and /last of its own.
+    journalled = [s for s in sources if hasattr(s, "letters")]
+    if journalled:
+        delivery.recent_letters = journalled[0].letters
+
     # /add and /remove belong to whichever source discovers its feeds at
     # runtime. Only Telegram does; Reddit is configured in the environment.
     managed = [s for s in sources if hasattr(s, "add") and hasattr(s, "drop")]

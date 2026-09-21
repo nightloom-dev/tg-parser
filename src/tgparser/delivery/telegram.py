@@ -23,6 +23,7 @@ import html
 import json
 import logging
 import os
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
@@ -40,6 +41,10 @@ from aiogram.exceptions import (
 )
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
+    BotCommand,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeChat,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -55,7 +60,7 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, store
+from ..core import config, llm, logs, pipeline, registry, store
 from ..core.config import cfg
 
 log = logging.getLogger(__name__)
@@ -95,10 +100,22 @@ describe_sources: Callable[[], list[str]] = list
 sources_legend: Callable[[], list[str]] = list
 # {Post.source: readable name}, filled in from the registry.
 source_titles: Callable[[], dict[str, str]] = dict
+# The last letters for /mail, from whichever source keeps a journal of what it
+# read. Only the mailbox does; a platform without one leaves this empty.
+recent_letters: Callable[[int], list[str]] = lambda _: []
 
 
 def is_admin(m: Message) -> bool:
     return bool(m.from_user and m.from_user.id in ADMINS)
+
+
+async def _admin_only(m: Message) -> bool:
+    """Say no out loud. A bare `return` made the command look non-existent, and
+    a new operator has no way to tell "not for you" from "typo"."""
+    if is_admin(m):
+        return True
+    await m.answer("Эта команда только для админов. /help — что доступно всем.")
+    return False
 
 
 # --- rendering ---------------------------------------------------------------
@@ -201,6 +218,50 @@ STATS_COLUMNS = (
 )
 # A phone renders maybe two dozen table rows before it stops being a report.
 STATS_ROWS = 25
+# Every counter the pipeline keeps, in the order a message goes through it.
+# The table above shows five of them; a single-feed card shows the lot, which
+# is the only place `cheap`, `smart`, `replies`, `dupes` and `dropped` were
+# ever visible per source rather than summed into the "Итого" line.
+COUNTER_LABELS = (
+    ("seen", "прочитано"),
+    ("cheap", "в фильтр"),
+    ("passed", "прошло фильтр"),
+    ("smart", "разобрано"),
+    ("orders", "заказов"),
+    ("maybe", "спорных"),
+    ("replies", "черновиков"),
+    ("dupes", "дублей"),
+    ("dropped", "мимо"),
+)
+# How far back orders themselves survive (store.prune_seen), which is not how
+# far back the counters go. Anything derived from `orders` — the top stack —
+# under-reports past this, and a long report has to say so out loud.
+ORDER_DAYS = max(7, cfg.dedup_window // 86400)
+
+
+def _platform(source: str) -> str:
+    return source.split(":", 1)[0]
+
+
+def _fair_rows(ranked: list[tuple[str, dict]], limit: int) -> list[tuple[str, dict]]:
+    """Pick rows round-robin across platforms, then group them by platform.
+
+    Straight truncation was sorted by order count, and mail and reddit are one
+    or two low-volume feeds against however many Telegram chats — so the two
+    platforms the report exists to compare were the first to fall off the end.
+    """
+    lanes: dict[str, list[tuple[str, dict]]] = {}
+    for row in ranked:
+        lanes.setdefault(_platform(row[0]), []).append(row)
+    picked: list[tuple[str, dict]] = []
+    while len(picked) < limit and any(lanes.values()):
+        for lane in lanes.values():
+            if lane and len(picked) < limit:
+                picked.append(lane.pop(0))
+    # Ranked order decides which platform leads; inside one, the ranking of the
+    # original list is already what the lane preserved.
+    order = [_platform(s) for s, _ in ranked]
+    return sorted(picked, key=lambda row: order.index(_platform(row[0])))
 
 
 def _cell(text: str, first: bool = False, header: bool = False) -> RichBlockTableCell:
@@ -210,7 +271,8 @@ def _cell(text: str, first: bool = False, header: bool = False) -> RichBlockTabl
 
 
 def render_stats(
-    header: str, data: dict[str, dict[str, int]], titles: dict[str, str], payloads: list[dict]
+    header: str, data: dict[str, dict[str, int]], titles: dict[str, str], payloads: list[dict],
+    note: str = "",
 ) -> list:
     """One report shared by /stats and the daily recap, as rich message blocks.
 
@@ -245,16 +307,20 @@ def render_stats(
     ranked = sorted(
         data.items(), key=lambda kv: (-kv[1].get("orders", 0), -kv[1].get("seen", 0))
     )
+    shown = _fair_rows(ranked, STATS_ROWS)
     cells = [[_cell(name, first=i == 0, header=True) for i, (name, _) in enumerate(STATS_COLUMNS)]]
-    for source, c in ranked[:STATS_ROWS]:
+    for source, c in shown:
         cells.append(
             [_cell(titles.get(source) or source, first=True)]
             + [_cell(str(c.get(kind, 0))) for _, kind in STATS_COLUMNS[1:]]
         )
     blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
-    if len(ranked) > STATS_ROWS:
+    if len(ranked) > len(shown):
         blocks.append(
-            InputRichBlockParagraph(text=f"Показаны {STATS_ROWS} источников из {len(ranked)}.")
+            InputRichBlockParagraph(
+                text=f"Показаны {len(shown)} источников из {len(ranked)}."
+                " Один источник целиком: /stats <ключ>."
+            )
         )
 
     stacks = Counter(
@@ -291,7 +357,77 @@ def render_stats(
     blocks.append(
         InputRichBlockFooter(
             text="Заказы уходят в привязанные ветки и в личку, спорные — только в личку."
+            + (f" {note}" if note else "")
         )
+    )
+    return blocks
+
+
+def _rejects(counters: dict[str, int]) -> str:
+    """The rej:* buckets of one feed, spelled out."""
+    return " · ".join(
+        f"{REJECT_LABELS.get(kind[4:], kind[4:])} {n}"
+        for kind, n in sorted(counters.items(), key=lambda kv: -kv[1])
+        if kind.startswith("rej:")
+    )
+
+
+def render_source_stats(
+    header: str, data: dict[str, dict[str, int]], titles: dict[str, str],
+    daily: dict[str, dict[str, int]], note: str = "",
+) -> list:
+    """Everything kept about one feed, plus its day-by-day line.
+
+    The wide table has room for five counters and describes the Telegram
+    pipeline; this is where a mailbox feed or a subreddit gets to show all of
+    its numbers, and where a source that died three days ago stops hiding
+    behind the days it was alive.
+    """
+    blocks: list = [InputRichBlockSectionHeading(text=header, size=2)]
+    if not data:
+        blocks.append(InputRichBlockParagraph(text="По этому источнику ничего не найдено."))
+        return blocks
+    for source, counters in sorted(data.items()):
+        numbers = " · ".join(
+            f"{label} {counters[kind]}" for kind, label in COUNTER_LABELS if counters.get(kind)
+        )
+        blocks.append(
+            InputRichBlockParagraph(
+                text=[RichTextBold(text=f"{titles.get(source) or source} "), f"({source})"]
+            )
+        )
+        blocks.append(InputRichBlockParagraph(text=numbers or "ни одного сообщения"))
+        if rejected := _rejects(counters):
+            blocks.append(InputRichBlockParagraph(text=f"Отсеяно: {rejected}"))
+    if daily:
+        blocks.append(render_days_table(daily))
+    if note:
+        blocks.append(InputRichBlockFooter(text=note))
+    return blocks
+
+
+def render_days_table(daily: dict[str, dict[str, int]]) -> InputRichBlockTable:
+    """One row per day, so a source that stopped is visible as a row of zeroes."""
+    columns = (("День", None),) + STATS_COLUMNS[1:]
+    cells = [[_cell(name, first=i == 0, header=True) for i, (name, _) in enumerate(columns)]]
+    for bucket in sorted(daily):
+        counters = daily[bucket]
+        cells.append(
+            [_cell(bucket[5:], first=True)]  # MM-DD: the year is the same all week
+            + [_cell(str(counters.get(kind, 0))) for _, kind in columns[1:]]
+        )
+    return InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True)
+
+
+def render_days(header: str, daily: dict[str, dict[str, int]], note: str = "") -> list:
+    """The whole deployment, day by day. Answers "when did it stop"."""
+    blocks: list = [InputRichBlockSectionHeading(text=header, size=2)]
+    if not daily:
+        blocks.append(InputRichBlockParagraph(text="Ни одного сообщения за период."))
+        return blocks
+    blocks.append(render_days_table(daily))
+    blocks.append(
+        InputRichBlockFooter(text=note or "Один источник целиком: /stats <ключ>.")
     )
     return blocks
 
@@ -342,8 +478,20 @@ async def _send(
     except TelegramForbiddenError:
         # Blocked, kicked, or the topic was deleted: stop trying forever.
         log.warning("dropping unreachable destination %s/%s", chat_id, thread_id)
-        store.remove_target(chat_id, thread_id)
-        store.remove_subscriber(chat_id)
+        # Both, then one alert — and only when something was actually dropped.
+        # That condition is also what bounds the recursion: alert() sends through
+        # this same function, so an admin who blocked the bot would otherwise
+        # drop themselves, alert about it, drop themselves again, for ever.
+        gone = store.remove_target(chat_id, thread_id)
+        gone = store.remove_subscriber(chat_id) or gone
+        if gone:
+            where = f"{chat_id}/{thread_id}" if thread_id else str(chat_id)
+            await alert(
+                f"⚠️ <b>Отвалилась доставка</b>\nTelegram отказал в отправке в "
+                f"<code>{where}</code>, привязка снята. Бота выгнали из группы, "
+                "удалили ветку или заблокировали в личке.\n\n"
+                "Вернуть: /bind внутри нужной ветки."
+            )
     except TelegramBadRequest:
         log.exception("send failed for %s/%s", chat_id, thread_id)
     return None
@@ -523,31 +671,90 @@ async def cb_reply(q: CallbackQuery) -> None:
     await q.answer("Черновик в личке.")
 
 
-@dp.message(Command("start"), F.chat.type == ChatType.PRIVATE)
-async def cmd_start(m: Message) -> None:
-    store.add_subscriber(m.chat.id)
-    text = (
-        "Подписка на заказы включена. ✅\n\n"
+PUBLIC_COMMANDS = (
+    ("start", "подписаться на заказы"),
+    ("stop", "отписаться"),
+    ("help", "что умеет бот"),
+)
+ADMIN_COMMANDS = (
+    ("status", "живы ли источники"),
+    ("list", "источники, ветки, подписки"),
+    ("stats", "[дней | ключ | дни] — что разобрано"),
+    ("logs", "[сервис] — последние строки лога"),
+    ("mail", "[n] — последние письма с форумов"),
+    ("last", "[n] — перерисовать последние заказы"),
+    ("add", "@chat — добавить чат в мониторинг"),
+    ("remove", "@chat|id — убрать из мониторинга"),
+    ("bind", "привязать ветку (внутри ветки)"),
+    ("unbind", "отвязать ветку"),
+)
+
+
+def help_text(admin: bool) -> str:
+    """One text for /start and /help, because two drifted apart immediately."""
+    lines = [
+        "Бот ищет заказы в подключённых источниках и присылает карточки.",
+        "",
         "Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
-        "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые.\n\n"
+        "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые.",
+        "",
         "Под карточкой заказа есть кнопка «Черновик ответа» — нажми, и готовое "
-        "первое сообщение клиенту придёт сюда, в личку.\n\n"
-        f"Каждый день в {cfg.recap_hour}:00 сюда придут итоги за прошлые сутки.\n\n"
-        "Доступные команды:\n"
-        "/start — подписаться на заказы\n"
-        "/stop — отписаться"
-    )
-    if is_admin(m):
-        text += (
-            "\n\nАдмин-команды:\n"
-            "/list — источники, ветки, подписки\n"
-            "/stats [дней] — сколько сообщений разобрано по каждому чату\n"
-            "/add @chat — добавить чат, канал или инвайт t.me/+hash\n"
-            "/remove @chat — убрать из мониторинга (можно по id из /list)\n"
-            "/bind — привязать ветку для заказов (вызвать внутри ветки)\n"
-            "/unbind — отвязать ветку"
+        "первое сообщение клиенту придёт в личку.",
+        "",
+        f"Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.",
+        "",
+        "Команды:",
+    ]
+    lines += [f"/{name} — {about}" for name, about in PUBLIC_COMMANDS]
+    if admin:
+        lines.append("\nАдмин-команды:")
+        lines += [f"/{name} — {about}" for name, about in ADMIN_COMMANDS]
+    return _clip(lines)
+
+
+@dp.startup()
+async def _publish_commands() -> None:
+    """Fill Telegram's own command menu.
+
+    Without this there is no hint when you type `/` and no menu button, so the
+    only way to learn a command was to be told it. Admins get their own list per
+    chat scope — a group-wide admin list would advertise them to everyone there.
+    """
+    public = [BotCommand(command=n, description=d) for n, d in PUBLIC_COMMANDS]
+    everything = public + [BotCommand(command=n, description=d) for n, d in ADMIN_COMMANDS]
+    try:
+        await bot.set_my_commands(public, scope=BotCommandScopeAllPrivateChats())
+        await bot.set_my_commands(
+            [BotCommand(command="help", description="что умеет бот")],
+            scope=BotCommandScopeAllGroupChats(),
         )
-    await m.answer(text)
+    except TelegramAPIError:
+        # A menu is not worth failing startup over.
+        log.warning("could not publish the command menu", exc_info=True)
+    for user_id in ADMINS:
+        try:
+            await bot.set_my_commands(everything, scope=BotCommandScopeChat(chat_id=user_id))
+        except TelegramAPIError:
+            # An admin who has never written to the bot has no chat to scope to.
+            # One of them must not cost the others their menu.
+            log.warning("no command menu for admin %s", user_id)
+
+
+@dp.message(Command("start"))
+async def cmd_start(m: Message) -> None:
+    if m.chat.type != ChatType.PRIVATE:
+        # Used to be silence: the handler was filtered to private chats, so the
+        # first thing a new user tried in a group did nothing at all.
+        await m.answer("Подписка работает в личке — напиши мне туда /start. /help — справка.")
+        return
+    store.add_subscriber(m.chat.id)
+    await m.answer("Подписка на заказы включена. ✅\n\n" + help_text(is_admin(m)))
+
+
+@dp.message(Command("help"))
+async def cmd_help(m: Message) -> None:
+    """Deliberately not private-only: in a group this is the only справка there is."""
+    await m.answer(help_text(is_admin(m)))
 
 
 @dp.message(Command("stop"), F.chat.type == ChatType.PRIVATE)
@@ -559,7 +766,7 @@ async def cmd_stop(m: Message) -> None:
 @dp.message(Command("bind"))
 async def cmd_bind(m: Message) -> None:
     """Run inside the target topic — chat and thread ids are read off the message."""
-    if not is_admin(m):
+    if not await _admin_only(m):
         return
     if m.chat.type == ChatType.PRIVATE:
         await m.answer("Отправь /bind внутри нужной ветки группы.")
@@ -567,15 +774,27 @@ async def cmd_bind(m: Message) -> None:
     # is_topic_message guards the forum case: in a plain group message_thread_id
     # is also set on replies, and binding to one would post into nowhere.
     thread_id = m.message_thread_id or 0 if m.is_topic_message else 0
+    where = f"ветка {thread_id}" if thread_id else "группа целиком"
+    # Prove the bot can post here before promising that it will. "Привязано"
+    # used to mean "written down": the first card then failed and _send dropped
+    # the binding silently, so the feed simply never started.
+    if await _send(m.chat.id, thread_id, "Проверка связи — сюда пойдут заказы.") is None:
+        await m.answer(
+            f"Не привязано: не могу писать в {where}. Дай боту право отправлять "
+            "сообщения в этой ветке и повтори /bind."
+        )
+        return
     title = m.chat.title or str(m.chat.id)
     added = store.add_target(m.chat.id, thread_id, title)
-    where = f"ветка {thread_id}" if thread_id else "группа целиком"
     await m.answer(f"{'Привязано' if added else 'Уже привязано'}: {where}.")
 
 
 @dp.message(Command("unbind"))
 async def cmd_unbind(m: Message) -> None:
-    if not is_admin(m) or m.chat.type == ChatType.PRIVATE:
+    if not await _admin_only(m):
+        return
+    if m.chat.type == ChatType.PRIVATE:
+        await m.answer("Отправь /unbind внутри привязанной ветки.")
         return
     removed = store.remove_target(m.chat.id, m.message_thread_id or 0 if m.is_topic_message else 0)
     await m.answer("Отвязано." if removed else "Эта ветка не была привязана.")
@@ -583,12 +802,14 @@ async def cmd_unbind(m: Message) -> None:
 
 @dp.message(Command("add"))
 async def cmd_add(m: Message, command: CommandObject) -> None:
-    if not is_admin(m):
+    if not await _admin_only(m):
         return
     if not command.args:
         await m.answer(
             "Использование: /add @channel — юзернейм, t.me-ссылка "
-            "или приватный инвайт t.me/+hash"
+            "или приватный инвайт t.me/+hash\n\n"
+            "Командами управляется только telegram. Reddit и почта настраиваются "
+            "в .env на сервере — их фиды видно в /list, но добавить их отсюда нельзя."
         )
         return
     await m.answer(await add_source(command.args.strip()))
@@ -596,7 +817,7 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
 
 @dp.message(Command("remove"))
 async def cmd_remove(m: Message, command: CommandObject) -> None:
-    if not is_admin(m):
+    if not await _admin_only(m):
         return
     if not command.args:
         await m.answer("Использование: /remove @channel — или id источника из /list")
@@ -604,27 +825,194 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
     await m.answer(await drop_source(command.args.strip()))
 
 
+# `/stats 7 дни` instead of a flag: the bot is answered from a phone, and a
+# word is easier to type than a dash.
+STATS_BY_DAY = {"дни", "дням", "по дням", "days"}
+
+
 @dp.message(Command("stats"))
 async def cmd_stats(m: Message, command: CommandObject) -> None:
-    if not is_admin(m):
+    if not await _admin_only(m):
         return
-    days = 1
-    if command.args:
-        try:
-            days = max(1, min(90, int(command.args.split()[0])))
-        except ValueError:
-            await m.answer("Использование: /stats [дней], например /stats 7")
-            return
+    days, needle = 1, ""
+    for token in (command.args or "").split():
+        if token.isdigit():
+            days = max(1, min(90, int(token)))
+        else:
+            needle = f"{needle} {token}".strip()
     first, last = store.day(-(days - 1)), store.day()
-    header = "Статистика за сегодня" if days == 1 else f"Статистика за {days} дн."
-    blocks = render_stats(header, store.stats_between(first, last), source_titles(),
-                          store.order_payloads(first, last))
+    period = "за сегодня" if days == 1 else f"за {days} дн."
+    note = (
+        f"Стек считается только по заказам моложе {ORDER_DAYS} дн. — счётчики живут дольше."
+        if days > ORDER_DAYS else ""
+    )
+    titles = source_titles()
+
+    if needle.lower() in STATS_BY_DAY:
+        blocks = render_days(f"Статистика по дням {period}", store.stats_by_day(first, last), note)
+    elif needle:
+        low = needle.lower()
+        picked = {
+            source: counters
+            for source, counters in store.stats_between(first, last).items()
+            if low in source.lower() or low in (titles.get(source) or "").lower()
+        }
+        if not picked:
+            await m.answer(
+                f"Под «{html.escape(needle)}» ничего не нашлось. Ключи источников — в /list."
+            )
+            return
+        blocks = render_source_stats(
+            f"«{needle}» {period}", picked, titles,
+            store.stats_by_day(first, last, list(picked)) if days > 1 else {}, note,
+        )
+    else:
+        blocks = render_stats(
+            f"Статистика {period}", store.stats_between(first, last), titles,
+            store.order_payloads(first, last), note,
+        )
     await _send_rich(m.chat.id, m.message_thread_id or 0, blocks)
+
+
+def _ago(at: float) -> str:
+    """How long ago, in the roughest unit that still means something."""
+    if not at:
+        return "никогда"
+    seconds = int(max(0, time.time() - at))
+    if seconds < 90:
+        return f"{seconds}с назад"
+    if seconds < 5400:
+        return f"{seconds // 60}м назад"
+    if seconds < 172800:
+        return f"{seconds // 3600}ч назад"
+    return f"{seconds // 86400}д назад"
+
+
+def _uptime(started: float) -> str:
+    seconds = int(max(0, time.time() - started))
+    hours, minutes = divmod(seconds // 60, 60)
+    return f"{hours}ч {minutes}м" if hours else f"{minutes}м"
+
+
+def _secret(value: str) -> str:
+    return "задан" if value else "НЕ ЗАДАН"
+
+
+def status_lines() -> list[str]:
+    """Everything /status prints, as escaped HTML lines.
+
+    Split out of the handler so the checks can read it without a bot: this is
+    the one command whose whole job is to be right about the process it runs in.
+    """
+    lines = ["🩺 <b>Статус</b>", ""]
+    for name, state in sorted(registry.health.items()):
+        # Judged on what the source itself reported, not on a guessed timeout:
+        # nothing here knows that reddit polls every five minutes and the
+        # mailbox every minute, and a threshold that does not would call a
+        # healthy slow source dead. An error is cleared by the next good cycle,
+        # so a red line means "crashed and not back yet".
+        mark = "🔴" if state["error"] else ("🟢" if state["last_ok"] else "🟡")
+        lines.append(
+            f"{mark} <b>{html.escape(name)}</b> · "
+            f"в работе {_uptime(state['started_at'])} · "
+            f"успешный опрос {_ago(state['last_ok'])}"
+        )
+        if state["restarts"]:
+            lines.append(f"   ↻ перезапусков: {state['restarts']}")
+        if state["error"]:
+            lines.append(f"   ⚠️ <code>{html.escape(str(state['error']))[:300]}</code>")
+    if not registry.health:
+        lines.append("Ни один источник ещё не стартовал.")
+
+    llm_state = "ошибок подряд: " + str(llm._fails) if llm._fails else "отвечает"
+    lines += [
+        "",
+        f"⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {pipeline.queue.qsize()}"
+        f" · LLM {llm_state}",
+        f"📤 Привязок: {len(store.list_targets())} · подписок: {len(store.list_subscribers())}",
+        "",
+        "<b>Конфигурация</b>",
+        f"• источники: {html.escape(', '.join(cfg.sources))}",
+        f"• DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
+        f"• черновики для тиров: {', '.join(sorted(cfg.reply_tiers)) or 'выключено'}",
+        f"• не доставляются: {html.escape(', '.join(sorted(cfg.drop_reasons))) or '—'}",
+        f"• дайджест в {cfg.recap_hour}:00 ({html.escape(cfg.recap_tz)})",
+        f"• модели: {html.escape(cfg.model_cheap)} / {html.escape(cfg.model_smart)}"
+        f" / {html.escape(cfg.model_reply)}",
+        # Values, never secrets: this message lands in a chat that outlives it.
+        f"• BOT_TOKEN {_secret(BOT_TOKEN)} · LLM_API_KEY {_secret(cfg.llm_api_key)}",
+    ]
+    return lines
+
+
+@dp.message(Command("status"))
+async def cmd_status(m: Message) -> None:
+    if not await _admin_only(m):
+        return
+    await m.answer(_clip(status_lines()), link_preview_options=NO_PREVIEW)
+
+
+@dp.message(Command("logs"))
+async def cmd_logs(m: Message, command: CommandObject) -> None:
+    if not await _admin_only(m):
+        return
+    service, limit = "", 30
+    for token in (command.args or "").split():
+        if token.isdigit():
+            limit = max(1, min(80, int(token)))
+        else:
+            service = token
+    lines = logs.tail(service, limit)
+    if not lines:
+        known = ", ".join(logs.services()) or "пока пусто"
+        await m.answer(f"Ничего не записано. Сервисы в буфере: {known}.")
+        return
+    header = f"📜 <b>{html.escape(service) if service else 'Все сервисы'}</b>, строк: {len(lines)}"
+    await m.answer(_clip([header, logs.as_block(lines)]), link_preview_options=NO_PREVIEW)
+
+
+@dp.message(Command("mail"))
+async def cmd_mail(m: Message, command: CommandObject) -> None:
+    """The mailbox journal — read from the database, never from IMAP."""
+    if not await _admin_only(m):
+        return
+    limit = 10
+    if command.args and command.args.split()[0].isdigit():
+        limit = max(1, min(50, int(command.args.split()[0])))
+    lines = recent_letters(limit)
+    if not lines:
+        await m.answer(
+            "Журнал писем пуст. Либо почтовый источник не включён (SOURCES в .env), "
+            "либо с момента запуска не пришло ни одного письма с отслеживаемых форумов."
+        )
+        return
+    await m.answer(_clip([f"📬 <b>Последние письма ({len(lines)})</b>", "", *lines]),
+                   link_preview_options=NO_PREVIEW)
+
+
+@dp.message(Command("last"))
+async def cmd_last(m: Message, command: CommandObject) -> None:
+    """Redraw the newest cards. The feed scrolls; the orders are still on disk."""
+    if not await _admin_only(m):
+        return
+    limit = 5
+    if command.args and command.args.split()[0].isdigit():
+        limit = max(1, min(10, int(command.args.split()[0])))
+    rows = store.last_orders(limit)
+    if not rows:
+        await m.answer(f"Заказов нет — в базе они живут {ORDER_DAYS} дн.")
+        return
+    for row in reversed(rows):  # oldest first, so the newest ends up at the bottom
+        payload = json.loads(row["payload"])
+        await _send(
+            m.chat.id, m.message_thread_id or 0,
+            render(payload, json.loads(row["links"])), _keyboard(row["id"], payload),
+        )
 
 
 @dp.message(Command("list"))
 async def cmd_list(m: Message) -> None:
-    if not is_admin(m):
+    if not await _admin_only(m):
         return
     # What is worth saying about a feed is the source adapter's call: only it
     # knows whether "live" or an access hash mean anything on its platform.
@@ -637,7 +1025,7 @@ async def cmd_list(m: Message) -> None:
     targets = store.list_targets()
     lines.append(f"\n<b>Ветки ({len(targets)})</b>")
     lines += [
-        f"• {html.escape(t['title'] or str(t['chat_id']))}"
+        f"• {html.escape(t['title'] or str(t['chat_id']))} · <code>{t['chat_id']}</code>"
         + (f" / thread {t['thread_id']}" if t["thread_id"] else "")
         for t in targets
     ] or ["— пусто"]
@@ -645,4 +1033,6 @@ async def cmd_list(m: Message) -> None:
     lines.append(f"\n<b>Личные подписки:</b> {len(store.list_subscribers())}")
     lines += sources_legend()
     lines.append("Удалить источник: /remove с его id или @username.")
-    await m.answer("\n".join(lines), link_preview_options=NO_PREVIEW)
+    # Clipped like every other long message: forty chats put this over
+    # Telegram's 4096 characters, and the command then failed outright.
+    await m.answer(_clip(lines), link_preview_options=NO_PREVIEW)

@@ -7,14 +7,22 @@ new package plus a word in the configuration.
 """
 
 import asyncio
+import contextlib
+import html
 import importlib
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Protocol
 
+from . import notify
 from .models import Post
 
 log = logging.getLogger(__name__)
+
+# When this process came up. Read at import, which is close enough to the start
+# for an uptime line and does not need a hook in __main__.
+STARTED = time.time()
 
 # What a source calls for every post it reads. False means the core has seen
 # this one before, which a source may use to stop paging further back.
@@ -44,6 +52,9 @@ class Source(Protocol):
     # source does not have them:
     #   describe() -> list[str]   lines about its feeds for the bot's /list
     #   legend()   -> list[str]   footnotes those lines need
+    #   letters(n) -> list[str]   the last n items it handled, for /mail. Only
+    #       a source that keeps a journal of its own has one; everything that
+    #       goes through the pipeline is already in /stats and /last.
     #   add(ref) / drop(ref) -> str   runtime source management, wired to
     #       /add and /remove. Only a platform whose feeds are discovered at
     #       runtime needs these; one configured from the environment does not.
@@ -134,6 +145,58 @@ RESTART_MAX = 300.0
 # A run that lasted this long counts as healthy, so the next failure starts the
 # backoff over instead of inheriting yesterday's five minutes.
 STABLE_AFTER = 60.0
+# Same shape as llm._health and mail._health: a run of crashes reaches the
+# admins, one does not, and a source that stays down does not repeat itself
+# more often than this.
+ALERT_AFTER = 2
+ALERT_EVERY = 1800.0
+
+# What every supervised source is doing, for the bot's /status. In memory on
+# purpose: "crashes since this process started" is the number the operator
+# wants, and it is meaningless across a restart of the service anyway.
+health: dict[str, dict] = {}
+
+
+def _state(name: str) -> dict:
+    return health.setdefault(
+        name, {"started_at": 0.0, "last_ok": 0.0, "restarts": 0, "fails": 0,
+               "error": None, "alerted_at": None}
+    )
+
+
+def beat(name: str) -> None:
+    """A source reporting that a cycle of its own came back clean.
+
+    Called from inside the polling loops, so it must never raise into one: a
+    status board that can take down the source it watches is worse than no
+    status board. Nothing here can — it is a dict write and a clock read.
+    """
+    state = _state(name)
+    state["last_ok"] = time.time()
+    state["error"] = None
+
+
+async def _alert_crash(name: str, state: dict) -> None:
+    """Tell the admins about a source that will not stay up.
+
+    Without this /status only answers when somebody thinks to ask it, and the
+    whole point is that nobody thinks to ask until orders have stopped arriving.
+    """
+    if state["fails"] < ALERT_AFTER:
+        return
+    now = asyncio.get_running_loop().time()
+    if state["alerted_at"] is not None and now - state["alerted_at"] < ALERT_EVERY:
+        return
+    state["alerted_at"] = now
+    # An alert that cannot be sent must not take down the supervisor that was
+    # already reporting a problem — the same bargain delivery.alert makes.
+    with contextlib.suppress(Exception):
+        await notify.alert(
+            f"🚨 <b>Источник {html.escape(name)} не держится</b>\n"
+            f"{state['fails']} падений подряд, заказы оттуда не идут.\n\n"
+            f"<code>{html.escape(str(state['error'] or '?'))[:600]}</code>\n\n"
+            "Подробности: /status"
+        )
 
 
 async def supervise(source: Source, sink: Sink) -> None:
@@ -144,17 +207,29 @@ async def supervise(source: Source, sink: Sink) -> None:
     the whole process died and systemd was the retry loop.
     """
     delay = RESTART_MIN
+    state = _state(source.name)
     while True:
         started = asyncio.get_running_loop().time()
+        state["started_at"] = time.time()
         try:
             await source.run(sink)
             log.warning("source %s stopped on its own", source.name)
+            state["error"] = "остановился сам"
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             log.exception("source %s crashed", source.name)
+            state["error"] = f"{type(exc).__name__}: {exc}"
+        state["restarts"] += 1
         if asyncio.get_running_loop().time() - started >= STABLE_AFTER:
             delay = RESTART_MIN
+            # A source that ran an hour and then died is not the one to shout
+            # about; the counter is for the one that cannot get off the ground.
+            state["fails"] = 1
+            state["alerted_at"] = None
+        else:
+            state["fails"] += 1
+        await _alert_crash(source.name, state)
         log.info("restarting source %s in %.0fs", source.name, delay)
         await asyncio.sleep(delay)
         delay = min(delay * 2, RESTART_MAX)

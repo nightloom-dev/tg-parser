@@ -32,10 +32,11 @@ import imaplib
 import logging
 import os
 import re
+import time
 from email.message import EmailMessage
 from typing import NamedTuple
 
-from ...core import notify, store
+from ...core import notify, registry, store
 from ...core.registry import Sink
 from . import store as mail_store
 
@@ -297,6 +298,18 @@ def link_of(msg: EmailMessage, forum: Forum, topic_id: str) -> str:
     return f"{forum.base}/t/{topic_id}" if topic_id.isdigit() else ""
 
 
+# What each verdict means to the operator reading /mail. Only letters from a
+# watched forum are journalled, so `foreign` and `unparsable` never show up.
+VERDICT_LABELS = {
+    "ok": "новая тема",
+    "not_a_post": "дайджест или служебное письмо",
+    "reply": "ответ в уже известной теме",
+    "self_promo": "исполнитель рекламирует себя",
+    "ours": "наш собственный пост",
+    "no_topic": "письмо без id темы",
+}
+
+
 def examine(raw: bytes) -> tuple[str, Forum | None, dict | None]:
     """What to do with one letter: (verdict, forum, item).
 
@@ -547,13 +560,23 @@ async def _deliver(forum: Forum, item: dict) -> None:
     store.bump(forum.source, "orders")
 
 
-async def _handle(raw: bytes) -> None:
+async def _handle(raw: bytes, uid: int = 0) -> None:
     verdict, forum, item = examine(raw)
     if forum is None:
         # Everything else in the inbox: password resets, digests, people writing
         # to the address. Not counted against a forum, because it is not theirs.
         log.debug("letter skipped: %s", verdict)
         return
+    # The journal is written before anything can fail below, so a letter that
+    # breaks delivery still shows up in /mail — that is precisely the one the
+    # operator is looking for. Titles are only known for `ok`: every other
+    # verdict is decided before examine() gets that far.
+    mail_store.log_letter(
+        forum.title, verdict, uid,
+        subject=(item or {}).get("title", ""),
+        sender=(item or {}).get("sender"),
+        topic_id=(item or {}).get("topic_id"),
+    )
     # Counted per read, not per letter: a cycle that fails part-way is read
     # again, so a letter can be counted twice. Bounded by MAIL_RETRIES, and the
     # alternative — counting only what survives — would hide the letters that
@@ -592,7 +615,7 @@ async def _cycle() -> None:
         # again next minute instead of being walked past. A letter that fails
         # forever therefore blocks the feed and alerts, which beats losing
         # orders quietly; examine() already absorbs the unparsable ones.
-        await _handle(raw)
+        await _handle(raw, uid)
         mail_store.set_state("last_uid", str(uid))
 
 
@@ -655,6 +678,26 @@ class MailSource:
     def legend(self) -> list[str]:
         return ["📬 письма с форумов — разбираются без моделей, настраиваются в .env"]
 
+    def letters(self, limit: int = 10) -> list[str]:
+        """The last letters, as /mail prints them. Straight from the journal.
+
+        Never from IMAP: a command that opens its own connection would add
+        logins and fetches outside the schedule, and `imaplib` is not thread
+        safe — a second connection next to the poll loop is a bug waiting for
+        a busy minute. Everything here was already read in a scheduled cycle.
+        """
+        lines = []
+        for row in mail_store.recent_letters(limit):
+            when = time.strftime("%d.%m %H:%M", time.localtime(row["at"]))
+            title = row["subject"] or VERDICT_LABELS.get(row["verdict"], row["verdict"])
+            who = f" · {html.escape(row['sender'])}" if row["sender"] else ""
+            mark = "✅" if row["verdict"] == "ok" else "▫️"
+            lines.append(
+                f"{mark} <i>{when}</i> · {html.escape(row['forum'])}{who}\n"
+                f"   {html.escape(str(title))}"
+            )
+        return lines
+
     async def run(self, sink: Sink) -> None:
         """Read the mailbox forever. `sink` is deliberately unused — see the
         module docstring: a forum letter is already one topic, and paying for
@@ -681,6 +724,9 @@ class MailSource:
                     await asyncio.to_thread(_close)
                 await _health(exc)
             else:
+                # A cycle that came back is the mailbox answering; an empty
+                # inbox is not a failure and must still read as alive.
+                registry.beat(NAME)
                 await _health(None)
             await asyncio.sleep(POLL)
 
