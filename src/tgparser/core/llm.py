@@ -16,12 +16,12 @@ import asyncio
 import html
 import json
 import logging
-import os
 import re
+from collections.abc import Sequence
 
 from openai import AsyncOpenAI
 
-from . import bot
+from . import notify
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -192,12 +192,11 @@ REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
 
 # Reasons that mean "not IT work for hire at all": dropped outright, never
 # delivered. `vacancy` stays deliverable — an in-house dev role is still IT, and
-# the operator decides. Override with DROP_REASONS in the environment.
-DROP_REASONS = frozenset(
-    x for x in os.environ.get(
-        "DROP_REASONS", "not_dev ad self_promo digest no_task"
-    ).replace(",", " ").split() if x in REJECT_REASONS
-)
+# the operator decides. Override with DROP_REASONS in the environment; the
+# filtering happens here because this is where the reasons themselves are
+# defined, so a typo in the variable is ignored rather than silently disabling
+# a gate.
+DROP_REASONS = frozenset(x for x in cfg.drop_reasons if x in REJECT_REASONS)
 
 _WS = re.compile(r"\s+")
 
@@ -238,7 +237,7 @@ async def _health(exc: BaseException | None) -> None:
         _fails = 0
         if _alerted_at is not None:
             _alerted_at = None
-            await bot.alert("✅ LLM снова отвечает.")
+            await notify.alert("✅ LLM снова отвечает.")
         return
     _fails += 1
     if _fails < cfg.llm_alert_after:
@@ -246,7 +245,7 @@ async def _health(exc: BaseException | None) -> None:
     if _alerted_at is not None and now - _alerted_at < cfg.llm_alert_every:
         return
     _alerted_at = now
-    await bot.alert(
+    await notify.alert(
         f"🚨 <b>LLM не отвечает</b>\n{_fails} ошибок подряд, разбор сообщений стоит.\n\n"
         f"<code>{html.escape(f'{type(exc).__name__}: {exc}')[:600]}</code>\n\n"
         f"Проверь ключ, подписку и {html.escape(cfg.llm_base_url)}"
@@ -333,7 +332,7 @@ async def classify(texts: list[str]) -> list[bool]:
     return [i in hits for i in range(len(texts))]
 
 
-async def parse(context: list[str], candidate: str) -> dict | None:
+async def parse(context: Sequence[str], candidate: str) -> dict | None:
     """Stage 2. The strict gate: same criteria stage 1 lists, applied for real,
     plus a tier. None only when the message is not an offer of work at all."""
     ctx = "\n---\n".join(context[-cfg.context_size:]) or "(none)"

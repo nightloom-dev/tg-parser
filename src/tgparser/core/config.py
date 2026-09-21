@@ -1,32 +1,40 @@
-"""Configuration, entirely from environment variables."""
+"""Configuration, entirely from environment variables.
+
+Only what the core needs lives here. Anything a single platform cares about —
+Telegram's API credentials, Apify's token — belongs to the adapter that reads
+it, so a deployment that runs one source never has to invent values for
+another. `req`, `ids` and `words` are shared with the adapters for that.
+"""
 
 import os
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-def _req(name: str) -> str:
+def req(name: str) -> str:
     v = os.environ.get(name)
     if not v:
         raise SystemExit(f"missing required env var: {name}")
     return v
 
 
-def _ids(name: str) -> set[int]:
-    raw = os.environ.get(name, "")
-    return {int(x) for x in raw.replace(",", " ").split() if x.strip()}
+def words(name: str, default: str = "") -> list[str]:
+    """Space- or comma-separated list, in the order written."""
+    return [x for x in os.environ.get(name, default).replace(",", " ").split() if x]
+
+
+def ids(name: str) -> set[int]:
+    return {int(x) for x in words(name)}
+
+
+# Kept private to this module; adapters use `req`/`words`/`ids` above.
+_req = req
 
 
 class Config:
-    # --- Telegram user account (reader) ---
-    api_id = int(_req("TG_API_ID")) if os.environ.get("TG_API_ID") else 0
-    api_hash = os.environ.get("TG_API_HASH", "")
-    # Generated once locally with scripts/login.py; VPS never sees a phone prompt.
-    session = os.environ.get("TG_SESSION", "")
-
-    # --- Telegram bot (delivery) ---
-    bot_token = os.environ.get("BOT_TOKEN", "")
-    # Only these user ids may run /add, /remove, /bind, /unbind.
-    admins = _ids("ADMIN_IDS")
+    # --- which sources run ---
+    # One name per adapter package under tgparser/sources/. Telegram alone by
+    # default, so an existing deployment upgrades without touching its .env.
+    sources = words("SOURCES", "telegram")
 
     # --- LLM (OpenAI-compatible, provider-agnostic) ---
     llm_base_url = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1")
@@ -45,13 +53,11 @@ class Config:
     # --- Behaviour knobs ---
     db_path = os.environ.get("DB_PATH", "tgparser.db")
     context_size = int(os.environ.get("CONTEXT_SIZE", "6"))
-    poll_interval = int(os.environ.get("POLL_INTERVAL", "75"))
-    sweep_interval = int(os.environ.get("SWEEP_INTERVAL", "180"))
     classify_batch = int(os.environ.get("CLASSIFY_BATCH", "20"))
     classify_wait = float(os.environ.get("CLASSIFY_WAIT", "8"))
     # A day, not half an hour: the repost that matters is the one where a client
     # deletes the message and posts it again hours later, or bumps it the next
-    # morning. Orders are kept at least this long (see db.prune_seen).
+    # morning. Orders are kept at least this long (see store.prune_seen).
     dedup_window = int(os.environ.get("DEDUP_WINDOW", "86400"))
     dedup_ratio = float(os.environ.get("DEDUP_RATIO", "0.72"))
     # Same client, reposted: the usual case, and the one where the wording moves
@@ -66,12 +72,17 @@ class Config:
     # part of the loop. Newest orders are compared first.
     dedup_scan = int(os.environ.get("DEDUP_SCAN", "600"))
 
+    # --- what stage 2's verdicts mean ---
+    # Reasons that mean "not IT work for hire at all": dropped outright, never
+    # delivered. `vacancy` stays deliverable — an in-house dev role is still IT,
+    # and the operator decides. Validated against llm.REJECT_REASONS at import
+    # of that module, which is where the list itself lives.
+    drop_reasons = frozenset(words("DROP_REASONS", "not_dev ad self_promo digest no_task"))
+
     # --- auto-drafted replies ---
     # Which tiers get a ready-to-send first message to the client. Empty turns
     # the feature off entirely; 'a b' drafts for doubtful cards too.
-    reply_tiers = frozenset(
-        x for x in os.environ.get("REPLY_TIERS", "a").replace(",", " ").split() if x in ("a", "b")
-    )
+    reply_tiers = frozenset(x for x in words("REPLY_TIERS", "a") if x in ("a", "b"))
     reply_timeout = float(os.environ.get("REPLY_TIMEOUT", "45"))
     reply_max_chars = int(os.environ.get("REPLY_MAX_CHARS", "1200"))
 
@@ -79,12 +90,8 @@ class Config:
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")
 
-    # Mass-joining in a short window is the classic spam signature. Sources that
-    # are publicly readable never count against this — they are not joined.
-    max_joins_per_day = int(os.environ.get("MAX_JOINS_PER_DAY", "3"))
-
     # Shadow mode: run the whole pipeline but log notifications instead of
-    # sending them. Everything upstream of Telegram is exercised for real.
+    # sending them. Everything upstream of delivery is exercised for real.
     dry_run = os.environ.get("DRY_RUN", "") not in ("", "0", "false")
 
 
@@ -111,11 +118,14 @@ def tz() -> ZoneInfo:
 
 
 def validate() -> None:
-    """Fail fast at startup rather than at first use."""
-    for name in ("TG_API_ID", "TG_API_HASH", "TG_SESSION", "BOT_TOKEN", "LLM_API_KEY"):
-        _req(name)
-    if not cfg.admins:
-        raise SystemExit("ADMIN_IDS is empty: nobody could manage the bot")
+    """Fail fast at startup rather than at first use.
+
+    Only the neutral half. Every enabled source, and the delivery channel,
+    validate their own environment — see registry.load and __main__.
+    """
+    _req("LLM_API_KEY")
+    if not cfg.sources:
+        raise SystemExit("SOURCES is empty: nothing would be read")
     if not 0 <= cfg.recap_hour <= 23:
         raise SystemExit(f"RECAP_HOUR must be 0-23, got {cfg.recap_hour}")
     tz()

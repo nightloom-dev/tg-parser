@@ -1,4 +1,9 @@
-"""Bot side: management commands and notification delivery.
+"""Telegram bot: management commands and notification delivery.
+
+The single notification channel. Telegram is where the operators read the
+feed, whichever platform an order was found on, so this is an output and
+not a source — the core reaches it through core.notify and never imports
+aiogram itself.
 
 Delivery fans out to two kinds of destination, rendered identically:
   * group topics registered with /bind (chat_id + message_thread_id)
@@ -17,6 +22,7 @@ import asyncio
 import html
 import json
 import logging
+import os
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
@@ -24,7 +30,14 @@ from datetime import datetime, timedelta
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatType, ParseMode
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+    TelegramServerError,
+)
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     CallbackQuery,
@@ -42,22 +55,50 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from . import config, db
-from .config import cfg
+from ..core import config, store
+from ..core.config import cfg
 
 log = logging.getLogger(__name__)
 
-bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+# The delivery channel's own credentials. They live here rather than in the
+# shared configuration so that a deployment reading only Reddit still needs
+# exactly one Telegram secret — this one — and none of the reader's.
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+# Only these user ids may run /add, /remove, /bind, /unbind, /list, /stats.
+ADMINS = config.ids("ADMIN_IDS")
+
+
+def validate() -> None:
+    """Fail fast at startup rather than at first use."""
+    config.req("BOT_TOKEN")
+    if not ADMINS:
+        raise SystemExit("ADMIN_IDS is empty: nobody could manage the bot")
+
+
+bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
-# Set by main(): resolves a chat reference and subscribes the reader to it.
-add_source: Callable[[str], Awaitable[str]]
-drop_source: Callable[[str], Awaitable[str]]
+
+async def _no_sources(_: str) -> str:
+    return "Управление источниками недоступно: ни один источник его не поддерживает."
+
+
+# Set by main() from whichever enabled source offers them. Telegram does; a
+# source configured entirely from the environment, like Reddit, does not.
+add_source: Callable[[str], Awaitable[str]] = _no_sources
+drop_source: Callable[[str], Awaitable[str]] = _no_sources
+# Lines for /list, already escaped, contributed by the sources themselves —
+# what is worth showing about a feed is the adapter's business, not the bot's.
+describe_sources: Callable[[], list[str]] = list
+# The footnotes those lines need, printed at the bottom of /list.
+sources_legend: Callable[[], list[str]] = list
+# {Post.source: readable name}, filled in from the registry.
+source_titles: Callable[[], dict[str, str]] = dict
 
 
 def is_admin(m: Message) -> bool:
-    return bool(m.from_user and m.from_user.id in cfg.admins)
+    return bool(m.from_user and m.from_user.id in ADMINS)
 
 
 # --- rendering ---------------------------------------------------------------
@@ -129,6 +170,27 @@ def render_draft(payload: dict) -> str:
     )
 
 
+# A topic off a forum job board, as it arrived by mail. No tier and no model
+# behind it: the letter is one topic, already written by the client.
+FORUM_LABELS = {"ours": "🎯 наш", "any": "общий"}
+
+
+def render_forum(item: dict) -> str:
+    """Card for a forum topic. Every field comes from the letter itself, so the
+    body is escaped rather than parsed — it is markdown, not HTML."""
+    e = lambda v: html.escape(str(v))  # noqa: E731
+    label = FORUM_LABELS.get(item.get("label", "any"), FORUM_LABELS["any"])
+    lines = [f"<i>{e(item.get('forum') or 'форум')} · {e(label)}</i>",
+             f"<b>{e(item.get('title') or 'Новая тема')}</b>"]
+    if who := item.get("sender"):
+        lines.append(f"👤 {e(who)}")
+    if body := item.get("body"):
+        lines.append(f"\n{e(body)}")
+    if link := item.get("link"):
+        lines.append(f'\n<a href="{e(link)}">Тема на форуме</a>')
+    return _clip(lines)
+
+
 # Header first, then the columns that answer "is this source worth keeping".
 STATS_COLUMNS = (
     ("Источник", None),
@@ -148,7 +210,7 @@ def _cell(text: str, first: bool = False, header: bool = False) -> RichBlockTabl
 
 
 def render_stats(
-    header: str, data: dict[int, dict[str, int]], titles: dict[int, str], payloads: list[dict]
+    header: str, data: dict[str, dict[str, int]], titles: dict[str, str], payloads: list[dict]
 ) -> list:
     """One report shared by /stats and the daily recap, as rich message blocks.
 
@@ -184,9 +246,9 @@ def render_stats(
         data.items(), key=lambda kv: (-kv[1].get("orders", 0), -kv[1].get("seen", 0))
     )
     cells = [[_cell(name, first=i == 0, header=True) for i, (name, _) in enumerate(STATS_COLUMNS)]]
-    for tg_id, c in ranked[:STATS_ROWS]:
+    for source, c in ranked[:STATS_ROWS]:
         cells.append(
-            [_cell(titles.get(tg_id) or str(tg_id), first=True)]
+            [_cell(titles.get(source) or source, first=True)]
             + [_cell(str(c.get(kind, 0))) for _, kind in STATS_COLUMNS[1:]]
         )
     blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
@@ -259,8 +321,8 @@ def _destinations(tier: str = "a") -> list[tuple[int, int]]:
 
     Tier B never reaches a bound group: those feeds are read by a whole team, and
     a doubtful card there costs more attention than it saves."""
-    dests = [(t["chat_id"], t["thread_id"]) for t in db.list_targets()] if tier == "a" else []
-    dests += [(uid, 0) for uid in db.list_subscribers()]
+    dests = [(t["chat_id"], t["thread_id"]) for t in store.list_targets()] if tier == "a" else []
+    dests += [(uid, 0) for uid in store.list_subscribers()]
     return dests
 
 
@@ -280,8 +342,8 @@ async def _send(
     except TelegramForbiddenError:
         # Blocked, kicked, or the topic was deleted: stop trying forever.
         log.warning("dropping unreachable destination %s/%s", chat_id, thread_id)
-        db.remove_target(chat_id, thread_id)
-        db.remove_subscriber(chat_id)
+        store.remove_target(chat_id, thread_id)
+        store.remove_subscriber(chat_id)
     except TelegramBadRequest:
         log.exception("send failed for %s/%s", chat_id, thread_id)
     return None
@@ -311,7 +373,7 @@ async def alert(text: str) -> None:
     if cfg.dry_run:
         log.info("[dry-run] alert: %s", text)
         return
-    for user_id in cfg.admins:
+    for user_id in ADMINS:
         try:
             await _send(user_id, 0, text)
         except Exception:
@@ -330,7 +392,44 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     for chat_id, thread_id in _destinations(tier):
         msg = await _send(chat_id, thread_id, text, markup)
         if msg:
-            db.record_delivery(order_id, chat_id, thread_id, msg.message_id)
+            store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
+
+
+async def deliver_forum(item: dict) -> None:
+    """A forum topic goes everywhere a clean order goes.
+
+    No deliveries row is kept: a mailed topic has no repost to fold into it
+    later, so there is never a card to edit.
+
+    Raises only when Telegram itself would not take the card — an outage, not a
+    destination that is simply gone. The mailbox reader reads a raised send as
+    "this letter was not delivered" and keeps it for another cycle, so the
+    distinction is what stands between a lost order and a feed that retries one
+    undeliverable card forever. A card `_send` rejects outright (a deleted topic
+    answers `TelegramBadRequest`, which does not drop the destination) is as
+    delivered as it will ever be: logged, and not worth stopping the mailbox for.
+    """
+    text = render_forum(item)
+    if cfg.dry_run:
+        log.info("[dry-run] would send forum topic %s:\n%s\n", item.get("topic_id"), text)
+        return
+    sent = retryable = 0
+    for chat_id, thread_id in _destinations("a"):
+        try:
+            sent += bool(await _send(chat_id, thread_id, text))
+        except (TelegramNetworkError, TelegramServerError):
+            # The two that say nothing about this card or this destination.
+            retryable += 1
+            log.warning("forum card to %s/%s failed, will retry", chat_id, thread_id)
+        except TelegramAPIError:
+            # Everything else aiogram raises past _send is permanent for this
+            # destination: a group migrated to a supergroup under its old id, a
+            # chat that is gone, a token that is not valid. All of them are
+            # siblings of TelegramBadRequest rather than subclasses, so none of
+            # them is swallowed upstream, and none of them improves by waiting.
+            log.exception("forum card to %s/%s refused", chat_id, thread_id)
+    if retryable and not sent:
+        raise TelegramAPIError(method=None, message="forum card reached no destination")
 
 
 async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
@@ -340,7 +439,7 @@ async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
         log.info("[dry-run] would edit order %s to %d links:\n%s\n", order_id, len(links), text)
         return
     markup = _keyboard(order_id, payload)
-    for d in db.list_deliveries(order_id):
+    for d in store.list_deliveries(order_id):
         try:
             await bot.edit_message_text(
                 text, chat_id=d["chat_id"], message_id=d["message_id"],
@@ -374,20 +473,20 @@ async def recap_loop() -> None:
     while True:
         await _sleep_until_recap()
         try:
-            yesterday = db.day(-1)
+            yesterday = store.day(-1)
             # A restart inside the recap hour must not send it twice.
-            if not db.claim_recap(yesterday):
+            if not store.claim_recap(yesterday):
                 continue
             blocks = render_stats(
                 f"Итоги за {yesterday}",
-                db.stats_between(yesterday, yesterday),
-                db.source_titles(),
-                db.order_payloads(yesterday, yesterday),
+                store.stats_between(yesterday, yesterday),
+                source_titles(),
+                store.order_payloads(yesterday, yesterday),
             )
             if cfg.dry_run:
                 log.info("[dry-run] would send recap:\n%s\n", _plain(blocks))
                 continue
-            for user_id in db.list_subscribers():
+            for user_id in store.list_subscribers():
                 await _send_rich(user_id, 0, blocks)
         except asyncio.CancelledError:
             raise
@@ -405,7 +504,7 @@ async def cb_reply(q: CallbackQuery) -> None:
     going to write to that client — so the draft is pulled, not pushed.
     """
     order_id = q.data.removeprefix("reply:")
-    row = db.get_order(int(order_id)) if order_id.isdigit() else None
+    row = store.get_order(int(order_id)) if order_id.isdigit() else None
     payload = json.loads(row["payload"]) if row else {}
     if not payload.get("reply"):
         await q.answer("Черновик не найден — заказ уже выпал из базы.", show_alert=True)
@@ -426,7 +525,7 @@ async def cb_reply(q: CallbackQuery) -> None:
 
 @dp.message(Command("start"), F.chat.type == ChatType.PRIVATE)
 async def cmd_start(m: Message) -> None:
-    db.add_subscriber(m.chat.id)
+    store.add_subscriber(m.chat.id)
     text = (
         "Подписка на заказы включена. ✅\n\n"
         "Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
@@ -453,7 +552,7 @@ async def cmd_start(m: Message) -> None:
 
 @dp.message(Command("stop"), F.chat.type == ChatType.PRIVATE)
 async def cmd_stop(m: Message) -> None:
-    db.remove_subscriber(m.chat.id)
+    store.remove_subscriber(m.chat.id)
     await m.answer("Отписан.")
 
 
@@ -469,7 +568,7 @@ async def cmd_bind(m: Message) -> None:
     # is also set on replies, and binding to one would post into nowhere.
     thread_id = m.message_thread_id or 0 if m.is_topic_message else 0
     title = m.chat.title or str(m.chat.id)
-    added = db.add_target(m.chat.id, thread_id, title)
+    added = store.add_target(m.chat.id, thread_id, title)
     where = f"ветка {thread_id}" if thread_id else "группа целиком"
     await m.answer(f"{'Привязано' if added else 'Уже привязано'}: {where}.")
 
@@ -478,7 +577,7 @@ async def cmd_bind(m: Message) -> None:
 async def cmd_unbind(m: Message) -> None:
     if not is_admin(m) or m.chat.type == ChatType.PRIVATE:
         return
-    removed = db.remove_target(m.chat.id, m.message_thread_id or 0 if m.is_topic_message else 0)
+    removed = store.remove_target(m.chat.id, m.message_thread_id or 0 if m.is_topic_message else 0)
     await m.answer("Отвязано." if removed else "Эта ветка не была привязана.")
 
 
@@ -516,10 +615,10 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
         except ValueError:
             await m.answer("Использование: /stats [дней], например /stats 7")
             return
-    first, last = db.day(-(days - 1)), db.day()
+    first, last = store.day(-(days - 1)), store.day()
     header = "Статистика за сегодня" if days == 1 else f"Статистика за {days} дн."
-    blocks = render_stats(header, db.stats_between(first, last), db.source_titles(),
-                          db.order_payloads(first, last))
+    blocks = render_stats(header, store.stats_between(first, last), source_titles(),
+                          store.order_payloads(first, last))
     await _send_rich(m.chat.id, m.message_thread_id or 0, blocks)
 
 
@@ -527,17 +626,15 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
 async def cmd_list(m: Message) -> None:
     if not is_admin(m):
         return
-    sources = db.list_sources()
-    lines = [f"<b>Источники ({len(sources)})</b>"]
-    lines += [
-        f"{'🔴' if s['mode'] == 'live' else '🔵'} {html.escape(s['title'])}"
-        f"{' @' + s['username'] if s['username'] else ''}"
-        f"{'' if s['access_hash'] is not None else ' ⚠️'}"
-        f" · <code>{s['tg_id']}</code>"
-        for s in sources
-    ] or ["— пусто"]
+    # What is worth saying about a feed is the source adapter's call: only it
+    # knows whether "live" or an access hash mean anything on its platform.
+    described = describe_sources()
+    # Counted from the feeds, not from the lines: a source is free to print a
+    # header or a footnote of its own.
+    lines = [f"<b>Источники ({len(source_titles())})</b>"]
+    lines += described or ["— пусто"]
 
-    targets = db.list_targets()
+    targets = store.list_targets()
     lines.append(f"\n<b>Ветки ({len(targets)})</b>")
     lines += [
         f"• {html.escape(t['title'] or str(t['chat_id']))}"
@@ -545,8 +642,7 @@ async def cmd_list(m: Message) -> None:
         for t in targets
     ] or ["— пусто"]
 
-    lines.append(f"\n<b>Личные подписки:</b> {len(db.list_subscribers())}")
-    lines.append("\n🔴 live (аккаунт вступил) · 🔵 опрос истории")
-    lines.append("⚠️ — нет access_hash, переподключи через /add")
+    lines.append(f"\n<b>Личные подписки:</b> {len(store.list_subscribers())}")
+    lines += sources_legend()
     lines.append("Удалить источник: /remove с его id или @username.")
     await m.answer("\n".join(lines), link_preview_options=NO_PREVIEW)
