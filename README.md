@@ -245,6 +245,21 @@ filter is the name: `/logs reddit`, `/logs mail`, `/logs pipeline`, `/logs llm`.
 Tracebacks are collapsed to one line each — the exception type and message,
 which is what identifies the failure; the frames stay in journald.
 
+Every source writes the same shape, so the tail reads the same whichever one
+wrote it: **the logger name is the prefix** and the message never repeats it;
+**one summary line per cycle with counts** (`5 new of 100 fetched`, `12
+letter(s): 9 reply, 2 sent, 1 self_promo`) and only when the cycle found
+something, because "alive but quiet" is what `/status` answers; **one line per
+delivered order**, with its id, feed and tier; and **a warning names what to
+change** — the setting, the feed or the command that fixes it. Nothing carries a
+token, a session or a letter's body. The rules are in `core/logs.py`, next to
+the buffer they keep readable.
+
+Between them the log answers the three questions `/status` cannot: what stage 2
+threw a message away for, what it kept and filed as an order, and whether the
+card reached anybody at all — a card that reaches no destination says so, and
+names `/bind`.
+
 `/mail [n]` prints the mailbox reader's own journal (`mail_log`): time, forum,
 sender, and either the topic title or what the letter was rejected as. It reads
 the database and never the mailbox — a command that opened its own IMAP
@@ -273,7 +288,12 @@ platforms sit in one report and each chat still keeps its own row:
 | `replies` | got a drafted reply to the client |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
 | `dropped` | stage 2 found no offer of work at all |
-| `rej:<reason>` | why stage 2 refused to call it an order — see below |
+| `failed` | was an order, and the card never reached a destination |
+| `rej:<reason>` | why it was refused — stage 2's reason, or the mailbox's verdict |
+
+`failed` is deliberately not `dropped`: those above it were never orders, this
+one was and was lost on the way out, and counting the two together is how an
+outage hides inside a healthy-looking "мимо" column.
 
 Stage 1 batches messages from *different* sources — different platforms,
 even — into one request, so the cheap model is billed per request but counted
@@ -489,7 +509,12 @@ the one source that never calls the pipeline's `sink`. Both boards are feeds
 like any other (`📬` in `/list`, ids `mail:n8n` and `mail:make`), so `/stats`
 counts them the same way: `seen` letters from that section, `passed` first
 posts, `orders` cards sent, `dupes` topics already alerted on, `dropped`
-everything filtered out.
+everything filtered out and `failed` a card given up on after `MAIL_RETRIES`
+sends. The model counters (`cheap`, `smart`, `maybe`, `replies`) stay empty for
+these feeds, which is what a model-free path looks like in the report. Each
+filtered letter also lands in a `rej:<verdict>` bucket — `reply`, `not_a_post`,
+`self_promo`, `ours`, `no_topic` — so "forty letters, two cards" is a question
+`/stats` answers rather than one that needs the log.
 
 The forum holds a new topic for about ten minutes before mailing it, which is
 its own setting and not worth working around — so the loop polls once a minute

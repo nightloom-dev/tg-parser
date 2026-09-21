@@ -5,6 +5,22 @@ On top of stdout there is a ring buffer, so the bot can answer "what did reddit
 say in the last hour" without anybody opening ssh. Logger names are already laid
 out per service — `tgparser.sources.reddit.adapter`, `tgparser.core.pipeline` —
 so the name doubles as the filter key and nothing had to be renamed for it.
+
+The house format, so that /logs reads the same whichever source wrote the line:
+
+  * **The logger name is the prefix.** Both the stdout format and `tail()` print
+    it, so a message that opens with "reddit:" says it twice and costs a phone
+    screen the part that mattered. Never repeat the source name in the message.
+  * **One summary line per cycle, with counts** — `5 new of 100 fetched`, not a
+    line per item. A hot loop logged per message is a log nobody reads, and 300
+    lines of it is the whole buffer. Log the cycle only when something came in;
+    "the source is alive but quiet" is what /status answers, not the log.
+  * **A line per delivered order.** Rare, and the one thing worth finding later.
+  * **INFO is what happened, WARNING is what to change.** A warning names the
+    setting, the feed or the command that fixes it — a warning nobody can act on
+    is an INFO line that cries wolf.
+  * **Never the payload.** Tokens, sessions, cookies and whole letters stay out;
+    an id, a title and a count are enough to find the thing itself elsewhere.
 """
 
 import html

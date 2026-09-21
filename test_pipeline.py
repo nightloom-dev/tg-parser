@@ -2633,6 +2633,85 @@ def test_logs_command_answers_even_with_an_empty_buffer():
     logs.BUFFER.clear()
 
 
+def test_the_log_answers_why_a_source_produced_nothing():
+    """«Работает ли источник», «почему не работает», «что менять» — из /logs.
+
+    Every stage used to keep its verdict to itself: a message the strict gate
+    threw away, an order that opened a card, and a card that reached nobody all
+    left the same trace in the log, which was none at all. /status only ever
+    answered the first of the three, and only as "the poll came back".
+    """
+    logs.setup()
+    logs.BUFFER.clear()
+    source = reader.source_key(-1077)
+    # Its own role and description: ORDER is already in the table from the tests
+    # above, and a fuzzy duplicate would never reach the line being checked.
+    fresh = dict(ORDER, role="Инженер наблюдаемости", stack=["logging"],
+                 description="Нужно привести логи парсера к одному формату.")
+
+    async def fake_parse(context, candidate):
+        if candidate == "реклама курсов":
+            return dict(fresh, tier="b", reject="ad", is_order=True)
+        return dict(fresh, tier="a", reject=None, is_order=True)
+
+    async def fake_draft(payload, text):
+        return None
+
+    saved = llm.parse, llm.draft_reply, notify.deliver, bot._destinations
+    llm.parse, llm.draft_reply, notify.deliver = fake_parse, fake_draft, bot.deliver
+    # Nothing bound and nobody subscribed: the state a fresh deployment is in,
+    # and the one that looks exactly like "the sources found nothing today".
+    bot._destinations = lambda tier="a": []
+    try:
+        asyncio.run(pipeline._handle(post(source, "1", "реклама курсов", "https://t.me/c/7/1")))
+        asyncio.run(pipeline._handle(post(
+            source, "2", "Нужен человек привести логи в порядок.", "https://t.me/c/7/2"
+        )))
+    finally:
+        llm.parse, llm.draft_reply, notify.deliver, bot._destinations = saved
+
+    tail = "\n".join(logs.tail("", 40))
+    assert f"{source}: rejected as ad, not delivered" in tail, \
+        "why it was thrown away, and which feed threw it"
+    assert f"from {source} · tier a" in tail and "Инженер наблюдаемости" in tail, \
+        "and what it found when it did find something"
+    assert "reached no destination" in tail and "/bind" in tail, \
+        "a card that went nowhere has to name the command that fixes it"
+    assert all(line.count(source) <= 1 for line in logs.tail("", 40)), \
+        "each line names the feed once — the logger name is the prefix already"
+    logs.BUFFER.clear()
+
+
+def test_a_card_lost_on_the_way_out_is_not_counted_as_junk():
+    """Пять неудачных отправок — это потерянный заказ, а не отсеянный спам.
+
+    Both used to be `dropped`, so an outage that swallowed real orders read as a
+    healthy "мимо" column next to the self-promo the filter throws away daily.
+    """
+    async def boom(item):
+        raise RuntimeError("telegram is down")
+
+    source = mail.FORUMS[0].source
+    today = store.day()
+    before = store.stats_between(today, today).get(source, {})
+    raw = letter(x_discourse_topic_id="9911")
+    saved = notify.deliver_forum
+    notify.deliver_forum = boom
+    try:
+        for _ in range(mail.RETRIES):
+            # Every attempt but the last gives the claim back and re-raises, so
+            # the cycle keeps its cursor behind the letter and reads it again.
+            with contextlib.suppress(RuntimeError):
+                assert asyncio.run(mail._handle(raw)) == "failed", "and the last one gives up"
+    finally:
+        notify.deliver_forum = saved
+
+    after = store.stats_between(today, today)[source]
+    delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
+    assert delta["failed"] == 1, "an order lost on the way out is counted as lost"
+    assert delta.get("dropped", 0) == 0, "never as something the filter threw away"
+    assert delta["seen"] == mail.RETRIES, "and every read of the letter still counts"
+
 
 for name, fn in sorted(globals().items()):
     if name.startswith("test_"):

@@ -73,7 +73,7 @@ async def _collapse(post: Post, text_hash: str) -> bool:
         links = _fold(existing, post) if existing is not None else None
     if existing is None:
         return False
-    log.info("exact repost of order %s, skipping stage 2", existing)
+    log.info("%s: exact repost of order %s, stage 2 skipped", post.source, existing)
     await _show_links(existing, links)
     return True
 
@@ -81,6 +81,11 @@ async def _collapse(post: Post, text_hash: str) -> bool:
 async def _publish(payload: dict, post: Post, text_hash: str) -> None:
     norm = dedup.normalize(payload)
     if not norm:
+        # Stage 2 called this an order and filled in no role, stack or
+        # description, so dedup has nothing to fingerprint and the card would be
+        # empty. Dropped — silently until now, which is how a prompt that quietly
+        # stopped filling those fields would read as a feed gone quiet.
+        log.warning("%s: parsed order has nothing to identify it by, dropped", post.source)
         return
     async with _publish_lock:
         existing = dedup.find_duplicate(norm, text_hash, payload.get("client"))
@@ -92,8 +97,12 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
             )
             store.bump(post.source, "orders" if payload.get("tier") == "a" else "maybe")
     if existing is not None:
+        log.info("%s: repeats order %s, %d link(s) on it now",
+                 post.source, existing, len(links or []))
         await _show_links(existing, links)
         return
+    log.info("order %s from %s · tier %s · %s", order_id, post.source,
+             payload.get("tier", "a"), str(payload.get("role") or "?")[:60])
     # Outside the lock: drafting is another round trip to the provider, and the
     # lock is only there to stop two copies of one order being inserted at once.
     if payload.get("tier", "a") in cfg.reply_tiers:
@@ -115,6 +124,7 @@ async def _handle(post: Post) -> None:
         # Not an offer of work at all. Counted, because a source that produces
         # nothing but these is the source worth removing.
         store.bump(post.source, "dropped")
+        log.info("%s: not an offer of work", post.source)
         return
     if reason := payload.get("reject"):
         # Per-reason, so /stats can show what the strict gate is actually catching.
@@ -122,6 +132,7 @@ async def _handle(post: Post) -> None:
         if reason in llm.DROP_REASONS:
             # Not IT work for hire: self-promo, ads, digests, bait, non-dev roles.
             # Counted, not delivered — nobody wants these in either feed.
+            log.info("%s: rejected as %s, not delivered", post.source, reason)
             return
     payload.setdefault("client", None)
     payload["client"] = payload.get("client") or post.author
@@ -154,7 +165,10 @@ async def run() -> None:
             mask = await llm.classify([p.text for p in batch])
             hits = [post for post, keep in zip(batch, mask, strict=True) if keep]
             store.bump_many("passed", Counter(p.source for p in hits))
-            log.info("stage-1: %d/%d passed", len(hits), len(batch))
+            # The queue depth rides along rather than getting a line of its
+            # own: `sink` blocks on a full queue, and a source held up by the
+            # pipeline is otherwise indistinguishable from a quiet one.
+            log.info("stage-1: %d/%d passed, queue %d", len(hits), len(batch), queue.qsize())
             for post in hits:
                 asyncio.create_task(_handle(post))
         except asyncio.CancelledError:

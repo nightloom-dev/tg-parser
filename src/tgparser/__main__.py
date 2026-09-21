@@ -57,7 +57,16 @@ async def main() -> None:
     sources = registry.load(cfg.sources)
     for source in sources:
         source.validate()
-    log.info("sources: %s", ", ".join(s.name for s in sources))
+        # A source with nothing to read starts clean, goes green in /status and
+        # produces nothing for ever — an empty Telegram chat list looks exactly
+        # like a quiet week. Said once, at startup, where it is still fixable.
+        if not registry.titles([source]):
+            log.warning(
+                "source %s has no feeds — it will read nothing until one is added",
+                source.name,
+            )
+    log.info("sources: %s · feeds: %d",
+             ", ".join(s.name for s in sources), len(registry.titles(sources)))
 
     _wire(sources)
 

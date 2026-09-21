@@ -234,6 +234,9 @@ async def _health(exc: BaseException | None) -> None:
     global _fails, _alerted_at
     now = asyncio.get_running_loop().time()
     if exc is None:
+        if _fails:
+            # Only on the way back up: this runs after every successful call.
+            log.info("answering again after %d failure(s) in a row", _fails)
         _fails = 0
         if _alerted_at is not None:
             _alerted_at = None
