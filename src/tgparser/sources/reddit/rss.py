@@ -9,8 +9,10 @@ poll.
 
 What it does have is throttling. Six requests a minute apart from the
 production host all answered 200; the same from another address mixed 429s in,
-with a `Retry-After`. Everything here is about telling that "later" apart from
-the refusals no amount of waiting fixes.
+with a `Retry-After`. A third address had an anonymous budget of one request
+per window and said so only in `x-ratelimit-reset`, with no `Retry-After`
+anywhere. Everything here is about telling that "later" apart from the
+refusals no amount of waiting fixes.
 """
 
 import asyncio
@@ -31,9 +33,17 @@ MAX_LIMIT = 100
 # One listing is ~1.4s from production. The ceiling is for a request that is
 # not going to answer at all, not for a slow one.
 TIMEOUT = 30.0
-RETRIES = 3
+# Two attempts after the first, not three. With the backoff below the worst run
+# is 90s of waiting plus three 30s timeouts — 180s, still inside the adapter's
+# five-minute interval, which a fourth attempt would overrun. Every attempt also
+# spends a slot out of a budget production measured at one request per window,
+# so the cheapest retry is the one not made.
+RETRIES = 2
 # Backoff between attempts at a request that failed for a reason that may clear.
-RETRY_BASE = 5.0
+# 30s because the throttle window seen in production is 22s: at 5s all three
+# retries landed inside the window Reddit was still counting, which is how one
+# 429 became the anti-bot 403 and then a restart loop.
+RETRY_BASE = 30.0
 RETRY_MAX = 120.0
 
 
@@ -196,18 +206,27 @@ class Reddit:
             return
         detail = body.strip()[:300]
         # 429 is the throttle and 5xx is Reddit having a moment; 408 says the
-        # same request again in as many words. Every other 4xx is the path, the
-        # subreddit or the User-Agent, which waiting does not change.
-        if resp.status in (408, 429) or resp.status >= 500:
+        # same request again in as many words. 403 is two different answers
+        # wearing one status: the anti-bot wall is Reddit's own HTML page and
+        # clears like any throttle, while a subreddit that is gone, private or
+        # misspelled refuses in JSON. The body is what tells them apart, and it
+        # has to: retrying every 403 would hide a typo in REDDIT_SUBREDDIT for
+        # ever. Every other 4xx is the path or the User-Agent, which waiting
+        # does not change.
+        antibot = resp.status == 403 and body.lstrip().startswith("<")
+        if resp.status in (408, 429) or resp.status >= 500 or antibot:
             exc = RedditError(f"HTTP {resp.status}: {detail}")
-            raw = resp.headers.get("Retry-After", "")
-            try:
-                # Clamped at both ends: a negative or absurd value in the
-                # header would otherwise turn the backoff into a spin.
-                exc.retry_after = max(0.0, min(float(raw), RETRY_MAX))  # type: ignore[attr-defined]
-            except ValueError:
-                # Retry-After may also be an HTTP date, which Reddit does not
-                # send. Our own backoff covers it either way.
-                pass
+            # Retry-After first — it is about this request — and the rate-limit
+            # reset behind it, because the anonymous bucket sends only that one.
+            # Retry-After may also be an HTTP date, which Reddit does not send;
+            # falling through to the reset costs nothing and covers it.
+            for raw in (resp.headers.get("Retry-After"), resp.headers.get("x-ratelimit-reset")):
+                try:
+                    # Clamped at both ends: a negative or absurd value in the
+                    # header would otherwise turn the backoff into a spin.
+                    exc.retry_after = max(0.0, min(float(raw or ""), RETRY_MAX))  # type: ignore[attr-defined]
+                except ValueError:
+                    continue
+                break
             raise exc
         raise RedditFatal(f"HTTP {resp.status}: {detail}")

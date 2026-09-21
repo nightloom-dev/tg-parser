@@ -1274,6 +1274,118 @@ def test_reddit_waits_as_long_as_reddit_asks():
     ], "and without one, a wait that grows instead of a hammer"
 
 
+def test_reddit_takes_its_wait_from_the_rate_limit_when_there_is_no_retry_after():
+    """The anonymous budget production landed in answers `x-ratelimit-used: 1`,
+    `x-ratelimit-remaining: 0.0`, `x-ratelimit-reset: 22` — and no Retry-After
+    at all. Without reading the reset, every retry fell inside the window
+    Reddit was still counting, and the throttle turned into the anti-bot wall."""
+    class Resp:
+        def __init__(self, status, headers=None):
+            self.status, self.headers = status, headers or {}
+
+    def wait_for(headers):
+        try:
+            rss.Reddit._raise_for_status(Resp(429, headers), "slow down")
+        except rss.RedditError as exc:
+            return getattr(exc, "retry_after", None)
+        raise AssertionError("HTTP 429 must not pass as success")
+
+    assert wait_for({"x-ratelimit-reset": "22"}) == 22.0, \
+        "Reddit says how long its own window has left, and 22s is longer than our backoff"
+    assert wait_for({"Retry-After": "7", "x-ratelimit-reset": "22"}) == 7.0, \
+        "Retry-After still wins: it is about this request, the reset is about the window"
+    assert wait_for(
+        {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT", "x-ratelimit-reset": "22"}
+    ) == 22.0, "a date is not a count of seconds, and the reset beside it is"
+    assert wait_for({"x-ratelimit-reset": "-3"}) == 0.0, \
+        "clamped at both ends, or a bad header turns the backoff into a spin"
+    assert wait_for({"x-ratelimit-reset": "99999"}) == rss.RETRY_MAX
+    assert wait_for({"x-ratelimit-reset": "soon"}) is None, \
+        "and nonsense falls back to our own backoff"
+    assert rss.RETRY_BASE >= 22.0, \
+        "the backoff has to outlast the throttle window even when Reddit names neither"
+
+
+def test_reddit_tells_the_anti_bot_wall_from_a_subreddit_that_is_gone():
+    """Both are 403. The wall is Reddit's own HTML page and clears the way a
+    throttle does; a private, banned or misspelled subreddit refuses in JSON.
+    Retrying every 403 would hide a typo in REDDIT_SUBREDDIT for ever."""
+    class Resp:
+        def __init__(self, status, headers=None):
+            self.status, self.headers = status, headers or {}
+
+    for body in (
+        "<!doctype html><html><body class=theme-beta><h1>whoa there</h1></body></html>",
+        "<body class=theme-beta>blocked",
+        "  \n<html><head>",
+    ):
+        try:
+            rss.Reddit._raise_for_status(Resp(403), body)
+        except rss.RedditFatal as exc:
+            raise AssertionError("the anti-bot page is a wait, not a dead end") from exc
+        except rss.RedditError:
+            pass
+        else:
+            raise AssertionError("HTTP 403 must not pass as success")
+
+    for body in ('{"reason": "private", "error": 403}', "Forbidden", ""):
+        try:
+            rss.Reddit._raise_for_status(Resp(403), body)
+        except rss.RedditFatal:
+            pass
+        else:
+            raise AssertionError(f"{body[:20]!r} is a dead end, not something to retry for ever")
+
+
+def test_reddit_keeps_its_interval_across_a_restart():
+    """A fatal reaches the supervisor on purpose, and the supervisor restarts
+    the source in five seconds. run() polled before its first sleep, so the
+    pair of them asked Reddit the same refused question every five seconds and
+    REDDIT_INTERVAL never arrived once."""
+    polls = []
+
+    class Api:
+        url = "https://www.reddit.com/r/forhire/new.rss"
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def entries(self):
+            polls.append(asyncio.get_running_loop().time())
+            raise rss.RedditFatal("HTTP 404")
+
+    async def one_run(source):
+        # Exactly what supervise() sees, minus the logging.
+        with contextlib.suppress(rss.RedditFatal):
+            await source.run(None)
+
+    async def go():
+        source = reddit.RedditSource()
+        started = asyncio.get_running_loop().time()
+        await one_run(source)
+        assert polls[0] - started < reddit.INTERVAL, \
+            "a cold start reads the feed at once, not one interval from now"
+        await asyncio.sleep(0.01)  # the supervisor's restart delay, shortened
+        await one_run(source)
+
+    saved_api, saved_interval = reddit.Reddit, reddit.INTERVAL
+    reddit.Reddit, reddit.INTERVAL = Api, 0.2
+    try:
+        asyncio.run(go())
+    finally:
+        reddit.Reddit, reddit.INTERVAL = saved_api, saved_interval
+
+    assert len(polls) == 2, polls
+    assert polls[1] - polls[0] >= 0.2, \
+        f"a restart after a fatal must not poll again inside the interval: {polls[1] - polls[0]:.3f}s"
+
+
 def test_reddit_says_when_a_subreddit_never_shows_up():
     """The one silent failure left now that there is no second transport: a
     misspelled, private or banned member of a multireddit contributes nothing

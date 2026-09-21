@@ -199,6 +199,11 @@ class RedditSource:
         # multireddit — the other members keep the counts looking healthy, and
         # nothing else would ever say that one of the feeds is not a feed.
         self._unseen: set[str] | None = set(SUBREDDITS)
+        # When the next poll may start, on the loop's own clock. It lives on
+        # the source and not inside run() because supervise() keeps this object
+        # across restarts, and a restart is precisely when the interval has to
+        # survive. Zero means "never polled", so a cold start is immediate.
+        self._next_poll = 0.0
 
     def validate(self) -> None:
         # Checked against the values this module actually holds, not against the
@@ -231,8 +236,19 @@ class RedditSource:
         async with Reddit(SUBREDDITS, user_agent=USER_AGENT, limit=LIMIT) as api:
             log.info("reddit: reading %s every %.0fs", api.url, INTERVAL)
             while True:
+                # The interval is counted from the last poll, not from the last
+                # start. A fatal is meant to reach the supervisor, and the
+                # supervisor brings the source back in RESTART_MIN=5s — with
+                # the poll ahead of the sleep, a dead subreddit was asked about
+                # every five seconds for ever and INTERVAL never arrived.
+                # Fixed here rather than in supervise(): the mailbox swallows
+                # its own failures and Telegram is event-driven, so neither has
+                # a polling interval for a shared restart delay to respect.
+                loop = asyncio.get_running_loop()
+                if loop.time() < self._next_poll:
+                    await asyncio.sleep(self._next_poll - loop.time())
+                self._next_poll = loop.time() + INTERVAL
                 await self._poll(api, sink)
-                await asyncio.sleep(INTERVAL)
 
     async def _poll(self, api: Reddit, sink: Sink) -> None:
         try:

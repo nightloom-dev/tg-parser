@@ -138,13 +138,20 @@ A hundred entries is the depth: 44.9h back on the two busiest job subreddits,
 and it is also the outage budget — a restart is only blind to what fell off the
 end of the listing while the process was down.
 
-429 and 5xx are retried with exponential backoff, honouring Reddit's own
-`Retry-After` over our calculation; after three retries the interval is skipped
-and the next one tries again. Every other 4xx — a subreddit that is gone or
-private, a `User-Agent` Reddit refuses — is not retried at all: it goes to the
-supervisor, which logs it and backs off, instead of asking the same rejected
-question every five minutes. A 200 whose body is not an Atom feed counts as a
-wait rather than an answer; Reddit serves a block page with that status, and it
+429 and 5xx are retried with exponential backoff from 30s, honouring Reddit's
+own `Retry-After` over our calculation and, when it sends none, the
+`x-ratelimit-reset` beside it — an anonymous budget answers `remaining: 0.0`
+and `reset: 22` with no `Retry-After` anywhere, and a backoff shorter than that
+window only spends what is left of it. After two retries the interval is
+skipped and the next one tries again. A 403 is read twice over: Reddit's
+anti-bot wall answers one with an HTML page and clears like any throttle, while
+a subreddit that is gone or private refuses in JSON, so the body is what
+decides. Every other 4xx — a path Reddit will not serve, a `User-Agent` it
+refuses — is not retried at all: it goes to the supervisor, which logs it and
+backs off. The next poll still waits out `REDDIT_INTERVAL` counted from the
+last one, so a restart after a fatal does not ask the same rejected question
+every five seconds. A 200 whose body is not an Atom feed counts as a wait
+rather than an answer; Reddit serves a block page with that status, and it
 would otherwise read as a subreddit with nothing new in it, quietly and for
 ever.
 
