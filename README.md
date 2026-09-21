@@ -142,8 +142,11 @@ end of the listing while the process was down.
 own `Retry-After` over our calculation and, when it sends none, the
 `x-ratelimit-reset` beside it — an anonymous budget answers `remaining: 0.0`
 and `reset: 22` with no `Retry-After` anywhere, and a backoff shorter than that
-window only spends what is left of it. After two retries the interval is
-skipped and the next one tries again. A 403 is read twice over: Reddit's
+window only spends what is left of it. A wait Reddit names but no retry can sit
+through — anything over 120s — ends the attempts instead of being shortened to
+fit: knocking inside a window it just asked us to sit out is what turns a 429
+into the anti-bot 403. After two retries the interval is skipped and the next
+one tries again. A 403 is read twice over: Reddit's
 anti-bot wall answers one with an HTML page and clears like any throttle, while
 a subreddit that is gone or private refuses in JSON, so the body is what
 decides. Every other 4xx — a path Reddit will not serve, a `User-Agent` it

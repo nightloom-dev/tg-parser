@@ -161,9 +161,27 @@ def render(payload: dict, links: list[str]) -> str:
 
 
 def _clip(lines: list[str]) -> str:
-    """Telegram rejects anything over 4096 characters."""
+    """Telegram rejects anything over 4096 characters — and anything cut through
+    a tag or an entity.
+
+    A blind slice is what a line carrying <code> or &amp; cannot survive: the
+    send comes back "can't parse entities" and the command answers nothing at
+    all, which is worse than the truncation it was meant to avoid. Whole lines
+    go first, because every line assembled here is self-contained HTML. One
+    line that is over the limit on its own is cut, then walked back to before
+    the tag or entity the cut landed in the middle of.
+    """
     text = "\n".join(lines)
-    return text if len(text) <= 4096 else text[:4090] + "…"
+    while len(text) > 4096 and len(lines) > 1:
+        lines = lines[:-1]
+        text = "\n".join(lines) + "\n…"
+    if len(text) <= 4096:
+        return text
+    text = text[:4090]
+    opened = max(text.rfind("<"), text.rfind("&"))
+    if opened > max(text.rfind(">"), text.rfind(";")):
+        text = text[:opened]
+    return text + "…"
 
 
 def _keyboard(order_id: int, payload: dict) -> InlineKeyboardMarkup | None:
@@ -967,8 +985,12 @@ async def cmd_logs(m: Message, command: CommandObject) -> None:
         known = ", ".join(logs.services()) or "пока пусто"
         await m.answer(f"Ничего не записано. Сервисы в буфере: {known}.")
         return
-    header = f"📜 <b>{html.escape(service) if service else 'Все сервисы'}</b>, строк: {len(lines)}"
-    await m.answer(_clip([header, logs.as_block(lines)]), link_preview_options=NO_PREVIEW)
+    # as_block does its own trimming — the whole tail is one line as far as
+    # _clip is concerned — so the count is taken from what survived it.
+    block = logs.as_block(lines)
+    shown = block.count("\n") + 1
+    header = f"📜 <b>{html.escape(service) if service else 'Все сервисы'}</b>, строк: {shown}"
+    await m.answer(_clip([header, block]), link_preview_options=NO_PREVIEW)
 
 
 @dp.message(Command("mail"))

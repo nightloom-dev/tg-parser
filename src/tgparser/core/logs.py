@@ -72,9 +72,24 @@ def services() -> list[str]:
     return sorted(out)
 
 
-def as_block(lines: list[str]) -> str:
-    """The tail as Telegram sees it: one escaped, monospaced block."""
-    return "<pre>" + html.escape("\n".join(lines)) + "</pre>"
+# What one <pre> may carry, under Telegram's 4096 with room for a header. The
+# block has to be bounded here and not by the caller's clip: to the clip this is
+# a single line, and a <pre> cut through its own closing tag is a message
+# Telegram refuses outright — thirty ordinary error lines already go over.
+BLOCK_BUDGET = 3800
+
+
+def as_block(lines: list[str], budget: int = BLOCK_BUDGET) -> str:
+    """The tail as Telegram sees it: one escaped, monospaced block.
+
+    The oldest lines go until the rest fits. One line can never overflow on its
+    own: _line caps at 400 characters and escaping can at most sextuple them.
+    """
+    body = html.escape("\n".join(lines))
+    while len(lines) > 1 and len(body) > budget:
+        lines = lines[1:]
+        body = html.escape("\n".join(lines))
+    return "<pre>" + body + "</pre>"
 
 
 def setup(level: int = logging.INFO) -> None:

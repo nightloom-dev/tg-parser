@@ -7,7 +7,6 @@ new package plus a word in the configuration.
 """
 
 import asyncio
-import contextlib
 import html
 import importlib
 import logging
@@ -188,15 +187,18 @@ async def _alert_crash(name: str, state: dict) -> None:
     if state["alerted_at"] is not None and now - state["alerted_at"] < ALERT_EVERY:
         return
     state["alerted_at"] = now
-    # An alert that cannot be sent must not take down the supervisor that was
-    # already reporting a problem — the same bargain delivery.alert makes.
-    with contextlib.suppress(Exception):
+    try:
         await notify.alert(
             f"🚨 <b>Источник {html.escape(name)} не держится</b>\n"
             f"{state['fails']} падений подряд, заказы оттуда не идут.\n\n"
             f"<code>{html.escape(str(state['error'] or '?'))[:600]}</code>\n\n"
             "Подробности: /status"
         )
+    except Exception:
+        # An alert that cannot be sent must not take down the supervisor that
+        # was already reporting a problem — but swallowing it whole leaves a
+        # broken delivery channel invisible in the one place it matters.
+        log.exception("could not alert about source %s", name)
 
 
 async def supervise(source: Source, sink: Sink) -> None:

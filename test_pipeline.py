@@ -1300,11 +1300,62 @@ def test_reddit_takes_its_wait_from_the_rate_limit_when_there_is_no_retry_after(
     ) == 22.0, "a date is not a count of seconds, and the reset beside it is"
     assert wait_for({"x-ratelimit-reset": "-3"}) == 0.0, \
         "clamped at both ends, or a bad header turns the backoff into a spin"
-    assert wait_for({"x-ratelimit-reset": "99999"}) == rss.RETRY_MAX
+    assert wait_for({"x-ratelimit-reset": "99999"}) == 99999.0, \
+        "not clamped down to RETRY_MAX: a wait we cannot honour stops the retries"
     assert wait_for({"x-ratelimit-reset": "soon"}) is None, \
         "and nonsense falls back to our own backoff"
     assert rss.RETRY_BASE >= 22.0, \
         "the backoff has to outlast the throttle window even when Reddit names neither"
+
+
+def test_reddit_does_not_knock_inside_a_window_reddit_named():
+    """A Retry-After longer than RETRY_MAX used to be clamped down to it and
+    retried anyway — a request inside the window Reddit had just asked us to sit
+    out, which is the escalation from 429 to the anti-bot 403 all over again.
+    The adapter's interval is what covers a wait that long."""
+    slept, calls = [], []
+
+    class Resp:
+        status, headers = 429, {"Retry-After": "600"}
+
+        async def text(self):
+            return "slow down"
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class Session:
+        def get(self, url, params=None):
+            calls.append(url)
+            return Resp()
+
+    async def go():
+        api = rss.Reddit(["forhire"], user_agent="ua")
+        api._session = Session()
+        try:
+            await api.entries()
+        except rss.RedditError as exc:
+            return str(exc)
+        raise AssertionError("HTTP 429 must not pass as success")
+
+    saved = asyncio.sleep
+
+    async def no_sleep(seconds, *a, **kw):
+        slept.append(seconds)
+        await saved(0)
+
+    asyncio.sleep = no_sleep
+    try:
+        message = asyncio.run(go())
+    finally:
+        asyncio.sleep = saved
+
+    assert len(calls) == 1, f"one attempt, not a retry inside the ban: {calls}"
+    assert slept == [], f"and not a single backoff pretending 600s fits in 120: {slept}"
+    assert "1 attempts" in message, f"the log says what was actually tried: {message}"
 
 
 def test_reddit_tells_the_anti_bot_wall_from_a_subreddit_that_is_gone():
@@ -2436,6 +2487,11 @@ def test_list_survives_a_wall_of_chats():
             store.remove_target(-100000 - i, 0)
     assert len(m.replies[0]) <= 4096, "clipped like every other long message"
     assert "-100000" in m.replies[0], "and a bound chat prints the id needed to unbind it"
+    # Length alone was never the test: a slice through <code> is 4096 characters
+    # Telegram answers "can't parse entities" to, so the command still says
+    # nothing at all — which is what clipping was added to stop.
+    assert m.replies[0].count("<code>") == m.replies[0].count("</code>"), \
+        "clipped between lines, not through a tag"
 
 
 def test_a_command_tells_a_stranger_that_it_exists():
@@ -2560,6 +2616,20 @@ def test_logs_command_answers_even_with_an_empty_buffer():
     asyncio.run(bot.cmd_logs(m, args("mail 5")))
     assert "<pre>" in m.replies[0] and "mailbox cycle failed" in m.replies[0]
     assert len(m.replies[0]) <= 4096
+
+    # The tail Telegram actually gets asked for. Thirty real error lines are
+    # already over 4096, and the clip used to take `</pre>` off the end with
+    # them: the send was refused whole and /logs answered nothing.
+    for i in range(40):
+        logging.getLogger("tgparser.sources.reddit.rss").warning(
+            "reddit: giving up after 3 attempts: %s", "HTTP 429: " + "x" * 300
+        )
+    loud = Msg()
+    asyncio.run(bot.cmd_logs(loud, args("reddit 30")))
+    assert len(loud.replies[0]) <= 4096, "still inside the limit"
+    assert loud.replies[0].endswith("</pre>"), "and still a block Telegram will parse"
+    assert loud.replies[0].count("<pre>") == 1
+    assert "строк: " in loud.replies[0], "the header counts what survived, not what was asked"
     logs.BUFFER.clear()
 
 

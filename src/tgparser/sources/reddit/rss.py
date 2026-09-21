@@ -44,6 +44,10 @@ RETRIES = 2
 # retries landed inside the window Reddit was still counting, which is how one
 # 429 became the anti-bot 403 and then a restart loop.
 RETRY_BASE = 30.0
+# The longest wait a retry will sit through. A `Retry-After` beyond it is not
+# clamped down to fit — entries() gives up and leaves the wait to the adapter's
+# interval, because the request that would follow the clamp is the one Reddit
+# just said not to make.
 RETRY_MAX = 120.0
 
 
@@ -176,7 +180,12 @@ class Reddit:
                 # Reddit knows how long its own throttle lasts; our backoff is
                 # only what to do when it does not say.
                 wait = getattr(exc, "retry_after", None) or delay
-                if attempt == self._retries:
+                if attempt == self._retries or wait > RETRY_MAX:
+                    # Out of attempts, or Reddit named a break longer than a
+                    # retry can sit through. Asking again inside a window we
+                    # were explicitly told about is how a 429 became the
+                    # anti-bot 403 in the first place, so the wait is left to
+                    # the adapter's interval instead of shortened to fit here.
                     break
                 log.warning(
                     "reddit: %s — retrying in %.0fs (%d/%d)",
@@ -184,7 +193,10 @@ class Reddit:
                 )
                 await asyncio.sleep(wait)
                 delay = min(delay * 2, RETRY_MAX)
-        raise RedditError(f"reddit: giving up after {self._retries + 1} attempts: {last}")
+        # `attempt + 1`, not `self._retries + 1`: a wait Reddit named stops the
+        # loop early, and claiming three tries when one was made is a lie the
+        # operator reads straight out of the log.
+        raise RedditError(f"reddit: giving up after {attempt + 1} attempts: {last}")
 
     async def _attempt(self) -> str:
         if self._session is None:
@@ -222,9 +234,12 @@ class Reddit:
             # falling through to the reset costs nothing and covers it.
             for raw in (resp.headers.get("Retry-After"), resp.headers.get("x-ratelimit-reset")):
                 try:
-                    # Clamped at both ends: a negative or absurd value in the
-                    # header would otherwise turn the backoff into a spin.
-                    exc.retry_after = max(0.0, min(float(raw or ""), RETRY_MAX))  # type: ignore[attr-defined]
+                    # Clamped at the bottom only: a negative header would turn
+                    # the backoff into a spin. The top is not ours to shorten —
+                    # clamping a ten-minute ban down to RETRY_MAX and knocking
+                    # again is exactly the request Reddit said not to make.
+                    # entries() stops on a wait it cannot honour instead.
+                    exc.retry_after = max(0.0, float(raw or ""))  # type: ignore[attr-defined]
                 except ValueError:
                     continue
                 break
