@@ -5,7 +5,7 @@ LLM pipeline picks out real client orders, and a Telegram bot delivers each one
 to a group topic and to team members' DMs.
 
 Two sources ship with the full pipeline — Telegram chats over MTProto, and
-`r/forhire` scraped through Apify. They share everything downstream of the read:
+`r/forhire` off its own Atom feed. They share everything downstream of the read:
 one normalised post, one classifier, one strict gate, one dedup ledger, one feed.
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
@@ -42,7 +42,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `core/notify.py` | the three hooks the core reaches the outside world through |
 | `delivery/telegram.py` | the bot: commands, rendering, delivery, recap |
 | `sources/telegram/` | MTProto reader: live events + history polling |
-| `sources/reddit/` | one subreddit, scraped through Apify |
+| `sources/reddit/` | subreddits, read off Reddit's `new.rss` |
 | `sources/mail/` | forum job boards: IMAP reader, header filter, alerts |
 | `__main__.py` | validation, wiring, one supervised task per source |
 | `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter |
@@ -107,48 +107,65 @@ names one: `registry.load` resolves adapters by import at startup, and the test
 suite asserts that nothing under `core/` imports a platform SDK.
 
 Each source runs under `registry.supervise`, which restarts it on its own with
-backoff from 5s to 5 min. An expired Telegram session or an Apify outage takes
+backoff from 5s to 5 min. An expired Telegram session or a Reddit outage takes
 down that adapter and nothing else — before, any unhandled exception killed the
 process and `Restart=always` was the retry loop.
 
 ## Reddit
 
-`r/forhire` by default, scraped through an [Apify](https://apify.com/) actor
-rather than Reddit's own API: no Reddit app, no OAuth refresh, no per-account
-rate budget — one HTTP call returns the parsed listing.
+`r/forhire` by default, read off Reddit's own Atom feed —
+`https://www.reddit.com/r/<subs>/new.rss` — rather than its API or a scraping
+service: no Reddit app, no OAuth refresh, no per-account rate budget, no bill.
+One request returns the newest submissions with their bodies whole.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `APIFY_TOKEN` | — | required when `reddit` is in `SOURCES` |
-| `APIFY_ACTOR_ID` | `trudax~reddit-scraper-lite` | any actor that scrapes a subreddit listing |
-| `REDDIT_SUBREDDIT` | `forhire` | `forhire`, `r/forhire` and the full URL all work |
-| `REDDIT_INTERVAL` | `300` | seconds between scrapes — each one is a billed actor run |
-| `REDDIT_LIMIT` | `50` | posts per scrape; repeats cost nothing, the ledger drops them |
-| `APIFY_TIMEOUT` | `180` | seconds one run may take (Apify's own ceiling is 300) |
-| `APIFY_RETRIES` | `3` | retries for a throttled or failed run |
-| `APIFY_INPUT` | — | raw JSON input, replacing the default entirely |
+| `REDDIT_SUBREDDIT` | `forhire` | one name or several joined by `+`; `r/forhire` and the full URL work too |
+| `REDDIT_INTERVAL` | `300` | seconds between polls — how late an order may arrive, nothing more |
+| `REDDIT_LIMIT` | `100` | entries per request, 1..100 — Reddit's own ceiling on a listing |
+| `REDDIT_USER_AGENT` | `tg-parser/0.1 (+…)` | Reddit throttles a faceless caller hardest; put your contact in it |
 
-A throttled or failing run is retried with exponential backoff, honouring
-Apify's own `Retry-After` when it sends one; after `APIFY_RETRIES` the interval
-is skipped and the next one tries again. A wrong token, a missing actor or an
-input the actor refuses is not retried at all — it goes to the supervisor, which
-logs it and backs off, instead of paying for the same rejected question every
-five minutes.
+Several subreddits are one request, not one each: Reddit reads `a+b+c` in the
+path as a multireddit and answers with the merged listing, so
+`REDDIT_SUBREDDIT=forhire+slavelabour+jobbit` costs exactly what one subreddit
+does. Each post is still filed under the subreddit it was found in —
+`Post.source` comes from the entry's own `category`, not from the configuration
+— so the per-feed statistics in `/stats` stay honest and a subreddit that never
+produces an order can be dropped on evidence.
 
-Actors do not share an input schema, which is what `APIFY_INPUT` is for:
-switching to a different scraper is that variable, not a code change. The
-adapter reads several spellings of each field (`id`/`parsedId`,
-`body`/`text`/`selftext`, …) for the same reason, and recovers the post id from
-the permalink when an actor omits it.
+A hundred entries is the depth: 44.9h back on the two busiest job subreddits,
+~9h on ten of them. At a 300s poll that is a margin of two orders of magnitude,
+and it is also the outage budget — a restart is only blind to what fell off the
+end of the listing while the process was down.
+
+429 and 5xx are retried with exponential backoff, honouring Reddit's own
+`Retry-After` over our calculation; after three retries the interval is skipped
+and the next one tries again. Every other 4xx — a subreddit that is gone or
+private, a `User-Agent` Reddit refuses — is not retried at all: it goes to the
+supervisor, which logs it and backs off, instead of asking the same rejected
+question every five minutes. A 200 whose body is not an Atom feed counts as a
+wait rather than an answer; Reddit serves a block page with that status, and it
+would otherwise read as a subreddit with nothing new in it, quietly and for
+ever.
+
+Measured from the production host: six requests a minute apart, all 200, 100
+entries each, ~1.4s per request. From a different address the same sequence
+mixed 429s in with the 200s, which is what the backoff is for.
+
+Checked and rejected: `search.rss?q=flair:Hiring` filters server-side and would
+halve the entries, but flairs are per-subreddit vocabulary — r/slavelabour
+spells the same thing `[TASK]` — and the query returns an empty feed, not an
+error, for any subreddit without that flair. `new.rss` whole is the honest read.
 
 On `r/forhire` the title carries the tag and the headline — `[Hiring] Django
 dev for a 3-week build` — and plenty of posts say everything there, so it is
-part of the text the models read. Comments are skipped: they are answers to an
-order, not orders. Beyond that the selection is the same as Telegram's — the
-same stage-1 classifier, the same strict gate, the same dedup — so a `[For
-Hire]` post is rejected by the model as `self_promo`, not by a filter here. If
-the stage-1 bill on those ever matters, a tag prefilter in the adapter is the
-place for it.
+part of the text the models read. The Atom `content` is the selftext whole, not
+a truncated preview; it arrives as HTML escaped twice, and the adapter takes
+both passes off and drops the tags. Beyond that the selection is the same as
+Telegram's — the same stage-1 classifier, the same strict gate, the same dedup
+— so a `[For Hire]` post is rejected by the model as `self_promo`, not by a
+filter here. If the stage-1 bill on those ever matters, a tag prefilter in the
+adapter is the place for it.
 
 ## Commands
 

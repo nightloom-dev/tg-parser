@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
     # Already in the tree as aiogram's own HTTP client; named here because the
-    # Reddit source calls Apify with it directly.
+    # Reddit source fetches its feed with it directly.
     "aiohttp>=3.14.3",
     "aiogram>=3.30.0",
     "openai>=3.3.1",

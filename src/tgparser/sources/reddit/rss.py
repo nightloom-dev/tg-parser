@@ -1,0 +1,213 @@
+"""Reddit's own Atom feed: `/r/<subs>/new.rss`, one request for every subreddit.
+
+No Reddit app, no OAuth refresh, no scraping service — the listing Reddit
+publishes for feed readers is already the newest submissions with their bodies
+whole, and `a+b+c` in the path is a multireddit, so ten subreddits are still
+one request. Measured: 100 entries reach 44.9h back on the two busiest job
+subreddits and ~9h on ten of them, which is a wide margin over a five-minute
+poll.
+
+What it does have is throttling. Six requests a minute apart from the
+production host all answered 200; the same from another address mixed 429s in,
+with a `Retry-After`. Everything here is about telling that "later" apart from
+the refusals no amount of waiting fixes.
+"""
+
+import asyncio
+import html
+import logging
+import re
+import xml.etree.ElementTree as ET
+
+import aiohttp
+
+log = logging.getLogger(__name__)
+
+BASE = "https://www.reddit.com"
+ATOM = "{http://www.w3.org/2005/Atom}"
+# Reddit's own ceiling on one listing: asking for more still returns 100.
+MAX_LIMIT = 100
+
+# One listing is ~1.4s from production. The ceiling is for a request that is
+# not going to answer at all, not for a slow one.
+TIMEOUT = 30.0
+RETRIES = 3
+# Backoff between attempts at a request that failed for a reason that may clear.
+RETRY_BASE = 5.0
+RETRY_MAX = 120.0
+
+
+class RedditError(RuntimeError):
+    """The fetch failed. Transient unless it is a RedditFatal."""
+
+
+class RedditFatal(RedditError):
+    """A subreddit that is gone or private, a path Reddit will not serve, a
+    User-Agent it refuses.
+
+    Retrying cannot fix any of these, so the caller is told to stop rather than
+    ask the same rejected question every five minutes.
+    """
+
+
+# Tags that end a line of prose, and then all the rest. Worth the second regex:
+# the body reaches a model, and "budget 2000 USDDM me" is a worse thing to hand
+# it than a spare newline.
+_BREAK = re.compile(r"<br\s*/?>|</(?:p|div|li|h[1-6]|blockquote|tr|pre)>", re.IGNORECASE)
+_TAG = re.compile(r"<[^>]*>")
+_AROUND_BREAK = re.compile(r"[ \t]*\n[ \t]*")
+_BLANK_RUN = re.compile(r"\n{3,}")
+
+
+def plain(markup: str) -> str:
+    """The post body as text.
+
+    The tags come off before the entities do, and the order is the whole point:
+    a client writing "budget &lt;$500, need &gt;2 years" reaches here as
+    `&lt;$500, need &gt;` — unescape that first and `<$500, need >` is
+    indistinguishable from markup, so the tag pattern eats the budget and the
+    experience bar and delivers a shorter post that looks perfectly normal.
+    """
+    text = _TAG.sub("", _BREAK.sub("\n", markup))
+    text = _AROUND_BREAK.sub("\n", html.unescape(text))
+    return _BLANK_RUN.sub("\n\n", text).strip()
+
+
+def _text(entry: ET.Element, path: str) -> str:
+    found = entry.find(path)
+    return (found.text or "").strip() if found is not None else ""
+
+
+def _row(entry: ET.Element) -> dict:
+    """One Atom entry as a row, in the spelling normalize() already reads."""
+    # `rel` is absent on the permalink and set on everything else a media post
+    # may carry, and the operator has to be able to answer in the thread.
+    link = next(
+        (el for el in entry.iterfind(f"{ATOM}link") if el.get("rel", "alternate") == "alternate"),
+        None,
+    )
+    category = entry.find(f"{ATOM}category")
+    return {
+        # "t3_1abc2de" — normalize() drops the kind prefix.
+        "id": _text(entry, f"{ATOM}id"),
+        "title": _text(entry, f"{ATOM}title"),
+        # The selftext whole, not the truncated preview a listing API returns.
+        "body": plain(_text(entry, f"{ATOM}content")),
+        # `published` is when the post was written. `updated` moves when it is
+        # edited, and an edit is not a new order.
+        "created_utc": _text(entry, f"{ATOM}published"),
+        # "/u/someclient", which normalize() already understands.
+        "author": _text(entry, f"{ATOM}author/{ATOM}name"),
+        "permalink": link.get("href", "") if link is not None else "",
+        # Which subreddit this one came from. On a multireddit the feed's own
+        # category is the whole set, so only the entry's is any use.
+        "subreddit": category.get("term", "") if category is not None else "",
+    }
+
+
+def parse(body: str) -> list[dict]:
+    """The feed as rows, or a transient error if it is not a feed at all."""
+    try:
+        feed = ET.fromstring(body)
+    except ET.ParseError as exc:
+        # Reddit answers 200 with an HTML page when it would rather not serve
+        # the listing, so a body that will not parse is triage, not a crash.
+        raise RedditError(
+            f"not an Atom feed: {exc}; body starts {body.strip()[:120]!r}"
+        ) from exc
+    if feed.tag != f"{ATOM}feed":
+        # A block page that happens to be well-formed parses without
+        # complaint, and would otherwise be indistinguishable from a subreddit
+        # with nothing new in it — for ever, and quietly.
+        raise RedditError(f"not an Atom feed: root element {feed.tag!r}")
+    return [_row(entry) for entry in feed.iterfind(f"{ATOM}entry")]
+
+
+class Reddit:
+    """One multireddit listing, read over and over. Owns its HTTP session."""
+
+    def __init__(
+        self,
+        subreddits: tuple[str, ...] | list[str],
+        *,
+        user_agent: str,
+        limit: int = MAX_LIMIT,
+        retries: int = RETRIES,
+    ) -> None:
+        self.url = f"{BASE}/r/{'+'.join(subreddits)}/new.rss"
+        self._params = {"limit": str(min(max(limit, 1), MAX_LIMIT))}
+        self._user_agent = user_agent
+        self._retries = max(0, retries)
+        self._session: aiohttp.ClientSession | None = None
+
+    async def __aenter__(self) -> "Reddit":
+        self._session = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=TIMEOUT),
+            headers={"User-Agent": self._user_agent},
+        )
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        if self._session is not None:
+            await self._session.close()
+            self._session = None
+
+    async def entries(self) -> list[dict]:
+        """The newest submissions across every subreddit named, with retries."""
+        delay = RETRY_BASE
+        last: Exception | None = None
+        for attempt in range(self._retries + 1):
+            try:
+                return parse(await self._attempt())
+            except RedditFatal:
+                raise
+            except RedditError as exc:
+                last = exc
+                # Reddit knows how long its own throttle lasts; our backoff is
+                # only what to do when it does not say.
+                wait = getattr(exc, "retry_after", None) or delay
+                if attempt == self._retries:
+                    break
+                log.warning(
+                    "reddit: %s — retrying in %.0fs (%d/%d)",
+                    exc, wait, attempt + 1, self._retries,
+                )
+                await asyncio.sleep(wait)
+                delay = min(delay * 2, RETRY_MAX)
+        raise RedditError(f"reddit: giving up after {self._retries + 1} attempts: {last}")
+
+    async def _attempt(self) -> str:
+        if self._session is None:
+            raise RuntimeError("use Reddit as an async context manager")
+        try:
+            async with self._session.get(self.url, params=self._params) as resp:
+                body = await resp.text()
+                self._raise_for_status(resp, body)
+                return body
+        except (TimeoutError, aiohttp.ClientError, UnicodeDecodeError) as exc:
+            # A dropped connection, a request that outlived the ceiling, or a
+            # body that is not the encoding it claims. All are worth another
+            # go, and none of them should reach the supervisor as a fatal.
+            raise RedditError(f"{type(exc).__name__}: {exc}") from exc
+
+    @staticmethod
+    def _raise_for_status(resp: aiohttp.ClientResponse, body: str) -> None:
+        if resp.status < 400:
+            return
+        detail = body.strip()[:300]
+        # 429 is the throttle and 5xx is Reddit having a moment; 408 says the
+        # same request again in as many words. Every other 4xx is the path, the
+        # subreddit or the User-Agent, which waiting does not change.
+        if resp.status in (408, 429) or resp.status >= 500:
+            exc = RedditError(f"HTTP {resp.status}: {detail}")
+            raw = resp.headers.get("Retry-After", "")
+            try:
+                # Clamped at both ends: a negative or absurd value in the
+                # header would otherwise turn the backoff into a spin.
+                exc.retry_after = max(0.0, min(float(raw), RETRY_MAX))  # type: ignore[attr-defined]
+            except ValueError:
+                # Retry-After may also be an HTTP date, which Reddit does not
+                # send. Our own backoff covers it either way.
+                pass
+            raise exc
+        raise RedditFatal(f"HTTP {resp.status}: {detail}")

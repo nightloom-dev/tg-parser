@@ -124,7 +124,7 @@ FORUMS = (
 
 # Contractors advertising themselves, not clients with work. The tag is the
 # forums' own convention; the bare forms catch the ones who skip it.
-SELF_PROMO = re.compile(r"\[for hire\]|\[offer\]|for hire|hire me", re.IGNORECASE)
+SELF_PROMO = re.compile(r"\[for hire\]|\[offer\]|\bfor hire\b|\bhire me\b", re.IGNORECASE)
 
 # Stack and shape we actually take. Matched as prefixes, so "monitor" catches
 # "monitoring" — see _word_pattern.

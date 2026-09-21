@@ -1,7 +1,7 @@
 """Configuration, entirely from environment variables.
 
 Only what the core needs lives here. Anything a single platform cares about —
-Telegram's API credentials, Apify's token — belongs to the adapter that reads
+Telegram's API credentials, Reddit's User-Agent — belongs to the adapter that reads
 it, so a deployment that runs one source never has to invent values for
 another. `req`, `ids` and `words` are shared with the adapters for that.
 """

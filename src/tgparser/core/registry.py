@@ -140,7 +140,7 @@ async def supervise(source: Source, sink: Sink) -> None:
     """Run one source forever, surviving anything it throws.
 
     This is what makes the sources independent: an expired Telegram session or
-    an Apify outage takes down its own adapter and nothing else. Before this
+    a Reddit outage takes down its own adapter and nothing else. Before this
     the whole process died and systemd was the retry loop.
     """
     delay = RESTART_MIN

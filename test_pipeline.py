@@ -27,7 +27,7 @@ from src.tgparser.delivery import telegram as bot  # noqa: E402
 from src.tgparser.sources.mail import adapter as mail  # noqa: E402
 from src.tgparser.sources.mail import store as mail_store  # noqa: E402
 from src.tgparser.sources.reddit import adapter as reddit  # noqa: E402
-from src.tgparser.sources.reddit import apify  # noqa: E402
+from src.tgparser.sources.reddit import rss  # noqa: E402
 from src.tgparser.sources.telegram import adapter as reader  # noqa: E402
 from src.tgparser.sources.telegram import store as tg_store  # noqa: E402
 
@@ -842,7 +842,7 @@ def test_registry_builds_a_platform_named_only_in_the_configuration():
 
 
 def test_one_source_failing_leaves_the_others_alone():
-    """The whole point of the supervisor: an expired session or an Apify outage
+    """The whole point of the supervisor: an expired session or a Reddit outage
     is that source's problem and nobody else's."""
     runs = {"bad": 0, "good": 0}
 
@@ -895,25 +895,128 @@ def test_core_never_imports_a_platform():
 
 # --- reddit ------------------------------------------------------------------
 
-def test_reddit_normalizes_a_scraped_row():
-    item = {
-        "dataType": "post",
-        "id": "t3_1abc2de",
-        "title": "[Hiring] Django dev for a 3-week build",
-        "body": "Need a REST API and a small admin panel. Budget 2000 USD.",
-        "url": "https://www.reddit.com/r/forhire/comments/1abc2de/hiring_django_dev/",
-        "username": "someclient",
-        "createdAt": "2026-09-19T08:30:00.000Z",
-    }
-    p = reddit.normalize(item)
+# One `/r/forhire+slavelabour/new.rss`, trimmed to two entries and otherwise as
+# Reddit writes it: the body escaped twice, `updated` later than `published`,
+# the feed's own category naming the whole multireddit and each entry's naming
+# the one subreddit it came from.
+FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+<category term="forhire+slavelabour" label="r/forhire+slavelabour"/>
+<updated>2026-09-19T08:31:00+00:00</updated>
+<id>/r/forhire+slavelabour/new/.rss</id>
+<link rel="self" href="https://www.reddit.com/r/forhire+slavelabour/new.rss" type="application/atom+xml"/>
+<title>newest submissions : forhire+slavelabour</title>
+<entry>
+  <author><name>/u/someclient</name><uri>https://www.reddit.com/user/someclient</uri></author>
+  <category term="forhire" label="r/forhire"/>
+  <content type="html">&lt;!-- SC_OFF --&gt;&lt;div class="md"&gt;&lt;p&gt;Need a REST API &amp;amp; a small admin panel.&lt;/p&gt; &lt;p&gt;Budget 2000 USD.&lt;br/&gt; DM me.&lt;/p&gt;&lt;/div&gt;&lt;!-- SC_ON --&gt;</content>
+  <id>t3_1abc2de</id>
+  <link href="https://www.reddit.com/r/forhire/comments/1abc2de/hiring_django_dev/"/>
+  <updated>2026-09-19T09:00:00+00:00</updated>
+  <published>2026-09-19T08:30:00+00:00</published>
+  <title>[Hiring] Django dev for a 3-week build</title>
+</entry>
+<entry>
+  <author><name>/u/otherclient</name></author>
+  <category term="slavelabour" label="r/slavelabour"/>
+  <content type="html">&lt;div class="md"&gt;&lt;p&gt;Нужен бот с оплатой. $50.&lt;/p&gt;&lt;/div&gt;</content>
+  <id>t3_zz9top</id>
+  <link href="https://www.reddit.com/r/slavelabour/comments/zz9top/task_telegram_bot/"/>
+  <updated>2026-09-19T08:31:00+00:00</updated>
+  <published>2026-09-19T08:31:00+00:00</published>
+  <title>[TASK] Telegram bot</title>
+</entry>
+</feed>
+"""
+
+
+class FakeFeed:
+    """rss.Reddit, minus Reddit. Its retries are tested separately."""
+
+    url = "https://www.reddit.com/r/forhire+slavelabour/new.rss"
+
+    def __init__(self, outcome):
+        self.outcome = outcome
+
+    async def entries(self):
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+
+def test_reddit_reads_an_entry_the_way_reddit_writes_one():
+    rows = rss.parse(FEED)
+    assert len(rows) == 2, "every entry in the feed, and nothing but the entries"
+
+    p = reddit.normalize(rows[0])
     assert p.source == "reddit:forhire" and p.platform == "reddit"
     assert p.external_id == "1abc2de", "the t3_ kind prefix is not part of the id"
     assert p.text.startswith("[Hiring] Django dev"), "on r/forhire the title carries the tag"
     assert "admin panel" in p.text, "and the body carries the task"
-    assert p.author == "u/someclient"
-    assert p.created_at > 0, "an ISO timestamp is understood"
+    assert "Need a REST API & a small admin panel" in p.text, \
+        "the feed escapes the client's own & a second time; both passes have to come off"
+    assert "<p>" not in p.text and "&lt;" not in p.text, "the html is markup, not text"
+    assert "USD.\nDM me." in p.text, "a <br> is a line, not a word boundary that vanishes"
+    assert p.author == "u/someclient", "the feed spells it /u/someclient"
+    assert p.created_at == 1789806600, "published — when the post was written"
+    assert p.created_at != 1789808400, "not updated, which moves when it is edited"
+    assert p.url == "https://www.reddit.com/r/forhire/comments/1abc2de/hiring_django_dev/"
     assert p.context == (), "a submission has no preceding chatter"
-    assert p.raw is item, "the scraped row is kept whole for debugging"
+    assert p.raw is rows[0], "the entry is kept whole for debugging"
+
+
+def test_reddit_splits_a_multireddit_across_sources():
+    """One request covers every subreddit, so the source has to come from the
+    entry. Taking it from the configuration would file r/slavelabour's posts
+    under r/forhire and make the per-feed statistics meaningless."""
+    assert reddit.SUBREDDITS == ("forhire",), "the configured set is not what is asserted below"
+    posts = [reddit.normalize(row) for row in rss.parse(FEED)]
+    assert [p.source for p in posts] == ["reddit:forhire", "reddit:slavelabour"]
+
+    assert reddit._subreddits("forhire + r/slavelabour, forhire") == ("forhire", "slavelabour"), \
+        "+, commas and spaces all separate, and a name asked for twice is fetched once"
+
+    saved = reddit.SUBREDDITS
+    reddit.SUBREDDITS = ("forhire", "slavelabour")
+    try:
+        assert reddit.RedditSource().titles() == {
+            "reddit:forhire": "r/forhire", "reddit:slavelabour": "r/slavelabour",
+        }, "both feeds are named in the reports, not the multireddit as one thing"
+        assert len(reddit.RedditSource().describe()) == 2
+    finally:
+        reddit.SUBREDDITS = saved
+
+
+def test_reddit_feeds_the_same_queue_as_telegram():
+    """The interface check: a Reddit poll lands in the one queue, deduped by
+    the core, with repeats already gone."""
+    rows = rss.parse(FEED)
+    source = reddit.RedditSource()
+
+    async def go():
+        await source._poll(FakeFeed([*rows, dict(rows[0])]), pipeline.sink)
+        drained = []
+        while not pipeline.queue.empty():
+            drained.append(pipeline.queue.get_nowait())
+        return drained
+
+    drained = asyncio.run(go())
+    assert [(p.source, p.external_id) for p in drained] == [
+        ("reddit:forhire", "1abc2de"), ("reddit:slavelabour", "zz9top"),
+    ], "the repeated entry is claimed only once"
+
+    # Throttling is the one failure that is certain to happen. It costs one
+    # interval, not the adapter.
+    asyncio.run(source._poll(FakeFeed(rss.RedditError("HTTP 429: slow down")), pipeline.sink))
+
+    # A subreddit that is gone is not something the next interval will fix, so
+    # it goes up to the supervisor instead of being asked for every five minutes.
+    try:
+        asyncio.run(source._poll(FakeFeed(rss.RedditFatal("HTTP 404")), pipeline.sink))
+    except rss.RedditFatal:
+        pass
+    else:
+        raise AssertionError("a fatal Reddit error must reach the supervisor")
 
 
 def test_reddit_skips_what_is_not_an_order_post():
@@ -922,147 +1025,275 @@ def test_reddit_skips_what_is_not_an_order_post():
     assert reddit.normalize({"dataType": "post", "id": "p1", "title": "", "body": ""}) is None, \
         "an empty post is dropped exactly as an empty Telegram message is"
     assert reddit.normalize({"dataType": "post", "title": "x", "body": "y"}) is None, \
-        "a row with no id at all cannot be claimed, so it is not delivered"
+        "an entry with no id at all cannot be claimed, so it is not delivered"
 
-    # Some actors return only the permalink, and some return it relative.
+    # An entry whose id is only in its link, and one whose link is relative.
     from_url = reddit.normalize({
         "title": "[Hiring] Rust", "body": "x",
         "url": "https://www.reddit.com/r/forhire/comments/zz9top/hiring_rust/",
     })
     assert from_url.external_id == "zz9top", "the id is recovered from the permalink"
+    assert from_url.source == "reddit:forhire", "and so is the subreddit"
     relative = reddit.normalize({
         "title": "[Hiring] Go", "body": "x", "permalink": "/r/forhire/comments/ab12cd/x/",
     })
     assert relative.url == "https://www.reddit.com/r/forhire/comments/ab12cd/x/"
 
 
-def test_reddit_feeds_the_same_queue_as_telegram():
-    """The interface check: a Reddit scrape lands in the one queue, deduped by
-    the core, with comments and repeats already gone."""
-    row = {
-        "dataType": "post", "id": "aa11", "title": "[Hiring] Telegram bot",
-        "body": "Нужен бот с оплатой.", "username": "cli",
-        "url": "https://www.reddit.com/r/forhire/comments/aa11/x/",
-    }
-    rows = [row, {"dataType": "comment", "id": "cc22", "body": "gl"}, dict(row)]
+def test_reddit_links_to_the_thread_not_to_the_client_s_site():
+    """On a link submission the outbound target ends up in `url` and the thread
+    in `permalink`. The thread is the one the operator can answer in, and the
+    one `orders.links` compares for identity."""
+    p = reddit.normalize({
+        "dataType": "post", "id": "lk99", "title": "[Hiring] Shopify work",
+        "body": "details on our site",
+        "url": "https://example.com/careers",
+        "permalink": "/r/forhire/comments/lk99/hiring_shopify_work/",
+        "subreddit": "forhire",
+    })
+    assert p.url == "https://www.reddit.com/r/forhire/comments/lk99/hiring_shopify_work/"
 
-    class FakeApi:
-        def __init__(self, outcome):
-            self.outcome = outcome
 
-        async def dataset_items(self, actor_input):
-            if isinstance(self.outcome, Exception):
-                raise self.outcome
-            return self.outcome
+def test_reddit_keeps_rows_whose_kind_it_does_not_recognise():
+    """An allow-list of type labels silently dropped every row the moment the
+    transport changed, and a stored `raw` from an older run is replayed here."""
+    assert reddit.normalize({"dataType": "t3", "id": "x1", "title": "[Hiring] Go", "body": "y"}), \
+        "an unfamiliar label for a post is not a reason to throw it away"
+    assert reddit.normalize({"type": "reddit-post", "id": "x2", "title": "[Hiring]", "body": "y"})
+    # Comments and profiles are still refused, whatever they are spelled like.
+    for kind in ("comment", "reddit-comment", "user", "community"):
+        row = {"dataType": kind, "id": "x3", "title": "t", "body": "b"}
+        assert reddit.normalize(row) is None, kind
 
-    source = reddit.RedditSource()
-    assert "forhire" in json.dumps(source.actor_input()), "the actor is pointed at the subreddit"
 
-    async def go():
-        await source._scrape(FakeApi(rows), pipeline.sink, {})
-        drained = []
-        while not pipeline.queue.empty():
-            drained.append(pipeline.queue.get_nowait())
-        return drained
+def test_reddit_asks_for_one_listing_within_reddit_s_own_ceiling():
+    """100 entries is 44.9h of the two busiest job subreddits and ~9h of ten of
+    them — deep enough that a five-minute poll never reaches the end of one."""
+    api = rss.Reddit(("forhire", "slavelabour"), user_agent="ua", limit=500)
+    assert api.url == "https://www.reddit.com/r/forhire+slavelabour/new.rss", \
+        "several subreddits are one request, not one each"
+    assert api._params["limit"] == str(rss.MAX_LIMIT), "100 is all Reddit serves"
+    assert reddit.USER_AGENT, "Reddit throttles a caller with no User-Agent hardest"
 
-    drained = asyncio.run(go())
-    assert [p.external_id for p in drained] == ["aa11"], \
-        "the comment is skipped and the repeated row is claimed only once"
-
-    # A transient failure costs one interval, not the adapter.
-    asyncio.run(source._scrape(FakeApi(apify.ApifyError("HTTP 503")), pipeline.sink, {}))
-
-    # A wrong token is not something the next interval will fix, so it goes up
-    # to the supervisor instead of being retried forever at full price.
+    saved = reddit.LIMIT
+    reddit.LIMIT = 500
     try:
-        asyncio.run(source._scrape(FakeApi(apify.ApifyFatal("HTTP 401")), pipeline.sink, {}))
-    except apify.ApifyFatal:
+        reddit.RedditSource().validate()
+    except SystemExit:
         pass
     else:
-        raise AssertionError("a fatal Apify error must reach the supervisor")
+        raise AssertionError("a limit Reddit will not serve is refused, not clamped in silence")
+    finally:
+        reddit.LIMIT = saved
 
 
-def test_apify_tells_a_wait_from_a_dead_end():
+def test_reddit_tells_a_wait_from_a_dead_end():
     class Resp:
         def __init__(self, status, headers=None):
             self.status, self.headers = status, headers or {}
 
-    apify.Apify._raise_for_status(Resp(200), "")  # a good response raises nothing
+    rss.Reddit._raise_for_status(Resp(200), "")  # a good response raises nothing
 
-    for status in (429, 500, 503):
+    for status in (408, 429, 500, 503):
         try:
-            apify.Apify._raise_for_status(Resp(status), "busy")
-        except apify.ApifyFatal as exc:
+            rss.Reddit._raise_for_status(Resp(status), "busy")
+        except rss.RedditFatal as exc:
             raise AssertionError(f"HTTP {status} is worth retrying") from exc
-        except apify.ApifyError:
+        except rss.RedditError:
             pass
         else:
             raise AssertionError(f"HTTP {status} must not pass as success")
 
     for status in (400, 401, 403, 404):
         try:
-            apify.Apify._raise_for_status(Resp(status), "nope")
-        except apify.ApifyFatal:
+            rss.Reddit._raise_for_status(Resp(status), "nope")
+        except rss.RedditFatal:
             pass
         else:
             raise AssertionError(f"HTTP {status} must not be retried")
 
     try:
-        apify.Apify._raise_for_status(Resp(429, {"Retry-After": "12"}), "slow down")
-    except apify.ApifyError as exc:
-        assert exc.retry_after == 12.0, "Apify knows its own queue better than our backoff does"
+        rss.Reddit._raise_for_status(Resp(429, {"Retry-After": "12"}), "slow down")
+    except rss.RedditError as exc:
+        assert exc.retry_after == 12.0, "Reddit knows its own throttle better than our backoff"
+
+    try:
+        rss.Reddit._raise_for_status(Resp(429, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}), "")
+    except rss.RedditError as exc:
+        assert getattr(exc, "retry_after", None) is None, \
+            "a date is not a count of seconds, and must fall back to our backoff"
 
 
-def test_apify_retries_a_wait_and_stops_at_a_dead_end():
-    api = apify.Apify("token", "user/actor", retries=2)
-    assert api._actor == "user~actor", "an actor id copy-pasted with a slash still works"
-
+def test_reddit_retries_a_wait_and_stops_at_a_dead_end():
+    api = rss.Reddit(("forhire",), user_agent="ua", retries=2)
     attempts = []
 
-    async def flaky(actor_input):
+    async def flaky():
         attempts.append(1)
         if len(attempts) < 3:
-            raise apify.ApifyError("HTTP 503")
-        return [{"ok": True}, "not a row"]
+            raise rss.RedditError("HTTP 429")
+        return FEED
 
     api._attempt = flaky
-    base, apify.RETRY_BASE = apify.RETRY_BASE, 0.001
+    base, rss.RETRY_BASE = rss.RETRY_BASE, 0.001
     try:
-        assert asyncio.run(api.dataset_items({})) == [{"ok": True}], \
-            "rows that are not objects are dropped, not crashed on"
-        assert len(attempts) == 3
+        assert [row["id"] for row in asyncio.run(api.entries())] == ["t3_1abc2de", "t3_zz9top"]
+        assert len(attempts) == 3, "a throttled listing is asked for again, not given up on"
 
         fatal = []
 
-        async def dead(actor_input):
+        async def dead():
             fatal.append(1)
-            raise apify.ApifyFatal("HTTP 401")
+            raise rss.RedditFatal("HTTP 404")
 
         api._attempt = dead
         try:
-            asyncio.run(api.dataset_items({}))
-        except apify.ApifyFatal:
+            asyncio.run(api.entries())
+        except rss.RedditFatal:
             pass
         else:
             raise AssertionError("a fatal error must not be swallowed")
-        assert fatal == [1], "a bad token is asked about once, not four times"
+        assert fatal == [1], "a subreddit that is gone is asked about once, not three times"
 
         always = []
 
-        async def down(actor_input):
+        async def down():
             always.append(1)
-            raise apify.ApifyError("HTTP 503")
+            raise rss.RedditError("HTTP 503")
 
         api._attempt = down
         try:
-            asyncio.run(api.dataset_items({}))
-        except apify.ApifyFatal as exc:
+            asyncio.run(api.entries())
+        except rss.RedditFatal as exc:
             raise AssertionError("an outage is not a configuration error") from exc
-        except apify.ApifyError:
+        except rss.RedditError:
             pass
-        assert len(always) == 3, "the first try plus APIFY_RETRIES"
+        assert len(always) == 3, "the first try plus rss.RETRIES"
     finally:
-        apify.RETRY_BASE = base
+        rss.RETRY_BASE = base
+
+
+def test_reddit_retries_a_body_that_is_not_a_feed():
+    """Reddit answers 200 with a page of its own when it would rather not serve
+    the listing. A block page that happens to be well-formed used to read as a
+    subreddit with nothing new in it — quietly, and for ever."""
+    for body in ("<html><body>whoa there, pardner</body></html>", "<!doctype html><p>nope"):
+        try:
+            rss.parse(body)
+        except rss.RedditFatal as exc:
+            raise AssertionError("a bad body is the same request again, not a dead end") from exc
+        except rss.RedditError:
+            pass
+        else:
+            raise AssertionError(f"{body[:20]!r} is not an empty feed")
+
+    empty = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>newest submissions</title></feed>"""
+    assert rss.parse(empty) == [], "a subreddit with nothing new in it is not an error"
+
+
+def test_reddit_keeps_the_budget_a_client_typed_as_less_than():
+    """`<` and `>` reach the feed escaped, and taking the entities off before
+    the tags makes them indistinguishable from markup: the tag pattern then ate
+    "<$500, need >" whole and delivered a shorter post that read as normal."""
+    body = rss.plain('<div class="md"><p>Budget &lt;$500, need &gt;2 yrs, R&amp;D.</p></div>')
+    assert body == "Budget <$500, need >2 yrs, R&D.", body
+
+
+def test_reddit_takes_the_thread_link_not_a_media_one():
+    """A post with video carries its manifest as a second <link>, and the
+    operator can answer in a thread but not in a DASH manifest."""
+    feed = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<entry>
+  <link rel="enclosure" href="https://v.redd.it/abc123/DASH.mpd" type="application/dash+xml"/>
+  <link href="https://www.reddit.com/r/forhire/comments/vid01/hiring_video_editor/"/>
+  <id>t3_vid01</id>
+  <title>[Hiring] Video editor</title>
+  <content type="html">&lt;div class="md"&gt;&lt;p&gt;Edit this, 10 min.&lt;/p&gt;&lt;/div&gt;</content>
+  <category term="forhire" label="r/forhire"/>
+  <published>2026-09-19T08:30:00+00:00</published>
+  <author><name>/u/vidclient</name></author>
+</entry>
+</feed>"""
+    p = reddit.normalize(rss.parse(feed)[0])
+    assert p.url == "https://www.reddit.com/r/forhire/comments/vid01/hiring_video_editor/"
+
+
+def test_reddit_files_one_subreddit_under_one_key_whatever_the_capitals():
+    """The feed spells a subreddit the way its owner capitalised it and the
+    configuration spells it however it was typed. Two spellings would be two
+    claim keys for one post, and a /list entry /stats never files under."""
+    assert reddit._subreddits("r/ProgrammingBuddies+forhire") == ("programmingbuddies", "forhire")
+    p = reddit.normalize({
+        "id": "t3_cs01", "title": "[Hiring] Go", "body": "x",
+        "subreddit": "ProgrammingBuddies",
+        "permalink": "/r/ProgrammingBuddies/comments/cs01/x/",
+    })
+    assert p.source == "reddit:programmingbuddies"
+    from_link = reddit.normalize({
+        "id": "t3_cs02", "title": "[Hiring] Go", "body": "x",
+        "permalink": "/r/ProgrammingBuddies/comments/cs02/x/",
+    })
+    assert from_link.source == "reddit:programmingbuddies", "and the same from the link alone"
+
+
+def test_reddit_waits_as_long_as_reddit_asks():
+    """Retry-After has to beat our own backoff — it knows about the throttle
+    and the backoff does not — and without one the wait has to grow."""
+    class Clock:
+        def __init__(self):
+            self.waits = []
+
+        async def sleep(self, seconds):
+            self.waits.append(seconds)
+
+    def waits_for(exc):
+        api = rss.Reddit(("forhire",), user_agent="ua", retries=3)
+
+        async def down():
+            raise exc
+
+        api._attempt = down
+        clock = Clock()
+        # rss reaches for asyncio only to sleep, so this is the whole clock.
+        saved, rss.asyncio = rss.asyncio, clock
+        try:
+            asyncio.run(api.entries())
+        except rss.RedditError:
+            pass
+        finally:
+            rss.asyncio = saved
+        return clock.waits
+
+    throttled = rss.RedditError("HTTP 429")
+    throttled.retry_after = 12.0
+    assert waits_for(throttled) == [12.0, 12.0, 12.0], "Reddit's own number, every attempt"
+    assert waits_for(rss.RedditError("HTTP 503")) == [
+        rss.RETRY_BASE, rss.RETRY_BASE * 2, rss.RETRY_BASE * 4,
+    ], "and without one, a wait that grows instead of a hammer"
+
+
+def test_reddit_says_when_a_subreddit_never_shows_up():
+    """The one silent failure left now that there is no second transport: a
+    misspelled, private or banned member of a multireddit contributes nothing
+    while the others keep `%d new of %d fetched` looking perfectly healthy."""
+    saved, warnings = reddit.SUBREDDITS, []
+    saved_warn = reddit.log.warning
+    reddit.SUBREDDITS = ("forhire", "typosub")
+    reddit.log.warning = lambda msg, *args: warnings.append(msg % args)
+    try:
+        source = reddit.RedditSource()
+        asyncio.run(source._poll(FakeFeed(rss.parse(FEED)), pipeline.sink))
+        assert any("typosub" in line for line in warnings), warnings
+        assert source._unseen is None, "asked once"
+
+        warnings.clear()
+        asyncio.run(source._poll(FakeFeed(rss.parse(FEED)), pipeline.sink))
+        assert not warnings, "and not again every five minutes, which nobody reads"
+    finally:
+        reddit.log.warning = saved_warn
+        reddit.SUBREDDITS = saved
 
 
 def test_a_migration_killed_half_way_starts_over():
@@ -1147,69 +1378,6 @@ def test_one_source_cannot_be_started_twice():
         assert "more than once" in str(exc)
     else:
         raise AssertionError("SOURCES=telegram telegram must not start two clients")
-
-
-def test_reddit_links_to_the_thread_not_to_the_client_s_site():
-    """On a link submission the scraper puts the outbound target in `url` and
-    the thread in `permalink`. The thread is the one the operator can answer in,
-    and the one `orders.links` compares for identity."""
-    p = reddit.normalize({
-        "dataType": "post", "id": "lk99", "title": "[Hiring] Shopify work",
-        "body": "details on our site",
-        "url": "https://example.com/careers",
-        "permalink": "/r/forhire/comments/lk99/hiring_shopify_work/",
-    })
-    assert p.url == "https://www.reddit.com/r/forhire/comments/lk99/hiring_shopify_work/"
-
-
-def test_reddit_keeps_rows_whose_kind_it_does_not_recognise():
-    """An allow-list of type labels silently dropped every row the moment the
-    actor was swapped — and .env.example invites exactly that."""
-    assert reddit.normalize({"dataType": "t3", "id": "x1", "title": "[Hiring] Go", "body": "y"}), \
-        "an unfamiliar label for a post is not a reason to throw it away"
-    assert reddit.normalize({"type": "reddit-post", "id": "x2", "title": "[Hiring]", "body": "y"})
-    # Comments and profiles are still refused, whatever they are spelled like.
-    for kind in ("comment", "reddit-comment", "user", "community"):
-        row = {"dataType": kind, "id": "x3", "title": "t", "body": "b"}
-        assert reddit.normalize(row) is None, kind
-
-
-def test_apify_retries_a_body_that_is_not_json():
-    """A proxy answering 200 with an HTML error page used to escape the retry
-    triage entirely and tear the adapter down."""
-    class Resp:
-        status, headers = 408, {}
-
-    try:
-        apify.Apify._raise_for_status(Resp(), "request timeout")
-    except apify.ApifyFatal as exc:
-        raise AssertionError("408 is the server asking for the same request again") from exc
-    except apify.ApifyError:
-        pass
-
-    api = apify.Apify("t", "u~a", retries=1)
-    attempts = []
-
-    async def broken_json(actor_input):
-        attempts.append(1)
-        if len(attempts) == 1:
-            raise json.JSONDecodeError("Expecting value", "<html>503</html>", 0)
-        return [{"ok": True}]
-
-    # The real path wraps it; check the wrapping, not just the stub.
-    async def through_attempt(actor_input):
-        try:
-            return await broken_json(actor_input)
-        except (TimeoutError, ValueError) as exc:
-            raise apify.ApifyError(f"{type(exc).__name__}: {exc}") from exc
-
-    api._attempt = through_attempt
-    base, apify.RETRY_BASE = apify.RETRY_BASE, 0.001
-    try:
-        assert asyncio.run(api.dataset_items({})) == [{"ok": True}]
-    finally:
-        apify.RETRY_BASE = base
-    assert len(attempts) == 2, "a malformed body is retried, not escalated"
 
 
 def test_add_answers_when_the_reader_is_not_connected():
@@ -1301,6 +1469,22 @@ def test_mail_skips_contractors_advertising_themselves():
         "[n8n Community] [Jobs] HIRE ME for your Make scenarios",
     ):
         assert mail.examine(letter(subject=subject))[0] == "self_promo", subject
+
+
+def test_mail_self_promo_does_not_eat_real_orders():
+    """The bare forms are bounded on both sides.
+
+    Unbounded, "hire me" matched inside "hire mechanic", which dropped a paying
+    client as a contractor and said so only in a counter. A hyphen still reads
+    as a boundary, so "for hire-to-own" is caught as before — not worth a
+    lookahead for a subject nobody has written.
+    """
+    for subject in (
+        "[n8n Community] [Jobs] Want to hire mechanic shop automation built",
+        "[n8n Community] [Jobs] Need to hire members of a team for Make work",
+        "[Make Community] [Hire a Pro/Hire Help] Looking for hiring a Make expert",
+    ):
+        assert mail.examine(letter(subject=subject))[0] == "ok", subject
 
 
 def test_mail_skips_our_own_posts():
