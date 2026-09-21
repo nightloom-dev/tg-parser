@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import time
+from collections import Counter
 from email.message import EmailMessage
 from typing import NamedTuple
 
@@ -519,8 +520,8 @@ def _cursor() -> int:
 
 # --- the loop ----------------------------------------------------------------
 
-async def _deliver(forum: Forum, item: dict) -> None:
-    """Claim the topic, then send.
+async def _deliver(forum: Forum, item: dict) -> str:
+    """Claim the topic, then send. Answers with what happened to it.
 
     Claiming first is what stops a crash between the send and the cursor write
     from turning one topic into a stream of identical alerts. It has to be given
@@ -535,8 +536,7 @@ async def _deliver(forum: Forum, item: dict) -> None:
     """
     if not mail_store.claim_topic(item["key"]):
         store.bump(forum.source, "dupes")
-        log.info("topic %s already alerted on", item["key"])
-        return
+        return "dupe"
     try:
         await notify.deliver_forum(item)
     except Exception as exc:
@@ -547,26 +547,35 @@ async def _deliver(forum: Forum, item: dict) -> None:
         # whatever Telegram objects to about it will not be fixed by a sixth
         # attempt, and the letters behind it are still waiting.
         _send_fails.pop(item["key"], None)
-        store.bump(forum.source, "dropped")
+        # `failed`, not `dropped`: this one was a real order and it was lost on
+        # the way out. Counting it next to the self-promo the filter threw away
+        # is how an outage hides inside a healthy-looking "мимо" column.
+        store.bump(forum.source, "failed")
         log.error(
             "giving up on topic %s after %d failed sends: %s: %s",
             item["key"], RETRIES, type(exc).__name__, exc,
         )
-        return
+        return "failed"
     except BaseException:
         mail_store.release_topic(item["key"])
         raise
     _send_fails.pop(item["key"], None)
     store.bump(forum.source, "orders")
+    log.info("new topic %s · %s · %s", item["key"], item["label"], item["title"][:80])
+    return "sent"
 
 
-async def _handle(raw: bytes, uid: int = 0) -> None:
+async def _handle(raw: bytes, uid: int = 0) -> str:
+    """What one letter turned out to be.
+
+    The verdict is returned rather than logged here: a busy inbox is dozens of
+    letters a cycle, and the useful line is the breakdown of a whole batch.
+    """
     verdict, forum, item = examine(raw)
     if forum is None:
         # Everything else in the inbox: password resets, digests, people writing
         # to the address. Not counted against a forum, because it is not theirs.
-        log.debug("letter skipped: %s", verdict)
-        return
+        return verdict
     # The journal is written before anything can fail below, so a letter that
     # breaks delivery still shows up in /mail — that is precisely the one the
     # operator is looking for. Titles are only known for `ok`: every other
@@ -584,14 +593,14 @@ async def _handle(raw: bytes, uid: int = 0) -> None:
     store.bump(forum.source, "seen")
     if item is None:
         store.bump(forum.source, "dropped")
-        if verdict == "self_promo":
-            # Same bucket /stats already shows for a freelancer advertising
-            # themselves in a Telegram chat.
-            store.bump(forum.source, "rej:self_promo")
-        log.info("letter from %s skipped: %s", forum.title, verdict)
-        return
+        # Every verdict, not only self_promo: "forty letters, two cards" is a
+        # question /stats can only answer if it can say the other thirty-eight
+        # were replies. `self_promo` lands in the same bucket a freelancer
+        # advertising in a Telegram chat does.
+        store.bump(forum.source, f"rej:{verdict}")
+        return verdict
     store.bump(forum.source, "passed")
-    await _deliver(forum, item)
+    return await _deliver(forum, item)
 
 
 async def _cycle() -> None:
@@ -606,8 +615,7 @@ async def _cycle() -> None:
         mail_store.set_state("last_uid", str(baseline))
     if validity != known:
         mail_store.set_state("uidvalidity", str(validity))
-    if letters:
-        log.info("mailbox: %d new letter(s)", len(letters))
+    verdicts: Counter[str] = Counter()
     for uid, raw in letters:
         # The cursor moves per letter, and only after that letter is done. A
         # failure here — Telegram down, the database locked — stops the cycle
@@ -615,8 +623,11 @@ async def _cycle() -> None:
         # again next minute instead of being walked past. A letter that fails
         # forever therefore blocks the feed and alerts, which beats losing
         # orders quietly; examine() already absorbs the unparsable ones.
-        await _handle(raw, uid)
+        verdicts[await _handle(raw, uid)] += 1
         mail_store.set_state("last_uid", str(uid))
+    if letters:
+        log.info("%d letter(s): %s", len(letters),
+                 ", ".join(f"{n} {name}" for name, n in verdicts.most_common()))
 
 
 _fails = 0
@@ -629,6 +640,9 @@ async def _health(exc: BaseException | None) -> None:
     global _fails, _alerted_at
     now = asyncio.get_running_loop().time()
     if exc is None:
+        if _fails:
+            # Only on the way back up: this runs after every clean cycle.
+            log.info("mailbox readable again after %d failed cycle(s)", _fails)
         _fails = 0
         if _alerted_at is not None:
             _alerted_at = None
@@ -703,7 +717,8 @@ class MailSource:
         module docstring: a forum letter is already one topic, and paying for
         two model stages to learn that again is the one thing this path avoids.
         """
-        log.info("mailbox adapter: %s as %s, every %ss", FOLDER, USER, POLL)
+        log.info("reading %s as %s every %ss · forums: %s", FOLDER, USER, POLL,
+                 ", ".join(forum.key for forum in FORUMS))
         while True:
             try:
                 await _cycle()

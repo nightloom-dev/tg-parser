@@ -145,7 +145,7 @@ def _subreddit_of(item: dict, url: str) -> str:
     # category present it is filed under a different source and delivered
     # twice, and that is worth a line in the log rather than silence.
     fallback = SUBREDDITS[0] if SUBREDDITS else ""
-    log.warning("reddit: entry names no subreddit, filing it under r/%s: %s",
+    log.warning("entry names no subreddit, filing it under r/%s: %s",
                 fallback, str(item)[:200])
     return fallback
 
@@ -169,7 +169,7 @@ def normalize(item: dict) -> Post | None:
     url = _absolute(_first(item, _URL_KEYS))
     external_id = _external_id(item, url)
     if not external_id:
-        log.warning("reddit: entry with no usable id, skipped: %s", str(item)[:200])
+        log.warning("entry with no usable id, skipped: %s", str(item)[:200])
         return None
 
     author = _first(item, _AUTHOR_KEYS)
@@ -235,7 +235,7 @@ class RedditSource:
 
     async def run(self, sink: Sink) -> None:
         async with Reddit(SUBREDDITS, user_agent=USER_AGENT, limit=LIMIT) as api:
-            log.info("reddit: reading %s every %.0fs", api.url, INTERVAL)
+            log.info("reading %s every %.0fs", api.url, INTERVAL)
             while True:
                 # The interval is counted from the last poll, not from the last
                 # start. A fatal is meant to reach the supervisor, and the
@@ -262,7 +262,7 @@ class RedditSource:
         except RedditError as exc:
             # Already retried inside the client, Retry-After and all. One quiet
             # interval and again.
-            log.error("reddit: fetch failed, retrying at the next interval: %s", exc)
+            log.error("fetch failed, retrying at the next interval: %s", exc)
             return
 
         # The listing arrived, which is the only thing "reddit is alive" can
@@ -274,7 +274,7 @@ class RedditSource:
             try:
                 post = normalize(item)
             except Exception:
-                log.exception("reddit: could not read an entry, skipped")
+                log.exception("could not read an entry, skipped")
                 continue
             if post is None:
                 continue
@@ -282,12 +282,12 @@ class RedditSource:
             found.add(post.source.split(":", 1)[1])
             if await sink(post):
                 fresh += 1
-        log.info("reddit: %d new of %d fetched from %s", fresh, len(items), api.url)
+        log.info("%d new of %d fetched from %s", fresh, len(items), api.url)
         if self._unseen is not None and items:
             missing = self._unseen - found
             if missing:
                 log.warning(
-                    "reddit: %d entries and not one from r/%s — a misspelled, private"
+                    "%d entries and not one from r/%s — a misspelled, private"
                     " or banned subreddit looks exactly like a quiet one from here",
                     len(items), ", r/".join(sorted(missing)),
                 )
@@ -298,7 +298,7 @@ class RedditSource:
             # Every entry rejected is what a changed feed looks like, and it is
             # otherwise indistinguishable from a quiet subreddit.
             log.warning(
-                "reddit: none of the %d entries from %s looked like a post — check the"
+                "none of the %d entries from %s looked like a post — check the"
                 " feed's shape. First entry: %s",
                 len(items), api.url, str(items[0])[:300],
             )

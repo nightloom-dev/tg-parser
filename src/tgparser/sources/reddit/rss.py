@@ -188,7 +188,7 @@ class Reddit:
                     # the adapter's interval instead of shortened to fit here.
                     break
                 log.warning(
-                    "reddit: %s — retrying in %.0fs (%d/%d)",
+                    "%s — retrying in %.0fs (%d/%d)",
                     exc, wait, attempt + 1, self._retries,
                 )
                 await asyncio.sleep(wait)
@@ -196,7 +196,7 @@ class Reddit:
         # `attempt + 1`, not `self._retries + 1`: a wait Reddit named stops the
         # loop early, and claiming three tries when one was made is a lie the
         # operator reads straight out of the log.
-        raise RedditError(f"reddit: giving up after {attempt + 1} attempts: {last}")
+        raise RedditError(f"giving up after {attempt + 1} attempts: {last}")
 
     async def _attempt(self) -> str:
         if self._session is None:

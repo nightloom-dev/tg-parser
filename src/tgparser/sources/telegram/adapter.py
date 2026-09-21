@@ -163,7 +163,13 @@ class TelegramSource:
         client = self.client
         await client.start()
         me = await client.get_me()
-        log.info("reader signed in as %s", me.username or me.id)
+        rows = tg_store.list_sources()
+        live = sum(1 for row in rows if row["mode"] == "live")
+        log.info(
+            "signed in as %s · %d chat(s): %d live, %d polled every %ss, sweep every %ss",
+            me.username or me.id, len(rows), live, len(rows) - live,
+            POLL_INTERVAL, SWEEP_INTERVAL,
+        )
         # A TaskGroup rather than gather: when one of the three fails the other
         # two are cancelled with it, so the supervisor restarts a clean slate
         # instead of leaving a poll loop running against a dead connection.
@@ -204,11 +210,15 @@ class TelegramSource:
 
     # --- reading ------------------------------------------------------------
 
-    async def _offer(self, source: sqlite3.Row, msg) -> None:
-        """Push one message into the pipeline, unless it was already handled."""
+    async def _offer(self, source: sqlite3.Row, msg) -> bool:
+        """Push one message into the pipeline. True when the core had not seen it.
+
+        The answer is what the poll and sweep rounds count: without it the only
+        thing this adapter said about a cycle was nothing at all.
+        """
         text = (msg.raw_text or "").strip()
         if not text:
-            return
+            return False
         ctx = self._context[source["tg_id"]]
         context = tuple(ctx)
         ctx.append(text)
@@ -230,16 +240,19 @@ class TelegramSource:
             },
         )
         if not await self._sink(post):
-            return
+            return False
         tg_store.set_cursor(source["tg_id"], msg.id)
+        return True
 
-    async def _catch_up(self, source: sqlite3.Row, limit: int = 100) -> None:
-        """Fetch everything above the cursor, oldest first."""
+    async def _catch_up(self, source: sqlite3.Row, limit: int = 100) -> tuple[int, int]:
+        """Fetch everything above the cursor, oldest first. (read, new)."""
+        read = fresh = 0
         try:
             async for msg in self.client.iter_messages(
                 _peer(source), min_id=source["cursor"], reverse=True, limit=limit
             ):
-                await self._offer(source, msg)
+                read += 1
+                fresh += await self._offer(source, msg)
         except FloodWaitError as exc:
             log.warning("flood wait %ss on %s", exc.seconds, source["title"])
             await asyncio.sleep(exc.seconds + 5)
@@ -252,6 +265,7 @@ class TelegramSource:
             )
         except RPCError:
             log.exception("catch-up failed for %s", source["title"])
+        return read, fresh
 
     async def _poll_loop(self) -> None:
         """Round-robin over poll-mode sources, pacing requests across the interval."""
@@ -264,20 +278,38 @@ class TelegramSource:
                 await asyncio.sleep(POLL_INTERVAL)
                 continue
             gap = max(1.0, POLL_INTERVAL / len(sources))
+            read = fresh = 0
             for source in sources:
-                await self._catch_up(source)
+                got, new = await self._catch_up(source)
+                read += got
+                fresh += new
                 await asyncio.sleep(gap)
             registry.beat(NAME)
+            # Only when the round read something. A round is POLL_INTERVAL long,
+            # so a line either way is a thousand a day and the ring buffer holds
+            # three hundred; "alive but quiet" is what /status is for.
+            if read:
+                log.info("poll: %d new of %d read across %d chat(s)",
+                         fresh, read, len(sources))
 
     async def _sweep_loop(self) -> None:
         """Safety net for live sources: covers restarts, drops and missed updates."""
         while True:
             await asyncio.sleep(SWEEP_INTERVAL)
+            read = fresh = chats = 0
             for source in tg_store.list_sources():
                 if source["mode"] == "live":
-                    await self._catch_up(source, limit=50)
+                    chats += 1
+                    got, new = await self._catch_up(source, limit=50)
+                    read += got
+                    fresh += new
                     await asyncio.sleep(1)
             registry.beat(NAME)
+            # The sweep exists to catch what the update stream dropped, so what
+            # it finds is the interesting number: in a healthy run it is zero.
+            if read:
+                log.info("sweep: %d new of %d read across %d live chat(s)",
+                         fresh, read, chats)
 
     async def _on_new(self, event) -> None:
         if self._sink is None:
@@ -300,9 +332,11 @@ class TelegramSource:
             # re-adding is the documented way to repair an unresolvable source.
             if access_hash is not None:
                 tg_store.set_access_hash(tg_id, access_hash)
+            log.info("chat %s (%s) is already on the list", title, tg_id)
             return f"«{title}» уже в списке."
         # Start from now, so adding a source does not replay its whole history.
         tg_store.set_cursor(tg_id, latest[0].id if latest else 0)
+        log.info("chat added: %s (%s), mode %s", title, tg_id, mode)
         return f"Добавлен «{title}» ({'вступил, live' if mode == 'live' else 'опрос истории'})."
 
     async def _add_by_invite(self, invite_hash: str) -> str:
@@ -393,6 +427,7 @@ class TelegramSource:
         # longer be resolved — and that is exactly when removing it matters most.
         if source := _find_local(ref):
             tg_store.remove_source(source["tg_id"])
+            log.info("chat removed: %s (%s)", source["title"], source["tg_id"])
             # The account stays in the chat: leaving en masse is its own ban signal.
             return f"Удалён «{source['title']}»."
 
@@ -405,7 +440,10 @@ class TelegramSource:
             tg_id = utils.get_peer_id(await self.client.get_entity(value))
         except (ValueError, RPCError):
             return f"Не удалось найти «{value}»."
-        return "Удалён из списка." if tg_store.remove_source(tg_id) else "Такого источника нет."
+        if not tg_store.remove_source(tg_id):
+            return "Такого источника нет."
+        log.info("chat removed: %s", tg_id)
+        return "Удалён из списка."
 
 
 def build() -> TelegramSource:

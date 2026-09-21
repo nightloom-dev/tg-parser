@@ -129,6 +129,13 @@ REJECT_LABELS = {
     "self_promo": "самопиар или резюме",
     "digest": "дайджест из нескольких вакансий",
     "no_task": "нет задачи, только обещание денег",
+    # The mailbox reads its letters without a model, so its own verdicts land in
+    # the same rej:* buckets — that is what makes "why so few cards from a busy
+    # forum" a question /stats answers rather than one that needs the log.
+    "reply": "ответ в уже известной теме",
+    "not_a_post": "дайджест или служебное письмо",
+    "ours": "наш собственный пост",
+    "no_topic": "письмо без id темы",
 }
 
 
@@ -250,6 +257,10 @@ COUNTER_LABELS = (
     ("replies", "черновиков"),
     ("dupes", "дублей"),
     ("dropped", "мимо"),
+    # Parsed, claimed, and then never delivered. Its own bucket because it is
+    # the opposite problem to everything above it: those were not orders, this
+    # one was, and it was lost on the way out.
+    ("failed", "не доставлено"),
 )
 # How far back orders themselves survive (store.prune_seen), which is not how
 # far back the counters go. Anything derived from `orders` — the top stack —
@@ -315,6 +326,7 @@ def render_stats(
             ("replies", "черновиков"),
             ("dupes", "дублей"),
             ("dropped", "мимо"),
+            ("failed", "не доставлено"),
         )
         if total(kind)
     ]
@@ -491,6 +503,10 @@ async def _send(
             reply_markup=markup,
         )
     except TelegramRetryAfter as exc:
+        # Bursty by nature, and worth a line each: a feed running ten minutes
+        # late looks like a slow source until the log says who is throttling.
+        log.warning("throttled by Telegram on %s/%s, waiting %ss",
+                    chat_id, thread_id, exc.retry_after)
         await asyncio.sleep(exc.retry_after + 1)
         return await _send(chat_id, thread_id, text, markup)
     except TelegramForbiddenError:
@@ -555,10 +571,22 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         if payload.get("reply"):
             log.info("[dry-run] draft reply for order %s:\n%s\n", order_id, payload["reply"])
         return
+    sent = 0
     for chat_id, thread_id in _destinations(tier):
         msg = await _send(chat_id, thread_id, text, markup)
         if msg:
             store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
+            sent += 1
+    if sent:
+        log.info("order %s (tier %s) sent to %d destination(s)", order_id, tier, sent)
+    else:
+        # Everything upstream worked and the card went nowhere. Tier b has no
+        # group feed by design, so an operator with no private /start gets
+        # silence that looks exactly like "no orders today".
+        log.warning(
+            "order %s (tier %s) reached no destination — /bind a topic or /start in private",
+            order_id, tier,
+        )
 
 
 async def deliver_forum(item: dict) -> None:
@@ -594,6 +622,13 @@ async def deliver_forum(item: dict) -> None:
             # siblings of TelegramBadRequest rather than subclasses, so none of
             # them is swallowed upstream, and none of them improves by waiting.
             log.exception("forum card to %s/%s refused", chat_id, thread_id)
+    if sent:
+        log.info("forum topic %s sent to %d destination(s)", item.get("topic_id"), sent)
+    elif not retryable:
+        log.warning(
+            "forum topic %s reached no destination — /bind a topic or /start in private",
+            item.get("topic_id"),
+        )
     if retryable and not sent:
         raise TelegramAPIError(method=None, message="forum card reached no destination")
 
@@ -652,8 +687,12 @@ async def recap_loop() -> None:
             if cfg.dry_run:
                 log.info("[dry-run] would send recap:\n%s\n", _plain(blocks))
                 continue
-            for user_id in store.list_subscribers():
+            readers = store.list_subscribers()
+            for user_id in readers:
                 await _send_rich(user_id, 0, blocks)
+            # Once a day, so it costs nothing to say — and a recap nobody is
+            # subscribed to is otherwise a morning of silence with no cause.
+            log.info("recap for %s sent to %d subscriber(s)", yesterday, len(readers))
         except asyncio.CancelledError:
             raise
         except Exception:

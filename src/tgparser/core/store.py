@@ -80,7 +80,8 @@ CREATE TABLE IF NOT EXISTS stats (
     day    TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
     source TEXT NOT NULL,       -- GLOBAL ('') for process-wide bookkeeping
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
-                                -- | replies | dupes | dropped | rej:<reason>
+                                -- | replies | dupes | dropped | failed
+                                -- | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, source, kind)
 ) WITHOUT ROWID;
@@ -262,14 +263,21 @@ async def prune_loop() -> None:
 
 
 def prune_seen(max_age: int = 7 * 86400) -> None:
-    _db.execute("DELETE FROM seen WHERE at < ?", (now() - max_age,))
+    claims = _db.execute("DELETE FROM seen WHERE at < ?", (now() - max_age,)).rowcount
     # Orders have to outlive the dedup window, or a repost that lands just
     # inside it would find nothing left to collapse into.
-    _db.execute(
+    orders = _db.execute(
         "DELETE FROM orders WHERE created_at < ?", (now() - max(max_age, cfg.dedup_window),)
-    )
-    _db.execute("DELETE FROM deliveries WHERE order_id NOT IN (SELECT id FROM orders)")
+    ).rowcount
+    sent = _db.execute(
+        "DELETE FROM deliveries WHERE order_id NOT IN (SELECT id FROM orders)"
+    ).rowcount
     _db.commit()
+    # Only when it removed something: the sweep runs hourly, and twenty-four
+    # lines a day of "nothing to do" is a tenth of the buffer /logs reads from.
+    if claims or orders or sent:
+        log.info("retention: %d claim(s), %d order(s), %d delivery row(s) removed",
+                 claims, orders, sent)
 
 
 # --- delivery targets --------------------------------------------------------
