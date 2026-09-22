@@ -19,6 +19,7 @@ import asyncio
 import html
 import logging
 import re
+import ssl
 import xml.etree.ElementTree as ET
 
 import aiohttp
@@ -49,6 +50,25 @@ RETRY_BASE = 30.0
 # interval, because the request that would follow the clamp is the one Reddit
 # just said not to make.
 RETRY_MAX = 120.0
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """A TLS context aiohttp has not stamped its own ALPN on.
+
+    aiohttp builds its default context in `connector._make_ssl_context` and
+    ends it with `set_alpn_protocols(("http/1.1",))` — it advertises exactly
+    one protocol and nothing else. Reddit's edge refuses that handshake with
+    the anti-bot 403 page before the request is ever read, which is why no
+    header made any difference: measured from the production host, same IP and
+    same User-Agent, curl (`h2,http/1.1`) and stdlib urllib (no ALPN at all)
+    both answered 200 while aiohttp answered 403, and aiohttp wearing urllib's
+    exact headers still answered 403. Passing a context built here keeps
+    `_make_ssl_context` out of it, so no ALPN is offered and the feed loads.
+
+    Not a browser impersonation and not a workaround for a rate limit: the
+    throttle above is still real and the interval still has to respect it.
+    """
+    return ssl.create_default_context()
 
 
 class RedditError(RuntimeError):
@@ -158,6 +178,9 @@ class Reddit:
         self._session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=TIMEOUT),
             headers={"User-Agent": self._user_agent},
+            # The session owns this connector, so closing the session in
+            # __aexit__ closes it too.
+            connector=aiohttp.TCPConnector(ssl=_ssl_context()),
         )
         return self
 
