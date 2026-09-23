@@ -5,7 +5,8 @@ LLM pipeline picks out real client orders, and a Telegram bot delivers each one
 to a group topic and to team members' DMs.
 
 Two sources ship with the full pipeline — Telegram chats over MTProto, and
-`r/forhire` off its own Atom feed. They share everything downstream of the read:
+subreddits off Reddit's own Atom feed. Both lists are managed from the bot with
+`/add` and `/remove`. They share everything downstream of the read:
 one normalised post, one classifier, one strict gate, one dedup ledger, one feed.
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
@@ -98,9 +99,11 @@ class MySource:
 The sink returns `False` when that `(source, external_id)` has been handled
 before, and is the only place the claim ledger is written — so dedup is not
 something a new platform can get subtly wrong. Two optional methods,
-`describe()` and `legend()`, contribute lines to `/list`; two more, `add(ref)`
-and `drop(ref)`, wire up `/add` and `/remove` for a platform whose feeds are
-discovered at runtime rather than configured.
+`describe()` and `legend()`, contribute lines to `/list`, and `vitals()` adds
+lines under the source's own entry in `/status`. Two more, `add(ref)` and
+`drop(ref)`, wire up `/add` and `/remove` for a platform whose feeds are managed
+from the bot; with several of those, `owns(ref)` says which arguments are whose
+(`registry.owner`), and the one without it — Telegram — takes the rest.
 
 Adding a platform is that package plus its name in `SOURCES`. The core never
 names one: `registry.load` resolves adapters by import at startup, and the test
@@ -113,25 +116,50 @@ process and `Restart=always` was the retry loop.
 
 ## Reddit
 
-`r/forhire` by default, read off Reddit's own Atom feed —
-`https://www.reddit.com/r/<subs>/new.rss` — rather than its API or a scraping
-service: no Reddit app, no OAuth refresh, no per-account rate budget, no bill.
-One request returns the newest submissions with their bodies whole.
+Read off Reddit's own Atom feed — `https://www.reddit.com/r/<subs>/new.rss` —
+rather than its API or a scraping service: no Reddit app, no OAuth refresh, no
+per-account rate budget, no bill. One request returns the newest submissions
+with their bodies whole.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `REDDIT_SUBREDDIT` | `forhire` | one name or several joined by `+`; `r/forhire` and the full URL work too |
 | `REDDIT_INTERVAL` | `300` | seconds between polls — how late an order may arrive, nothing more |
 | `REDDIT_LIMIT` | `100` | entries per request, 1..100 — Reddit's own ceiling on a listing |
+| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new; has to stay under the 7-day claim retention |
 | `REDDIT_USER_AGENT` | `tg-parser/0.1 (+…)` | Reddit throttles a faceless caller hardest; put your contact in it |
 
+Which subreddits are read is not configuration. They are added and removed from
+the bot, exactly like Telegram chats — `/add r/forhire`, `/remove r/forhire` (or
+the `reddit:forhire` key `/list` prints) — and kept in the `reddit_subs` table,
+so a change takes effect at the next poll without a restart and survives one. A
+fresh deployment reads nothing until the first `/add`, and says so at startup.
+
+`/add` checks before it writes anything down: one request for
+`/r/<name>/new.rss?limit=1`, with no retries and no redirects followed, since
+Reddit sends a name nobody registered to its search page. A subreddit that does
+not exist, is private, banned or quarantined is refused with the reason. So is
+one Reddit would not answer about right then (a 429, the anti-bot wall, a
+timeout): the list is meant to be checked, not hopeful, and the admin is asked
+to try again in a couple of minutes. The check and the poll take turns on one
+slot and are never less than 30s apart — production's anonymous budget is about
+one request per 22–40s window. The name has to be Reddit-shaped (letters, digits
+and `_`, 2–21 characters), and the list stops at 50: every subreddit takes a
+share of the same hundred entries.
+
 Several subreddits are one request, not one each: Reddit reads `a+b+c` in the
-path as a multireddit and answers with the merged listing, so
-`REDDIT_SUBREDDIT=forhire+slavelabour+jobbit` costs exactly what one subreddit
-does. Each post is still filed under the subreddit it was found in —
-`Post.source` comes from the entry's own `category`, not from the configuration
-— so the per-feed statistics in `/stats` stay honest and a subreddit that never
-produces an order can be dropped on evidence.
+path as a multireddit and answers with the merged listing, so three subreddits
+cost exactly what one does. Each post is still filed under the subreddit it was
+found in — `Post.source` comes from the entry's own `category`, not from the
+list asked for — so the per-feed statistics in `/stats` stay honest and a
+subreddit that never produces an order can be dropped on evidence.
+
+A subreddit has no cursor the way a Telegram chat does, and a quiet one's
+hundred newest posts reach back months. So a post is read as new only if it was
+written after its subreddit was added and within `REDDIT_MAX_AGE`: `/add` does
+not replay a backlog of stale orders, every one of them billed, and a post that
+old never outlives its own claim. A claim is kept seven days, and without the
+age limit a slow subreddit's oldest entries came back as new orders a week
+later. Skipped posts are counted once each as `stale`.
 
 A hundred entries is the depth: 44.9h back on the two busiest job subreddits,
 ~9h on ten of them. At a 300s poll that is a margin of two orders of magnitude,
@@ -188,10 +216,10 @@ adapter is the place for it.
 | `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
 | `/last [n]` | anywhere | admin | redraw the newest order cards |
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
-| `/add <@chat>` | anywhere | admin | monitor a Telegram chat, channel, or `t.me/+hash` invite |
-| `/remove <@chat\|id>` | anywhere | admin | stop monitoring it |
+| `/add <@chat\|r/sub>` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit |
+| `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
 | `/list` | anywhere | admin | sources with ids (`📬` = a forum mailbox feed), topics, subscriber count |
-| `/stats [days] [key\|дни]` | anywhere | admin | per-source message counts by pipeline stage |
+| `/stats [days] [reddit\|mail\|key\|дни]` | anywhere | admin | per-source message counts by pipeline stage, or one platform's own report |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 
 The list is published to Telegram's own command menu at startup
@@ -206,11 +234,10 @@ so there are no ids to look up by hand. In a group without topics it binds the
 group itself. It posts a probe first and only writes the binding down if that
 went through: "Привязано" means "checked", not "noted".
 
-`/add` and `/remove` belong to Telegram, the one source whose feeds are
-discovered at runtime. Reddit and the mailbox are configured in `.env` and
-appear in `/list` read-only — which is what a bare `/add` says out loud, since
-`/add r/forhire` otherwise went to the Telegram adapter and came back "not
-found".
+`/add` and `/remove` go to whichever source the argument belongs to: `r/…`,
+`/r/…`, a reddit URL or a `reddit:` key is Reddit's, anything else is a
+Telegram chat. The mailbox has no commands — its forums are rules for reading
+their letters, which live in code, not names — and a bare `/add` says so.
 
 A non-admin running an admin command gets told so. It used to be a bare
 `return`, which from the other side is indistinguishable from a typo.
@@ -222,7 +249,11 @@ A non-admin running an admin command gets told so. It used to be a bare
 * one line per source — 🟢 running, 🔴 crashed and not back yet, 🟡 never
   reported a cycle — with how long it has been up, how long ago its last
   successful cycle was, how many times it has been restarted, and the last
-  error;
+  error. Under it, what the source says about itself: Reddit how many
+  subreddits it reads, how far back its last listing reached (⚠️ when that is
+  under two intervals) and today's polls and errors by kind; the mailbox when
+  the last letter came, how long the last topic took from the forum's outbox to
+  a card, and today's cycles;
 * process uptime, pipeline queue depth, whether the LLM provider is answering;
 * the configuration that decides what you see: `SOURCES`, `DRY_RUN` (a bot that
   works perfectly and sends nothing looks exactly like a quiet day), reply
@@ -290,6 +321,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `dropped` | stage 2 found no offer of work at all |
 | `failed` | was an order, and the card never reached a destination |
 | `rej:<reason>` | why it was refused — stage 2's reason, or the mailbox's verdict |
+| `label:ours`, `label:any` | a forum card that was, or was not, our kind of work |
 
 `failed` is deliberately not `dropped`: those above it were never orders, this
 one was and was lost on the way out, and counting the two together is how an
@@ -301,13 +333,35 @@ per message; per-source request counts would be meaningless. The gap between `ch
 saves; the gap between `smart` and `orders` is what the classifier lets through
 by design, since it is tuned for recall.
 
-`/stats` reports today by default, `/stats 7` the last seven days. Two other
-shapes answer the questions one table cannot:
+Some numbers belong to a platform and to none of its feeds: a Reddit poll
+covers every subreddit at once, and a failed IMAP login is no forum's. Those go
+into the same table under the bare platform name — `reddit`, `mail`, no colon —
+through `store.bump_platform`, and every per-feed report leaves them out:
+
+| Platform | Metric | Meaning |
+|---|---|---|
+| `reddit` | `poll`, `poll_fail` | polls made, and the ones that came back with nothing |
+| `reddit` | `err:<kind>` | every failed request by what it was — `429`, `antibot`, `5xx`, `timeout`, `net`, `notfeed`, `redirect`, `fatal` — retries and `/add` checks included |
+| `reddit` | `fetched`, `fresh`, `stale` | entries received, new posts queued, posts too old to be new |
+| `reddit` | `short` | a full listing that reached back less than two intervals — posts fell off its end unread; alerted once a day |
+| `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
+| `mail` | `letters`, `foreign` | every letter handled, and the ones from no watched forum |
+
+`/stats` reports today by default, `/stats 7` the last seven days. With more
+than one platform in the period, the report opens with a row per platform —
+feeds, read, orders, doubtful, duplicates — so the recap compares them at a
+glance. Three other shapes answer the questions one table cannot:
+
+* `/stats reddit`, `/stats mail` — one platform in columns that fit it. A
+  subreddit shows what the filter let through; a forum shows letters, first
+  posts, cards and how many were 🎯 ours, and has no "doubtful" column to leave
+  at zero. Under the table go the platform's own counters above and the reject
+  buckets; `/stats 7 reddit` adds the day rows;
 
 * `/stats <key>` — one feed, with every counter above rather than the five the
   table has columns for, plus its own reject buckets and a day-by-day table.
-  The argument matches a source key or a readable name, so `/stats reddit`
-  covers every subreddit at once;
+  The argument matches a source key or a readable name, so `/stats reddit:` —
+  with the colon — gives every subreddit its own card;
 * `/stats 7 дни` — one row per day across all feeds. A weekly sum hides the day
   a source died, because the days it was alive cover for it.
 
@@ -510,7 +564,7 @@ like any other (`📬` in `/list`, ids `mail:n8n` and `mail:make`), so `/stats`
 counts them the same way: `seen` letters from that section, `passed` first
 posts, `orders` cards sent, `dupes` topics already alerted on, `dropped`
 everything filtered out and `failed` a card given up on after `MAIL_RETRIES`
-sends. The model counters (`cheap`, `smart`, `maybe`, `replies`) stay empty for
+sends; each card sent is also `label:ours` or `label:any`. The model counters (`cheap`, `smart`, `maybe`, `replies`) stay empty for
 these feeds, which is what a model-free path looks like in the report. Each
 filtered letter also lands in a `rej:<verdict>` bucket — `reply`, `not_a_post`,
 `self_promo`, `ours`, `no_topic` — so "forty letters, two cards" is a question

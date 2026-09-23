@@ -51,12 +51,17 @@ class Source(Protocol):
     # source does not have them:
     #   describe() -> list[str]   lines about its feeds for the bot's /list
     #   legend()   -> list[str]   footnotes those lines need
+    #   vitals()   -> list[str]   how the platform itself is doing, printed
+    #       under its line in /status: listing depth, last letter, today's
+    #       failed requests. Escaped HTML, like describe().
     #   letters(n) -> list[str]   the last n items it handled, for /mail. Only
     #       a source that keeps a journal of its own has one; everything that
     #       goes through the pipeline is already in /stats and /last.
     #   add(ref) / drop(ref) -> str   runtime source management, wired to
-    #       /add and /remove. Only a platform whose feeds are discovered at
-    #       runtime needs these; one configured from the environment does not.
+    #       /add and /remove. Only a platform whose feeds are managed from the
+    #       bot needs these; one configured from the environment does not.
+    #   owns(ref) -> bool   whether an /add or /remove argument is this
+    #       source's — `r/forhire` is Reddit's. See owner().
 
 
 def load(names: list[str]) -> list[Source]:
@@ -125,6 +130,64 @@ def _lines(sources: list[Source], method: str) -> list[str]:
         except Exception:
             log.exception("source %s failed to %s itself", source.name, method)
     return out
+
+
+def vitals(sources: list[Source]) -> dict[str, list[str]]:
+    """{source name: lines about the platform itself}, for /status."""
+    out: dict[str, list[str]] = {}
+    for source in sources:
+        fn = getattr(source, "vitals", None)
+        if fn is None:
+            continue
+        try:
+            out[source.name] = fn()
+        except Exception:
+            log.exception("source %s failed to report its vitals", source.name)
+    return out
+
+
+def owner(sources: list[Source], ref: str) -> Source | None:
+    """Which source an /add or /remove argument is for.
+
+    A source whose references have a shape of their own says so through
+    `owns(ref)`: `r/forhire` is Reddit's and nobody else's. The source without
+    `owns` takes whatever is left — Telegram reads a bare word as a username,
+    and its references (@name, t.me links, ids, chat titles) have no shape
+    another platform could claim first.
+    """
+    managed = [s for s in sources if hasattr(s, "add") and hasattr(s, "drop")]
+    for source in managed:
+        owns = getattr(source, "owns", None)
+        if owns is not None and owns(ref):
+            return source
+    return next((s for s in managed if not hasattr(s, "owns")), None)
+
+
+async def manage(sources: list[Source], action: str, ref: str) -> str:
+    """Run /add or /remove against the source the argument belongs to."""
+    source = owner(sources, ref)
+    if source is None:
+        return (
+            f"Не понимаю, чей это источник: «{html.escape(ref)}». "
+            "Форматы — в /add без аргументов."
+        )
+    return await getattr(source, action)(ref)
+
+
+def span(seconds: float) -> str:
+    """A duration in the roughest unit that still means something.
+
+    Shared by /status and the lines sources write for it, so "12м" means the
+    same thing whoever printed it.
+    """
+    seconds = int(max(0, seconds))
+    if seconds < 90:
+        return f"{seconds}с"
+    if seconds < 5400:
+        return f"{seconds // 60}м"
+    if seconds < 172800:
+        return f"{seconds // 3600}ч"
+    return f"{seconds // 86400}д"
 
 
 def describe(sources: list[Source]) -> list[str]:

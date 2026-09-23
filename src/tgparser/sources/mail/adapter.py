@@ -27,6 +27,7 @@ instead, and hands the card straight to `notify.deliver_forum`.
 import asyncio
 import email
 import email.policy
+import email.utils
 import html
 import imaplib
 import logging
@@ -349,6 +350,10 @@ def examine(raw: bytes) -> tuple[str, Forum | None, dict | None]:
 
     title = title_of(subject, forum)
     post = strip_footer(body_text(msg))
+    try:
+        sent_at = email.utils.parsedate_to_datetime(_get(msg, "Date")).timestamp()
+    except (TypeError, ValueError, IndexError, OverflowError):
+        sent_at = 0.0
     item = {
         # Topic ids are per forum and both boards are in the same low range, so
         # the ledger key has to name the forum too — otherwise one board's topic
@@ -364,6 +369,9 @@ def examine(raw: bytes) -> tuple[str, Forum | None, dict | None]:
         # in a requirements block at the bottom, which is exactly what the clip
         # cuts off.
         "label": label(f"{title}\n{post}"),
+        # When the forum mailed it, so /status can say how long a topic takes
+        # from the forum's outbox to a card. 0 when the letter does not say.
+        "sent_at": sent_at,
     }
     return "ok", forum, item
 
@@ -534,6 +542,7 @@ async def _deliver(forum: Forum, item: dict) -> str:
     back; the other way round loses the letter outright, and a duplicate is at
     least something you can see.
     """
+    global _last_lag
     if not mail_store.claim_topic(item["key"]):
         store.bump(forum.source, "dupes")
         return "dupe"
@@ -561,6 +570,11 @@ async def _deliver(forum: Forum, item: dict) -> str:
         raise
     _send_fails.pop(item["key"], None)
     store.bump(forum.source, "orders")
+    # "Наш" against "общий" is the question the mailbox is read to answer, and
+    # without this it was only ever on the cards themselves.
+    store.bump(forum.source, f"label:{item['label']}")
+    if item.get("sent_at"):
+        _last_lag = time.time() - item["sent_at"]
     log.info("new topic %s · %s · %s", item["key"], item["label"], item["title"][:80])
     return "sent"
 
@@ -571,10 +585,16 @@ async def _handle(raw: bytes, uid: int = 0) -> str:
     The verdict is returned rather than logged here: a busy inbox is dozens of
     letters a cycle, and the useful line is the breakdown of a whole batch.
     """
+    global _last_letter
+    _last_letter = time.time()
+    store.bump_platform(NAME, "letters")
     verdict, forum, item = examine(raw)
     if forum is None:
         # Everything else in the inbox: password resets, digests, people writing
-        # to the address. Not counted against a forum, because it is not theirs.
+        # to the address. Not counted against a forum, because it is not theirs
+        # — but counted, because a forum that changed its List-Id lands here and
+        # would otherwise vanish from every report without a trace.
+        store.bump_platform(NAME, "foreign")
         return verdict
     # The journal is written before anything can fail below, so a letter that
     # breaks delivery still shows up in /mail — that is precisely the one the
@@ -632,6 +652,16 @@ async def _cycle() -> None:
 
 _fails = 0
 _alerted_at: float | None = None
+# For /status: when the last letter of any kind was handled, and how long the
+# last delivered topic took from the forum's outbox to its card. In memory —
+# "since this process started" is what the operator asks about.
+_last_letter = 0.0
+_last_lag: float | None = None
+
+
+def _mailbox_error(exc: BaseException) -> bool:
+    """The mailbox itself broke, as opposed to something after it."""
+    return isinstance(exc, (OSError, imaplib.IMAP4.error))
 
 
 async def _health(exc: BaseException | None) -> None:
@@ -654,7 +684,7 @@ async def _health(exc: BaseException | None) -> None:
     if _alerted_at is not None and now - _alerted_at < ALERT_EVERY:
         return
     _alerted_at = now
-    mailbox = isinstance(exc, (OSError, imaplib.IMAP4.error))
+    mailbox = _mailbox_error(exc)
     hint = (
         f"Проверь app-пароль и IMAP у {html.escape(USER)}"
         if mailbox
@@ -692,6 +722,20 @@ class MailSource:
     def legend(self) -> list[str]:
         return ["📬 письма с форумов — разбираются без моделей, настраиваются в .env"]
 
+    def vitals(self) -> list[str]:
+        """Under the mailbox's line in /status: the last letter and today's cycles."""
+        if _last_letter:
+            head = f"последнее письмо {registry.span(time.time() - _last_letter)} назад"
+        else:
+            head = "с запуска писем не было"
+        if _last_lag is not None:
+            head += f" · от форума до карточки ~{registry.span(_last_lag)}"
+        today = store.day()
+        ops = store.platform_stats(today, today).get(NAME, {})
+        line = (f"сегодня: циклов {ops.get('cycle', 0)} · неудачных {ops.get('cycle_fail', 0)}"
+                f" · писем {ops.get('letters', 0)}, не с форумов {ops.get('foreign', 0)}")
+        return [head, line]
+
     def letters(self, limit: int = 10) -> list[str]:
         """The last letters, as /mail prints them. Straight from the journal.
 
@@ -721,17 +765,20 @@ class MailSource:
                  ", ".join(forum.key for forum in FORUMS))
         while True:
             try:
+                store.bump_platform(NAME, "cycle")
                 await _cycle()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                store.bump_platform(NAME, "cycle_fail")
+                store.bump_platform(NAME, "err:imap" if _mailbox_error(exc) else "err:other")
                 if _fails:
                     log.warning("mailbox cycle failed again: %s: %s", type(exc).__name__, exc)
                 else:
                     # The first one carries the traceback; a mailbox down all
                     # night must not fill the log, which is what the alert is for.
                     log.exception("mailbox cycle failed")
-                if isinstance(exc, (OSError, imaplib.IMAP4.error)):
+                if _mailbox_error(exc):
                     # Only when the mailbox is the thing that broke: the
                     # connection may be mid-response. A Telegram outage would
                     # otherwise have us renegotiating TLS with Gmail every

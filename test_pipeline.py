@@ -14,11 +14,14 @@ os.environ.update(
 
 import asyncio  # noqa: E402
 import contextlib  # noqa: E402
+import functools  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
 import pathlib  # noqa: E402
 import re  # noqa: E402
 import time  # noqa: E402
+from collections import Counter  # noqa: E402
+from datetime import UTC, datetime  # noqa: E402
 from difflib import SequenceMatcher  # noqa: E402
 
 from src.tgparser.core import dedup, llm, logs, notify, pipeline, registry, store  # noqa: E402
@@ -29,12 +32,17 @@ from src.tgparser.sources.mail import adapter as mail  # noqa: E402
 from src.tgparser.sources.mail import store as mail_store  # noqa: E402
 from src.tgparser.sources.reddit import adapter as reddit  # noqa: E402
 from src.tgparser.sources.reddit import rss  # noqa: E402
+from src.tgparser.sources.reddit import store as reddit_store  # noqa: E402
 from src.tgparser.sources.telegram import adapter as reader  # noqa: E402
 from src.tgparser.sources.telegram import store as tg_store  # noqa: E402
 
 store.connect()
 tg_store.install()
 mail_store.install()
+reddit_store.install()
+# The spacing between requests to Reddit is real time. The tests that are about
+# it set their own; everywhere else it would only be minutes of sleeping.
+reddit.REQUEST_GAP = 0.0
 
 # The Telegram reader as the registry builds it, minus the network.
 tg = reader.TelegramSource()
@@ -829,8 +837,9 @@ def test_registry_builds_a_platform_named_only_in_the_configuration():
     assert isinstance(built[1], reddit.RedditSource)
 
     # Reports merge across platforms, and a source with nothing to say is skipped.
-    assert registry.titles(built)["reddit:forhire"] == "r/forhire"
-    assert any("r/forhire" in line for line in registry.describe(built))
+    with subreddits("forhire"):
+        assert registry.titles(built)["reddit:forhire"] == "r/forhire"
+        assert any("r/forhire" in line for line in registry.describe(built))
     assert registry.legend(built), "the /list footnotes come from the sources too"
     assert registry.describe([object()]) == [], "describe() is optional"
 
@@ -936,13 +945,55 @@ class FakeFeed:
 
     url = "https://www.reddit.com/r/forhire+slavelabour/new.rss"
 
-    def __init__(self, outcome):
+    def __init__(self, outcome, errors=None):
         self.outcome = outcome
+        self.subreddits = ()
+        self.asked: list[tuple[str, ...]] = []
+        # What rss.Reddit counts per failed attempt, retries included.
+        self.errors = Counter(errors or {})
 
     async def entries(self):
+        self.asked.append(self.subreddits)
         if isinstance(self.outcome, Exception):
             raise self.outcome
         return self.outcome
+
+
+@contextlib.contextmanager
+def subreddits(*names: str, at: int = 0):
+    """The subreddit list for the length of one test, put back afterwards —
+    the whole file shares one database. `at` is when they were added, which is
+    also the floor a post has to be newer than."""
+    saved = reddit_store.subreddits()
+    conn = store.conn()
+    conn.execute("DELETE FROM reddit_subs")
+    conn.commit()
+    for name in names:
+        reddit_store.add(name, at)
+    try:
+        yield
+    finally:
+        conn.execute("DELETE FROM reddit_subs")
+        conn.commit()
+        for name, added_at in saved.items():
+            reddit_store.add(name, added_at)
+
+
+def iso(at: float) -> str:
+    return datetime.fromtimestamp(at, UTC).isoformat()
+
+
+def recent(rows: list[dict], age: int = 60) -> list[dict]:
+    """Feed rows re-dated to `age` seconds ago. The fixture's own dates fall
+    behind the clock, and a poll skips anything older than REDDIT_MAX_AGE."""
+    return [dict(row, created_utc=iso(time.time() - age)) for row in rows]
+
+
+def drain() -> list[Post]:
+    out = []
+    while not pipeline.queue.empty():
+        out.append(pipeline.queue.get_nowait())
+    return out
 
 
 def test_reddit_reads_an_entry_the_way_reddit_writes_one():
@@ -968,56 +1019,46 @@ def test_reddit_reads_an_entry_the_way_reddit_writes_one():
 
 def test_reddit_splits_a_multireddit_across_sources():
     """One request covers every subreddit, so the source has to come from the
-    entry. Taking it from the configuration would file r/slavelabour's posts
+    entry. Taking it from the list asked for would file r/slavelabour's posts
     under r/forhire and make the per-feed statistics meaningless."""
-    assert reddit.SUBREDDITS == ("forhire",), "the configured set is not what is asserted below"
-    posts = [reddit.normalize(row) for row in rss.parse(FEED)]
+    posts = [reddit.normalize(row, "forhire") for row in rss.parse(FEED)]
     assert [p.source for p in posts] == ["reddit:forhire", "reddit:slavelabour"]
 
-    assert reddit._subreddits("forhire + r/slavelabour, forhire") == ("forhire", "slavelabour"), \
-        "+, commas and spaces all separate, and a name asked for twice is fetched once"
-
-    saved = reddit.SUBREDDITS
-    reddit.SUBREDDITS = ("forhire", "slavelabour")
-    try:
+    with subreddits("forhire", "slavelabour"):
         assert reddit.RedditSource().titles() == {
             "reddit:forhire": "r/forhire", "reddit:slavelabour": "r/slavelabour",
         }, "both feeds are named in the reports, not the multireddit as one thing"
         assert len(reddit.RedditSource().describe()) == 2
-    finally:
-        reddit.SUBREDDITS = saved
 
 
 def test_reddit_feeds_the_same_queue_as_telegram():
     """The interface check: a Reddit poll lands in the one queue, deduped by
     the core, with repeats already gone."""
-    rows = rss.parse(FEED)
+    rows = recent(rss.parse(FEED))
     source = reddit.RedditSource()
 
     async def go():
         await source._poll(FakeFeed([*rows, dict(rows[0])]), pipeline.sink)
-        drained = []
-        while not pipeline.queue.empty():
-            drained.append(pipeline.queue.get_nowait())
-        return drained
+        return drain()
 
-    drained = asyncio.run(go())
-    assert [(p.source, p.external_id) for p in drained] == [
-        ("reddit:forhire", "1abc2de"), ("reddit:slavelabour", "zz9top"),
-    ], "the repeated entry is claimed only once"
+    with subreddits("forhire", "slavelabour"):
+        drained = asyncio.run(go())
+        assert [(p.source, p.external_id) for p in drained] == [
+            ("reddit:forhire", "1abc2de"), ("reddit:slavelabour", "zz9top"),
+        ], "the repeated entry is claimed only once"
 
-    # Throttling is the one failure that is certain to happen. It costs one
-    # interval, not the adapter.
-    asyncio.run(source._poll(FakeFeed(rss.RedditError("HTTP 429: slow down")), pipeline.sink))
+        # Throttling is the one failure that is certain to happen. It costs one
+        # interval, not the adapter.
+        asyncio.run(source._poll(FakeFeed(rss.RedditError("HTTP 429: slow down")), pipeline.sink))
 
-    # A subreddit that is gone is not something the next interval will fix, so
-    # it goes up to the supervisor instead of being asked for every five minutes.
-    try:
-        asyncio.run(source._poll(FakeFeed(rss.RedditFatal("HTTP 404")), pipeline.sink))
-    except rss.RedditFatal:
-        pass
-    else:
-        raise AssertionError("a fatal Reddit error must reach the supervisor")
+        # A subreddit that is gone is not something the next interval will fix, so
+        # it goes up to the supervisor instead of being asked for every five minutes.
+        try:
+            asyncio.run(source._poll(FakeFeed(rss.RedditFatal("HTTP 404")), pipeline.sink))
+        except rss.RedditFatal:
+            pass
+        else:
+            raise AssertionError("a fatal Reddit error must reach the supervisor")
 
 
 def test_reddit_skips_what_is_not_an_order_post():
@@ -1058,9 +1099,14 @@ def test_reddit_links_to_the_thread_not_to_the_client_s_site():
 def test_reddit_keeps_rows_whose_kind_it_does_not_recognise():
     """An allow-list of type labels silently dropped every row the moment the
     transport changed, and a stored `raw` from an older run is replayed here."""
-    assert reddit.normalize({"dataType": "t3", "id": "x1", "title": "[Hiring] Go", "body": "y"}), \
-        "an unfamiliar label for a post is not a reason to throw it away"
-    assert reddit.normalize({"type": "reddit-post", "id": "x2", "title": "[Hiring]", "body": "y"})
+    assert reddit.normalize(
+        {"dataType": "t3", "id": "x1", "title": "[Hiring] Go", "body": "y"}, "forhire"
+    ), "an unfamiliar label for a post is not a reason to throw it away"
+    assert reddit.normalize(
+        {"type": "reddit-post", "id": "x2", "title": "[Hiring]", "body": "y"}, "forhire"
+    )
+    assert reddit.normalize({"id": "x4", "title": "[Hiring]", "body": "y"}) is None, \
+        "nor is `reddit:` with no subreddit behind it a feed anybody could name"
     # Comments and profiles are still refused, whatever they are spelled like.
     for kind in ("comment", "reddit-comment", "user", "community"):
         row = {"dataType": kind, "id": "x3", "title": "t", "body": "b"}
@@ -1073,6 +1119,9 @@ def test_reddit_asks_for_one_listing_within_reddit_s_own_ceiling():
     api = rss.Reddit(("forhire", "slavelabour"), user_agent="ua", limit=500)
     assert api.url == "https://www.reddit.com/r/forhire+slavelabour/new.rss", \
         "several subreddits are one request, not one each"
+    api.subreddits = ("forhire", "slavelabour", "jobbit")
+    assert api.url.endswith("/r/forhire+slavelabour+jobbit/new.rss"), \
+        "and the list can change under a session that is already open"
     assert api._params["limit"] == str(rss.MAX_LIMIT), "100 is all Reddit serves"
     assert reddit.USER_AGENT, "Reddit throttles a caller with no User-Agent hardest"
 
@@ -1225,7 +1274,9 @@ def test_reddit_files_one_subreddit_under_one_key_whatever_the_capitals():
     """The feed spells a subreddit the way its owner capitalised it and the
     configuration spells it however it was typed. Two spellings would be two
     claim keys for one post, and a /list entry /stats never files under."""
-    assert reddit._subreddits("r/ProgrammingBuddies+forhire") == ("programmingbuddies", "forhire")
+    for typed in ("r/ProgrammingBuddies", "/r/ProgrammingBuddies/", "reddit:ProgrammingBuddies",
+                  "https://old.reddit.com/r/ProgrammingBuddies/comments/x/"):
+        assert reddit._subreddit_name(typed) == "programmingbuddies", typed
     p = reddit.normalize({
         "id": "t3_cs01", "title": "[Hiring] Go", "body": "x",
         "subreddit": "ProgrammingBuddies",
@@ -1328,7 +1379,7 @@ def test_reddit_does_not_knock_inside_a_window_reddit_named():
             return False
 
     class Session:
-        def get(self, url, params=None):
+        def get(self, url, params=None, **kw):
             calls.append(url)
             return Resp()
 
@@ -1361,7 +1412,7 @@ def test_reddit_does_not_knock_inside_a_window_reddit_named():
 def test_reddit_tells_the_anti_bot_wall_from_a_subreddit_that_is_gone():
     """Both are 403. The wall is Reddit's own HTML page and clears the way a
     throttle does; a private, banned or misspelled subreddit refuses in JSON.
-    Retrying every 403 would hide a typo in REDDIT_SUBREDDIT for ever."""
+    Retrying every 403 would hide a misspelled subreddit for ever."""
     class Resp:
         def __init__(self, status, headers=None):
             self.status, self.headers = status, headers or {}
@@ -1429,7 +1480,8 @@ def test_reddit_keeps_its_interval_across_a_restart():
     saved_api, saved_interval = reddit.Reddit, reddit.INTERVAL
     reddit.Reddit, reddit.INTERVAL = Api, 0.2
     try:
-        asyncio.run(go())
+        with subreddits("forhire"):
+            asyncio.run(go())
     finally:
         reddit.Reddit, reddit.INTERVAL = saved_api, saved_interval
 
@@ -1440,24 +1492,25 @@ def test_reddit_keeps_its_interval_across_a_restart():
 
 def test_reddit_says_when_a_subreddit_never_shows_up():
     """The one silent failure left now that there is no second transport: a
-    misspelled, private or banned member of a multireddit contributes nothing
-    while the others keep `%d new of %d fetched` looking perfectly healthy."""
-    saved, warnings = reddit.SUBREDDITS, []
+    member of a multireddit that went private or got banned after it was added
+    contributes nothing while the others keep `%d new of %d fetched` looking
+    perfectly healthy."""
+    warnings = []
     saved_warn = reddit.log.warning
-    reddit.SUBREDDITS = ("forhire", "typosub")
     reddit.log.warning = lambda msg, *args: warnings.append(msg % args)
     try:
-        source = reddit.RedditSource()
-        asyncio.run(source._poll(FakeFeed(rss.parse(FEED)), pipeline.sink))
-        assert any("typosub" in line for line in warnings), warnings
-        assert source._unseen is None, "asked once"
+        with subreddits("forhire", "typosub"):
+            source = reddit.RedditSource()
+            asyncio.run(source._poll(FakeFeed(recent(rss.parse(FEED))), pipeline.sink))
+            assert any("typosub" in line for line in warnings), warnings
+            assert source._checked, "asked once"
 
-        warnings.clear()
-        asyncio.run(source._poll(FakeFeed(rss.parse(FEED)), pipeline.sink))
-        assert not warnings, "and not again every five minutes, which nobody reads"
+            warnings.clear()
+            asyncio.run(source._poll(FakeFeed(recent(rss.parse(FEED))), pipeline.sink))
+            assert not warnings, "and not again every five minutes, which nobody reads"
     finally:
         reddit.log.warning = saved_warn
-        reddit.SUBREDDITS = saved
+        drain()
 
 
 def test_a_migration_killed_half_way_starts_over():
@@ -2711,6 +2764,496 @@ def test_a_card_lost_on_the_way_out_is_not_counted_as_junk():
     assert delta["failed"] == 1, "an order lost on the way out is counted as lost"
     assert delta.get("dropped", 0) == 0, "never as something the filter threw away"
     assert delta["seen"] == mail.RETRIES, "and every read of the letter still counts"
+
+
+# --- subreddits from the bot, and the numbers behind reddit and mail ---------
+
+class Probe:
+    """rss.Reddit as the /add check sees it: one listing, or one refusal."""
+
+    outcome: object = []
+    made: list = []
+
+    def __init__(self, subreddits=(), **kw):
+        Probe.made.append((tuple(subreddits), kw))
+        self.errors = Counter()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def entries(self):
+        Probe.made[-1] = Probe.made[-1] + (asyncio.get_running_loop().time(),)
+        if isinstance(Probe.outcome, Exception):
+            self.errors[Probe.outcome.kind] += 1
+            raise Probe.outcome
+        return Probe.outcome
+
+
+@contextlib.contextmanager
+def probing(outcome):
+    saved = reddit.Reddit
+    reddit.Reddit, Probe.outcome, Probe.made = Probe, outcome, []
+    try:
+        yield Probe.made
+    finally:
+        reddit.Reddit = saved
+
+
+def test_subreddits_are_managed_from_the_bot_and_need_no_restart():
+    """The list lives in the database, not in .env: /add and /remove change
+    what the very next poll asks for, and a restart changes nothing."""
+    source = reddit.RedditSource()
+    newest = dict(rss.parse(FEED)[0], created_utc=iso(time.time() - 7200))
+    with subreddits(), probing([newest]) as made:
+        answer = asyncio.run(source.add("r/Forhire"))
+        assert answer.startswith("Добавлен r/forhire"), answer
+        assert "Django dev" in answer and "2ч назад" in answer, \
+            "the check already fetched the newest post, so the answer names it"
+        assert made[0][0] == ("forhire",)
+        assert made[0][1]["follow_redirects"] is False and made[0][1]["retries"] == 0, \
+            "one request, no retries, and a redirect to the search page is an answer"
+        assert set(reddit_store.subreddits()) == {"forhire"}
+
+        again = asyncio.run(source.add("https://www.reddit.com/r/forhire/"))
+        assert "уже в списке" in again and len(made) == 1, "and asked Reddit nothing"
+        for bad in ("r/_nope", "r/a", "r/" + "x" * 22, "r/кириллица"):
+            assert "не имя сабреддита" in asyncio.run(source.add(bad)), bad
+        assert len(made) == 1, "a name Reddit cannot have is refused without asking it"
+
+        feed = FakeFeed([])
+        asyncio.run(source._poll(feed, pipeline.sink))
+        asyncio.run(source.add("r/slavelabour"))
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert feed.asked == [("forhire",), ("forhire", "slavelabour")], \
+            "each poll asks for the list as it is now"
+        assert reddit.RedditSource().titles() == {
+            "reddit:forhire": "r/forhire", "reddit:slavelabour": "r/slavelabour",
+        }, "a fresh source object — a restart — reads the same list"
+
+        assert asyncio.run(source.drop("reddit:forhire")).startswith("Удалён r/forhire"), \
+            "the key /list prints is enough to remove it"
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert feed.asked[-1] == ("slavelabour",)
+
+        last = asyncio.run(source.drop("r/slavelabour"))
+        assert "не осталось" in last, last
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert len(feed.asked) == 3, "an empty list is not a request to Reddit"
+        assert "нет в списке" in asyncio.run(source.drop("r/slavelabour"))
+        assert "/add r/" in source.vitals()[0], "/status says how to start"
+
+
+def test_reddit_add_refuses_what_it_cannot_read():
+    """A subreddit that is not there, private or banned is refused with the
+    reason, and so is one Reddit would not answer about — the admin asked for
+    a checked list, not a hopeful one."""
+    source = reddit.RedditSource()
+    cases = (
+        (rss.RedditFatal('HTTP 404: {"reason": "banned", "error": 404}', status=404), "забанен"),
+        (rss.RedditFatal('HTTP 403: {"reason": "private", "error": 403}', status=403),
+         "приватный"),
+        (rss.RedditFatal("HTTP 404: Not Found", status=404), "такого сабреддита нет"),
+        (rss.RedditFatal("HTTP 302: redirected", kind="redirect", status=302),
+         "такого сабреддита нет"),
+        (rss.RedditError("HTTP 429: slow down", kind="429", status=429), "Не удалось проверить"),
+        (rss.RedditError("not an Atom feed", kind="notfeed"), "попробуй через пару минут"),
+    )
+    today = store.day()
+    before = store.platform_stats(today, today).get("reddit", {})
+    with subreddits():
+        for outcome, expected in cases:
+            with probing(outcome):
+                answer = asyncio.run(source.add("r/somesub"))
+            assert expected in answer, (expected, answer)
+            assert reddit_store.subreddits() == {}, f"nothing is added on {answer!r}"
+    after = store.platform_stats(today, today)["reddit"]
+    assert after.get("err:429", 0) - before.get("err:429", 0) == 1, \
+        "a check spends the same budget a poll does, and is counted with them"
+
+    class Resp:
+        status, headers = 302, {"Location": "https://www.reddit.com/subreddits/search?q=x"}
+
+    try:
+        rss.Reddit._raise_for_status(Resp(), "")
+    except rss.RedditFatal as exc:
+        assert exc.kind == "redirect" and "search" in str(exc)
+    else:
+        raise AssertionError("a redirect is where Reddit sends a name it does not know")
+
+    with subreddits(*(f"sub{i}" for i in range(reddit.MAX_SUBS))), probing([]) as made:
+        full = asyncio.run(source.add("r/onemore"))
+        assert "потолок" in full and made == [], "the 51st is refused before asking Reddit"
+        assert len(reddit_store.subreddits()) == reddit.MAX_SUBS
+
+
+def test_reddit_check_and_poll_keep_their_distance():
+    """Production's anonymous budget is one request per 22-40s window. A check
+    squeezed in right behind a poll is a 429 and a refusal nobody earned."""
+    source = reddit.RedditSource()
+    polled = []
+
+    class Feed(FakeFeed):
+        async def entries(self):
+            polled.append(asyncio.get_running_loop().time())
+            return []
+
+    async def go():
+        await source.add("r/gapsub")
+        await source._poll(Feed([]), pipeline.sink)
+
+    saved = reddit.REQUEST_GAP
+    reddit.REQUEST_GAP = 0.2
+    try:
+        with subreddits(), probing([]) as made:
+            asyncio.run(go())
+    finally:
+        reddit.REQUEST_GAP = saved
+    checked = made[0][2]
+    assert polled[0] - checked >= 0.2, f"only {polled[0] - checked:.3f}s between two requests"
+
+
+def test_router_sends_each_argument_to_its_own_source():
+    """/add r/forhire used to reach the Telegram reader and come back "not
+    found". The argument decides which source it is for."""
+    class Chats:
+        name = "telegram"
+
+        async def add(self, ref):
+            return f"tg:{ref}"
+
+        async def drop(self, ref):
+            return f"tg-:{ref}"
+
+    class Mailbox:
+        name = "mail"  # no add/drop at all: its forums are code
+
+    subs, chats = reddit.RedditSource(), Chats()
+    everything = [chats, subs, Mailbox()]
+    for ref in ("r/forhire", "/r/forhire", "R/ForHire", "reddit:forhire",
+                "https://old.reddit.com/r/forhire/", "www.reddit.com/r/forhire"):
+        assert registry.owner(everything, ref) is subs, ref
+    for ref in ("@forhire", "forhire", "t.me/+abcdef", "-1001234567890", "Фриланс / заказы"):
+        assert registry.owner(everything, ref) is chats, ref
+    assert registry.owner([subs], "@chat") is None, "nobody takes what is not theirs"
+    assert "Не понимаю" in asyncio.run(registry.manage([subs], "add", "@chat"))
+    assert asyncio.run(registry.manage(everything, "drop", "@chat")) == "tg-:@chat"
+
+    saved = bot.add_source
+    bot.add_source = functools.partial(registry.manage, everything, "add")
+    try:
+        m = Msg()
+        asyncio.run(bot.cmd_add(m, args("@some_chat")))
+        assert m.replies == ["tg:@some_chat"]
+        usage = Msg()
+        asyncio.run(bot.cmd_add(usage, args("")))
+        assert "r/forhire" in usage.replies[0] and ".env" in usage.replies[0], \
+            "the usage names both kinds, and says why forums are not one of them"
+    finally:
+        bot.add_source = saved
+
+
+def test_reddit_skips_what_was_written_before_anyone_asked_for_it():
+    """Telegram starts a new chat at its latest message. A subreddit has no
+    cursor: a quiet one's listing reaches months back, and without a floor the
+    first poll after /add was a hundred stale orders, every one of them billed."""
+    now = time.time()
+
+    def row(i, sub, age):
+        return {"id": f"t3_fl{i}", "title": f"[Hiring] floor test {i}", "body": "x",
+                "subreddit": sub, "permalink": f"/r/{sub}/comments/fl{i}/x/",
+                "created_utc": iso(now - age) if age is not None else ""}
+
+    rows = [
+        row(1, "newsub", 3600),                   # before /add
+        row(2, "newsub", 60),                     # after it
+        row(3, "oldsub", reddit.MAX_AGE + 3600),  # past what a claim outlives
+        row(4, "oldsub", 3600),
+        row(5, "oldsub", None),                   # undated: kept, not guessed at
+    ]
+    source = reddit.RedditSource()
+    today = store.day()
+    stale = lambda: store.platform_stats(today, today).get("reddit", {}).get("stale", 0)  # noqa: E731
+    before = stale()
+    with subreddits("oldsub"):
+        reddit_store.add("newsub", int(now - 600))
+        asyncio.run(source._poll(FakeFeed(rows), pipeline.sink))
+        assert [p.external_id for p in drain()] == ["fl2", "fl4", "fl5"]
+        assert stale() - before == 2
+        asyncio.run(source._poll(FakeFeed(rows), pipeline.sink))
+        assert stale() - before == 2, "a post that stays in the listing is skipped once, not per poll"
+
+    saved = reddit.MAX_AGE
+    for bad in (store.CLAIM_KEEP, int(reddit.INTERVAL)):
+        reddit.MAX_AGE = bad
+        try:
+            reddit.RedditSource().validate()
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError(f"REDDIT_MAX_AGE={bad} would read a post twice or never")
+        finally:
+            reddit.MAX_AGE = saved
+
+
+def test_reddit_counts_its_polls_and_says_when_the_listing_is_too_short():
+    """What decides whether Reddit works is not in any one subreddit's row:
+    how many polls failed and why, and whether a hundred entries still reach
+    back past the previous poll — if not, posts fall off the end unread."""
+    now = time.time()
+    rows = [{"id": f"t3_sh{i}", "title": f"[Hiring] short {i}", "body": "x",
+             "subreddit": "shortsub", "permalink": f"/r/shortsub/comments/sh{i}/x/",
+             "created_utc": iso(now - 1 - i)} for i in range(reddit.LIMIT)]
+    alerts = []
+
+    async def catch(text):
+        alerts.append(text)
+
+    today = store.day()
+    before = store.platform_stats(today, today).get("reddit", {})
+    source = reddit.RedditSource()
+    saved = notify.alert
+    notify.alert = catch
+    try:
+        with subreddits("shortsub"):
+            asyncio.run(source._poll(FakeFeed(rows, {"429": 1}), pipeline.sink))
+            asyncio.run(source._poll(FakeFeed(rows), pipeline.sink))
+            asyncio.run(source._poll(FakeFeed(rss.RedditError("x", kind="5xx"), {"5xx": 3}),
+                                     pipeline.sink))
+            vitals = source.vitals()
+            listed = source.describe()
+    finally:
+        notify.alert = saved
+        drain()
+
+    after = store.platform_stats(today, today)["reddit"]
+    delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
+    assert delta["poll"] == 3 and delta["poll_fail"] == 1
+    assert delta["err:429"] == 1 and delta["err:5xx"] == 3, \
+        "every failed attempt, retries included, by what went wrong"
+    assert delta["fetched"] == 2 * reddit.LIMIT and delta["fresh"] == reddit.LIMIT
+    assert delta["short"] == 2, "a full listing that reaches back under two intervals"
+    assert len(alerts) == 1 and "короче интервала" in alerts[0], "told once a day, not per poll"
+    assert "⚠️" in vitals[0] and "429×" in vitals[1], vitals
+    assert "последний пост" in listed[0], listed
+    assert "reddit" not in store.stats_between(today, today), "none of it is a feed's traffic"
+
+
+def test_reddit_errors_say_what_went_wrong():
+    """The statistics file each failed request under what it was, so a day of
+    429s reads differently from a day of the anti-bot wall."""
+    class Resp:
+        def __init__(self, status, headers=None):
+            self.status, self.headers = status, headers or {}
+
+    def kind(status, body=""):
+        try:
+            rss.Reddit._raise_for_status(Resp(status), body)
+        except rss.RedditError as exc:
+            return exc.kind, exc.status
+        return None
+
+    assert kind(429) == ("429", 429)
+    assert kind(503) == ("5xx", 503)
+    assert kind(408) == ("timeout", 408)
+    assert kind(403, "<html>whoa there</html>") == ("antibot", 403)
+    assert kind(404, "{}") == ("fatal", 404)
+    try:
+        rss.parse("<html>nope</html>")
+    except rss.RedditError as exc:
+        assert exc.kind == "notfeed"
+
+    api = rss.Reddit(("forhire",), user_agent="ua", retries=2)
+    tries = []
+
+    async def throttled():
+        tries.append(1)
+        if len(tries) < 3:
+            raise rss.RedditError("HTTP 429", kind="429")
+        return FEED
+
+    api._attempt = throttled
+    base, rss.RETRY_BASE = rss.RETRY_BASE, 0.001
+    try:
+        asyncio.run(api.entries())
+    finally:
+        rss.RETRY_BASE = base
+    assert api.errors == Counter({"429": 2}), "the attempts the backoff sat out still count"
+
+
+def test_platform_counters_stay_out_of_the_feed_reports():
+    today = store.day()
+    store.bump_platform("demoplat", "poll", 3)
+    store.bump("demoplat:feed", "seen", 2)
+    feeds = store.stats_between(today, today)
+    assert "demoplat" not in feeds, "a platform's own counters are not one more feed"
+    assert feeds["demoplat:feed"]["seen"] >= 2
+    assert store.platform_stats(today, today)["demoplat"]["poll"] >= 3
+    assert store.GLOBAL not in store.platform_stats(today, today), "bookkeeping is not a platform"
+    assert "poll" not in store.stats_by_day(today, today).get(today, {})
+    try:
+        store.bump_platform("demoplat:feed", "poll")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a feed key is not a platform name")
+
+
+def test_mail_counts_its_cycles_strangers_and_our_own_topics():
+    """The mailbox's own numbers: cycles and why they failed, letters that are
+    no forum's at all, and which cards were ours — the question it is read for."""
+    sent = []
+
+    async def keep(item):
+        sent.append(item)
+
+    source = mail.FORUMS[0].source
+    today = store.day()
+    before = store.stats_between(today, today).get(source, {})
+    ops_before = store.platform_stats(today, today).get("mail", {})
+    saved = notify.deliver_forum, mail.POLL, mail._fails, mail._last_lag
+    notify.deliver_forum = keep
+    try:
+        asyncio.run(mail._handle(letter(x_discourse_topic_id="77001")))
+        asyncio.run(mail._handle(letter(
+            "Looking for someone to draw a mascot for our community.\n",
+            x_discourse_topic_id="77002",
+            subject="[n8n Community] [Jobs] Mascot illustration",
+        )))
+        asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello"))
+
+        cycles = []
+
+        async def cycle():
+            cycles.append(1)
+            if len(cycles) == 1:
+                raise mail.imaplib.IMAP4.error("AUTHENTICATIONFAILED")
+            raise asyncio.CancelledError
+
+        mail.POLL = 0
+        with contextlib.suppress(asyncio.CancelledError):
+            with patched(mail, "_cycle", cycle):
+                asyncio.run(mail.MailSource().run(None))
+        vitals = mail.MailSource().vitals()
+    finally:
+        notify.deliver_forum, mail.POLL, mail._fails, mail._last_lag = saved
+
+    after = store.stats_between(today, today)[source]
+    delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
+    assert [item["label"] for item in sent] == ["ours", "any"]
+    assert delta["label:ours"] == 1 and delta["label:any"] == 1
+    ops = store.platform_stats(today, today)["mail"]
+    ops_delta = {kind: n - ops_before.get(kind, 0) for kind, n in ops.items()}
+    assert ops_delta["letters"] == 3 and ops_delta["foreign"] == 1, \
+        "a letter that is no forum's is counted, just not against a forum"
+    assert ops_delta["cycle"] == 2 and ops_delta["cycle_fail"] == 1
+    assert ops_delta["err:imap"] == 1, "and the failure says it was the mailbox"
+    assert "последнее письмо" in vitals[0] and "от форума до карточки" in vitals[0], vitals
+    assert "циклов" in vitals[1], vitals
+
+
+@contextlib.contextmanager
+def patched(owner, name, value):
+    saved = getattr(owner, name)
+    setattr(owner, name, value)
+    try:
+        yield
+    finally:
+        setattr(owner, name, saved)
+
+
+def test_stats_for_a_platform_has_columns_that_fit_it():
+    """The wide table describes the model pipeline. A forum has no "doubtful"
+    column to fill and a "passed" that means a first post; a subreddit's report
+    is worth nothing without the polls that did not come back."""
+    from aiogram.types import InputRichMessage
+
+    mail_blocks = bot.render_platform_stats(
+        "mail", "Почта за 7 дн.",
+        {"mail:n8n": {"seen": 9, "passed": 4, "orders": 3, "label:ours": 2, "dupes": 1,
+                      "dropped": 5, "rej:reply": 5}},
+        {"cycle": 1400, "cycle_fail": 2, "err:imap": 2, "letters": 12, "foreign": 3},
+        {"mail:n8n": "n8n · Jobs"}, {"2026-01-01": {"seen": 9, "orders": 3}},
+    )
+    text = bot._plain(mail_blocks)
+    for expected in ("Первых постов", "🎯 наш", "n8n · Jobs", "циклов 1400", "IMAP ×2",
+                     "не с форумов 3", "ответ в уже известной теме 5", "🎯 наших 2", "01-01"):
+        assert expected in text, (expected, text)
+    assert "Спорные" not in text, "a model-free feed has no doubtful column to leave at zero"
+
+    reddit_blocks = bot.render_platform_stats(
+        "reddit", "Reddit за сегодня",
+        {"reddit:forhire": {"seen": 40, "passed": 6, "orders": 2, "maybe": 1}},
+        {"poll": 288, "poll_fail": 4, "err:429": 3, "err:antibot": 1, "fetched": 900,
+         "fresh": 40}, {"reddit:forhire": "r/forhire"}, {},
+    )
+    text = bot._plain(reddit_blocks)
+    for expected in ("Сабреддит", "Прошло фильтр", "r/forhire", "опросов 288",
+                     "429 ×3", "анти-бот ×1", "новых 40"):
+        assert expected in text, (expected, text)
+    for blocks in (mail_blocks, reddit_blocks):
+        InputRichMessage(blocks=blocks).model_dump(exclude_none=True)
+
+    polls_only = bot._plain(bot.render_platform_stats("reddit", "x", {}, {"poll": 5}, {}, {}))
+    assert "опросов 5" in polls_only, "a platform that read nothing still shows it tried"
+    assert "Ни одного" in bot._plain(bot.render_platform_stats("reddit", "x", {}, {}, {}, {}))
+
+
+def test_stats_routes_a_platform_by_name():
+    captured = []
+
+    async def catch_rich(chat_id, thread_id, blocks):
+        captured.append(bot._plain(blocks))
+
+    store.bump("reddit:routedsub", "seen", 2)
+    store.bump_platform("reddit", "poll")
+    saved = bot._send_rich
+    bot._send_rich = catch_rich
+    try:
+        asyncio.run(bot.cmd_stats(Msg(), args("reddit")))
+        assert "Reddit за сегодня" in captured[-1] and "Сабреддит" in captured[-1]
+        assert "опросов" in captured[-1], "the platform's own counters come with it"
+
+        asyncio.run(bot.cmd_stats(Msg(), args("7 reddit")))
+        assert store.day()[5:] in captured[-1], "a longer range brings the day rows"
+
+        asyncio.run(bot.cmd_stats(Msg(), args("reddit:")))
+        assert "«reddit:»" in captured[-1] and "reddit:routedsub" in captured[-1], \
+            "with the colon it is the per-feed view it always was"
+    finally:
+        bot._send_rich = saved
+
+
+def test_recap_compares_platforms():
+    data = {"telegram:-1001": {"seen": 40, "orders": 2},
+            "telegram:-1002": {"seen": 10, "orders": 1},
+            "reddit:forhire": {"seen": 9, "orders": 1, "maybe": 2},
+            "mail:n8n": {"seen": 5, "orders": 4}}
+    text = bot._plain(bot.render_stats("Итоги", data, {}, []))
+    assert "Платформа" in text and "Почта" in text and "Reddit" in text
+    assert text.index("Почта") < text.index("Telegram"), "the platform with more orders leads"
+    only = {"telegram:-1001": {"seen": 40, "orders": 2}}
+    assert "Платформа" not in bot._plain(bot.render_stats("Итоги", only, {}, [])), \
+        "one platform is the Итого line already"
+
+
+def test_status_prints_what_each_platform_says_about_itself():
+    saved_health, saved_vitals = dict(registry.health), bot.source_vitals
+    registry.health.clear()
+    bot.source_vitals = lambda: {"reddit": ["выдача на 31ч назад"], "ghost": ["никто не спросит"]}
+    try:
+        registry.beat("reddit")
+        text = "\n".join(bot.status_lines())
+        assert "   выдача на 31ч назад" in text, "under reddit's own line"
+        assert "никто не спросит" not in text, "only for a source that is supervised"
+    finally:
+        registry.health.clear()
+        registry.health.update(saved_health)
+        bot.source_vitals = saved_vitals
+    assert registry.vitals([object(), reddit.RedditSource()]).keys() == {"reddit"}, \
+        "vitals() is optional"
 
 
 for name, fn in sorted(globals().items()):

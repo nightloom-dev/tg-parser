@@ -21,6 +21,7 @@ import logging
 import re
 import ssl
 import xml.etree.ElementTree as ET
+from collections import Counter
 
 import aiohttp
 
@@ -72,7 +73,21 @@ def _ssl_context() -> ssl.SSLContext:
 
 
 class RedditError(RuntimeError):
-    """The fetch failed. Transient unless it is a RedditFatal."""
+    """The fetch failed. Transient unless it is a RedditFatal.
+
+    `kind` is what went wrong in one word — `429`, `antibot`, `timeout` — which
+    is what the statistics file the attempt under; `status` is the HTTP status
+    when there was one.
+    """
+
+    kind = "error"
+
+    def __init__(self, message: str = "", *, kind: str | None = None,
+                 status: int | None = None) -> None:
+        super().__init__(message)
+        if kind:
+            self.kind = kind
+        self.status = status
 
 
 class RedditFatal(RedditError):
@@ -82,6 +97,8 @@ class RedditFatal(RedditError):
     Retrying cannot fix any of these, so the caller is told to stop rather than
     ask the same rejected question every five minutes.
     """
+
+    kind = "fatal"
 
 
 # Tags that end a line of prose, and then all the rest. Worth the second regex:
@@ -147,32 +164,48 @@ def parse(body: str) -> list[dict]:
         # Reddit answers 200 with an HTML page when it would rather not serve
         # the listing, so a body that will not parse is triage, not a crash.
         raise RedditError(
-            f"not an Atom feed: {exc}; body starts {body.strip()[:120]!r}"
+            f"not an Atom feed: {exc}; body starts {body.strip()[:120]!r}", kind="notfeed"
         ) from exc
     if feed.tag != f"{ATOM}feed":
         # A block page that happens to be well-formed parses without
         # complaint, and would otherwise be indistinguishable from a subreddit
         # with nothing new in it — for ever, and quietly.
-        raise RedditError(f"not an Atom feed: root element {feed.tag!r}")
+        raise RedditError(f"not an Atom feed: root element {feed.tag!r}", kind="notfeed")
     return [_row(entry) for entry in feed.iterfind(f"{ATOM}entry")]
 
 
 class Reddit:
-    """One multireddit listing, read over and over. Owns its HTTP session."""
+    """One multireddit listing, read over and over. Owns its HTTP session.
+
+    `subreddits` may be reassigned between reads: the list is the operator's
+    and changes from the bot, and one session serves whatever it is now.
+    """
 
     def __init__(
         self,
-        subreddits: tuple[str, ...] | list[str],
+        subreddits: tuple[str, ...] | list[str] = (),
         *,
         user_agent: str,
         limit: int = MAX_LIMIT,
         retries: int = RETRIES,
+        follow_redirects: bool = True,
     ) -> None:
-        self.url = f"{BASE}/r/{'+'.join(subreddits)}/new.rss"
+        self.subreddits = tuple(subreddits)
         self._params = {"limit": str(min(max(limit, 1), MAX_LIMIT))}
         self._user_agent = user_agent
         self._retries = max(0, retries)
+        # Off for a probe: Reddit answers a subreddit that does not exist by
+        # sending the caller to its search page, and following that lands on an
+        # HTML 200 which reads as a throttle rather than as "no such thing".
+        self._follow = follow_redirects
         self._session: aiohttp.ClientSession | None = None
+        # Every failed attempt by kind, retries included — a 429 the backoff
+        # sat out is still a 429 the budget was spent on. The caller drains it.
+        self.errors: Counter[str] = Counter()
+
+    @property
+    def url(self) -> str:
+        return f"{BASE}/r/{'+'.join(self.subreddits)}/new.rss"
 
     async def __aenter__(self) -> "Reddit":
         self._session = aiohttp.ClientSession(
@@ -196,9 +229,10 @@ class Reddit:
         for attempt in range(self._retries + 1):
             try:
                 return parse(await self._attempt())
-            except RedditFatal:
-                raise
             except RedditError as exc:
+                self.errors[exc.kind] += 1
+                if isinstance(exc, RedditFatal):
+                    raise
                 last = exc
                 # Reddit knows how long its own throttle lasts; our backoff is
                 # only what to do when it does not say.
@@ -219,13 +253,18 @@ class Reddit:
         # `attempt + 1`, not `self._retries + 1`: a wait Reddit named stops the
         # loop early, and claiming three tries when one was made is a lie the
         # operator reads straight out of the log.
-        raise RedditError(f"giving up after {attempt + 1} attempts: {last}")
+        raise RedditError(
+            f"giving up after {attempt + 1} attempts: {last}",
+            kind=last.kind if last else None, status=last.status if last else None,
+        )
 
     async def _attempt(self) -> str:
         if self._session is None:
             raise RuntimeError("use Reddit as an async context manager")
         try:
-            async with self._session.get(self.url, params=self._params) as resp:
+            async with self._session.get(
+                self.url, params=self._params, allow_redirects=self._follow
+            ) as resp:
                 body = await resp.text()
                 self._raise_for_status(resp, body)
                 return body
@@ -233,10 +272,20 @@ class Reddit:
             # A dropped connection, a request that outlived the ceiling, or a
             # body that is not the encoding it claims. All are worth another
             # go, and none of them should reach the supervisor as a fatal.
-            raise RedditError(f"{type(exc).__name__}: {exc}") from exc
+            raise RedditError(
+                f"{type(exc).__name__}: {exc}",
+                kind="timeout" if isinstance(exc, TimeoutError) else "net",
+            ) from exc
 
     @staticmethod
     def _raise_for_status(resp: aiohttp.ClientResponse, body: str) -> None:
+        if 300 <= resp.status < 400:
+            # Only seen with redirects off, which only a probe turns off: the
+            # listing moved somewhere that is not this subreddit's feed.
+            raise RedditFatal(
+                f"HTTP {resp.status}: redirected to {resp.headers.get('Location', '?')}",
+                kind="redirect", status=resp.status,
+            )
         if resp.status < 400:
             return
         detail = body.strip()[:300]
@@ -245,12 +294,14 @@ class Reddit:
         # wearing one status: the anti-bot wall is Reddit's own HTML page and
         # clears like any throttle, while a subreddit that is gone, private or
         # misspelled refuses in JSON. The body is what tells them apart, and it
-        # has to: retrying every 403 would hide a typo in REDDIT_SUBREDDIT for
+        # has to: retrying every 403 would hide a misspelled subreddit for
         # ever. Every other 4xx is the path or the User-Agent, which waiting
         # does not change.
         antibot = resp.status == 403 and body.lstrip().startswith("<")
         if resp.status in (408, 429) or resp.status >= 500 or antibot:
-            exc = RedditError(f"HTTP {resp.status}: {detail}")
+            kind = ("antibot" if antibot else "timeout" if resp.status == 408
+                    else "429" if resp.status == 429 else "5xx")
+            exc = RedditError(f"HTTP {resp.status}: {detail}", kind=kind, status=resp.status)
             # Retry-After first — it is about this request — and the rate-limit
             # reset behind it, because the anonymous bucket sends only that one.
             # Retry-After may also be an HTTP date, which Reddit does not send;
@@ -267,4 +318,4 @@ class Reddit:
                     continue
                 break
             raise exc
-        raise RedditFatal(f"HTTP {resp.status}: {detail}")
+        raise RedditFatal(f"HTTP {resp.status}: {detail}", status=resp.status)

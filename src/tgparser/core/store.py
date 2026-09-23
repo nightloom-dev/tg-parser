@@ -24,6 +24,11 @@ log = logging.getLogger(__name__)
 # traffic: the recap claim. Excluded from every per-source report.
 GLOBAL = ""
 
+# How long a claim in `seen` is kept. A source that can hand the same post over
+# again later than this — a slow feed whose listing reaches further back — has
+# to stop reading posts that old on its own, or they come back as new.
+CLAIM_KEEP = 7 * 86400
+
 SCHEMA = """
 -- Exact claim ledger, keyed by (source, external_id). A watermark alone loses
 -- messages when a live event and a history sweep overlap, so each post is
@@ -78,7 +83,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
 -- rows a day is nothing, and the whole point is comparing sources over time.
 CREATE TABLE IF NOT EXISTS stats (
     day    TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
-    source TEXT NOT NULL,       -- GLOBAL ('') for process-wide bookkeeping
+    source TEXT NOT NULL,       -- a feed ('reddit:forhire'), a whole platform
+                                -- ('reddit': polls, errors — see bump_platform),
+                                -- or GLOBAL ('') for process-wide bookkeeping
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
                                 -- | replies | dupes | dropped | failed
                                 -- | rej:<reason>
@@ -262,7 +269,7 @@ async def prune_loop() -> None:
             log.exception("prune failed")
 
 
-def prune_seen(max_age: int = 7 * 86400) -> None:
+def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     claims = _db.execute("DELETE FROM seen WHERE at < ?", (now() - max_age,)).rowcount
     # Orders have to outlive the dedup window, or a repost that lands just
     # inside it would find nothing left to collapse into.
@@ -428,13 +435,46 @@ def bump_many(kind: str, counts: dict[str, int]) -> None:
     _db.commit()
 
 
+def bump_platform(platform: str, kind: str, n: int = 1) -> None:
+    """A counter that belongs to a platform as a whole rather than to one feed.
+
+    Polls, failed requests, mailbox cycles: a Reddit poll covers every subreddit
+    at once and a failed IMAP login belongs to no forum, so there is no feed to
+    file them under. They share the `stats` table with the feeds — the key is
+    the bare platform name, with no colon — and every per-feed report leaves
+    them out; platform_stats() is the one that reads them.
+    """
+    if not platform or ":" in platform:
+        raise ValueError(f"{platform!r} is not a platform name")
+    bump(platform, kind, n)
+
+
+# A feed key always carries its platform in front of a colon. Rows without one
+# are a platform's own counters or GLOBAL's bookkeeping, and are not traffic.
+_FEEDS_ONLY = "instr(source, ':') > 0"
+
+
 def stats_between(first_day: str, last_day: str) -> dict[str, dict[str, int]]:
-    """{source: {kind: n}} over an inclusive day range. GLOBAL is excluded —
-    it holds process bookkeeping, not feed traffic."""
+    """{source: {kind: n}} over an inclusive day range, feeds only. GLOBAL and
+    the platform-wide counters are excluded — neither is one feed's traffic."""
     out: dict[str, dict[str, int]] = {}
     rows = _db.execute(
         "SELECT source, kind, SUM(n) n FROM stats"
-        " WHERE day BETWEEN ? AND ? AND source != ? GROUP BY source, kind",
+        f" WHERE day BETWEEN ? AND ? AND {_FEEDS_ONLY} GROUP BY source, kind",
+        (first_day, last_day),
+    )
+    for row in rows:
+        out.setdefault(row["source"], {})[row["kind"]] = int(row["n"])
+    return out
+
+
+def platform_stats(first_day: str, last_day: str) -> dict[str, dict[str, int]]:
+    """{platform: {kind: n}}: what bump_platform() wrote over an inclusive range."""
+    out: dict[str, dict[str, int]] = {}
+    rows = _db.execute(
+        "SELECT source, kind, SUM(n) n FROM stats"
+        f" WHERE day BETWEEN ? AND ? AND source != ? AND NOT {_FEEDS_ONLY}"
+        " GROUP BY source, kind",
         (first_day, last_day, GLOBAL),
     )
     for row in rows:
@@ -452,8 +492,8 @@ def stats_by_day(first_day: str, last_day: str, sources: list[str] | None = None
     if sources is not None and not sources:
         return out  # `IN ()` is not valid SQL, and the answer is empty anyway
     sql = ("SELECT day, kind, SUM(n) n FROM stats"
-           " WHERE day BETWEEN ? AND ? AND source != ?")
-    args: list = [first_day, last_day, GLOBAL]
+           f" WHERE day BETWEEN ? AND ? AND {_FEEDS_ONLY}")
+    args: list = [first_day, last_day]
     if sources is not None:
         sql += f" AND source IN ({','.join('?' * len(sources))})"
         args += sources

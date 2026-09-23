@@ -6,6 +6,7 @@ sources learn nothing about either.
 """
 
 import asyncio
+import functools
 import logging
 
 from .core import config, logs, notify, pipeline, registry, store
@@ -28,6 +29,7 @@ def _wire(sources: list[registry.Source]) -> None:
     delivery.source_titles = lambda: registry.titles(sources)
     delivery.describe_sources = lambda: registry.describe(sources)
     delivery.sources_legend = lambda: registry.legend(sources)
+    delivery.source_vitals = lambda: registry.vitals(sources)
 
     # /mail belongs to whichever source keeps a journal of what it read. Only
     # the mailbox does — the others hand everything to the pipeline, which has
@@ -36,16 +38,12 @@ def _wire(sources: list[registry.Source]) -> None:
     if journalled:
         delivery.recent_letters = journalled[0].letters
 
-    # /add and /remove belong to whichever source discovers its feeds at
-    # runtime. Only Telegram does; Reddit is configured in the environment.
-    managed = [s for s in sources if hasattr(s, "add") and hasattr(s, "drop")]
-    if managed:
-        if len(managed) > 1:
-            log.warning(
-                "several sources offer /add and /remove; using %s", managed[0].name
-            )
-        delivery.add_source = managed[0].add
-        delivery.drop_source = managed[0].drop
+    # /add and /remove go to whichever source the argument belongs to: Telegram
+    # keeps its chats in the database, Reddit its subreddits. The mailbox has
+    # neither — its forums are code, not names.
+    if any(hasattr(s, "add") and hasattr(s, "drop") for s in sources):
+        delivery.add_source = functools.partial(registry.manage, sources, "add")
+        delivery.drop_source = functools.partial(registry.manage, sources, "drop")
 
 
 async def main() -> None:
