@@ -99,7 +99,7 @@ class MySource:
 The sink returns `False` when that `(source, external_id)` has been handled
 before, and is the only place the claim ledger is written — so dedup is not
 something a new platform can get subtly wrong. Two optional methods,
-`describe()` and `legend()`, contribute lines to `/list`, and `vitals()` adds
+`describe()` and `legend()`, contribute that platform's message in `/list`, and `vitals()` adds
 lines under the source's own entry in `/status`. Two more, `add(ref)` and
 `drop(ref)`, wire up `/add` and `/remove` for a platform whose feeds are managed
 from the bot; with several of those, `owns(ref)` says which arguments are whose
@@ -148,7 +148,7 @@ and an `/add` inside that window is refused without a request, naming how long
 Reddit asked for. A check waits at most a minute for its turn behind a poll
 that is working through its backoff, then says so rather than leaving the admin
 without an answer. The name has to be Reddit-shaped (letters, digits
-and `_`, 2–21 characters), and the list stops at 50: every subreddit takes a
+and `_`, 2–21 characters), and the list stops at 75: every subreddit takes a
 share of the same hundred entries.
 
 Several subreddits are one request, not one each: Reddit reads `a+b+c` in the
@@ -223,8 +223,8 @@ adapter is the place for it.
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
 | `/add <@chat\|r/sub>` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
-| `/list` | anywhere | admin | sources with ids (`📬` = a forum mailbox feed, `👽` = a subreddit), topics, subscriber count — several messages when it does not fit in one |
-| `/stats [days] [reddit\|mail\|key\|дни]` | anywhere | admin | per-source message counts by pipeline stage, or one platform's own report |
+| `/list [telegram\|reddit\|mail]` | anywhere | admin | one message per platform with its feeds and ids (`📬` = a forum mailbox feed, `👽` = a subreddit), then topics and subscriber count; with a name, that platform alone |
+| `/stats [days] [telegram\|reddit\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 
 The list is published to Telegram's own command menu at startup
@@ -352,16 +352,21 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
 | `mail` | `letters`, `foreign` | every letter handled, and the ones from no watched forum |
 
-`/stats` reports today by default, `/stats 7` the last seven days. With more
-than one platform in the period, the report opens with a row per platform —
-feeds, read, orders, doubtful, duplicates — so the recap compares them at a
-glance. Three other shapes answer the questions one table cannot:
+`/stats` reports today by default, `/stats 7` the last seven days. The first
+message is the totals: with more than one platform in the period, a row per
+platform — feeds, read, orders, doubtful, duplicates — so the recap compares
+them at a glance, then the top stack and the reject buckets. After it comes one
+message per platform, in `SOURCES` order, each with every feed of that platform
+in its own row. It used to be one table of 25 rows shared between platforms,
+which at twenty chats and fifty subreddits showed half of neither. Three other
+shapes answer the questions one table cannot:
 
-* `/stats reddit`, `/stats mail` — one platform in columns that fit it. A
-  subreddit shows what the filter let through; a forum shows letters, first
-  posts, cards and how many were 🎯 ours, and has no "doubtful" column to leave
-  at zero. Under the table go the platform's own counters above and the reject
-  buckets; `/stats 7 reddit` adds the day rows;
+* `/stats telegram`, `/stats reddit`, `/stats mail` — that platform's message
+  alone, in columns that fit it. A chat or a subreddit shows what the filter
+  let through; a forum shows letters, first posts, cards and how many were 🎯
+  ours, and has no "doubtful" column to leave at zero. Under the table go the
+  platform's own counters above and the reject buckets; `/stats 7 reddit` adds
+  the day rows;
 
 * `/stats <key>` — one feed, with every counter above rather than the five the
   table has columns for, plus its own reject buckets and a day-by-day table.
@@ -370,12 +375,10 @@ glance. Three other shapes answer the questions one table cannot:
 * `/stats 7 дни` — one row per day across all feeds. A weekly sum hides the day
   a source died, because the days it was alive cover for it.
 
-The table itself picks its rows round-robin across platforms before grouping
-them, so the 25-row cut can no longer drop a whole platform: a mailbox feed and
-a subreddit are one low-volume row each next to however many Telegram chats,
-and sorting by order count put them last. A range longer than the order
-retention window says so in the footer — the counters go back further than the
-orders the top-stack line is computed from.
+A platform's table stops at 80 rows — every subreddit Reddit's cap allows and
+a chat list of the same size — and says how many it left out past that. A range
+longer than the order retention window says so in the footer — the counters go
+back further than the orders the top-stack line is computed from.
 
 The same
 report is pushed to every DM subscriber at `RECAP_HOUR` in `RECAP_TZ`, covering
@@ -389,8 +392,8 @@ unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week
 against an order that is no longer there. That horizon also means the top-stack
 line in a long `/stats` range only reflects orders still on disk.
 
-The report is sent with `sendRichMessage`: a heading, a summary line, a table of
-sources, and a footer. If the server rejects it, delivery falls back to plain
+Each message of the report is sent with `sendRichMessage`: a heading, a summary
+line, a table, and a footer. If the server rejects it, delivery falls back to plain
 text with the same numbers.
 
 ## The strict gate

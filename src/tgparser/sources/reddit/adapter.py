@@ -74,7 +74,7 @@ USER_AGENT = os.environ.get("REDDIT_USER_AGENT", "").strip() or DEFAULT_USER_AGE
 MAX_AGE = int(os.environ.get("REDDIT_MAX_AGE", str(3 * 86400)))
 # One multireddit carries every subreddit, and every one of them takes a share
 # of the same hundred entries: ten already bring the listing down to ~9h.
-MAX_SUBS = 50
+MAX_SUBS = 75
 # The least time between any two requests to Reddit — a poll and an /add check
 # alike. The anonymous budget production measured is one request per 22-40s
 # window, and a check that lands inside a poll's window is a 429 and a refusal

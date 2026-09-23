@@ -114,19 +114,20 @@ def titles(sources: list[Source]) -> dict[str, str]:
     return out
 
 
-def _lines(sources: list[Source], method: str) -> list[str]:
-    """Collect an optional reporting method that returns lines of text.
+def _per_source(sources: list[Source], method: str) -> dict[str, list[str]]:
+    """{source name: lines} from an optional reporting method.
 
-    Optional because they are for the operator's /list, and a source that has
-    nothing interesting to say about itself should not have to say it.
+    Optional because they are for the operator's /list and /status, and a
+    source that has nothing interesting to say about itself should not have to
+    say it. Keyed by source, so the bot can give each platform its own message.
     """
-    out: list[str] = []
+    out: dict[str, list[str]] = {}
     for source in sources:
         fn = getattr(source, method, None)
         if fn is None:
             continue
         try:
-            out.extend(fn())
+            out[source.name] = fn()
         except Exception:
             log.exception("source %s failed to %s itself", source.name, method)
     return out
@@ -134,16 +135,7 @@ def _lines(sources: list[Source], method: str) -> list[str]:
 
 def vitals(sources: list[Source]) -> dict[str, list[str]]:
     """{source name: lines about the platform itself}, for /status."""
-    out: dict[str, list[str]] = {}
-    for source in sources:
-        fn = getattr(source, "vitals", None)
-        if fn is None:
-            continue
-        try:
-            out[source.name] = fn()
-        except Exception:
-            log.exception("source %s failed to report its vitals", source.name)
-    return out
+    return _per_source(sources, "vitals")
 
 
 def owner(sources: list[Source], ref: str) -> Source | None:
@@ -190,14 +182,14 @@ def span(seconds: float) -> str:
     return f"{seconds // 86400}д"
 
 
-def describe(sources: list[Source]) -> list[str]:
-    """One line per feed, for /list. Already escaped by whoever wrote it."""
-    return _lines(sources, "describe")
+def describe(sources: list[Source]) -> dict[str, list[str]]:
+    """{source name: one line per feed}, for /list. Already escaped by whoever wrote it."""
+    return _per_source(sources, "describe")
 
 
-def legend(sources: list[Source]) -> list[str]:
-    """The footnotes those lines need."""
-    return _lines(sources, "legend")
+def legend(sources: list[Source]) -> dict[str, list[str]]:
+    """{source name: the footnotes its lines need}."""
+    return _per_source(sources, "legend")
 
 
 # Backoff for a source that will not stay up. Capped, because the usual cause is

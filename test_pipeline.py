@@ -751,24 +751,29 @@ def test_render_stats():
                                "rej:not_dev": 2, "rej:digest": 1},
             "reddit:forhire": {"seen": 9, "cheap": 9, "passed": 0, "smart": 0,
                                "rej:not_dev": 4}}
-    blocks = bot.render_stats(
-        "Итоги", data, {"telegram:-1001": "Фриланс <чат>"}, [ORDER, OTHER]
+    reports = bot.render_stats(
+        "Итоги", data, {"telegram:-1001": "Фриланс <чат>"}, [ORDER, OTHER], {}
     )
-    text = bot._plain(blocks)
+    text = plain_all(reports)
 
     assert "Фриланс <чат>" in text, "blocks carry plain strings, no markup to escape"
     assert "reddit:forhire" in text, "a source with no title falls back to its key"
-    assert text.index("Фриланс") < text.index("reddit:forhire"), "feeds with orders rank first"
+    assert len(reports) == 3, "the totals, then a message per platform"
     assert "figma 1" in text.lower(), "top stack comes from the period's orders"
     assert "спорных 3" in text and "мимо 2" in text, "the new counters show up in the summary"
     assert "не разработка 6" in text, "reject reasons are summed across sources"
 
     # The wire format is what Telegram validates, so build it here too.
     from aiogram.types import InputRichMessage
-    assert InputRichMessage(blocks=blocks).model_dump(exclude_none=True)["blocks"][0]["size"] == 2
+    for blocks in reports:
+        assert InputRichMessage(blocks=blocks).model_dump(exclude_none=True)["blocks"][0]["size"] == 2
 
-    empty = bot.render_stats("x", {}, {}, [])
-    assert len(bot._plain(empty)) < 200, "empty period stays short"
+    empty = bot.render_stats("x", {}, {}, [], {})
+    assert len(empty) == 1 and len(bot._plain(empty[0])) < 200, "empty period stays short"
+
+
+def plain_all(reports: list[list]) -> str:
+    return "\n\n".join(bot._plain(blocks) for blocks in reports)
 
 
 # --- the multi-platform seams ------------------------------------------------
@@ -839,9 +844,9 @@ def test_registry_builds_a_platform_named_only_in_the_configuration():
     # Reports merge across platforms, and a source with nothing to say is skipped.
     with subreddits("forhire"):
         assert registry.titles(built)["reddit:forhire"] == "r/forhire"
-        assert any("r/forhire" in line for line in registry.describe(built))
-    assert registry.legend(built), "the /list footnotes come from the sources too"
-    assert registry.describe([object()]) == [], "describe() is optional"
+        assert any("r/forhire" in line for line in registry.describe(built)["reddit"])
+    assert registry.legend(built)["reddit"], "the /list footnotes come from the sources too"
+    assert registry.describe([object()]) == {}, "describe() is optional"
 
     try:
         registry.load(["hackernews"])
@@ -2414,19 +2419,26 @@ def test_the_log_buffer_keeps_one_line_per_record():
     logs.BUFFER.clear()
 
 
-def test_stats_table_keeps_a_row_for_every_platform():
-    """Sorting by orders and cutting at 25 rows cut off exactly the two
-    platforms the report exists to compare: a mailbox feed and a subreddit are
-    one low-volume row each against however many Telegram chats."""
-    data = {f"telegram:{-1000 - i}": {"seen": 90 - i, "orders": 9} for i in range(30)}
-    data["reddit:forhire"] = {"seen": 3, "orders": 0}
-    data["mail:n8n"] = {"seen": 2, "orders": 0}
+def test_stats_gives_every_platform_its_own_message():
+    """One table of 25 rows, shared round-robin between twenty chats and fifty
+    subreddits, showed half of neither."""
+    data = {f"telegram:{-1000 - i}": {"seen": 90 - i, "orders": 9} for i in range(20)}
+    data.update({f"reddit:sub{i}": {"seen": 3} for i in range(reddit.MAX_SUBS)})
+    data["mail:n8n"] = {"seen": 2, "orders": 1}
 
-    text = bot._plain(bot.render_stats("Итоги", data, {}, [], "стек за 7 дн."))
-    assert "reddit:forhire" in text and "mail:n8n" in text, "every platform keeps a lane"
-    assert text.count("telegram:") == bot.STATS_ROWS - 2, "the rest of the room stays Telegram's"
-    assert "из 32" in text, "and the report says how much it is not showing"
-    assert "стек за 7 дн." in text, "a long range admits the stack line is shorter"
+    reports = bot.render_stats("Итоги", data, {}, [], {"reddit": {"poll": 5}}, "стек за 7 дн.")
+    first, *platforms = map(bot._plain, reports)
+    heads = [text.split("\n")[0] for text in platforms]
+    # SOURCES (telegram, here) first, the rest by key: a platform is where it
+    # was yesterday, whichever of them had the busier day.
+    assert heads == ["Telegram · Итоги", "Почта · Итоги", "Reddit · Итоги"], heads
+    assert "telegram:" not in first and "Платформа" in first, "the first one is the totals"
+    assert "стек за 7 дн." in first, "a long range admits the stack line is shorter"
+    reddit_text = next(t for t in platforms if t.startswith("Reddit"))
+    assert all(f"reddit:sub{i} " in reddit_text for i in range(reddit.MAX_SUBS)), \
+        "every subreddit gets its row"
+    assert "Показаны" not in reddit_text and "опросов 5" in reddit_text
+    assert "Чат" in platforms[0], "Telegram has columns of its own too"
 
 
 def test_stats_for_one_source_shows_what_the_table_has_no_room_for():
@@ -2478,7 +2490,9 @@ def test_stats_routes_a_number_a_word_and_a_source_key():
     bot._send_rich = catch_rich
     try:
         asyncio.run(bot.cmd_stats(Msg(), args("")))
-        assert "Статистика за сегодня" in captured[-1]
+        assert captured[0].startswith("Статистика за сегодня"), "the totals"
+        assert any(c.startswith("demo · Статистика за сегодня") for c in captured), \
+            "then each platform"
 
         asyncio.run(bot.cmd_stats(Msg(), args("7 дни")))
         assert "по дням" in captured[-1] and store.day()[5:] in captured[-1]
@@ -2550,9 +2564,14 @@ def test_list_survives_a_wall_of_chats():
         with subreddits(*(f"wallsub{i}" for i in range(reddit.MAX_SUBS))):
             saved = bot.describe_sources, bot.sources_legend
             source = reddit.RedditSource()
-            bot.describe_sources, bot.sources_legend = source.describe, source.legend
+            bot.describe_sources = lambda: {"reddit": source.describe()}
+            bot.sources_legend = lambda: {"reddit": source.legend()}
             try:
-                asyncio.run(bot.cmd_list(m))
+                asyncio.run(bot.cmd_list(m, args("")))
+                only = Msg()
+                asyncio.run(bot.cmd_list(only, args("reddit")))
+                typo = Msg()
+                asyncio.run(bot.cmd_list(typo, args("hackernews")))
             finally:
                 bot.describe_sources, bot.sources_legend = saved
     finally:
@@ -2569,7 +2588,14 @@ def test_list_survives_a_wall_of_chats():
     assert "-100000" in everything, "a bound chat prints the id needed to unbind it"
     assert all(f"r/wallsub{i} " in everything for i in range(reddit.MAX_SUBS)), \
         "every subreddit on a full list, not the first forty-odd"
-    assert m.replies[-1].endswith("r/имя."), "and the hint at the bottom survives too"
+    assert "/remove r/имя" in everything, "and the legend under the list survives too"
+    assert "Личные подписки" in m.replies[-1], "topics and subscriptions come last"
+    assert m.replies[0].startswith("<b>Reddit"), "a platform opens its own message"
+
+    alone = "\n".join(only.replies)
+    assert "r/wallsub0 " in alone and "Ветки" not in alone, "/list reddit is reddit alone"
+    assert "Нет платформы" in typo.replies[0] and "reddit" in typo.replies[0], \
+        "an unknown name says which ones there are"
 
 
 def test_a_command_tells_a_stranger_that_it_exists():
@@ -3366,11 +3392,11 @@ def test_recap_compares_platforms():
             "telegram:-1002": {"seen": 10, "orders": 1},
             "reddit:forhire": {"seen": 9, "orders": 1, "maybe": 2},
             "mail:n8n": {"seen": 5, "orders": 4}}
-    text = bot._plain(bot.render_stats("Итоги", data, {}, []))
+    text = bot._plain(bot.render_stats("Итоги", data, {}, [], {})[0])
     assert "Платформа" in text and "Почта" in text and "Reddit" in text
     assert text.index("Почта") < text.index("Telegram"), "the platform with more orders leads"
     only = {"telegram:-1001": {"seen": 40, "orders": 2}}
-    assert "Платформа" not in bot._plain(bot.render_stats("Итоги", only, {}, [])), \
+    assert "Платформа" not in bot._plain(bot.render_stats("Итоги", only, {}, [], {})[0]), \
         "one platform is the Итого line already"
 
 

@@ -93,11 +93,12 @@ async def _no_sources(_: str) -> str:
 # source it belongs to: @chat to Telegram, r/sub to Reddit.
 add_source: Callable[[str], Awaitable[str]] = _no_sources
 drop_source: Callable[[str], Awaitable[str]] = _no_sources
-# Lines for /list, already escaped, contributed by the sources themselves —
-# what is worth showing about a feed is the adapter's business, not the bot's.
-describe_sources: Callable[[], list[str]] = list
-# The footnotes those lines need, printed at the bottom of /list.
-sources_legend: Callable[[], list[str]] = list
+# {source name: lines for /list}, already escaped, contributed by the sources
+# themselves — what is worth showing about a feed is the adapter's business,
+# not the bot's.
+describe_sources: Callable[[], dict[str, list[str]]] = dict
+# {source name: the footnotes those lines need}, under that platform's list.
+sources_legend: Callable[[], dict[str, list[str]]] = dict
 # {Post.source: readable name}, filled in from the registry.
 source_titles: Callable[[], dict[str, str]] = dict
 # The last letters for /mail, from whichever source keeps a journal of what it
@@ -262,8 +263,10 @@ STATS_COLUMNS = (
     ("Заказы", "orders"),
     ("Спорные", "maybe"),
 )
-# A phone renders maybe two dozen table rows before it stops being a report.
-STATS_ROWS = 25
+# Rows in one platform's table: every subreddit reddit allows (75) and a chat
+# list of the same size. Past that a table stops being read, and the footer
+# says how many were left out.
+STATS_ROWS = 80
 # Every counter the pipeline keeps, in the order a message goes through it.
 # The table above shows five of them; a single-feed card shows the lot, which
 # is the only place `cheap`, `smart`, `replies`, `dupes` and `dropped` were
@@ -283,11 +286,19 @@ COUNTER_LABELS = (
     # one was, and it was lost on the way out.
     ("failed", "не доставлено"),
 )
-# The same funnel, in the words that fit each platform. Reddit goes through
-# the models like Telegram does, so its table is Telegram's with the filter
-# spelled out; the mailbox has no model at all, so "passed" is a first post,
-# "orders" a card sent, and "maybe" is never anything but zero.
+# The same funnel, in the words that fit each platform. Telegram and Reddit
+# go through the models, so theirs is the wide table with the filter spelled
+# out; the mailbox has no model at all, so "passed" is a first post, "orders"
+# a card sent, and "maybe" is never anything but zero.
 PLATFORM_COLUMNS = {
+    "telegram": (
+        ("Чат", None),
+        ("Прочитано", "seen"),
+        ("Прошло фильтр", "passed"),
+        ("Заказы", "orders"),
+        ("Спорные", "maybe"),
+        ("Дубли", "dupes"),
+    ),
     "reddit": (
         ("Сабреддит", None),
         ("Прочитано", "seen"),
@@ -339,27 +350,6 @@ def _platform(source: str) -> str:
     return source.split(":", 1)[0]
 
 
-def _fair_rows(ranked: list[tuple[str, dict]], limit: int) -> list[tuple[str, dict]]:
-    """Pick rows round-robin across platforms, then group them by platform.
-
-    Straight truncation was sorted by order count, and mail and reddit are one
-    or two low-volume feeds against however many Telegram chats — so the two
-    platforms the report exists to compare were the first to fall off the end.
-    """
-    lanes: dict[str, list[tuple[str, dict]]] = {}
-    for row in ranked:
-        lanes.setdefault(_platform(row[0]), []).append(row)
-    picked: list[tuple[str, dict]] = []
-    while len(picked) < limit and any(lanes.values()):
-        for lane in lanes.values():
-            if lane and len(picked) < limit:
-                picked.append(lane.pop(0))
-    # Ranked order decides which platform leads; inside one, the ranking of the
-    # original list is already what the lane preserved.
-    order = [_platform(s) for s, _ in ranked]
-    return sorted(picked, key=lambda row: order.index(_platform(row[0])))
-
-
 def _cell(text: str, first: bool = False, header: bool = False) -> RichBlockTableCell:
     return RichBlockTableCell(
         align="left" if first else "right", valign="middle", text=text, is_header=header or None
@@ -398,9 +388,30 @@ def _by_platform(data: dict[str, dict[str, int]]) -> InputRichBlockTable | None:
 
 def render_stats(
     header: str, data: dict[str, dict[str, int]], titles: dict[str, str], payloads: list[dict],
-    note: str = "",
+    ops: dict[str, dict[str, int]], note: str = "",
+) -> list[list]:
+    """One report shared by /stats and the daily recap: the totals, then one
+    message per platform, each in the columns that fit it.
+
+    It used to be one table of 25 rows shared round-robin between platforms,
+    which at twenty chats and fifty subreddits showed half of neither.
+    """
+    order = {name: i for i, name in enumerate(cfg.sources)}
+    platforms = sorted({_platform(s) for s in data} | set(ops),
+                       key=lambda p: (order.get(p, len(order)), p))
+    return [_overview(header, data, payloads, note)] + [
+        render_platform_stats(
+            p, f"{PLATFORM_NAMES.get(p, p)} · {header}",
+            {s: c for s, c in data.items() if _platform(s) == p}, ops.get(p, {}), titles, {},
+        )
+        for p in platforms
+    ]
+
+
+def _overview(
+    header: str, data: dict[str, dict[str, int]], payloads: list[dict], note: str
 ) -> list:
-    """One report shared by /stats and the daily recap, as rich message blocks.
+    """The report's first message: totals, platforms side by side, stack, rejects.
 
     Blocks carry their own structure, so nothing here is HTML: chat titles go
     over the wire as plain strings and cannot inject markup.
@@ -430,23 +441,6 @@ def render_stats(
     blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Итого: "), " · ".join(summary)]))
     if platforms := _by_platform(data):
         blocks.append(platforms)
-
-    # Sources that produced orders first — that is the number that decides
-    # whether a chat is worth keeping on the list.
-    ranked = sorted(
-        data.items(), key=lambda kv: (-kv[1].get("orders", 0), -kv[1].get("seen", 0))
-    )
-    shown = _fair_rows(ranked, STATS_ROWS)
-    blocks.append(
-        _table(STATS_COLUMNS, [(titles.get(source) or source, c) for source, c in shown])
-    )
-    if len(ranked) > len(shown):
-        blocks.append(
-            InputRichBlockParagraph(
-                text=f"Показаны {len(shown)} источников из {len(ranked)}."
-                " Один источник целиком: /stats <ключ>."
-            )
-        )
 
     stacks = Counter(
         tech.strip().lower()
@@ -578,6 +572,8 @@ def render_platform_stats(
         blocks.append(InputRichBlockParagraph(
             text=[RichTextBold(text="Итого: "), summary or "ни одного сообщения"]
         ))
+        # Feeds that produced orders first — that is the number that decides
+        # whether a chat or a subreddit is worth keeping on the list.
         ranked = sorted(
             data.items(), key=lambda kv: (-kv[1].get("orders", 0), -kv[1].get("seen", 0))
         )
@@ -624,8 +620,9 @@ def _plain(node: object) -> str:
         if node and isinstance(node[0], RichBlockTableCell):
             sep = " · "  # a table row
         else:
-            # Blocks stack, but a paragraph's own pieces are one line of text.
-            sep = "\n" if node and isinstance(node[0], InputRichBlock) else ""
+            # Blocks and table rows stack, but a paragraph's own pieces are
+            # one line of text.
+            sep = "\n" if node and isinstance(node[0], (InputRichBlock, list)) else ""
         return sep.join(filter(None, (_plain(n) for n in node)))
     for attr in ("text", "cells", "blocks", "items"):
         if (child := getattr(node, attr, None)) is not None:
@@ -834,18 +831,21 @@ async def recap_loop() -> None:
             # A restart inside the recap hour must not send it twice.
             if not store.claim_recap(yesterday):
                 continue
-            blocks = render_stats(
+            reports = render_stats(
                 f"Итоги за {yesterday}",
                 store.stats_between(yesterday, yesterday),
                 source_titles(),
                 store.order_payloads(yesterday, yesterday),
+                store.platform_stats(yesterday, yesterday),
             )
             if cfg.dry_run:
-                log.info("[dry-run] would send recap:\n%s\n", _plain(blocks))
+                log.info("[dry-run] would send recap:\n%s\n",
+                         "\n\n".join(_plain(blocks) for blocks in reports))
                 continue
             readers = store.list_subscribers()
             for user_id in readers:
-                await _send_rich(user_id, 0, blocks)
+                for blocks in reports:
+                    await _send_rich(user_id, 0, blocks)
             # Once a day, so it costs nothing to say — and a recap nobody is
             # subscribed to is otherwise a morning of silence with no cause.
             log.info("recap for %s sent to %d subscriber(s)", yesterday, len(readers))
@@ -891,8 +891,8 @@ PUBLIC_COMMANDS = (
 )
 ADMIN_COMMANDS = (
     ("status", "живы ли источники"),
-    ("list", "источники, ветки, подписки"),
-    ("stats", "[дней | reddit | mail | ключ | дни] — что разобрано"),
+    ("list", "[telegram | reddit | mail] — источники, ветки, подписки"),
+    ("stats", "[дней | telegram | reddit | mail | ключ | дни] — что разобрано"),
     ("logs", "[сервис] — последние строки лога"),
     ("mail", "[n] — последние письма с форумов"),
     ("last", "[n] — перерисовать последние заказы"),
@@ -1065,16 +1065,16 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
     low = needle.lower()
 
     if low in STATS_BY_DAY:
-        blocks = render_days(f"Статистика по дням {period}", store.stats_by_day(first, last), note)
+        reports = [render_days(f"Статистика по дням {period}", store.stats_by_day(first, last), note)]
     elif low in set(cfg.sources) | {_platform(source) for source in data}:
         # A platform by name. `reddit:` with the colon still matches every
         # subreddit's key below, which is the per-feed view it used to be.
         feeds = {source: c for source, c in data.items() if _platform(source) == low}
-        blocks = render_platform_stats(
+        reports = [render_platform_stats(
             low, f"{PLATFORM_NAMES.get(low, low)} {period}", feeds,
             store.platform_stats(first, last).get(low, {}), titles,
             store.stats_by_day(first, last, list(feeds)) if days > 1 else {}, note,
-        )
+        )]
     elif needle:
         picked = {
             source: counters
@@ -1086,15 +1086,17 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
                 f"Под «{html.escape(needle)}» ничего не нашлось. Ключи источников — в /list."
             )
             return
-        blocks = render_source_stats(
+        reports = [render_source_stats(
             f"«{needle}» {period}", picked, titles,
             store.stats_by_day(first, last, list(picked)) if days > 1 else {}, note,
-        )
+        )]
     else:
-        blocks = render_stats(
-            f"Статистика {period}", data, titles, store.order_payloads(first, last), note,
+        reports = render_stats(
+            f"Статистика {period}", data, titles, store.order_payloads(first, last),
+            store.platform_stats(first, last), note,
         )
-    await _send_rich(m.chat.id, m.message_thread_id or 0, blocks)
+    for blocks in reports:
+        await _send_rich(m.chat.id, m.message_thread_id or 0, blocks)
 
 
 def _ago(at: float) -> str:
@@ -1233,29 +1235,44 @@ async def cmd_last(m: Message, command: CommandObject) -> None:
 
 
 @dp.message(Command("list"))
-async def cmd_list(m: Message) -> None:
+async def cmd_list(m: Message, command: CommandObject) -> None:
+    """One message per platform, then the topics and subscriptions.
+
+    Twenty chats and fifty subreddits in one list buried each under the other;
+    `/list reddit` shows that platform alone.
+    """
     if not await _admin_only(m):
         return
     # What is worth saying about a feed is the source adapter's call: only it
     # knows whether "live" or an access hash mean anything on its platform.
-    described = describe_sources()
-    # Counted from the feeds, not from the lines: a source is free to print a
-    # header or a footnote of its own.
-    lines = [f"<b>Источники ({len(source_titles())})</b>"]
-    lines += described or ["— пусто"]
-
-    targets = store.list_targets()
-    lines.append(f"\n<b>Ветки ({len(targets)})</b>")
-    lines += [
-        f"• {html.escape(t['title'] or str(t['chat_id']))} · <code>{t['chat_id']}</code>"
-        + (f" / thread {t['thread_id']}" if t["thread_id"] else "")
-        for t in targets
-    ] or ["— пусто"]
-
-    lines.append(f"\n<b>Личные подписки:</b> {len(store.list_subscribers())}")
-    lines += sources_legend()
-    lines.append("Удалить источник: /remove с его id, @username или r/имя.")
-    # Several messages rather than one clipped: forty chats already put this
-    # over Telegram's 4096 characters, and fifty subreddits alone do too.
-    for page in _pages(lines):
-        await m.answer(page, link_preview_options=NO_PREVIEW)
+    described, legends, titles = describe_sources(), sources_legend(), source_titles()
+    wanted = (command.args or "").strip().lower()
+    if wanted and wanted not in described:
+        await m.answer(
+            f"Нет платформы «{html.escape(wanted)}». Есть: {', '.join(described) or '—'}."
+        )
+        return
+    messages = []
+    for name, lines in described.items():
+        if wanted and name != wanted:
+            continue
+        # Counted from the feeds, not from the lines: a source is free to print
+        # a header or a footnote of its own.
+        count = sum(_platform(key) == name for key in titles)
+        messages.append([
+            f"<b>{html.escape(PLATFORM_NAMES.get(name, name))} ({count})</b>",
+            *(lines or ["— пусто"]), "", *legends.get(name, []),
+        ])
+    if not wanted:
+        targets = store.list_targets()
+        messages.append([f"<b>Ветки ({len(targets)})</b>", *([
+            f"• {html.escape(t['title'] or str(t['chat_id']))} · <code>{t['chat_id']}</code>"
+            + (f" / thread {t['thread_id']}" if t["thread_id"] else "")
+            for t in targets
+        ] or ["— пусто"])])
+        messages[-1].append(f"\n<b>Личные подписки:</b> {len(store.list_subscribers())}")
+    # And a platform that does not fit in one message gets several rather than
+    # one clipped: fifty subreddits alone are over Telegram's 4096 characters.
+    for lines in messages:
+        for page in _pages(lines):
+            await m.answer(page, link_preview_options=NO_PREVIEW)
