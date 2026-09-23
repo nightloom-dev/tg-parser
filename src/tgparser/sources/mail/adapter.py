@@ -69,6 +69,9 @@ SELF = os.environ.get("MAIL_SELF", "nightloom")
 # Comma separated, because the entries are phrases ("self hosted") as often as
 # words. Empty keeps the list in OURS_WORDS below.
 OURS_ENV = os.environ.get("MAIL_OURS_WORDS", "")
+# Same format: phrases that make a topic a job in somebody's office rather than
+# work for a contractor. Empty keeps STAFF_WORDS below.
+STAFF_ENV = os.environ.get("MAIL_STAFF_WORDS", "")
 ALERT_AFTER = int(os.environ.get("MAIL_ALERT_AFTER", "3"))
 ALERT_EVERY = float(os.environ.get("MAIL_ALERT_EVERY", "1800"))
 
@@ -138,6 +141,16 @@ OURS_WORDS = (
     "deploy", "vps", "hetzner", "aws",
 )
 
+# A staff job, not a client: it names a place to live or an office to sit in.
+# Such a topic is never "ours", whatever stack it lists — n8n Jobs topic 315553
+# was a Porto office role ("only if you are based in Porto") full of our words.
+# Whole phrases, unlike OURS_WORDS: as a prefix "based in" would also catch the
+# "n8n-based integration" half the board is asking for.
+STAFF_WORDS = (
+    "based in", "on-site", "onsite", "in our office", "relocate", "relocation",
+    "full-time employee", "full-time employees",
+)
+
 _WORDS = re.compile(r"\w+", re.UNICODE)
 # Leading "[n8n Community] [Jobs]" and friends, for a subject that does not match
 # the shape we expect.
@@ -164,26 +177,37 @@ def _norm(text: str) -> str:
     return " ".join(_WORDS.findall(text.lower()))
 
 
-def _word_pattern(words: tuple[str, ...]) -> re.Pattern[str]:
-    """Prefix matching, bounded on the left only.
+def _word_pattern(words: tuple[str, ...], whole: bool = False) -> re.Pattern[str]:
+    """Prefix matching, bounded on the left only — or whole phrases.
 
     "monitor" has to catch "monitoring" and "deploy" "deployment", so the right
-    side is open. The left boundary is what keeps "api" out of "rapid".
+    side is open. The left boundary is what keeps "api" out of "rapid". `whole`
+    closes the right side too, for phrases that must not run on into a word.
     """
     alts = sorted({_norm(w) for w in words if _norm(w)}, key=len, reverse=True)
     if not alts:
         # An empty list would compile to a pattern that matches everything.
         return re.compile(r"(?!)")
-    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(a) for a in alts) + r")\w*")
+    tail = r"(?!\w)" if whole else r"\w*"
+    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(a) for a in alts) + ")" + tail)
 
 
-WORDS = tuple(w.strip() for w in OURS_ENV.split(",") if w.strip()) or OURS_WORDS
+def _listed(env: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(w.strip() for w in env.split(",") if w.strip()) or default
+
+
+WORDS = _listed(OURS_ENV, OURS_WORDS)
 _OURS = _word_pattern(WORDS)
+_STAFF = _word_pattern(_listed(STAFF_ENV, STAFF_WORDS), whole=True)
 
 
 def label(text: str) -> str:
-    """'ours' when the topic names something we actually do, 'any' otherwise."""
-    return "ours" if _OURS.search(_norm(text)) else "any"
+    """'ours' when the topic names something we actually do and is not a staff
+    job in somebody's office, 'any' otherwise."""
+    text = _norm(text)
+    if _STAFF.search(text):
+        return "any"
+    return "ours" if _OURS.search(text) else "any"
 
 
 # --- reading one letter ------------------------------------------------------

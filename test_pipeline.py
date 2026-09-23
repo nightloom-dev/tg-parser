@@ -1756,6 +1756,19 @@ def test_mail_label_separates_our_work_from_the_rest():
     assert mail.label("rapid therapist questionnaire") == "any", "'api' is not hiding in 'rapid'"
 
 
+def test_mail_label_never_calls_a_staff_job_ours():
+    """n8n Jobs topic 315553: a Porto office role, full of our words, labelled
+    наш. A place to live or an office to sit in makes it a job, not a client."""
+    porto = ("Automation engineer (n8n, Python, Postgres, API integrations)\n"
+             "Full-time, hybrid. Only if you are based in Porto — 3 days a week in our office.")
+    assert mail.label(porto) == "any"
+    for phrase in ("On-site in Lisbon", "onsite", "willing to relocate",
+                   "relocation package", "as a full-time employee"):
+        assert mail.label(f"Python backend with Docker and Redis. {phrase}.") == "any", phrase
+    assert mail.label("n8n-based integration with a webhook and Postgres") == "ours", \
+        "'based' followed by 'integration' is not 'based in'"
+
+
 def test_mail_body_is_trimmed_to_the_cap():
     long_post = "word " * 400 + "\n---\n[Visit Topic](https://x) or reply to this email.\n"
     _, _, item = mail.examine(letter(body=long_post))

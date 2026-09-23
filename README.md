@@ -557,6 +557,13 @@ left-hand boundary keeps `api` out of `rapid`; the cost of that is a rare false
 positive (`apiary`) and a spelling the list does not carry (`selfhosted` as one
 word), both cheap next to missing a real match.
 
+A topic that is a job in somebody's office is never **наш**, whatever stack it
+lists: `based in`, `on-site`, `onsite`, `in our office`, `relocate`,
+`relocation`, `full-time employee` make it **общий**. The list is `STAFF_WORDS`,
+overridable with `MAIL_STAFF_WORDS`. These match as whole phrases, not
+prefixes, because `based in` as a prefix would also catch the "n8n-based
+integration" half the board asks for.
+
 No model is involved and neither LLM bill moves: a forum letter is already one
 topic written by the client, so there is nothing to classify or parse — it is
 the one source that never calls the pipeline's `sink`. Both boards are feeds
