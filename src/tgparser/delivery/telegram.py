@@ -89,8 +89,8 @@ async def _no_sources(_: str) -> str:
     return "Управление источниками недоступно: ни один источник его не поддерживает."
 
 
-# Set by main() from whichever enabled source offers them. Telegram does; a
-# source configured entirely from the environment, like Reddit, does not.
+# Set by main() to the registry's router, which hands the argument to the
+# source it belongs to: @chat to Telegram, r/sub to Reddit.
 add_source: Callable[[str], Awaitable[str]] = _no_sources
 drop_source: Callable[[str], Awaitable[str]] = _no_sources
 # Lines for /list, already escaped, contributed by the sources themselves —
@@ -103,6 +103,9 @@ source_titles: Callable[[], dict[str, str]] = dict
 # The last letters for /mail, from whichever source keeps a journal of what it
 # read. Only the mailbox does; a platform without one leaves this empty.
 recent_letters: Callable[[int], list[str]] = lambda _: []
+# {source name: lines about the platform itself}, printed under its line in
+# /status. Escaped HTML, written by the sources.
+source_vitals: Callable[[], dict[str, list[str]]] = dict
 
 
 def is_admin(m: Message) -> bool:
@@ -191,6 +194,24 @@ def _clip(lines: list[str]) -> str:
     return text + "…"
 
 
+def _pages(lines: list[str]) -> list[str]:
+    """Whole lines, packed into as few messages as Telegram's limit allows.
+
+    For a list that has to arrive whole: _clip drops the tail, which for /list
+    with fifty subreddits was the chats, the topics and the hint underneath.
+    """
+    pages: list[list[str]] = [[]]
+    size = 0
+    for line in lines:
+        line = _clip([line])  # one line over the limit on its own is still cut
+        if pages[-1] and size + 1 + len(line) > 4096:
+            pages.append([])
+            size = 0
+        size += len(line) + (1 if pages[-1] else 0)
+        pages[-1].append(line)
+    return ["\n".join(page).strip("\n") or "…" for page in pages if page]
+
+
 def _keyboard(order_id: int, payload: dict) -> InlineKeyboardMarkup | None:
     """The draft button, when there is a draft. Callback data is just the order
     id — the text itself lives in the payload and outlives a restart."""
@@ -262,6 +283,52 @@ COUNTER_LABELS = (
     # one was, and it was lost on the way out.
     ("failed", "не доставлено"),
 )
+# The same funnel, in the words that fit each platform. Reddit goes through
+# the models like Telegram does, so its table is Telegram's with the filter
+# spelled out; the mailbox has no model at all, so "passed" is a first post,
+# "orders" a card sent, and "maybe" is never anything but zero.
+PLATFORM_COLUMNS = {
+    "reddit": (
+        ("Сабреддит", None),
+        ("Прочитано", "seen"),
+        ("Прошло фильтр", "passed"),
+        ("Заказы", "orders"),
+        ("Спорные", "maybe"),
+        ("Дубли", "dupes"),
+    ),
+    "mail": (
+        ("Форум", None),
+        ("Писем", "seen"),
+        ("Первых постов", "passed"),
+        ("Карточек", "orders"),
+        ("🎯 наш", "label:ours"),
+        ("Дубли", "dupes"),
+    ),
+}
+PLATFORM_NAMES = {"telegram": "Telegram", "reddit": "Reddit", "mail": "Почта"}
+# The platform's own counters (store.bump_platform), in the order they happen.
+# `err:<kind>` rows are spelled out separately, from ERROR_LABELS.
+OPS_LABELS = {
+    "reddit": (
+        ("poll", "опросов"),
+        ("poll_fail", "неудачных"),
+        ("fetched", "записей получено"),
+        ("fresh", "новых"),
+        ("stale", "старых пропущено"),
+        ("short", "выдача короче интервала"),
+    ),
+    "mail": (
+        ("cycle", "циклов"),
+        ("cycle_fail", "неудачных"),
+        ("letters", "писем"),
+        ("foreign", "не с форумов"),
+    ),
+}
+ERROR_LABELS = {
+    "429": "429", "5xx": "5xx", "antibot": "анти-бот", "timeout": "таймаут",
+    "net": "сеть", "notfeed": "не лента", "redirect": "редирект", "fatal": "отказ",
+    "error": "прочее", "imap": "IMAP", "other": "не почтовые",
+}
 # How far back orders themselves survive (store.prune_seen), which is not how
 # far back the counters go. Anything derived from `orders` — the top stack —
 # under-reports past this, and a long report has to say so out loud.
@@ -299,6 +366,36 @@ def _cell(text: str, first: bool = False, header: bool = False) -> RichBlockTabl
     )
 
 
+def _table(columns: tuple, rows: list[tuple[str, dict]]) -> InputRichBlockTable:
+    """A header row, then one row per (name, counters)."""
+    cells = [[_cell(name, first=i == 0, header=True) for i, (name, _) in enumerate(columns)]]
+    for name, counters in rows:
+        cells.append(
+            [_cell(name, first=True)]
+            + [_cell(str(counters.get(kind, 0))) for _, kind in columns[1:]]
+        )
+    return InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True)
+
+
+def _by_platform(data: dict[str, dict[str, int]]) -> InputRichBlockTable | None:
+    """One row per platform, for comparing them at a glance. None with one only:
+    it would repeat the "Итого" line word for word."""
+    lanes: dict[str, Counter] = {}
+    feeds: Counter = Counter()
+    for source, counters in data.items():
+        lanes.setdefault(_platform(source), Counter()).update(counters)
+        feeds[_platform(source)] += 1
+    if len(lanes) < 2:
+        return None
+    columns = (("Платформа", None), ("Фидов", "feeds"), ("Прочитано", "seen"),
+               ("Заказы", "orders"), ("Спорные", "maybe"), ("Дубли", "dupes"))
+    ranked = sorted(lanes.items(), key=lambda kv: (-kv[1]["orders"], -kv[1]["seen"]))
+    return _table(columns, [
+        (PLATFORM_NAMES.get(name, name), {**counters, "feeds": feeds[name]})
+        for name, counters in ranked
+    ])
+
+
 def render_stats(
     header: str, data: dict[str, dict[str, int]], titles: dict[str, str], payloads: list[dict],
     note: str = "",
@@ -331,6 +428,8 @@ def render_stats(
         if total(kind)
     ]
     blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Итого: "), " · ".join(summary)]))
+    if platforms := _by_platform(data):
+        blocks.append(platforms)
 
     # Sources that produced orders first — that is the number that decides
     # whether a chat is worth keeping on the list.
@@ -338,13 +437,9 @@ def render_stats(
         data.items(), key=lambda kv: (-kv[1].get("orders", 0), -kv[1].get("seen", 0))
     )
     shown = _fair_rows(ranked, STATS_ROWS)
-    cells = [[_cell(name, first=i == 0, header=True) for i, (name, _) in enumerate(STATS_COLUMNS)]]
-    for source, c in shown:
-        cells.append(
-            [_cell(titles.get(source) or source, first=True)]
-            + [_cell(str(c.get(kind, 0))) for _, kind in STATS_COLUMNS[1:]]
-        )
-    blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
+    blocks.append(
+        _table(STATS_COLUMNS, [(titles.get(source) or source, c) for source, c in shown])
+    )
     if len(ranked) > len(shown):
         blocks.append(
             InputRichBlockParagraph(
@@ -436,17 +531,75 @@ def render_source_stats(
     return blocks
 
 
-def render_days_table(daily: dict[str, dict[str, int]]) -> InputRichBlockTable:
+def render_days_table(
+    daily: dict[str, dict[str, int]], columns: tuple = STATS_COLUMNS
+) -> InputRichBlockTable:
     """One row per day, so a source that stopped is visible as a row of zeroes."""
-    columns = (("День", None),) + STATS_COLUMNS[1:]
-    cells = [[_cell(name, first=i == 0, header=True) for i, (name, _) in enumerate(columns)]]
-    for bucket in sorted(daily):
-        counters = daily[bucket]
-        cells.append(
-            [_cell(bucket[5:], first=True)]  # MM-DD: the year is the same all week
-            + [_cell(str(counters.get(kind, 0))) for _, kind in columns[1:]]
+    # MM-DD: the year is the same all week.
+    return _table((("День", None),) + columns[1:],
+                  [(bucket[5:], daily[bucket]) for bucket in sorted(daily)])
+
+
+def _ops(platform: str, ops: dict[str, int]) -> str:
+    """The platform's own counters as one line: polls, cycles, errors by kind."""
+    parts = [f"{label} {ops[kind]}" for kind, label in OPS_LABELS.get(platform, ())
+             if ops.get(kind)]
+    errors = " · ".join(
+        f"{ERROR_LABELS.get(kind[4:], kind[4:])} ×{n}"
+        for kind, n in sorted(ops.items(), key=lambda kv: -kv[1])
+        if kind.startswith("err:")
+    )
+    if errors:
+        parts.append(f"ошибки: {errors}")
+    return " · ".join(parts)
+
+
+def render_platform_stats(
+    platform: str, header: str, data: dict[str, dict[str, int]], ops: dict[str, int],
+    titles: dict[str, str], daily: dict[str, dict[str, int]], note: str = "",
+) -> list:
+    """/stats reddit, /stats mail: one platform, in columns that fit it.
+
+    The wide table is the Telegram pipeline's; here a subreddit shows what the
+    filter let through and a forum shows how many of its cards were ours, with
+    the platform's own polls, cycles and errors underneath.
+    """
+    columns = PLATFORM_COLUMNS.get(platform, STATS_COLUMNS)
+    blocks: list = [InputRichBlockSectionHeading(text=header, size=2)]
+    if not data and not ops:
+        blocks.append(InputRichBlockParagraph(text="Ни одного сообщения за период."))
+        return blocks
+    if data:
+        totals: Counter = Counter()
+        for counters in data.values():
+            totals.update(counters)
+        labels = COUNTER_LABELS + (("label:ours", "🎯 наших"),)
+        summary = " · ".join(f"{label} {totals[kind]}" for kind, label in labels if totals[kind])
+        blocks.append(InputRichBlockParagraph(
+            text=[RichTextBold(text="Итого: "), summary or "ни одного сообщения"]
+        ))
+        ranked = sorted(
+            data.items(), key=lambda kv: (-kv[1].get("orders", 0), -kv[1].get("seen", 0))
         )
-    return InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True)
+        shown = ranked[:STATS_ROWS]
+        blocks.append(_table(columns, [(titles.get(s) or s, c) for s, c in shown]))
+        if len(ranked) > len(shown):
+            blocks.append(InputRichBlockParagraph(
+                text=f"Показаны {len(shown)} из {len(ranked)}."
+            ))
+    if line := _ops(platform, ops):
+        blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Работа источника: "), line]))
+    rejects: Counter = Counter()
+    for counters in data.values():
+        rejects.update({k: n for k, n in counters.items() if k.startswith("rej:")})
+    if rejected := _rejects(dict(rejects)):
+        blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Отсеяно: "), rejected]))
+    if daily:
+        blocks.append(render_days_table(daily, columns))
+    blocks.append(InputRichBlockFooter(
+        text=" ".join(filter(None, ("Один фид целиком: /stats <ключ>.", note)))
+    ))
+    return blocks
 
 
 def render_days(header: str, daily: dict[str, dict[str, int]], note: str = "") -> list:
@@ -543,7 +696,10 @@ async def _send_rich(chat_id: int, thread_id: int, blocks: list) -> None:
         # Covers a server that does not know sendRichMessage yet. The numbers
         # matter more than the layout, and _send handles a dead destination.
         log.warning("rich send failed for %s/%s, falling back to text", chat_id, thread_id)
-        await _send(chat_id, thread_id, _plain(blocks))
+        # Escaped: the blocks are plain strings, and the text path is HTML. A
+        # footer saying "/stats <ключ>" or a chat called "A & B" otherwise gets
+        # "can't parse entities", and the fallback delivers nothing either.
+        await _send(chat_id, thread_id, _clip(html.escape(_plain(blocks)).split("\n")))
 
 
 async def alert(text: str) -> None:
@@ -736,12 +892,12 @@ PUBLIC_COMMANDS = (
 ADMIN_COMMANDS = (
     ("status", "живы ли источники"),
     ("list", "источники, ветки, подписки"),
-    ("stats", "[дней | ключ | дни] — что разобрано"),
+    ("stats", "[дней | reddit | mail | ключ | дни] — что разобрано"),
     ("logs", "[сервис] — последние строки лога"),
     ("mail", "[n] — последние письма с форумов"),
     ("last", "[n] — перерисовать последние заказы"),
-    ("add", "@chat — добавить чат в мониторинг"),
-    ("remove", "@chat|id — убрать из мониторинга"),
+    ("add", "@chat | r/sub — добавить источник"),
+    ("remove", "@chat | id | r/sub — убрать источник"),
     ("bind", "привязать ветку (внутри ветки)"),
     ("unbind", "отвязать ветку"),
 )
@@ -863,10 +1019,11 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
         return
     if not command.args:
         await m.answer(
-            "Использование: /add @channel — юзернейм, t.me-ссылка "
-            "или приватный инвайт t.me/+hash\n\n"
-            "Командами управляется только telegram. Reddit и почта настраиваются "
-            "в .env на сервере — их фиды видно в /list, но добавить их отсюда нельзя."
+            "Использование:\n"
+            "/add @channel — Telegram: юзернейм, t.me-ссылка или приватный инвайт t.me/+hash\n"
+            "/add r/forhire — сабреддит\n\n"
+            "Почтовые форумы командами не добавляются: как читать их письма, описано "
+            "в коде, а ящик — в .env на сервере."
         )
         return
     await m.answer(await add_source(command.args.strip()))
@@ -877,7 +1034,7 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
     if not await _admin_only(m):
         return
     if not command.args:
-        await m.answer("Использование: /remove @channel — или id источника из /list")
+        await m.answer("Использование: /remove @channel или r/sub — или id источника из /list")
         return
     await m.answer(await drop_source(command.args.strip()))
 
@@ -904,14 +1061,24 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
         if days > ORDER_DAYS else ""
     )
     titles = source_titles()
+    data = store.stats_between(first, last)
+    low = needle.lower()
 
-    if needle.lower() in STATS_BY_DAY:
+    if low in STATS_BY_DAY:
         blocks = render_days(f"Статистика по дням {period}", store.stats_by_day(first, last), note)
+    elif low in set(cfg.sources) | {_platform(source) for source in data}:
+        # A platform by name. `reddit:` with the colon still matches every
+        # subreddit's key below, which is the per-feed view it used to be.
+        feeds = {source: c for source, c in data.items() if _platform(source) == low}
+        blocks = render_platform_stats(
+            low, f"{PLATFORM_NAMES.get(low, low)} {period}", feeds,
+            store.platform_stats(first, last).get(low, {}), titles,
+            store.stats_by_day(first, last, list(feeds)) if days > 1 else {}, note,
+        )
     elif needle:
-        low = needle.lower()
         picked = {
             source: counters
-            for source, counters in store.stats_between(first, last).items()
+            for source, counters in data.items()
             if low in source.lower() or low in (titles.get(source) or "").lower()
         }
         if not picked:
@@ -925,8 +1092,7 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
         )
     else:
         blocks = render_stats(
-            f"Статистика {period}", store.stats_between(first, last), titles,
-            store.order_payloads(first, last), note,
+            f"Статистика {period}", data, titles, store.order_payloads(first, last), note,
         )
     await _send_rich(m.chat.id, m.message_thread_id or 0, blocks)
 
@@ -935,14 +1101,7 @@ def _ago(at: float) -> str:
     """How long ago, in the roughest unit that still means something."""
     if not at:
         return "никогда"
-    seconds = int(max(0, time.time() - at))
-    if seconds < 90:
-        return f"{seconds}с назад"
-    if seconds < 5400:
-        return f"{seconds // 60}м назад"
-    if seconds < 172800:
-        return f"{seconds // 3600}ч назад"
-    return f"{seconds // 86400}д назад"
+    return f"{registry.span(time.time() - at)} назад"
 
 
 def _uptime(started: float) -> str:
@@ -962,6 +1121,7 @@ def status_lines() -> list[str]:
     the one command whose whole job is to be right about the process it runs in.
     """
     lines = ["🩺 <b>Статус</b>", ""]
+    vitals = source_vitals()
     for name, state in sorted(registry.health.items()):
         # Judged on what the source itself reported, not on a guessed timeout:
         # nothing here knows that reddit polls every five minutes and the
@@ -978,6 +1138,7 @@ def status_lines() -> list[str]:
             lines.append(f"   ↻ перезапусков: {state['restarts']}")
         if state["error"]:
             lines.append(f"   ⚠️ <code>{html.escape(str(state['error']))[:300]}</code>")
+        lines += [f"   {line}" for line in vitals.get(name, [])]
     if not registry.health:
         lines.append("Ни один источник ещё не стартовал.")
 
@@ -1093,7 +1254,8 @@ async def cmd_list(m: Message) -> None:
 
     lines.append(f"\n<b>Личные подписки:</b> {len(store.list_subscribers())}")
     lines += sources_legend()
-    lines.append("Удалить источник: /remove с его id или @username.")
-    # Clipped like every other long message: forty chats put this over
-    # Telegram's 4096 characters, and the command then failed outright.
-    await m.answer(_clip(lines), link_preview_options=NO_PREVIEW)
+    lines.append("Удалить источник: /remove с его id, @username или r/имя.")
+    # Several messages rather than one clipped: forty chats already put this
+    # over Telegram's 4096 characters, and fifty subreddits alone do too.
+    for page in _pages(lines):
+        await m.answer(page, link_preview_options=NO_PREVIEW)
