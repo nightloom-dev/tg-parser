@@ -2547,17 +2547,29 @@ def test_list_survives_a_wall_of_chats():
         store.add_target(-100000 - i, 0, f"Чат с довольно длинным названием номер {i}")
     m = Msg()
     try:
-        asyncio.run(bot.cmd_list(m))
+        with subreddits(*(f"wallsub{i}" for i in range(reddit.MAX_SUBS))):
+            saved = bot.describe_sources, bot.sources_legend
+            source = reddit.RedditSource()
+            bot.describe_sources, bot.sources_legend = source.describe, source.legend
+            try:
+                asyncio.run(bot.cmd_list(m))
+            finally:
+                bot.describe_sources, bot.sources_legend = saved
     finally:
         for i in range(60):
             store.remove_target(-100000 - i, 0)
-    assert len(m.replies[0]) <= 4096, "clipped like every other long message"
-    assert "-100000" in m.replies[0], "and a bound chat prints the id needed to unbind it"
-    # Length alone was never the test: a slice through <code> is 4096 characters
-    # Telegram answers "can't parse entities" to, so the command still says
-    # nothing at all — which is what clipping was added to stop.
-    assert m.replies[0].count("<code>") == m.replies[0].count("</code>"), \
-        "clipped between lines, not through a tag"
+    assert len(m.replies) > 1, "too much for one message, so several"
+    for page in m.replies:
+        assert len(page) <= 4096, "each within the limit"
+        # Length alone was never the test: a slice through <code> is 4096
+        # characters Telegram answers "can't parse entities" to, so the command
+        # still says nothing at all.
+        assert page.count("<code>") == page.count("</code>"), "split between lines, not through a tag"
+    everything = "\n".join(m.replies)
+    assert "-100000" in everything, "a bound chat prints the id needed to unbind it"
+    assert all(f"r/wallsub{i} " in everything for i in range(reddit.MAX_SUBS)), \
+        "every subreddit on a full list, not the first forty-odd"
+    assert m.replies[-1].endswith("r/имя."), "and the hint at the bottom survives too"
 
 
 def test_a_command_tells_a_stranger_that_it_exists():
@@ -2805,6 +2817,11 @@ class Probe:
         return Probe.outcome
 
 
+def requested(made: list) -> list:
+    """The probes that actually went out — entries() stamps its time on them."""
+    return [probe for probe in made if len(probe) > 2]
+
+
 @contextlib.contextmanager
 def probing(outcome):
     saved = reddit.Reddit
@@ -2859,6 +2876,12 @@ def test_subreddits_are_managed_from_the_bot_and_need_no_restart():
         assert "/add r/" in source.vitals()[0], "/status says how to start"
 
 
+def redirected(to: str) -> rss.RedditFatal:
+    exc = rss.RedditFatal(f"HTTP 302: redirected to {to}", kind="redirect", status=302)
+    exc.location = to
+    return exc
+
+
 def test_reddit_add_refuses_what_it_cannot_read():
     """A subreddit that is not there, private or banned is refused with the
     reason, and so is one Reddit would not answer about — the admin asked for
@@ -2869,8 +2892,10 @@ def test_reddit_add_refuses_what_it_cannot_read():
         (rss.RedditFatal('HTTP 403: {"reason": "private", "error": 403}', status=403),
          "приватный"),
         (rss.RedditFatal("HTTP 404: Not Found", status=404), "такого сабреддита нет"),
-        (rss.RedditFatal("HTTP 302: redirected", kind="redirect", status=302),
+        (redirected("https://www.reddit.com/subreddits/search?q=somesub"),
          "такого сабреддита нет"),
+        (redirected("https://www.reddit.com/over18?dest=https%3A%2F%2Fwww.reddit.com%2Fr%2Fx"),
+         "другую страницу"),
         (rss.RedditError("HTTP 429: slow down", kind="429", status=429), "Не удалось проверить"),
         (rss.RedditError("not an Atom feed", kind="notfeed"), "попробуй через пару минут"),
     )
@@ -2892,7 +2917,7 @@ def test_reddit_add_refuses_what_it_cannot_read():
     try:
         rss.Reddit._raise_for_status(Resp(), "")
     except rss.RedditFatal as exc:
-        assert exc.kind == "redirect" and "search" in str(exc)
+        assert exc.kind == "redirect" and "/subreddits/search" in exc.location
     else:
         raise AssertionError("a redirect is where Reddit sends a name it does not know")
 
@@ -2928,6 +2953,96 @@ def test_reddit_check_and_poll_keep_their_distance():
     assert polled[0] - checked >= 0.2, f"only {polled[0] - checked:.3f}s between two requests"
 
 
+def test_reddit_check_neither_knocks_inside_a_named_wait_nor_waits_for_ever():
+    """A poll that got `Retry-After: 600` gives up at once, and the /add after
+    it used to go straight out inside that window — the step from a 429 to the
+    anti-bot wall. And a check stuck behind a poll sitting out its backoff kept
+    the admin without an answer for minutes."""
+    source = reddit.RedditSource()
+    throttled = rss.RedditError("giving up after 1 attempts: HTTP 429", kind="429")
+    throttled.retry_after = 600.0
+    with subreddits("forhire"), probing([]) as made:
+        asyncio.run(source._poll(FakeFeed(throttled), pipeline.sink))
+        named = asyncio.run(source.add("r/waitsub"))
+        assert set(reddit_store.subreddits()) == {"forhire"}, "and nothing was added"
+    assert not requested(made) and "не беспокоить" in named, named
+
+    polled = []
+
+    class Feed(FakeFeed):
+        async def entries(self):
+            polled.append(asyncio.get_running_loop().time())
+            await asyncio.sleep(0.3)
+            return []
+
+    async def poll_waits_out_the_break():
+        loop = asyncio.get_running_loop()
+        waiting = reddit.RedditSource()
+        waiting._not_before = loop.time() + 0.2
+        started = loop.time()
+        await waiting._poll(Feed([]), pipeline.sink)
+        return polled[-1] - started
+
+    async def check_behind_a_long_poll():
+        busy = reddit.RedditSource()
+        poll = asyncio.create_task(busy._poll(Feed([]), pipeline.sink))
+        await asyncio.sleep(0.05)
+        answer = await busy.add("r/busysub")
+        await poll
+        return answer
+
+    saved = reddit.PROBE_PATIENCE
+    reddit.PROBE_PATIENCE = 0.1
+    try:
+        with subreddits("forhire"), probing([]) as made:
+            assert asyncio.run(poll_waits_out_the_break()) >= 0.2, \
+                "the next poll sits out what Reddit asked for too"
+            busy = asyncio.run(check_behind_a_long_poll())
+    finally:
+        reddit.PROBE_PATIENCE = saved
+    assert not requested(made) and "идёт опрос" in busy, busy
+
+    gave_up = []
+
+    async def refuse():
+        raise throttled
+
+    api = rss.Reddit(("forhire",), user_agent="ua", retries=2)
+    api._attempt = refuse
+    try:
+        asyncio.run(api.entries())
+    except rss.RedditError as exc:
+        gave_up.append(exc)
+    assert gave_up[0].retry_after == 600.0, "the error that ends the retries still names the wait"
+
+
+def test_a_report_the_server_will_not_take_still_arrives_as_text():
+    """The rich report falls back to text, and the text path is HTML: a footer
+    saying "/stats <ключ>" came back "can't parse entities", so nothing arrived."""
+    import types as _types
+
+    from aiogram.exceptions import TelegramBadRequest
+
+    sent = []
+
+    async def refuse(*a, **kw):
+        raise TelegramBadRequest(method=None, message="unknown method")
+
+    async def keep(chat_id, thread_id, text, markup=None):
+        sent.append(text)
+        return object()
+
+    blocks = bot.render_platform_stats("reddit", "A & B", {"reddit:x": {"seen": 1}}, {}, {}, {})
+    saved_bot, saved_send = bot.bot, bot._send
+    bot.bot, bot._send = _types.SimpleNamespace(send_rich_message=refuse), keep
+    try:
+        asyncio.run(bot._send_rich(7, 0, blocks))
+    finally:
+        bot.bot, bot._send = saved_bot, saved_send
+    assert "&lt;ключ&gt;" in sent[0] and "A &amp; B" in sent[0], sent
+    assert "<ключ>" not in sent[0]
+
+
 def test_router_sends_each_argument_to_its_own_source():
     """/add r/forhire used to reach the Telegram reader and come back "not
     found". The argument decides which source it is for."""
@@ -2948,7 +3063,8 @@ def test_router_sends_each_argument_to_its_own_source():
     for ref in ("r/forhire", "/r/forhire", "R/ForHire", "reddit:forhire",
                 "https://old.reddit.com/r/forhire/", "www.reddit.com/r/forhire"):
         assert registry.owner(everything, ref) is subs, ref
-    for ref in ("@forhire", "forhire", "t.me/+abcdef", "-1001234567890", "Фриланс / заказы"):
+    for ref in ("@forhire", "forhire", "t.me/+abcdef", "-1001234567890", "Фриланс / заказы",
+                "r/forhire jobs mirror", "Reddit: вакансии"):
         assert registry.owner(everything, ref) is chats, ref
     assert registry.owner([subs], "@chat") is None, "nobody takes what is not theirs"
     assert "Не понимаю" in asyncio.run(registry.manage([subs], "add", "@chat"))
@@ -3050,6 +3166,10 @@ def test_reddit_counts_its_polls_and_says_when_the_listing_is_too_short():
     assert delta["short"] == 2, "a full listing that reaches back under two intervals"
     assert len(alerts) == 1 and "короче интервала" in alerts[0], "told once a day, not per poll"
     assert "⚠️" in vitals[0] and "429×" in vitals[1], vitals
+    few = reddit.RedditSource()
+    with subreddits("shortsub"):
+        asyncio.run(few._poll(FakeFeed(rows[:3]), pipeline.sink))
+        assert "⚠️" not in few.vitals()[0], "three entries are all there is, not a short listing"
     assert "последний пост" in listed[0], listed
     assert "reddit" not in store.stats_between(today, today), "none of it is a feed's traffic"
 
@@ -3077,6 +3197,8 @@ def test_reddit_errors_say_what_went_wrong():
         rss.parse("<html>nope</html>")
     except rss.RedditError as exc:
         assert exc.kind == "notfeed"
+    else:
+        raise AssertionError("a page that is not a feed must not parse")
 
     api = rss.Reddit(("forhire",), user_agent="ua", retries=2)
     tries = []

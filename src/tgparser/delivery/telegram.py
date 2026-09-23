@@ -194,6 +194,24 @@ def _clip(lines: list[str]) -> str:
     return text + "…"
 
 
+def _pages(lines: list[str]) -> list[str]:
+    """Whole lines, packed into as few messages as Telegram's limit allows.
+
+    For a list that has to arrive whole: _clip drops the tail, which for /list
+    with fifty subreddits was the chats, the topics and the hint underneath.
+    """
+    pages: list[list[str]] = [[]]
+    size = 0
+    for line in lines:
+        line = _clip([line])  # one line over the limit on its own is still cut
+        if pages[-1] and size + 1 + len(line) > 4096:
+            pages.append([])
+            size = 0
+        size += len(line) + (1 if pages[-1] else 0)
+        pages[-1].append(line)
+    return ["\n".join(page).strip("\n") or "…" for page in pages if page]
+
+
 def _keyboard(order_id: int, payload: dict) -> InlineKeyboardMarkup | None:
     """The draft button, when there is a draft. Callback data is just the order
     id — the text itself lives in the payload and outlives a restart."""
@@ -678,7 +696,10 @@ async def _send_rich(chat_id: int, thread_id: int, blocks: list) -> None:
         # Covers a server that does not know sendRichMessage yet. The numbers
         # matter more than the layout, and _send handles a dead destination.
         log.warning("rich send failed for %s/%s, falling back to text", chat_id, thread_id)
-        await _send(chat_id, thread_id, _plain(blocks))
+        # Escaped: the blocks are plain strings, and the text path is HTML. A
+        # footer saying "/stats <ключ>" or a chat called "A & B" otherwise gets
+        # "can't parse entities", and the fallback delivers nothing either.
+        await _send(chat_id, thread_id, _clip(html.escape(_plain(blocks)).split("\n")))
 
 
 async def alert(text: str) -> None:
@@ -1234,6 +1255,7 @@ async def cmd_list(m: Message) -> None:
     lines.append(f"\n<b>Личные подписки:</b> {len(store.list_subscribers())}")
     lines += sources_legend()
     lines.append("Удалить источник: /remove с его id, @username или r/имя.")
-    # Clipped like every other long message: forty chats put this over
-    # Telegram's 4096 characters, and the command then failed outright.
-    await m.answer(_clip(lines), link_preview_options=NO_PREVIEW)
+    # Several messages rather than one clipped: forty chats already put this
+    # over Telegram's 4096 characters, and fifty subreddits alone do too.
+    for page in _pages(lines):
+        await m.answer(page, link_preview_options=NO_PREVIEW)

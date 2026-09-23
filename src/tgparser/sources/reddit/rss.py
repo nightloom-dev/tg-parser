@@ -253,10 +253,15 @@ class Reddit:
         # `attempt + 1`, not `self._retries + 1`: a wait Reddit named stops the
         # loop early, and claiming three tries when one was made is a lie the
         # operator reads straight out of the log.
-        raise RedditError(
+        gave_up = RedditError(
             f"giving up after {attempt + 1} attempts: {last}",
             kind=last.kind if last else None, status=last.status if last else None,
         )
+        # A wait Reddit named and no retry could sit through is still owed:
+        # whoever asks next — the next poll, an /add check — has to know it.
+        if (retry_after := getattr(last, "retry_after", None)) is not None:
+            gave_up.retry_after = retry_after  # type: ignore[attr-defined]
+        raise gave_up
 
     async def _attempt(self) -> str:
         if self._session is None:
@@ -282,10 +287,13 @@ class Reddit:
         if 300 <= resp.status < 400:
             # Only seen with redirects off, which only a probe turns off: the
             # listing moved somewhere that is not this subreddit's feed.
-            raise RedditFatal(
-                f"HTTP {resp.status}: redirected to {resp.headers.get('Location', '?')}",
+            location = resp.headers.get("Location", "")
+            moved = RedditFatal(
+                f"HTTP {resp.status}: redirected to {location or '?'}",
                 kind="redirect", status=resp.status,
             )
+            moved.location = location  # type: ignore[attr-defined]
+            raise moved
         if resp.status < 400:
             return
         detail = body.strip()[:300]

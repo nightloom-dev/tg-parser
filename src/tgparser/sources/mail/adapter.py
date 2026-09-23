@@ -35,6 +35,7 @@ import os
 import re
 import time
 from collections import Counter
+from datetime import UTC
 from email.message import EmailMessage
 from typing import NamedTuple
 
@@ -375,7 +376,10 @@ def examine(raw: bytes) -> tuple[str, Forum | None, dict | None]:
     title = title_of(subject, forum)
     post = strip_footer(body_text(msg))
     try:
-        sent_at = email.utils.parsedate_to_datetime(_get(msg, "Date")).timestamp()
+        sent = email.utils.parsedate_to_datetime(_get(msg, "Date"))
+        # "-0000" parses without a zone, which .timestamp() would read as the
+        # server's local time. RFC 5322 means UTC by it.
+        sent_at = (sent if sent.tzinfo else sent.replace(tzinfo=UTC)).timestamp()
     except (TypeError, ValueError, IndexError, OverflowError):
         sent_at = 0.0
     item = {

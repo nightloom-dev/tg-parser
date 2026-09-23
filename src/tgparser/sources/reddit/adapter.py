@@ -80,6 +80,10 @@ MAX_SUBS = 50
 # window, and a check that lands inside a poll's window is a 429 and a refusal
 # the admin did nothing to earn.
 REQUEST_GAP = 30.0
+# How long an /add check waits for its turn before it gives up and says so. A
+# poll sitting out Reddit's backoff holds the slot for minutes, and an admin
+# waiting on an answer is better told to come back than left without one.
+PROBE_PATIENCE = 60.0
 # A full listing that reaches back less than this many intervals is turning
 # over faster than it is read: whatever fell off the end between two polls was
 # never seen.
@@ -234,12 +238,26 @@ def _refusal(sub: str, exc: RedditFatal) -> str:
     reason = _REASON.search(str(exc))
     if reason and reason.group(1) in _REFUSALS:
         why = _REFUSALS[reason.group(1)]
-    elif exc.status == 404 or exc.kind == "redirect":
-        # A name nobody registered is sent to the search page, or answered 404.
+    elif exc.kind == "redirect":
+        where = getattr(exc, "location", "") or ""
+        # A name nobody registered is sent to the search page. Anywhere else —
+        # an age gate, a login wall — the subreddit exists and is not readable.
+        why = ("такого сабреддита нет" if "/search" in where
+               else f"Reddit отдаёт вместо ленты другую страницу ({html.escape(where) or '?'})")
+    elif exc.status == 404:
         why = "такого сабреддита нет"
     else:
         why = f"Reddit отказал: HTTP {exc.status or '?'}"
     return f"r/{html.escape(sub)} не добавлен: {why}."
+
+
+class _Busy(Exception):
+    """An /add check that did not get its turn in time. Nothing was sent."""
+
+    def __init__(self, wait: float | None = None) -> None:
+        super().__init__(wait)
+        #: How much longer Reddit asked to be left alone, when that is the reason.
+        self.wait = wait
 
 
 class RedditSource:
@@ -261,9 +279,14 @@ class RedditSource:
         # contended, so building it here, outside any loop, is fine.
         self._lock = asyncio.Lock()
         self._last_request = float("-inf")
+        # Until when, on the loop's clock, Reddit asked not to be asked again —
+        # a Retry-After longer than a retry could sit through. Kept here, not in
+        # the client, because the next request may be an /add check's.
+        self._not_before = float("-inf")
         # What the listing looked like last time, for /status and /list. In
         # memory: the next poll after a restart fills it in again.
         self._depth: float | None = None
+        self._short = False
         self._latest: dict[str, int] = {}
         self._short_alerted_at: float | None = None
         # Ids skipped as too old in the previous poll. A post that old stays
@@ -319,8 +342,8 @@ class RedditSource:
         if not subs:
             head += " — добавь: /add r/имя"
         if self._depth is not None:
-            short = self._depth < SHORT_LISTING * INTERVAL
-            head += f" · выдача на {registry.span(self._depth)} назад{' ⚠️' if short else ''}"
+            head += (f" · выдача на {registry.span(self._depth)} назад"
+                     f"{' ⚠️' if self._short else ''}")
         today = store.day()
         ops = store.platform_stats(today, today).get(NAME, {})
         errors = " · ".join(
@@ -333,8 +356,14 @@ class RedditSource:
         return [head, "сегодня: " + " · ".join(parts)]
 
     def owns(self, ref: str) -> bool:
-        """`r/x`, `/r/x`, a reddit URL or a `reddit:x` key from /list."""
+        """`r/x`, `/r/x`, a reddit URL or a `reddit:x` key from /list.
+
+        Never anything with a space in it: /remove takes a Telegram chat by its
+        title too, and "r/forhire jobs mirror" is somebody's chat, not a name.
+        """
         r = ref.strip().lower()
+        if any(ch.isspace() for ch in r):
+            return False
         for prefix in ("https://", "http://"):
             r = r.removeprefix(prefix)
         for host in ("www.reddit.com", "old.reddit.com", "new.reddit.com", "reddit.com"):
@@ -408,12 +437,21 @@ class RedditSource:
         api = Reddit((sub,), user_agent=USER_AGENT, limit=1, retries=0,
                      follow_redirects=False)
         try:
-            async with self._turn(), api:
+            async with self._turn(patience=PROBE_PATIENCE), api:
                 items = await api.entries()
+        except _Busy as busy:
+            log.info("check of r/%s not made: Reddit is busy or asked to wait", sub)
+            if busy.wait:
+                why = f"Reddit просил не беспокоить его ещё {registry.span(busy.wait)}"
+            else:
+                why = "идёт опрос Reddit, и он пережидает его ограничения"
+            return (f"Не удалось проверить r/{html.escape(sub)}: {why}. Не добавлен —"
+                    " попробуй позже.", None)
         except RedditFatal as exc:
             log.info("subreddit r/%s refused: %s", sub, exc)
             return _refusal(sub, exc), None
         except RedditError as exc:
+            self._owe(exc)
             log.warning("could not check r/%s: %s", sub, exc)
             return (
                 f"Не удалось проверить r/{html.escape(sub)}: Reddit сейчас не отдаёт"
@@ -427,17 +465,40 @@ class RedditSource:
     # --- reading ------------------------------------------------------------
 
     @contextlib.asynccontextmanager
-    async def _turn(self):
-        """Hold the one slot there is for talking to Reddit."""
-        async with self._lock:
-            loop = asyncio.get_running_loop()
-            wait = self._last_request + REQUEST_GAP - loop.time()
-            if wait > 0:
-                await asyncio.sleep(wait)
+    async def _turn(self, patience: float | None = None):
+        """Hold the one slot there is for talking to Reddit.
+
+        Waits out REQUEST_GAP since the last request and any break Reddit named
+        itself. `patience` bounds all of that: past it _Busy is raised and
+        nothing is sent — for an /add whose admin is waiting on the answer.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = None if patience is None else loop.time() + patience
+        try:
+            async with asyncio.timeout_at(deadline):
+                await self._lock.acquire()
+        except TimeoutError:
+            raise _Busy() from None
+        try:
+            ready = max(self._last_request + REQUEST_GAP, self._not_before)
+            if ready > loop.time():
+                if deadline is not None and ready > deadline:
+                    # Reddit's wait is worth naming; our own spacing is not.
+                    named = self._not_before >= ready
+                    raise _Busy(ready - loop.time() if named else None)
+                await asyncio.sleep(ready - loop.time())
             try:
                 yield
             finally:
                 self._last_request = loop.time()
+        finally:
+            self._lock.release()
+
+    def _owe(self, exc: RedditError) -> None:
+        """Remember a wait Reddit named that nobody has sat out yet."""
+        if (retry_after := getattr(exc, "retry_after", None)) is not None:
+            self._not_before = max(self._not_before,
+                                   asyncio.get_running_loop().time() + retry_after)
 
     def _count_errors(self, api) -> None:
         """File the failed attempts the client kept count of, retries included."""
@@ -489,7 +550,8 @@ class RedditSource:
             raise
         except RedditError as exc:
             # Already retried inside the client, Retry-After and all. One quiet
-            # interval and again.
+            # interval and again — or longer, if Reddit named a longer break.
+            self._owe(exc)
             store.bump_platform(NAME, "poll_fail")
             log.error("fetch failed, retrying at the next interval: %s", exc)
             return
@@ -573,7 +635,8 @@ class RedditSource:
         entries than asked for already holds everything there is.
         """
         self._depth = depth
-        if not full or depth >= SHORT_LISTING * INTERVAL:
+        self._short = full and depth < SHORT_LISTING * INTERVAL
+        if not self._short:
             return
         store.bump_platform(NAME, "short")
         log.warning(

@@ -142,7 +142,12 @@ one Reddit would not answer about right then (a 429, the anti-bot wall, a
 timeout): the list is meant to be checked, not hopeful, and the admin is asked
 to try again in a couple of minutes. The check and the poll take turns on one
 slot and are never less than 30s apart — production's anonymous budget is about
-one request per 22–40s window. The name has to be Reddit-shaped (letters, digits
+one request per 22–40s window. A `Retry-After` too long for the poll's own
+retries is remembered and sat out by whoever asks next. The next poll waits,
+and an `/add` inside that window is refused without a request, naming how long
+Reddit asked for. A check waits at most a minute for its turn behind a poll
+that is working through its backoff, then says so rather than leaving the admin
+without an answer. The name has to be Reddit-shaped (letters, digits
 and `_`, 2–21 characters), and the list stops at 50: every subreddit takes a
 share of the same hundred entries.
 
@@ -218,7 +223,7 @@ adapter is the place for it.
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
 | `/add <@chat\|r/sub>` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
-| `/list` | anywhere | admin | sources with ids (`📬` = a forum mailbox feed), topics, subscriber count |
+| `/list` | anywhere | admin | sources with ids (`📬` = a forum mailbox feed, `👽` = a subreddit), topics, subscriber count — several messages when it does not fit in one |
 | `/stats [days] [reddit\|mail\|key\|дни]` | anywhere | admin | per-source message counts by pipeline stage, or one platform's own report |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 
