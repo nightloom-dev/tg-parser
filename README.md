@@ -701,20 +701,69 @@ git remote set-url origin https://nightloom-dev@github.com/nightloom-dev/tg-pars
 The password prompt wants a personal access token (classic with `repo`, or
 fine-grained with `Contents: Read-only`), not the account password.
 
-Typing it every run means the deploy cannot run unattended: with no terminal the
-script turns prompts off, so a cron entry fails at the pull instead of hanging.
-For unattended updates the credential has to be stored somewhere, and a
-read-only deploy key is the safer way to do that:
+### Continuous deployment
+
+Every push to `main` deploys itself: `.github/workflows/deploy.yml` sshes into
+the VPS and runs `./scripts/deploy.sh` there. The script's output is the run's
+log and its exit code the run's colour, so a failed self-check or a bot that did
+not stay up is a red run and an email, not something found a day later. The
+Actions tab can start a run by hand (`workflow_dispatch`) to redeploy without a
+new commit. Runs never overlap: a push that lands mid-deploy waits for it.
+
+Nobody is at a terminal during those runs, so the token prompt above is off and
+the pull has to authenticate by itself. A read-only deploy key does that, and is
+the safer credential to leave on the box:
 
 ```bash
-ssh-keygen -t ed25519 -N '' -f /root/.ssh/tgparser_deploy -C tgparser-vps
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/tgparser_deploy -C tgparser-vps
+git remote set-url origin git@github.com:nightloom-dev/tg-parser.git
+git config core.sshCommand "ssh -i ~/.ssh/tgparser_deploy -o IdentitiesOnly=yes"
 ```
 
 Add the public key under the repo's Settings → Deploy keys **without** write
-access, point the remote at `git@github.com:nightloom-dev/tg-parser.git`, and
-cron can run `./scripts/deploy.sh` on a timer. Never put a token in `.env`: that
-file is loaded into the bot process wholesale via `EnvironmentFile`, and a
-classic PAT grants write access to every repository you own.
+access, then run `./scripts/deploy.sh` once by hand: the first pull is where ssh
+asks to trust github.com's host key, and with nobody at the terminal later it
+would refuse instead. Never put a token in `.env`: that file is loaded into the
+bot process wholesale via `EnvironmentFile`, and a classic PAT grants write
+access to every repository you own.
+
+The runner gets in with a second key, generated anywhere and good for nothing
+but a deploy:
+
+```bash
+ssh-keygen -t ed25519 -N '' -f gha_deploy -C github-actions
+```
+
+Its public half goes into the deploying user's `~/.ssh/authorized_keys` on the
+VPS, pinned to the script:
+
+```
+command="/path/to/tg-parser/scripts/deploy.sh",restrict ssh-ed25519 AAAA... github-actions
+```
+
+`command=` runs the deploy whatever the client asks for, and `restrict` turns off
+the shell, forwarding and the pty, so a key leaked out of GitHub can redeploy
+`main` and do nothing else. The private half and the rest go into the repo's
+Settings → Secrets and variables → Actions:
+
+```bash
+gh secret set VPS_SSH_KEY < gha_deploy
+gh secret set VPS_HOST --body <host>
+gh secret set VPS_USER --body <user>
+gh secret set VPS_KNOWN_HOSTS --body "$(ssh-keyscan -p <port> <host>)"
+gh secret set VPS_PORT --body <port>   # only when sshd is not on 22
+```
+
+`VPS_KNOWN_HOSTS` pins the VPS's host key, so the runner refuses anything else
+that answers on that address — scan it from a machine that already trusts the
+VPS. Delete `gha_deploy` once it is stored. sshd has to accept the runner from
+anywhere, since GitHub's runners do not have fixed addresses.
+
+The script `sudo`s to install the unit and restart the service, and over ssh
+there is nothing to type a password into: deploy as root, or give the deploying
+user `NOPASSWD` for `systemctl`, `install` and `journalctl`. `install` as root
+writes any file, so the second is root-equivalent too — it only saves the key
+from being root's.
 
 ## Tests
 

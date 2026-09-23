@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pull, verify, restart. Run it on the VPS after every push:
+# Pull, verify, restart. Every push to main runs it on the VPS through
+# .github/workflows/deploy.yml; by hand it is the same command:
 #
 #     ./scripts/deploy.sh
 #
@@ -17,13 +18,17 @@ UNIT="/etc/systemd/system/$SERVICE.service"
 # repo: WorkingDirectory has to be right or DB_PATH resolves next to a database
 # that does not exist, and EnvironmentFile has to be right or systemd refuses to
 # spawn at all — both of which look like a bot that starts and does nothing.
+# The Actions deploy arrives as a forced ssh command, which skips the profile
+# that uv's installer puts itself on PATH from, so its two homes are added here.
+PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 UV="$(command -v uv || true)"
 [ -n "$UV" ] || { echo "uv is not on PATH" >&2; exit 1; }
 [ -f "$ROOT/.env" ] || { echo "no .env in $ROOT — copy .env.example and fill it in" >&2; exit 1; }
 
 # The token is typed in here, at every run, and stored nowhere. Git's own prompt
 # does that already and hides the input, so there is nothing to implement — but
-# under cron there is no terminal to type into, and a prompt would hang forever.
+# under the Actions deploy there is no terminal to type into, and a prompt would
+# hang forever.
 if [ "${SKIP_PULL:-}" = "1" ]; then
     echo "SKIP_PULL=1 — deploying the working tree, not fetching"
 else
