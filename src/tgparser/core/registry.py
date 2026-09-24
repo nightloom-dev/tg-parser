@@ -196,8 +196,9 @@ def legend(sources: list[Source]) -> dict[str, list[str]]:
 # an outage at the other end and there is nothing to do but keep trying quietly.
 RESTART_MIN = 5.0
 RESTART_MAX = 300.0
-# A run that lasted this long counts as healthy, so the next failure starts the
-# backoff over instead of inheriting yesterday's five minutes.
+# A run that lasted this long, and got a clean cycle in along the way, counts as
+# healthy, so the next failure starts the backoff over instead of inheriting
+# yesterday's five minutes.
 STABLE_AFTER = 60.0
 # Same shape as llm._health and mail._health: a run of crashes reaches the
 # admins, one does not, and a source that stays down does not repeat itself
@@ -278,7 +279,12 @@ async def supervise(source: Source, sink: Sink) -> None:
             log.exception("source %s crashed", source.name)
             state["error"] = f"{type(exc).__name__}: {exc}"
         state["restarts"] += 1
-        if asyncio.get_running_loop().time() - started >= STABLE_AFTER:
+        # Time alone is not health. A polling source waits out its interval
+        # first and asks second, so one whose first request fails every time
+        # still ran for minutes before each crash — and read as recovered
+        # every time, so its crashes never added up to an alert.
+        lasted = asyncio.get_running_loop().time() - started >= STABLE_AFTER
+        if lasted and state["last_ok"] >= state["started_at"]:
             delay = RESTART_MIN
             # A source that ran an hour and then died is not the one to shout
             # about; the counter is for the one that cannot get off the ground.
