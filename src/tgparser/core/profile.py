@@ -28,9 +28,15 @@ _CASE = re.compile(r"^##[ \t]+(.+?)[ \t]*$", re.M)
 
 
 def _read(name: str) -> str:
+    path = Path(cfg.profile_dir) / name
     try:
-        raw = (Path(cfg.profile_dir) / name).read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeDecodeError) as exc:
+        # Read on every scored order, so this must not raise: an unreadable
+        # file is scored against as an empty one, and said so.
+        log.warning("cannot read %s: %s", path, exc)
         return ""
     return _COMMENT.sub("", raw).strip()
 
@@ -49,12 +55,20 @@ def cases() -> frozenset[str]:
 
 
 def validate() -> None:
-    """Fail fast when scoring is on and there is nothing to score against."""
+    """Fail fast when scoring is on and there is nothing to score against.
+
+    Scoring is on by default, so this runs on every start — and deploy.sh runs
+    the self-check, which calls it against the repo's own profile, before it
+    restarts anything: a team.md that would stop the bot stops the deploy
+    first, with the old process still running."""
     if not cfg.score_tiers:
         return
     where = Path(cfg.profile_dir).resolve()
     if not team():
-        raise SystemExit(f"SCORE_TIERS is set, but {where / TEAM} is missing or empty")
+        raise SystemExit(
+            f"orders are scored against {where / TEAM}, and it is missing, empty or"
+            " unreadable. Fill it in, or set SCORE_TIERS= (empty) to turn scoring off"
+        )
     if not cases():
         log.warning("%s has no '## ' cases: orders are scored against %s alone",
                     where / PORTFOLIO, TEAM)

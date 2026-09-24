@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import logging  # noqa: E402
 
-from src.tgparser.core import notify, pipeline, store  # noqa: E402
+from src.tgparser.core import notify, pipeline, profile, store  # noqa: E402
 from src.tgparser.core.config import cfg  # noqa: E402
 from src.tgparser.core.models import Post  # noqa: E402
 from src.tgparser.delivery import telegram as delivery  # noqa: E402
@@ -66,6 +66,8 @@ async def dump(ref: str, limit: int, out: Path) -> None:
                 "username": getattr(entity, "username", None),
                 "msg_id": msg.id,
                 "sender": tg._sender_handle(msg),
+                # When it was posted: the score reads it to tell a stale order.
+                "date": int(msg.date.timestamp()) if msg.date else 0,
                 "text": text,
             }, ensure_ascii=False) + "\n")
             written += 1
@@ -75,6 +77,7 @@ async def dump(ref: str, limit: int, out: Path) -> None:
 
 async def run(path: Path) -> None:
     store.connect()
+    profile.validate()
     context: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=cfg.context_size + 1))
     counts: dict[str, int] = defaultdict(int)
 
@@ -90,6 +93,8 @@ async def run(path: Path) -> None:
             text=row["text"],
             url=tg.link_for(row["chat_id"], row.get("username"), row["msg_id"]),
             author=row.get("sender"),
+            # Captures made before the date was recorded score as "posted: unknown".
+            created_at=row.get("date", 0),
             context=tuple(ctx),
             raw=row,
         ))

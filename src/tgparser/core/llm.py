@@ -331,17 +331,25 @@ _FENCE = re.compile(r"```(?:json)?\s*(.+?)\s*```", re.S)
 
 
 def _loads(raw: str) -> dict:
-    """json.loads, then the two ways a model gets JSON almost right."""
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        pass
-    fenced = _FENCE.search(raw)
-    if fenced:
-        return json.loads(fenced.group(1))
+    """json.loads, then the two ways a model gets JSON almost right.
+
+    Only an object counts. Every caller reads keys off the result, so a bare
+    `4` or a list — both perfectly valid JSON — would otherwise get past this
+    and blow up there, instead of being retried like any other non-answer.
+    """
+    candidates = [raw]
+    if fenced := _FENCE.search(raw):
+        candidates.append(fenced.group(1))
     start, end = raw.find("{"), raw.rfind("}")
     if start != -1 and end > start:
-        return json.loads(raw[start:end + 1])
+        candidates.append(raw[start:end + 1])
+    for text in candidates:
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            return data
     raise json.JSONDecodeError("no JSON object in the response", raw, 0)
 
 
@@ -468,9 +476,36 @@ def _posted(at: int, now: datetime) -> str:
     if not at:
         return "unknown"
     posted = datetime.fromtimestamp(at, now.tzinfo)
-    hours = max(0.0, (now - posted).total_seconds() / 3600)
+    # From the timestamps, not `now - posted`: two datetimes sharing a tzinfo
+    # are subtracted as wall-clock times, an hour off across a DST change.
+    hours = max(0.0, (now.timestamp() - at) / 3600)
     ago = f"{hours:.0f} h ago" if hours < 48 else f"{hours / 24:.0f} days ago"
     return f"{posted:%Y-%m-%d %H:%M} ({ago})"
+
+
+def _level(raw: object) -> int | None:
+    """The score as one of 1..5, or None. A whole float and a number sent as a
+    string still count; True does not, though Python would call it 1."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    if isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdigit():
+        raw = int(raw.strip())
+    return raw if isinstance(raw, int) and raw in SCORE_LEVELS else None
+
+
+def _cited(raw: object) -> list[str]:
+    """Portfolio cases the model named that portfolio.md actually has, spelled
+    the way portfolio.md spells them. At most two."""
+    known = {case.casefold(): case for case in profile.cases()}
+    found: list[str] = []
+    for item in raw if isinstance(raw, list) else []:
+        name = str(item).strip().lstrip("#").strip().strip("\"'«»").strip()
+        case = known.get(name.casefold())
+        if case and case not in found:
+            found.append(case)
+    return found[:2]
 
 
 async def score_order(payload: dict, text: str, posted_at: int = 0) -> dict | None:
@@ -479,11 +514,23 @@ async def score_order(payload: dict, text: str, posted_at: int = 0) -> dict | No
     could not be scored — and then the card goes out as it always did.
 
     Called once per *new* order, next to draft_reply and with the same contract:
-    never raises, and a provider that hangs loses the score, not the order. What
-    can be checked here is not taken on trust: the number has to be one of the
-    five, a stale order is capped whatever the model said, and a case is kept
-    only when portfolio.md has a heading by exactly that name.
+    never raises, whatever breaks — the provider, the answer, the profile on
+    disk — and a provider that hangs loses the score, not the order.
     """
+    try:
+        return await asyncio.wait_for(_score(payload, text, posted_at), cfg.score_timeout)
+    except TimeoutError:
+        log.warning("score timed out after %ss", cfg.score_timeout)
+    except Exception:
+        log.exception("score failed")
+    return None
+
+
+async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
+    """score_order without the guard. What can be checked here is not taken on
+    trust: the number has to be one of the five, a stale order is capped
+    whatever the model said, and a case is kept only when portfolio.md has a
+    heading by that name."""
     now = datetime.now(config.tz())
     head = [f"TODAY: {now:%Y-%m-%d %H:%M}", f"POSTED: {_posted(posted_at, now)}"]
     if payload.get("tier") == "b":
@@ -501,29 +548,15 @@ async def score_order(payload: dict, text: str, posted_at: int = 0) -> dict | No
         team=profile.team() or "(empty)",
         portfolio=profile.portfolio() or "(empty: judge by TEAM alone)",
     )
-    try:
-        data = await asyncio.wait_for(
-            _json_call(cfg.model_score, prompt, user), cfg.score_timeout
-        )
-    except TimeoutError:
-        log.warning("score timed out after %ss", cfg.score_timeout)
-        return None
-    except Exception:
-        log.exception("score failed")
-        return None
-    try:
-        n = int(str(data.get("score")).strip())
-    except ValueError:
-        n = 0
-    if n not in SCORE_LEVELS:
+    data = await _json_call(cfg.model_score, prompt, user)
+    n = _level(data.get("score"))
+    if n is None:
         log.warning("score is not 1..5: %.100r", data.get("score"))
         return None
-    stale = data.get("stale") is True
+    stale = data.get("stale") in (True, "true")
     if stale:
         n = min(n, STALE_CAP)
-    known = profile.cases()
-    cited = data.get("cases") if isinstance(data.get("cases"), list) else []
-    cases = [c for c in (str(x).strip().strip("\"'«»") for x in cited) if c in known][:2]
+    cases = _cited(data.get("cases"))
     summary = str(data.get("summary") or "").strip()[:SCORE_SUMMARY_CHARS]
     log.info("score %d/5%s, %d case(s)", n, " (stale)" if stale else "", len(cases))
     return {"n": n, "summary": summary, "cases": cases, "stale": stale}

@@ -16,9 +16,9 @@ work for hire (self-promo, ads, digests, bait, non-dev roles) is counted in
 `/stats` but never delivered.
 
 Every order that survives all of that and turns out to be new also gets a
-drafted first message to the client, one button-tap away from the card, and —
-with `SCORE_TIERS` set — a score from 1 to 5 on how well it fits the team,
-read against the team's own [profile](#order-scoring). The message itself is
+drafted first message to the client, one button-tap away from the card, and a
+score from 1 to 5 on how well it fits the team, read against the team's own
+[profile](#order-scoring). The message itself is
 kept whole, one tap away from the card too.
 
 A third, much simpler source rides alongside them: the n8n and Make community
@@ -231,7 +231,7 @@ adapter is the place for it.
 | `/list [telegram\|reddit\|mail]` | anywhere | admin | one message per platform with its feeds and ids (`📬` = a forum mailbox feed, `👽` = a subreddit), then topics and subscriber count; with a name, that platform alone |
 | `/stats [days] [telegram\|reddit\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
-| 📄 «исходный текст» on a card | anywhere | anyone | the message the order was read from, whole, in your DM (`/start text_<id>`, which subscribes nobody) |
+| 📄 «исходный текст» on a card | anywhere | anyone | the message the order was read from, whole, in your DM (a signed `/start text_<id>_<sig>`, which subscribes nobody) |
 
 The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the public
@@ -587,20 +587,37 @@ to one to three lines — what was built, the stack, the domain, the size — an
 no client names; past about 12 000 characters the startup log says so, because
 every scored order pays for all of it.
 
-Scoring is off until `SCORE_TIERS` names a tier: `a b` scores doubtful cards
-too, which are the ones read by hand and the ones a score saves most time on;
-`a` scores clean orders only. With it on, a missing or empty `team.md` stops the
-start; a portfolio with no cases yet is a warning, and orders are then scored
-against `team.md` alone. `/status` shows what is on, the model and how many
-cases the portfolio has.
+Scoring is on out of the box, for both tiers: doubtful cards are the ones read
+by hand, so the ones a score saves most time on. There is nothing to switch on;
+`SCORE_TIERS` is only there to narrow it — `a` scores clean orders only, an
+empty value turns it off — and anything else in it (`true`, `1`) stops the
+start rather than quietly reading as "off". A missing, empty or unreadable
+`team.md` stops the start too, and since the self-check validates the repo's
+own profile, `deploy.sh` refuses such a commit before restarting anything. A
+portfolio with no cases yet is only a warning: orders are then scored against
+`team.md` alone. `/status` shows what is on, the model and how many cases the
+portfolio has.
+
+If the score itself breaks — the provider hangs, answers a bare number, the
+profile cannot be read — the card goes out without it. The order is already
+stored by then, so a card that is not sent is an order lost for good, and the
+score is never worth that. A repost folded in while the card was waiting on
+the score or the draft is on the card when it goes out.
 
 Every order also keeps the message it was read from, whole, in `orders.text`.
 The card links to it next to the client — `👤 @client · 📄 исходный текст` — as
-a deep link into the bot, `/start text_<id>`: the text arrives in the DM of
-whoever tapped it, like the draft does, and that `/start` subscribes nobody.
+a deep link into the bot, `/start text_<id>_<sig>`: the text arrives in the DM
+of whoever tapped it, like the draft does, and that `/start` subscribes nobody.
 The source link on the card goes to the chat, which is no help once the client
 has deleted the post or to a reader who is not a member there. The text lives
 as long as the order does; an order from before this was kept says so.
+
+The link is signed — an HMAC of the order id keyed off `BOT_TOKEN` — because
+order ids count up from one, and unsigned, every order still on disk would be
+a loop away for anyone who can find the bot. Rotating the token retires the
+links on old cards, which only live a week anyway. The bot learns its own
+username for the link at startup and keeps retrying until Telegram answers, so
+a `getMe` that failed once does not leave every card without it.
 
 ## Forum job boards, by mail
 

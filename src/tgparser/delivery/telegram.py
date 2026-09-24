@@ -20,10 +20,13 @@ from is pulled the same way, through a link next to the client.
 """
 
 import asyncio
+import hashlib
+import hmac
 import html
 import json
 import logging
 import os
+import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -88,8 +91,19 @@ NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 # was read from is a t.me deep link into this bot. Empty until then — and in
 # tests and replays, which never start polling — and a card simply has no link.
 BOT_USERNAME = ""
-# `/start text_<order id>`: what that link sends. Telegram allows [A-Za-z0-9_-].
+# `/start text_<order id>_<signature>`: what that link sends. Signed, because
+# order ids count up from one: unsigned, the text of every order still on disk
+# would be a loop away for anyone who finds the bot. Keyed off the bot token,
+# so rotating it retires the links on old cards — which only live a week.
+# Telegram allows [A-Za-z0-9_-] and 64 characters; this is at most 36.
 TEXT_START = "text_"
+_TEXT_REF = re.compile(r"([0-9]{1,18})_([0-9a-f]{12})")
+# Telegram's ceiling on a message, counted in UTF-16 units — the stricter of the
+# ways it may be counted, so an emoji-heavy post cannot slip over it. Leaves
+# room for the header above the text.
+SOURCE_TEXT_UNITS = 3900
+# Keeps the username retry alive: the loop holds only a weak reference to a task.
+_background: set[asyncio.Task] = set()
 
 
 async def _no_sources(_: str) -> str:
@@ -169,6 +183,16 @@ def _score_lines(score: dict) -> list[str]:
     return lines
 
 
+def _text_sig(order_id: int) -> str:
+    key = BOT_TOKEN.encode()
+    return hmac.new(key, f"{TEXT_START}{order_id}".encode(), hashlib.sha256).hexdigest()[:12]
+
+
+def text_ref(order_id: int) -> str:
+    """The /start argument that fetches this order's text, signed."""
+    return f"{TEXT_START}{order_id}_{_text_sig(order_id)}"
+
+
 def _text_link(order_id: int | None) -> str:
     """Link to the message this order was read from, sent by the bot in DM.
 
@@ -176,7 +200,7 @@ def _text_link(order_id: int | None) -> str:
     client has deleted the post or when the reader is not a member there."""
     if not (BOT_USERNAME and order_id):
         return ""
-    url = f"https://t.me/{BOT_USERNAME}?start={TEXT_START}{order_id}"
+    url = f"https://t.me/{BOT_USERNAME}?start={text_ref(order_id)}"
     return f'📄 <a href="{url}">исходный текст</a>'
 
 
@@ -276,21 +300,40 @@ def render_draft(payload: dict) -> str:
     )
 
 
-def render_source(ref: str) -> str:
-    """The message an order was read from, whole, for the card's text link."""
-    row = store.get_order(int(ref)) if ref.isdigit() else None
+def _cut_units(text: str, limit: int) -> str:
+    """At most `limit` UTF-16 units of `text`, with an ellipsis when cut."""
+    units = 0
+    for i, ch in enumerate(text):
+        units += 2 if ord(ch) > 0xFFFF else 1
+        if units > limit - 1:
+            return text[:i] + "…"
+    return text
+
+
+def render_source(arg: str) -> str:
+    """The message an order was read from, whole, for the card's text link.
+
+    `arg` is what came after /start, from anyone at all: nothing is looked up
+    until its signature checks out."""
+    ref = _TEXT_REF.fullmatch(arg.removeprefix(TEXT_START))
+    if ref is None or not hmac.compare_digest(ref[2], _text_sig(int(ref[1]))):
+        return "Ссылка не подходит — открой её с карточки заказа."
+    row = store.get_order(int(ref[1]))
     if row is None:
         return f"Заказ не найден — в базе они живут {ORDER_DAYS} дн."
     if not row["text"]:
         return ("Исходный текст этого заказа не сохранён: он пришёл раньше, "
                 "чем бот начал их хранить.")
     payload, links = json.loads(row["payload"]), json.loads(row["links"])
-    head = f"📄 <b>{html.escape(str(payload.get('role') or 'Заказ'))}</b> · исходный текст"
+    role = str(payload.get("role") or "Заказ")[:100]
+    head = f"📄 <b>{html.escape(role)}</b> · исходный текст"
     if links:
         head += f' · <a href="{html.escape(links[0])}">источник</a>'
     # One element on purpose: _clip drops whole lines first, and the text is the
-    # line that must survive. Cut instead, never through an entity.
-    return _clip([f"{head}\n\n{html.escape(row['text'])}"])
+    # line that must survive. Cut to fit before escaping, so the cut never
+    # lands inside an entity; _clip stays as the backstop.
+    body = html.escape(_cut_units(row["text"], SOURCE_TEXT_UNITS))
+    return _clip([f"{head}\n\n{body}"])
 
 
 # A topic off a forum job board, as it arrived by mail. No tier and no model
@@ -993,6 +1036,32 @@ def help_text(admin: bool) -> str:
     return _clip(lines)
 
 
+async def _learn_username() -> None:
+    """For the text link on cards, retried until Telegram answers: a card
+    without the link is still a card, but a getMe that failed once at startup
+    would otherwise leave every card without it until the next restart."""
+    global BOT_USERNAME
+    delay = 5.0
+    while not BOT_USERNAME:
+        try:
+            BOT_USERNAME = (await bot.me()).username or ""
+        except Exception as exc:
+            log.warning("could not learn the bot's username, retrying in %.0fs"
+                        " (cards go without a text link until then): %s", delay, exc)
+        if not BOT_USERNAME:
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 300.0)
+
+
+@dp.startup()
+async def _start_learning_username() -> None:
+    # A task, not an await: startup hooks run before polling does, and a getMe
+    # that will not answer must not hold the whole bot up.
+    task = asyncio.create_task(_learn_username())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
 @dp.startup()
 async def _publish_commands() -> None:
     """Fill Telegram's own command menu.
@@ -1021,17 +1090,6 @@ async def _publish_commands() -> None:
             log.warning("no command menu for admin %s", user_id)
 
 
-@dp.startup()
-async def _learn_username() -> None:
-    """For the text link on cards. A card without it is still a card."""
-    global BOT_USERNAME
-    try:
-        BOT_USERNAME = (await bot.me()).username or ""
-    except TelegramAPIError:
-        log.warning("could not learn the bot's username: cards go without a text link",
-                    exc_info=True)
-
-
 @dp.message(Command("start"))
 async def cmd_start(m: Message, command: CommandObject) -> None:
     if m.chat.type != ChatType.PRIVATE:
@@ -1042,8 +1100,7 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
     if (args := command.args or "").startswith(TEXT_START):
         # A card's text link, not a subscription: whoever taps it in a group
         # feed wants that one message, not every order in their DM from now on.
-        await m.answer(render_source(args.removeprefix(TEXT_START)),
-                       link_preview_options=NO_PREVIEW)
+        await m.answer(render_source(args), link_preview_options=NO_PREVIEW)
         return
     store.add_subscriber(m.chat.id)
     await m.answer("Подписка на заказы включена. ✅\n\n" + help_text(is_admin(m)))

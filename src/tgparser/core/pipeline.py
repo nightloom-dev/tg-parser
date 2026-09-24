@@ -113,7 +113,17 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         llm.score_order(payload, post.text, post.created_at)
         if tier in cfg.score_tiers else _nothing(),
         llm.draft_reply(payload, post.text) if tier in cfg.reply_tiers else _nothing(),
+        return_exceptions=True,
     )
+    # Both promise never to raise. One that breaks the promise anyway costs its
+    # own half and never the card: the order is already stored and counted, so
+    # a card that is not sent now is an order lost for good — and every repost
+    # of it would be folded into that card nobody ever saw.
+    for what, result in (("score", score), ("draft", draft)):
+        if isinstance(result, BaseException):
+            log.error("order %s: %s failed", order_id, what, exc_info=result)
+    score = None if isinstance(score, BaseException) else score
+    draft = None if isinstance(draft, BaseException) else draft
     if score:
         payload["score"] = score
     if draft:
@@ -121,7 +131,11 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         store.bump(post.source, "replies")
     if score or draft:
         store.update_payload(order_id, payload)
-    await notify.deliver(order_id, payload, [post.url])
+    # Reposts folded in while those two were on their way already tried to
+    # refresh a card that did not exist yet: send it with every link it has by
+    # now, not only the one it started with.
+    row = store.get_order(order_id)
+    await notify.deliver(order_id, payload, json.loads(row["links"]) if row else [post.url])
 
 
 async def _nothing() -> None:
