@@ -4022,7 +4022,7 @@ def test_hn_feeds_the_same_queue_as_the_others():
 
         asyncio.run(source._poll(api, pipeline.sink))
         assert drain() == [], "the same answer twice is one post"
-        assert api.searched == ["freelancer"], "the threads are searched for once an hour"
+        assert api.searched == ["freelancer", "freelancer"], "the threads are searched for every poll"
         _, since = api.asked[-1]
         assert abs(since - (started - hn.OVERLAP)) <= 2, \
             "the next read starts an overlap behind the last one, for Algolia's indexing lag"
@@ -4030,7 +4030,6 @@ def test_hn_feeds_the_same_queue_as_the_others():
         # A new month's thread turns up: it has never been read, so this read
         # reaches back to MAX_AGE once, for every thread — the rest is repeats.
         api.found["freelancer"] = [story, hn_story(new_sid, age=60)]
-        source._next_find = 0.0
         asyncio.run(source._poll(api, pipeline.sink))
         ids, since = api.asked[-1]
         assert set(ids) == {sid, new_sid} and since <= int(time.time()) - hn.MAX_AGE + 2
@@ -4404,25 +4403,23 @@ def test_hn_one_broken_search_does_not_stop_the_others():
                                  pipeline.sink))
         assert len(drain()) == 2
 
-        # An hour later the hiring search breaks. The freelancer thread, and the
-        # hiring story already found, are still read.
+        # At the next poll the hiring search breaks. The freelancer thread, and
+        # the hiring story already found, are still read.
         broken = FakeAlgolia({"freelancer": [free]},
                              [hn_hit(HN_ORDER, sid_hiring, 91000413),
                               hn_hit(HN_ORDER, sid_free, 91000414)],
                              failing={"hiring": hn_api.HNFatal("HTTP 400: bad query")})
-        source._next_find = 0.0
         asyncio.run(source._poll(broken, pipeline.sink))
         assert sorted(p.external_id for p in drain()) == ["91000413", "91000414"]
         assert set(broken.asked[-1][0]) == {sid_hiring, sid_free}
-        assert source._failed == {"hiring"} and source._next_find == 0.0, \
-            "searched for again at the next poll, not in an hour"
+        assert source._failed == {"hiring"} and broken.searched == ["hiring", "freelancer"]
         assert not any("Who is hiring?" in text for text in alerts), \
             "a search that failed is not a thread gone"
 
         # It comes back.
         asyncio.run(source._poll(FakeAlgolia({"hiring": [hiring], "freelancer": [free]}),
                                  pipeline.sink))
-        assert source._failed == set() and source._next_find > 0
+        assert source._failed == set(), "and the next poll's search clears it"
 
     # The very first search has nothing to fall back on: that poll fails.
     first = hn.HNSource()

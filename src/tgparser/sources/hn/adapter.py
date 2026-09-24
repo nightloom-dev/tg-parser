@@ -33,9 +33,10 @@ NAME = "hn"
 ITEM = "https://news.ycombinator.com/item?id="
 
 # --- settings ----------------------------------------------------------------
-# Seconds between polls. Only how late an order may arrive: the API is free and
-# ~8 requests an hour is nothing against its published 10 000.
-INTERVAL = float(os.environ.get("HN_INTERVAL", "600"))
+# Seconds between polls. Only how late an order may arrive: the API is free, and
+# three requests a poll — two searches and one read — is ~36 an hour against its
+# published 10 000. Nothing is worth saving at that price.
+INTERVAL = float(os.environ.get("HN_INTERVAL", "300"))
 # Oldest comment, in seconds, still read as new. The claim in `seen` is kept a
 # week (store.CLAIM_KEEP), and a comment older than that would be claimed,
 # billed and delivered all over again. Also the most a restart after an outage
@@ -45,10 +46,6 @@ MAX_AGE = int(os.environ.get("HN_MAX_AGE", str(3 * 86400)))
 # every thread in that list, so this module never has to name one.
 WANTED = [word.lower() for word in words("HN_THREADS", " ".join(t.key for t in THREADS))]
 
-# How often the threads are searched for again. A new month's thread is found
-# within this of being posted, and nothing in it is lost to the wait: a story
-# no read has covered yet is read back to MAX_AGE.
-FIND_EVERY = 3600.0
 # How far back a story still counts as one of the threads being read. A month
 # and a bit, because the previous month's thread keeps getting the odd comment
 # in the first days of the next one.
@@ -162,7 +159,6 @@ class HNSource:
         # supervise() keeps this object across restarts.
         self._stories: dict[str, list[dict]] | None = None
         # On the loop's clock. Zero means never, so a cold start is immediate.
-        self._next_find = 0.0
         self._next_poll = 0.0
         # {story id: wall-clock time of the last read that covered it}. Where the
         # next read of that story starts, less OVERLAP.
@@ -315,13 +311,11 @@ class HNSource:
         # Taken before the request: whatever is posted while it is on its way
         # may or may not be in the answer, so the next read starts from here.
         now = int(time.time())
-        loop = asyncio.get_running_loop()
         try:
-            if self._stories is None or loop.time() >= self._next_find:
-                # Searched again at the next poll, not in an hour, when any of
-                # the searches failed.
-                if await self._find(api, now):
-                    self._next_find = loop.time() + FIND_EVERY
+            # Every poll, not once in a while: a search is one small request,
+            # and a new month's thread — the busiest hours of the month — is
+            # then read from the first poll after it is posted.
+            await self._find(api, now)
             reading = {story["id"]: (thread, story)
                        for thread in selected() for story in self._stories.get(thread.key, [])}
             # One request covers every thread, so it starts where the one read
@@ -372,11 +366,11 @@ class HNSource:
             log.info("%d new of %d fetched", fresh, len(hits))
         await self._check_missing(now)
 
-    async def _find(self, api: Algolia, now: int) -> bool:
+    async def _find(self, api: Algolia, now: int) -> None:
         """This month's threads and last month's, for everything HN_THREADS names.
 
-        True when every search came back. One that fails keeps what it found
-        last time, so a thread whose search breaks — a new entry with a query
+        A search that fails keeps what it found last time and is tried again at
+        the next poll, so a thread whose search breaks — a new entry with a query
         Algolia refuses — does not stop the others being read. Only the very
         first search has nothing to fall back on, and fails the poll.
         """
@@ -406,7 +400,6 @@ class HNSource:
         # place in the cursor goes with it.
         live = {story["id"] for stories in found.values() for story in stories}
         self._asked = {sid: at for sid, at in self._asked.items() if sid in live}
-        return not failed
 
     async def _check_missing(self, now: float) -> None:
         """Say so when a thread stops being posted.

@@ -236,13 +236,14 @@ is what it is read for. The freelancer thread lost its official poster in
 November 2025; since then whoever gets there first posts it (twice, in
 September 2026), it is a fifth of the size, and in 2026 it has carried at most
 one client order a month among the "SEEKING WORK" ads. Expect a handful of cards
-a month from HN, nearly all from "Who is hiring?". It costs ~8 requests an hour
-and a stage-1 batch or two; stage 2 sees only what stage 1 lets through.
+a month from HN, nearly all from "Who is hiring?". It costs ~36 requests an
+hour — three a poll, against Algolia's 10 000 — and a stage-1 batch or two;
+stage 2 sees only what stage 1 lets through.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `HN_THREADS` | every thread in the list | which threads, by their key in `sources/hn/threads.py` — today `hiring freelancer` |
-| `HN_INTERVAL` | `600` | seconds between polls — how late an order may arrive, nothing more |
+| `HN_INTERVAL` | `300` | seconds between polls — how late an order may arrive, nothing more |
 | `HN_MAX_AGE` | `259200` | oldest comment, in seconds, still read as new; has to stay under the 7-day claim retention |
 
 **The list of threads is code, the choice is configuration.** Each entry in
@@ -254,8 +255,9 @@ is asked, and a phrase search also finds every post *about* the thread
 ("Ask HN: 'Freelancer? Seeking freelancer?' threads gone?"). Threads are not
 managed with `/add`: a monthly thread has no id until its month starts.
 
-**Finding the threads.** Once an hour, one search per thread for stories
-within the last 40 days whose title matches. The previous month's thread stays
+**Finding the threads.** At every poll, one search per thread for stories
+within the last 40 days whose title matches — a new month's thread, the busiest
+hours of the month, is read from the first poll after it is posted. The previous month's thread stays
 on the list into the next month, for its stragglers; two stories in one month
 are both read. A thread belongs to the month in its title — one posted late
 on the 30th for the next month is the next month's — or, with no month in the

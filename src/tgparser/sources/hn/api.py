@@ -36,7 +36,7 @@ MAX_HITS = 1000
 # budget anything is expected to reach.
 MAX_REQUESTS = 20
 TIMEOUT = 30.0
-# Algolia almost never throttles at this rate — ~8 requests an hour against a
+# Algolia almost never throttles at this rate — ~36 requests an hour against a
 # published 10 000 — so a failure is usually a blip, and two quick retries are
 # cheaper than an interval lost to one.
 RETRIES = 2
