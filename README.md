@@ -565,7 +565,9 @@ The scale is anchored to conditions the model can check — a 5 is a direction
 and stack `team.md` lists, a close case in the portfolio, a scope that can be
 estimated, a budget not under any minimum `team.md` names — because without
 anchors nearly everything comes back a 4. The reasons are asked for before the
-number, for the same reason. What the team takes or refuses lives in the
+number, for the same reason. When `team.md` lists what the team takes in order
+of priority, the rank breaks the tie for an order that sits between two levels,
+and moves it no further. What the team takes or refuses lives in the
 profile and not in the prompt: a change of positioning is a change to
 `team.md`, the way the reply's facts live in `REPLY_ABOUT_US`. The profile goes
 first in the request and is the same string every time, so a provider that

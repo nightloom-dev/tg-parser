@@ -799,6 +799,7 @@ def test_score_reads_the_profile_and_distrusts_the_model():
             assert "Смарт-контракты на Solidity" in system and "## Бот записи" in system, \
                 "the profile reaches the model"
             assert "заметка для себя" not in system, "the comments in it do not"
+            assert "order of priority" in system, "a ranked list of what we take breaks ties"
             assert "TODAY:" in user and "3 days ago" in user, "the model can tell a stale order"
             assert STAKING in user and "Hardhat" in user, "the client's words and the fields"
             assert "STAGE 2 FLAG" not in user, "a clean order carries no flag"

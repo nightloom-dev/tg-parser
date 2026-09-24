@@ -231,6 +231,10 @@ not list, never assume the client will pay more than stated. A STAGE 2 FLAG, whe
 there is one, is what already made the order doubtful: weigh it against what TEAM \
 says about it.
 
+TEAM may list what it takes in order of priority. When an order sits between two \
+levels, the rank of its direction decides: near the top of that list it takes the \
+higher level, near the bottom the lower one. The rank never moves an order further.
+
 Return JSON only, keys in this order — the reasons first, the number last:
 {{
   "fit":     ["what matches: direction, stack, domain; a few words each"],
