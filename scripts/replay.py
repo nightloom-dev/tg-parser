@@ -7,6 +7,10 @@ real pipeline offline.
     # 2. replay as many times as you like while editing prompts
     uv run python scripts/replay.py run samples.jsonl
 
+A capture from any other source works the same way: a row that carries its own
+`source`, `external_id` and `url` is replayed as that post, whatever platform it
+came from. scripts/hnprobe.py writes rows like that for Hacker News.
+
 Replay drives the actual pipeline module — batching, both LLM stages, dedup, the
 score and the drafted reply — so what it prints is what the bot would have
 posted. Nothing is sent.
@@ -83,6 +87,21 @@ async def run(path: Path) -> None:
 
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
     for row in rows:
+        if "source" in row:
+            # Already a normalised post, context and all — another platform's
+            # capture, which has no chat to rebuild the context from.
+            await pipeline.queue.put(Post(
+                source=row["source"],
+                external_id=str(row["external_id"]),
+                text=row["text"],
+                url=row["url"],
+                author=row.get("author"),
+                created_at=row.get("created_at", 0),
+                context=tuple(row.get("context") or ()),
+                raw=row,
+            ))
+            counts[row["source"]] += 1
+            continue
         ctx = context[row["chat_id"]]
         # Straight onto the queue rather than through pipeline.sink: a replay is
         # run over the same capture again and again, and the claim ledger would
@@ -101,7 +120,7 @@ async def run(path: Path) -> None:
         ctx.append(row["text"])
         counts[row["chat"] or "?"] += 1
 
-    print(f"replaying {len(rows)} messages from {len(counts)} chat(s)\n")
+    print(f"replaying {len(rows)} messages from {len(counts)} feed(s)\n")
     worker = asyncio.create_task(pipeline.run())
     while not pipeline.queue.empty():
         await asyncio.sleep(0.5)

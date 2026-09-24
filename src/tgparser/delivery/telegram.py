@@ -388,10 +388,10 @@ COUNTER_LABELS = (
     # one was, and it was lost on the way out.
     ("failed", "не доставлено"),
 )
-# The same funnel, in the words that fit each platform. Telegram and Reddit
-# go through the models, so theirs is the wide table with the filter spelled
-# out; the mailbox has no model at all, so "passed" is a first post, "orders"
-# a card sent, and "maybe" is never anything but zero.
+# The same funnel, in the words that fit each platform. Telegram, Reddit and
+# Hacker News go through the models, so theirs is the wide table with the filter
+# spelled out; the mailbox has no model at all, so "passed" is a first post,
+# "orders" a card sent, and "maybe" is never anything but zero.
 PLATFORM_COLUMNS = {
     "telegram": (
         ("Чат", None),
@@ -409,6 +409,14 @@ PLATFORM_COLUMNS = {
         ("Спорные", "maybe"),
         ("Дубли", "dupes"),
     ),
+    "hn": (
+        ("Тред", None),
+        ("Прочитано", "seen"),
+        ("Прошло фильтр", "passed"),
+        ("Заказы", "orders"),
+        ("Спорные", "maybe"),
+        ("Дубли", "dupes"),
+    ),
     "mail": (
         ("Форум", None),
         ("Писем", "seen"),
@@ -418,7 +426,9 @@ PLATFORM_COLUMNS = {
         ("Дубли", "dupes"),
     ),
 }
-PLATFORM_NAMES = {"telegram": "Telegram", "reddit": "Reddit", "mail": "Почта"}
+PLATFORM_NAMES = {
+    "telegram": "Telegram", "reddit": "Reddit", "hn": "Hacker News", "mail": "Почта",
+}
 # The platform's own counters (store.bump_platform), in the order they happen.
 # `err:<kind>` rows are spelled out separately, from ERROR_LABELS.
 OPS_LABELS = {
@@ -430,6 +440,13 @@ OPS_LABELS = {
         ("stale", "старых пропущено"),
         ("short", "выдача короче интервала"),
     ),
+    "hn": (
+        ("poll", "опросов"),
+        ("poll_fail", "неудачных"),
+        ("fetched", "комментариев получено"),
+        ("fresh", "новых"),
+        ("no_thread", "тред за месяц не найден"),
+    ),
     "mail": (
         ("cycle", "циклов"),
         ("cycle_fail", "неудачных"),
@@ -440,7 +457,7 @@ OPS_LABELS = {
 ERROR_LABELS = {
     "429": "429", "5xx": "5xx", "antibot": "анти-бот", "timeout": "таймаут",
     "net": "сеть", "notfeed": "не лента", "redirect": "редирект", "fatal": "отказ",
-    "error": "прочее", "imap": "IMAP", "other": "не почтовые",
+    "error": "прочее", "imap": "IMAP", "other": "не почтовые", "notjson": "не JSON",
 }
 # How far back orders themselves survive (store.prune_seen), which is not how
 # far back the counters go. Anything derived from `orders` — the top stack —
@@ -993,8 +1010,8 @@ PUBLIC_COMMANDS = (
 )
 ADMIN_COMMANDS = (
     ("status", "живы ли источники"),
-    ("list", "[telegram | reddit | mail] — источники, ветки, подписки"),
-    ("stats", "[дней | telegram | reddit | mail | ключ | дни] — что разобрано"),
+    ("list", "[telegram | reddit | hn | mail] — источники, ветки, подписки"),
+    ("stats", "[дней | telegram | reddit | hn | mail | ключ | дни] — что разобрано"),
     ("logs", "[сервис] — последние строки лога"),
     ("mail", "[n] — последние письма с форумов"),
     ("last", "[n] — перерисовать последние заказы"),
@@ -1165,7 +1182,9 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
             "/add @channel — Telegram: юзернейм, t.me-ссылка или приватный инвайт t.me/+hash\n"
             "/add r/forhire — сабреддит\n\n"
             "Почтовые форумы командами не добавляются: как читать их письма, описано "
-            "в коде, а ящик — в .env на сервере."
+            "в коде, а ящик — в .env на сервере.\n"
+            "Треды Hacker News тоже: они находятся сами каждый месяц, а какие читать — "
+            "HN_THREADS в .env."
         )
         return
     await m.answer(await add_source(command.args.strip()))

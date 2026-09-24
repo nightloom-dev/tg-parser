@@ -4,9 +4,11 @@ Order-hunting aggregator. Several platforms are read in parallel, a two-stage
 LLM pipeline picks out real client orders, and a Telegram bot delivers each one
 to a group topic and to team members' DMs.
 
-Two sources ship with the full pipeline — Telegram chats over MTProto, and
-subreddits off Reddit's own Atom feed. Both lists are managed from the bot with
-`/add` and `/remove`. They share everything downstream of the read:
+Three sources ship with the full pipeline — Telegram chats over MTProto,
+subreddits off Reddit's own Atom feed, and the monthly Hacker News hiring
+threads off Algolia's search API. The chats and subreddits are managed from the
+bot with `/add` and `/remove`; the HN threads find themselves every month. They
+share everything downstream of the read:
 one normalised post, one classifier, one strict gate, one dedup ledger, one feed.
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
@@ -48,9 +50,11 @@ both know about the core, the core knows about neither. Paths below are under
 | `delivery/telegram.py` | the bot: commands, rendering, delivery, recap |
 | `sources/telegram/` | MTProto reader: live events + history polling |
 | `sources/reddit/` | subreddits, read off Reddit's `new.rss` |
+| `sources/hn/` | Hacker News hiring threads, read off `hn.algolia.com`; `threads.py` is the list |
 | `sources/mail/` | forum job boards: IMAP reader, header filter, alerts |
 | `__main__.py` | validation, wiring, one supervised task per source |
 | `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter |
+| `scripts/hnprobe.py` | dump real HN threads, read-only, as `replay.py` input |
 | `profile/` | `team.md` and `portfolio.md`: who we are, for the score (repo root) |
 | `test_pipeline.py` | self-check, no framework (repo root) |
 
@@ -215,6 +219,83 @@ Telegram's — the same stage-1 classifier, the same strict gate, the same dedup
 filter here. If the stage-1 bill on those ever matters, a tag prefilter in the
 adapter is the place for it.
 
+## Hacker News
+
+Two monthly threads, read through Algolia's HN search API
+(`https://hn.algolia.com/api/v1`): public, no key, no account, and what HN's own
+search runs on. Nothing reads the site itself.
+
+| Key | Thread | Found by |
+|---|---|---|
+| `hiring` | "Ask HN: Who is hiring? (Month YYYY)" | the `whoishiring` account's stories |
+| `freelancer` | "Ask HN: Freelancer? Seeking freelancer? (Month YYYY)" | the phrase, whoever posted it |
+
+Measured on 2026-09-24: "Who is hiring?" carries ~250 top-level posts a month,
+nearly all full-time, with 9–14 contract or part-time roles among them — that
+is what it is read for. The freelancer thread lost its official poster in
+November 2025; since then whoever gets there first posts it (twice, in
+September 2026), it is a fifth of the size, and in 2026 it has carried at most
+one client order a month among the "SEEKING WORK" ads. Expect a handful of cards
+a month from HN, nearly all from "Who is hiring?". It costs ~8 requests an hour
+and a stage-1 batch or two; stage 2 sees only what stage 1 lets through.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HN_THREADS` | `hiring freelancer` | which threads, by their key in `sources/hn/threads.py` |
+| `HN_INTERVAL` | `600` | seconds between polls — how late an order may arrive, nothing more |
+| `HN_MAX_AGE` | `259200` | oldest comment, in seconds, still read as new; has to stay under the 7-day claim retention |
+
+**The list of threads is code, the choice is configuration.** Each entry in
+`THREADS` is a key (the feed is `hn:<key>`), a label, a title pattern, and an
+author or a search phrase. A new monthly thread is one more entry there and its
+key in `HN_THREADS` — the adapter names none of them, and the self-check holds
+it to that. The title pattern has the last word: the search only narrows what
+is asked, and a phrase search also finds every post *about* the thread
+("Ask HN: 'Freelancer? Seeking freelancer?' threads gone?"). Threads are not
+managed with `/add`: a monthly thread has no id until its month starts.
+
+**Finding the threads.** Once an hour, one search per thread for stories
+within the last 40 days whose title matches. The previous month's thread stays
+on the list into the next month, for its stragglers; two stories in one month
+are both read. From the 5th of a month on, a thread with no story that month is
+logged, counted as `no_thread` and alerted to the admins once a month: that is
+exactly how the freelancer thread went in November 2025, and without it a
+thread nobody posts any more looks like a slow month.
+
+**Reading them.** One request per poll for every thread at once — Algolia ORs
+`comment,(story_1,story_2)` — for comments newer than where the last read
+started, less an hour: Algolia indexes a comment a little after it is posted,
+and without the overlap one indexed late would fall behind the cursor for good.
+The repeats are the claim ledger's to drop. A thread no read has covered yet —
+a new month's, or any of them after a restart — is read back to `HN_MAX_AGE`
+once, and never further: switching the source on mid-month does not replay the
+month as orders. Only top-level comments become posts; replies and anything HN
+took down (`[flagged]`, `[dead]`, `[deleted]`) are skipped. A search answers
+with 1000 hits at most and will not page past them, so a bigger answer is read
+by moving the upper bound of `created_at_i` down to the oldest hit and asking
+again.
+
+Each post is the comment as text — paragraphs kept, every link replaced by its
+full `href` (HN cuts the visible text of a long URL short, and that is where the
+application form is) — with the thread's title as its one line of context, so
+stage 2 knows it is reading a hiring thread. The link on the card is the
+comment itself. HN has no private messages: the author on the card is a handle,
+and the post says how to reach them. Cards and drafts come out in English, like
+any order written in English.
+
+429 and 5xx are retried twice, honouring `Retry-After`; a 200 that is not a
+search response counts as `notjson` rather than as an empty month; any other
+4xx goes to the supervisor. Every failed attempt is counted in `/stats hn`.
+
+To see what the source would read before switching it on — or after, to check
+the title patterns against a new month — dump the real threads, read-only, and
+replay them through the pipeline:
+
+```bash
+uv run python scripts/hnprobe.py -m 3 --show -o hn.jsonl
+set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
+```
+
 ## Commands
 
 | Command | Where | Who | Effect |
@@ -228,8 +309,8 @@ adapter is the place for it.
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
 | `/add <@chat\|r/sub>` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
-| `/list [telegram\|reddit\|mail]` | anywhere | admin | one message per platform with its feeds and ids (`📬` = a forum mailbox feed, `👽` = a subreddit), then topics and subscriber count; with a name, that platform alone |
-| `/stats [days] [telegram\|reddit\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
+| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform with its feeds and ids (`📬` = a forum mailbox feed, `👽` = a subreddit, `🟧` = an HN thread), then topics and subscriber count; with a name, that platform alone |
+| `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 | 📄 «исходный текст» on a card | anywhere | anyone | the message the order was read from, whole, in your DM (a signed `/start text_<id>_<sig>`, which subscribes nobody) |
 
@@ -262,7 +343,9 @@ A non-admin running an admin command gets told so. It used to be a bare
   successful cycle was, how many times it has been restarted, and the last
   error. Under it, what the source says about itself: Reddit how many
   subreddits it reads, how far back its last listing reached (⚠️ when that is
-  under two intervals) and today's polls and errors by kind; the mailbox when
+  under two intervals) and today's polls and errors by kind; Hacker News
+  whether this month's thread was found for each of `HN_THREADS` (⚠️ from the
+  5th when it was not) and today's polls, errors and new posts; the mailbox when
   the last letter came, how long the last topic took from the forum's outbox to
   a card, and today's cycles;
 * process uptime, pipeline queue depth, whether the LLM provider is answering;
@@ -272,8 +355,8 @@ A non-admin running an admin command gets told so. It used to be a bare
   — never its value.
 
 The heartbeat behind it is `registry.beat(name)`, called at the end of a cycle
-the source already runs: the reddit poll, the mailbox cycle, the Telegram poll
-and sweep loops. No extra request to anyone, and no change to any interval.
+the source already runs: the reddit poll, the HN poll, the mailbox cycle, the
+Telegram poll and sweep loops. No extra request to anyone, and no change to any interval.
 `registry.supervise` records the crashes and, after two in a row, alerts the
 admins directly — otherwise `/status` only answers when somebody thinks to ask,
 and nobody asks until the orders have already stopped.
@@ -355,6 +438,10 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `reddit` | `err:<kind>` | every failed request by what it was — `429`, `antibot`, `5xx`, `timeout`, `net`, `notfeed`, `redirect`, `fatal` — retries and `/add` checks included |
 | `reddit` | `fetched`, `fresh`, `stale` | entries received, new posts queued, posts too old to be new |
 | `reddit` | `short` | a full listing that reached back less than two intervals — posts fell off its end unread; alerted once a day |
+| `hn` | `poll`, `poll_fail` | polls made, and the ones that came back with nothing |
+| `hn` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries included |
+| `hn` | `fetched`, `fresh` | comments received, replies included, and new posts queued |
+| `hn` | `no_thread` | a thread in `HN_THREADS` with no story this month by the 5th; alerted once a month |
 | `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
 | `mail` | `letters`, `foreign` | every letter handled, and the ones from no watched forum |
 
@@ -367,9 +454,10 @@ in its own row. It used to be one table of 25 rows shared between platforms,
 which at twenty chats and fifty subreddits showed half of neither. Three other
 shapes answer the questions one table cannot:
 
-* `/stats telegram`, `/stats reddit`, `/stats mail` — that platform's message
-  alone, in columns that fit it. A chat or a subreddit shows what the filter
-  let through; a forum shows letters, first posts, cards and how many were 🎯
+* `/stats telegram`, `/stats reddit`, `/stats hn`, `/stats mail` — that
+  platform's message alone, in columns that fit it. A chat, a subreddit or an
+  HN thread shows what the filter let through; a forum shows letters, first
+  posts, cards and how many were 🎯
   ours, and has no "doubtful" column to leave at zero. Under the table go the
   platform's own counters above and the reject buckets; `/stats 7 reddit` adds
   the day rows;
@@ -734,9 +822,9 @@ It prints the headers of the last few letters, the verdict each one gets and the
 card that would be built — read-only, like everything else here. `--all` prints
 every header, which is how to spot one the filter does not know about yet.
 
-Later, and deliberately not in this version: the monthly Hacker News "Freelancer?
-Seeking freelancer?" thread through `hn.algolia.com`, and a weekly Jobicy pull as
-a list of companies to write to.
+The monthly Hacker News threads are read now, through the model pipeline — see
+[Hacker News](#hacker-news). Later, and deliberately not in this version: a
+weekly Jobicy pull as a list of companies to write to.
 
 ## Reading modes (Telegram)
 
