@@ -128,8 +128,16 @@ class Algolia:
         params = {"tags": f"story,author_{thread.author}" if thread.author else "story"}
         if thread.query:
             params["query"] = thread.query
-        hits = await self._search(params, since)
-        found = [story(hit) for hit in hits if thread.matches(str(hit.get("title") or ""))]
+        found = []
+        for hit in await self._search(params, since):
+            if not thread.matches(str(hit.get("title") or "")):
+                continue
+            try:
+                found.append(story(hit))
+            except (KeyError, TypeError, ValueError):
+                # A thread nobody can name by id cannot be read either; one bad
+                # hit must not cost the search every other thread's stories.
+                log.warning("story with no usable id, skipped: %s", str(hit)[:200])
         return sorted(found, key=lambda s: (s["created_at"], s["id"]))
 
     async def comments(self, story_ids: Sequence[int], since: int) -> list[dict]:
@@ -155,7 +163,13 @@ class Algolia:
             hits = body["hits"]
             for hit in hits:
                 found.setdefault(str(hit.get("objectID")), hit)
-            if not hits or int(body.get("nbHits") or 0) <= len(hits):
+            # Done when Algolia says this was everything, or — when it does not
+            # say — when the answer came back short of the cap. A missing count
+            # read as zero would stop at the first thousand, and the cursor
+            # would move past the rest for good.
+            total = body.get("nbHits")
+            if not hits or (len(hits) >= int(total) if isinstance(total, int | float)
+                            else len(hits) < MAX_HITS):
                 return list(found.values())
             oldest = min(int(hit.get("created_at_i") or 0) for hit in hits)
             if upper is not None and oldest >= upper:

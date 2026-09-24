@@ -23,6 +23,7 @@ from ...core import notify, registry, store
 from ...core.config import words
 from ...core.models import Post
 from ...core.registry import Sink
+from . import store as hn_store
 from .api import Algolia, HNError, HNFatal
 from .threads import THREADS, Thread
 
@@ -40,8 +41,9 @@ INTERVAL = float(os.environ.get("HN_INTERVAL", "600"))
 # billed and delivered all over again. Also the most a restart after an outage
 # recovers, and why a source switched on mid-month does not replay the month.
 MAX_AGE = int(os.environ.get("HN_MAX_AGE", str(3 * 86400)))
-# Keys from threads.THREADS, in the order they are listed in /list.
-WANTED = [word.lower() for word in words("HN_THREADS", "hiring freelancer")]
+# Keys from threads.THREADS, in the order they are listed in /list. Unset, it is
+# every thread in that list, so this module never has to name one.
+WANTED = [word.lower() for word in words("HN_THREADS", " ".join(t.key for t in THREADS))]
 
 # How often the threads are searched for again. A new month's thread is found
 # within this of being posted, and nothing in it is lost to the wait: a story
@@ -51,11 +53,13 @@ FIND_EVERY = 3600.0
 # and a bit, because the previous month's thread keeps getting the odd comment
 # in the first days of the next one.
 LOOKBACK = 40 * 86400
-# How far behind the last read the next one starts. Algolia indexes a comment a
-# little after it is posted, and without the overlap one indexed after its
-# neighbours would fall behind the cursor for good. Repeats are the claim
-# ledger's to drop.
-OVERLAP = 3600
+# How far behind the last read the next one starts. Algolia indexes a comment
+# some time after it is posted — usually seconds — and without the overlap one
+# indexed after its neighbours would fall behind the cursor for good. Generous,
+# because it is cheap: the busiest twelve hours of a month are the first ones
+# of the hiring thread — 212 comments, replies included, in September 2026 —
+# still one request, and the repeats are the claim ledger's to drop.
+OVERLAP = 12 * 3600
 # From which day of the month a thread that has not turned up is worth an
 # alert. The first weekday can be the 3rd, and the post lands mid-afternoon UTC.
 MISSING_FROM_DAY = 5
@@ -75,6 +79,10 @@ _AROUND_BREAK = re.compile(r"[ \t]*\n[ \t]*")
 _BLANK_RUN = re.compile(r"\n{3,}")
 # "Ask HN: Who is hiring? (September 2026)" -> "September 2026".
 _TITLE_MONTH = re.compile(r"\(([^()]*)\)\s*$")
+# Spelled out rather than taken from the locale, which is the server's.
+_MONTHS = {name: number for number, name in enumerate((
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december"), start=1)}
 
 
 def plain(markup: str) -> str:
@@ -128,6 +136,16 @@ def _month(at: float) -> str:
     return datetime.fromtimestamp(at, UTC).strftime("%Y-%m")
 
 
+def story_month(story: dict) -> str:
+    """The month a thread is for: the one in its title, else the one it was
+    posted in. A thread for October posted late on September 30th is October's."""
+    if match := _TITLE_MONTH.search(story["title"]):
+        name, _, year = match.group(1).strip().partition(" ")
+        if name.lower() in _MONTHS and year.isdigit():
+            return f"{year}-{_MONTHS[name.lower()]:02d}"
+    return _month(story["created_at"])
+
+
 def selected() -> list[Thread]:
     """The threads HN_THREADS asks for, in its order, each once."""
     by_key = {thread.key: thread for thread in THREADS}
@@ -151,9 +169,9 @@ class HNSource:
         self._asked: dict[int, int] = {}
         # {thread key: when the newest top-level post read from it was written}.
         self._latest: dict[str, int] = {}
-        # {thread key: the month it was last reported missing for}, so a thread
-        # that stopped is alerted about once a month rather than once a poll.
-        self._missing: dict[str, str] = {}
+        # Threads whose last search failed. What was found for them before is
+        # still read, but nobody can say they are missing.
+        self._failed: set[str] = set()
 
     def validate(self) -> None:
         # Against the values this module holds, not the environment as it is
@@ -192,11 +210,15 @@ class HNSource:
         """This month's stories for a thread: one, or two when two people posted it."""
         month = _month(now)
         return [story for story in (self._stories or {}).get(thread.key, [])
-                if _month(story["created_at"]) == month]
+                if story_month(story) == month]
 
     def _missing_now(self, thread: Thread, now: float) -> bool:
-        """Late enough in the month that a thread not found is a thread gone."""
-        return (self._stories is not None and not self.current(thread, now)
+        """Late enough in the month that a thread not found is a thread gone.
+
+        Never for a thread whose search just failed: not knowing is not absence.
+        """
+        return (self._stories is not None and thread.key not in self._failed
+                and not self.current(thread, now)
                 and datetime.fromtimestamp(now, UTC).day >= MISSING_FROM_DAY)
 
     def describe(self) -> list[str]:
@@ -237,6 +259,8 @@ class HNSource:
         for thread in selected():
             if self._stories is None:
                 mark = "ещё не искали"
+            elif thread.key in self._failed:
+                mark = "⚠️ поиск треда не удался"
             elif self.current(thread, now):
                 mark = "✓"
             elif self._missing_now(thread, now):
@@ -294,8 +318,10 @@ class HNSource:
         loop = asyncio.get_running_loop()
         try:
             if self._stories is None or loop.time() >= self._next_find:
-                await self._find(api, now)
-                self._next_find = loop.time() + FIND_EVERY
+                # Searched again at the next poll, not in an hour, when any of
+                # the searches failed.
+                if await self._find(api, now):
+                    self._next_find = loop.time() + FIND_EVERY
             reading = {story["id"]: (thread, story)
                        for thread in selected() for story in self._stories.get(thread.key, [])}
             # One request covers every thread, so it starts where the one read
@@ -316,9 +342,6 @@ class HNSource:
         finally:
             self._count_errors(api)
 
-        registry.beat(NAME)
-        for sid in reading:
-            self._asked[sid] = now
         fresh = 0
         # Oldest first, so the cards arrive in the order the posts were written.
         for hit in sorted(hits, key=lambda h: int(h.get("created_at_i") or 0)):
@@ -336,26 +359,54 @@ class HNSource:
                 self._latest[thread.key] = max(self._latest.get(thread.key, 0), post.created_at)
             if await sink(post):
                 fresh += 1
+        # Only now: a sink that raises halfway through leaves the rest of this
+        # answer unread, and the next read has to start where this one did.
+        # Whatever did get through is dropped by the claim ledger. Same for the
+        # heartbeat — a cycle is clean once its posts are handed over.
+        for sid in reading:
+            self._asked[sid] = now
+        registry.beat(NAME)
         store.bump_platform(NAME, "fetched", len(hits))
         if fresh:
             store.bump_platform(NAME, "fresh", fresh)
             log.info("%d new of %d fetched", fresh, len(hits))
         await self._check_missing(now)
 
-    async def _find(self, api: Algolia, now: int) -> None:
-        """This month's threads and last month's, for everything HN_THREADS names."""
-        found = {thread.key: await api.stories(thread, now - LOOKBACK) for thread in selected()}
-        known = {story["id"] for stories in (self._stories or {}).values() for story in stories}
+    async def _find(self, api: Algolia, now: int) -> bool:
+        """This month's threads and last month's, for everything HN_THREADS names.
+
+        True when every search came back. One that fails keeps what it found
+        last time, so a thread whose search breaks — a new entry with a query
+        Algolia refuses — does not stop the others being read. Only the very
+        first search has nothing to fall back on, and fails the poll.
+        """
+        previous = self._stories or {}
+        found: dict[str, list[dict]] = {}
+        failed: set[str] = set()
+        for thread in selected():
+            try:
+                found[thread.key] = await api.stories(thread, now - LOOKBACK)
+            except HNError as exc:
+                if self._stories is None:
+                    raise
+                failed.add(thread.key)
+                found[thread.key] = previous.get(thread.key, [])
+                hint = (" — check its entry in sources/hn/threads.py"
+                        if isinstance(exc, HNFatal) else "")
+                log.warning("search for the %s thread failed, reading what it found"
+                            " before%s: %s", thread.key, hint, exc)
+        known = {story["id"] for stories in previous.values() for story in stories}
         for key, stories in found.items():
             for story in stories:
                 if story["id"] not in known:
                     log.info("thread %s: %s, item %d by %s", key, story["title"],
                              story["id"], story["author"] or "?")
-        self._stories = found
+        self._stories, self._failed = found, failed
         # A story that has aged out of LOOKBACK is no longer read, and its
         # place in the cursor goes with it.
         live = {story["id"] for stories in found.values() for story in stories}
         self._asked = {sid: at for sid, at in self._asked.items() if sid in live}
+        return not failed
 
     async def _check_missing(self, now: float) -> None:
         """Say so when a thread stops being posted.
@@ -366,9 +417,10 @@ class HNSource:
         """
         month = _month(now)
         for thread in selected():
-            if not self._missing_now(thread, now) or self._missing.get(thread.key) == month:
+            # Written down in the database, not in memory: every deploy is a
+            # restart, and "once a month" has to survive them.
+            if not self._missing_now(thread, now) or not hn_store.first_missing(thread.key, month):
                 continue
-            self._missing[thread.key] = month
             store.bump_platform(NAME, "no_thread")
             log.warning(
                 "no %s thread for %s — if nobody posts it any more, drop %s from HN_THREADS",
@@ -390,4 +442,5 @@ class HNSource:
 
 
 def build() -> HNSource:
+    hn_store.install()
     return HNSource()

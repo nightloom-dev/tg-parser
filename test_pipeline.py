@@ -42,6 +42,7 @@ from src.tgparser.core.models import Post  # noqa: E402
 from src.tgparser.delivery import telegram as bot  # noqa: E402
 from src.tgparser.sources.hn import adapter as hn  # noqa: E402
 from src.tgparser.sources.hn import api as hn_api  # noqa: E402
+from src.tgparser.sources.hn import store as hn_store  # noqa: E402
 from src.tgparser.sources.hn import threads as hn_threads  # noqa: E402
 from src.tgparser.sources.mail import adapter as mail  # noqa: E402
 from src.tgparser.sources.mail import store as mail_store  # noqa: E402
@@ -55,6 +56,7 @@ store.connect()
 tg_store.install()
 mail_store.install()
 reddit_store.install()
+hn_store.install()
 # The spacing between requests to Reddit is real time. The tests that are about
 # it set their own; everywhere else it would only be minutes of sleeping.
 reddit.REQUEST_GAP = 0.0
@@ -3863,18 +3865,20 @@ HN_REPLY = {
 class FakeAlgolia:
     """hn.api.Algolia, minus the network. Its paging and retries are tested separately."""
 
-    def __init__(self, stories=None, hits=(), error=None):
+    def __init__(self, stories=None, hits=(), error=None, failing=None):
         self.found = dict(stories or {})
         self.hits = list(hits)
         self.error = error
+        # {thread key: what its search raises} — one search breaking alone.
+        self.failing = dict(failing or {})
         self.searched: list[str] = []
         self.asked: list[tuple[list[int], int]] = []
         self.errors = Counter()
 
     async def stories(self, thread, since):
         self.searched.append(thread.key)
-        if self.error:
-            raise self.error
+        if self.error or thread.key in self.failing:
+            raise self.error or self.failing[thread.key]
         return list(self.found.get(thread.key, []))
 
     async def comments(self, story_ids, since):
@@ -3897,8 +3901,42 @@ def hn_reading(*keys: str, threads: tuple | None = None):
         hn.WANTED, hn.THREADS = saved
 
 
-def hn_story(story_id: int, age: int = 3600, title: str = HN_STORY["title"]) -> dict:
-    return dict(HN_STORY, id=story_id, title=title, created_at=int(time.time()) - age)
+HN_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+             "September", "October", "November", "December")
+
+
+def hn_title(thread: str, at: float) -> str:
+    """A thread's title for the month `at` falls in, spelled the way HN does."""
+    moment = datetime.fromtimestamp(at, UTC)
+    return f"{thread} ({HN_MONTHS[moment.month - 1]} {moment.year})"
+
+
+def hn_story(story_id: int, age: int = 60,
+             thread: str = "Ask HN: Freelancer? Seeking freelancer?") -> dict:
+    """A story posted `age` seconds ago, titled for the month it was posted in."""
+    at = int(time.time()) - age
+    return dict(HN_STORY, id=story_id, title=hn_title(thread, at), created_at=at)
+
+
+def hn_at(year: int, month: int, day: int, hour: int = 12) -> int:
+    return int(datetime(year, month, day, hour, tzinfo=UTC).timestamp())
+
+
+@contextlib.contextmanager
+def hn_alerts():
+    """notify.alert as a list, and no month already reported missing."""
+    sent: list[str] = []
+
+    async def catch(text):
+        sent.append(text)
+
+    saved = notify.alert
+    notify.alert = catch
+    store.conn().execute("DELETE FROM hn_missing")
+    try:
+        yield sent
+    finally:
+        notify.alert = saved
 
 
 def hn_hit(hit: dict, story_id: int, comment_id: int, age: int = 60, **extra) -> dict:
@@ -4021,7 +4059,7 @@ def test_hn_counts_what_it_does():
     today = store.day()
     before = store.platform_stats(today, today).get("hn", {})
     sid = 91000101
-    api = FakeAlgolia({"hiring": [hn_story(sid, title="Ask HN: Who is hiring? (June 2026)")]},
+    api = FakeAlgolia({"hiring": [hn_story(sid, thread="Ask HN: Who is hiring?")]},
                       [hn_hit(HN_ORDER, sid, 91000111),
                        hn_hit(HN_REPLY, sid, 91000112, parent_id=91000111)])
     api.errors["429"] = 1  # a retry the client sat out
@@ -4038,58 +4076,64 @@ def test_hn_counts_what_it_does():
 
 
 def test_hn_says_so_once_when_a_thread_stops_being_posted():
-    alerts: list[str] = []
+    at = functools.partial(hn_at, 2031)
+    october = {"id": 1, "title": "Ask HN: Who is hiring? (October 2031)", "author": "whoishiring",
+               "created_at": at(10, 1), "comments": 300}
+    with hn_alerts() as alerts, hn_reading("hiring", "freelancer"):
+        early = hn.HNSource()
+        early._stories = {"hiring": [], "freelancer": []}
+        asyncio.run(early._check_missing(at(10, 2)))
+        assert alerts == [], "before the 5th a missing thread is only a late one"
 
-    async def catch(text):
-        alerts.append(text)
+        source = hn.HNSource()
+        source._stories = {"hiring": [october], "freelancer": []}
+        asyncio.run(source._check_missing(at(10, 6)))
+        assert len(alerts) == 1 and "Freelancer?" in alerts[0], alerts
+        assert "freelancer" in alerts[0], "the alert names the key to drop from HN_THREADS"
+        asyncio.run(source._check_missing(at(10, 20)))
+        assert len(alerts) == 1, "once a month, not once a poll"
+        restarted = hn.HNSource()
+        restarted._stories = source._stories
+        asyncio.run(restarted._check_missing(at(10, 21)))
+        assert len(alerts) == 1, "and not once a deploy either: the month is in the database"
+        asyncio.run(source._check_missing(at(11, 6)))
+        assert len(alerts) == 3, "a new month is a new question, for both threads"
 
-    at = lambda month, day: datetime(2026, month, day, 12, tzinfo=UTC).timestamp()  # noqa: E731
-    october = {"id": 1, "title": "Ask HN: Who is hiring? (October 2026)", "author": "whoishiring",
-               "created_at": int(at(10, 1)), "comments": 300}
-    saved = notify.alert
-    notify.alert = catch
-    try:
-        with hn_reading("hiring", "freelancer"):
-            early = hn.HNSource()
-            early._stories = {"hiring": [], "freelancer": []}
-            asyncio.run(early._check_missing(at(10, 2)))
-            assert alerts == [], "before the 5th a missing thread is only a late one"
+        assert source._missing_now(HN_FREELANCER, at(10, 6))
+        assert not source._missing_now(HN_HIRING, at(10, 6))
+        assert not hn.HNSource()._missing_now(HN_HIRING, at(10, 6)), \
+            "not looked for yet is not missing"
+        source._failed = {"freelancer"}
+        assert not source._missing_now(HN_FREELANCER, at(12, 6)), \
+            "a search that failed says nothing about whether the thread is there"
 
-            source = hn.HNSource()
-            source._stories = {"hiring": [october], "freelancer": []}
-            asyncio.run(source._check_missing(at(10, 6)))
-            assert len(alerts) == 1 and "Freelancer?" in alerts[0], alerts
-            assert "freelancer" in alerts[0], "the alert names the key to drop from HN_THREADS"
-            asyncio.run(source._check_missing(at(10, 20)))
-            assert len(alerts) == 1, "once a month, not once a poll"
-            asyncio.run(source._check_missing(at(11, 6)))
-            assert len(alerts) == 3, "a new month is a new question, for both threads"
 
-            assert source._missing_now(HN_FREELANCER, at(10, 6))
-            assert not source._missing_now(HN_HIRING, at(10, 6))
-            assert not hn.HNSource()._missing_now(HN_HIRING, at(10, 6)), \
-                "not looked for yet is not missing"
-    finally:
-        notify.alert = saved
+def test_hn_a_thread_belongs_to_the_month_in_its_title():
+    at = functools.partial(hn_at, 2031)
+    late = {"id": 2, "title": "Ask HN: Who is hiring? (October 2031)", "created_at": at(9, 30, 23)}
+    assert hn.story_month(late) == "2031-10", "posted a little early, still October's"
+    bare = {"id": 3, "title": "Ask HN: Freelancer? Seeking freelancer?", "created_at": at(11, 3)}
+    assert hn.story_month(bare) == "2031-11", "no month in the title: when it was posted"
+    odd = {"id": 4, "title": "Ask HN: Who is hiring? (Octember 2031)", "created_at": at(10, 1)}
+    assert hn.story_month(odd) == "2031-10"
+    source = hn.HNSource()
+    source._stories = {"hiring": [late]}
+    with hn_reading("hiring"):
+        assert source.current(HN_HIRING, at(10, 6)) == [late]
+        assert source.current(HN_HIRING, at(9, 30, 23)) == [], "and not September's"
 
 
 def test_hn_a_new_thread_is_one_entry_in_the_list():
     """The future list of threads is data: an entry in THREADS and its key in
-    HN_THREADS, and the adapter finds it, reads it, files it and names it."""
+    HN_THREADS, and the adapter finds it, reads it, files it, names it and
+    alerts about it like any other."""
     extra = hn_threads.Thread(key="gigs", label="Gigs", title=r"^Ask HN: Gigs \(\w+ \d{4}\)$",
                               query='"Ask HN: Gigs"')
     sid = 91000201
-    story = hn_story(sid, title="Ask HN: Gigs (June 2026)")
+    story = hn_story(sid, thread="Ask HN: Gigs")
     api = FakeAlgolia({"gigs": [story]}, [hn_hit(HN_ORDER, sid, 91000211)])
     source = hn.HNSource()
-    alerts: list[str] = []
-
-    async def catch(text):
-        alerts.append(text)
-
-    saved = notify.alert
-    notify.alert = catch
-    with hn_reading("hiring", "gigs", threads=(*hn_threads.THREADS, extra)):
+    with hn_alerts() as alerts, hn_reading("hiring", "gigs", threads=(*hn_threads.THREADS, extra)):
         source.validate()
         assert source.titles() == {"hn:hiring": "HN · Who is hiring?", "hn:gigs": "HN · Gigs"}
         asyncio.run(source._poll(api, pipeline.sink))
@@ -4097,12 +4141,35 @@ def test_hn_a_new_thread_is_one_entry_in_the_list():
         drained = drain()
         assert [p.source for p in drained] == ["hn:gigs"] and drained[0].context == (story["title"],)
         lines = source.describe()
-        assert any("hn:gigs" in line and "June 2026" in line for line in lines), lines
+        month = story["title"].rsplit("(", 1)[1].rstrip(")")
+        assert any("hn:gigs" in line and month in line for line in lines), lines
         assert any("hn:hiring" in line and "не найден" in line for line in lines), lines
-    notify.alert = saved
-    if datetime.now(UTC).day >= hn.MISSING_FROM_DAY:
-        assert len(alerts) == 1 and "Who is hiring?" in alerts[0], \
-            "a thread in the list that is not found gets the same alert as any other"
+
+        alerts.clear()
+        store.conn().execute("DELETE FROM hn_missing")
+        source._stories = {"hiring": [], "gigs": [dict(story, title="Ask HN: Gigs (October 2032)")]}
+        asyncio.run(source._check_missing(hn_at(2032, 10, 6)))
+        assert len(alerts) == 1 and "Who is hiring?" in alerts[0], alerts
+
+
+def test_hn_adapter_names_no_thread():
+    """What makes "a new thread is one entry" true: the adapter and the client
+    read THREADS and never spell a key of their own."""
+    for module in ("adapter.py", "api.py"):
+        text = (pathlib.Path(hn.__file__).parent / module).read_text(encoding="utf-8")
+        for thread in hn_threads.THREADS:
+            assert not re.search(rf"[\"']{thread.key}[\"']", text), f"{module} names {thread.key!r}"
+    import importlib
+
+    saved, env = hn.WANTED, os.environ.pop("HN_THREADS", None)
+    try:
+        fresh = importlib.reload(hn)
+        assert fresh.WANTED == [t.key for t in hn_threads.THREADS], \
+            "unset, HN_THREADS is every thread in the list"
+    finally:
+        if env is not None:
+            os.environ["HN_THREADS"] = env
+        hn.WANTED = saved
 
 
 def test_hn_refuses_a_configuration_it_cannot_read():
@@ -4171,6 +4238,17 @@ def test_hn_reads_past_algolia_s_thousand_hit_ceiling():
     asked.clear()
     assert len(asyncio.run(api._search({"tags": "comment"}, 2240))) == 18 and len(asked) == 1
 
+    # An answer that does not say how many there are is read on while it is full:
+    # read as zero, the count stopped at the first thousand.
+    async def uncounted(path, params):
+        body = await fake_get(path, params)
+        del body["nbHits"]
+        return body
+
+    api._get = uncounted
+    asked.clear()
+    assert len(asyncio.run(api._search({"tags": "comment"}, 1000))) == 2498 and len(asked) == 3
+
     # Stories are checked against the thread's own title, not taken on the search's word.
     async def stories_get(path, params):
         assert params["tags"] == "story" and params["query"] == HN_FREELANCER.query
@@ -4181,11 +4259,13 @@ def test_hn_reads_past_algolia_s_thousand_hit_ceiling():
              "created_at_i": 20},
             {"objectID": "1", "title": "Ask HN: Freelancer? Seeking freelancer? (June 2026)",
              "created_at_i": 10, "num_comments": 32, "author": "jon_north"},
-        ], "nbHits": 3}
+            {"title": "Ask HN: Freelancer? Seeking freelancer? (May 2026)", "created_at_i": 5},
+        ], "nbHits": 4}
 
     api._get = stories_get
     found = asyncio.run(api.stories(HN_FREELANCER, 0))
-    assert [s["id"] for s in found] == [1, 3], "matching titles only, oldest first"
+    assert [s["id"] for s in found] == [1, 3], \
+        "matching titles only, oldest first, and one with no id skipped rather than fatal"
     assert found[1] == {"id": 3, "title": "Ask HN: Freelancer? Seeking freelancer? (July 2026)",
                         "author": "jon_north", "created_at": 30, "comments": 20}
 
@@ -4251,17 +4331,20 @@ def test_hn_reports_on_itself():
             "hn:freelancer": "HN · Freelancer? Seeking freelancer?",
         }, "one feed per thread, not per month"
         assert all("ещё не искали" in line for line in source.describe())
-        source._stories = {"hiring": [hn_story(1, title="Ask HN: Who is hiring? (June 2026)")],
-                           "freelancer": []}
+        story = hn_story(1, age=0, thread="Ask HN: Who is hiring?")
+        source._stories = {"hiring": [story], "freelancer": []}
         source._latest["hiring"] = int(time.time()) - 7200
         hiring, freelancer = source.describe()
-        assert "<code>hn:hiring</code>" in hiring and "June 2026" in hiring
+        month = story["title"].rsplit("(", 1)[1].rstrip(")")
+        assert "<code>hn:hiring</code>" in hiring and month in hiring
         assert f'href="{hn.ITEM}1"' in hiring and "последний пост 2ч назад" in hiring
         assert "не найден" in freelancer
         assert "HN_THREADS" in source.legend()[0]
         found, today = source.vitals()
         assert found.startswith("треды: hiring ✓"), found
         assert today.startswith("сегодня: опросов")
+        source._failed = {"hiring"}
+        assert "hiring ⚠️ поиск треда не удался" in source.vitals()[0]
 
         built = registry.load(["telegram", "reddit", "hn"])
         assert [s.name for s in built] == ["telegram", "reddit", "hn"]
@@ -4278,6 +4361,135 @@ def test_hn_reports_on_itself():
     assert "Тред" in text and "HN · Who is hiring?" in text, text
     assert "опросов 144" in text and "не JSON ×1" in text and "тред за месяц не найден 1" in text
     assert "hn" in bot.help_text(admin=True), "the menus name the platform"
+
+
+def test_hn_a_sink_that_breaks_leaves_nothing_unread():
+    """The cursor moves once the posts are handed over, not before: a poll that
+    dies halfway is read again from where it started."""
+    sid = 91000301
+    story = hn_story(sid)
+    hits = [hn_hit(HN_ORDER, sid, 91000310 + n, age=600 - n) for n in range(3)]
+    api = FakeAlgolia({"freelancer": [story]}, hits)
+    calls = {"n": 0}
+
+    async def locked(post):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("database is locked")
+        return await pipeline.sink(post)
+
+    source = hn.HNSource()
+    with hn_reading("freelancer"):
+        try:
+            asyncio.run(source._poll(api, locked))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("a sink that raises reaches the supervisor")
+        assert source._asked == {}, "nothing counts as read"
+        assert [p.external_id for p in drain()] == ["91000310"]
+        asyncio.run(source._poll(api, pipeline.sink))
+        assert [p.external_id for p in drain()] == ["91000311", "91000312"], \
+            "the rest arrive with the next poll, and the first is not sent twice"
+
+
+def test_hn_one_broken_search_does_not_stop_the_others():
+    sid_hiring, sid_free = 91000401, 91000402
+    hiring = hn_story(sid_hiring, thread="Ask HN: Who is hiring?")
+    free = hn_story(sid_free)
+    hits = [hn_hit(HN_ORDER, sid_hiring, 91000411), hn_hit(HN_ORDER, sid_free, 91000412)]
+    source = hn.HNSource()
+    with hn_alerts() as alerts, hn_reading("hiring", "freelancer"):
+        asyncio.run(source._poll(FakeAlgolia({"hiring": [hiring], "freelancer": [free]}, hits),
+                                 pipeline.sink))
+        assert len(drain()) == 2
+
+        # An hour later the hiring search breaks. The freelancer thread, and the
+        # hiring story already found, are still read.
+        broken = FakeAlgolia({"freelancer": [free]},
+                             [hn_hit(HN_ORDER, sid_hiring, 91000413),
+                              hn_hit(HN_ORDER, sid_free, 91000414)],
+                             failing={"hiring": hn_api.HNFatal("HTTP 400: bad query")})
+        source._next_find = 0.0
+        asyncio.run(source._poll(broken, pipeline.sink))
+        assert sorted(p.external_id for p in drain()) == ["91000413", "91000414"]
+        assert set(broken.asked[-1][0]) == {sid_hiring, sid_free}
+        assert source._failed == {"hiring"} and source._next_find == 0.0, \
+            "searched for again at the next poll, not in an hour"
+        assert not any("Who is hiring?" in text for text in alerts), \
+            "a search that failed is not a thread gone"
+
+        # It comes back.
+        asyncio.run(source._poll(FakeAlgolia({"hiring": [hiring], "freelancer": [free]}),
+                                 pipeline.sink))
+        assert source._failed == set() and source._next_find > 0
+
+    # The very first search has nothing to fall back on: that poll fails.
+    first = hn.HNSource()
+    with hn_reading("hiring", "freelancer"):
+        asyncio.run(first._poll(
+            FakeAlgolia({"hiring": [hiring]}, failing={"freelancer": hn_api.HNError("503")}),
+            pipeline.sink,
+        ))
+    assert first._stories is None
+
+
+def test_a_source_that_never_gets_a_clean_cycle_is_alerted_however_long_it_waits():
+    """A polling source waits out its interval first and asks second. One whose
+    first request fails every time ran for minutes before each crash, and used
+    to read as recovered every time — so it was never alerted about at all."""
+
+    class Patient:
+        name = "patient"
+        runs = 0
+
+        async def run(self, sink):
+            Patient.runs += 1
+            raise RuntimeError("HTTP 400")
+
+    class Flaky:
+        name = "flaky"
+        runs = 0
+
+        async def run(self, sink):
+            Flaky.runs += 1
+            registry.beat("flaky")  # a clean cycle, then the crash
+            raise RuntimeError("one bad cycle")
+
+    sent = []
+
+    async def catch(text):
+        sent.append(text)
+
+    async def go(source):
+        task = asyncio.create_task(registry.supervise(source, None))
+        for _ in range(2000):
+            if type(source).runs >= 4:
+                break
+            await asyncio.sleep(0)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    quiet = logging.getLogger("src.tgparser.core.registry")
+    saved = (quiet.level, registry.RESTART_MIN, registry.RESTART_MAX, registry.STABLE_AFTER,
+             notify.alert, dict(registry.health))
+    quiet.setLevel(logging.CRITICAL)
+    # Every run "lasts": all that is left to tell them apart is the clean cycle.
+    registry.RESTART_MIN = registry.RESTART_MAX = registry.STABLE_AFTER = 0.0
+    notify.alert = catch
+    try:
+        asyncio.run(go(Patient()))
+        asyncio.run(go(Flaky()))
+    finally:
+        (level, registry.RESTART_MIN, registry.RESTART_MAX, registry.STABLE_AFTER,
+         notify.alert, health) = saved
+        quiet.setLevel(level)
+        registry.health.clear()
+        registry.health.update(health)
+    assert len(sent) == 1 and "patient" in sent[0], sent
+    assert not any("flaky" in text for text in sent), \
+        "a source that keeps getting clean cycles in is only unlucky, not down"
 
 
 for name, fn in sorted(globals().items()):

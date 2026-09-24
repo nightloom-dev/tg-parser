@@ -241,7 +241,7 @@ and a stage-1 batch or two; stage 2 sees only what stage 1 lets through.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HN_THREADS` | `hiring freelancer` | which threads, by their key in `sources/hn/threads.py` |
+| `HN_THREADS` | every thread in the list | which threads, by their key in `sources/hn/threads.py` — today `hiring freelancer` |
 | `HN_INTERVAL` | `600` | seconds between polls — how late an order may arrive, nothing more |
 | `HN_MAX_AGE` | `259200` | oldest comment, in seconds, still read as new; has to stay under the 7-day claim retention |
 
@@ -257,16 +257,26 @@ managed with `/add`: a monthly thread has no id until its month starts.
 **Finding the threads.** Once an hour, one search per thread for stories
 within the last 40 days whose title matches. The previous month's thread stays
 on the list into the next month, for its stragglers; two stories in one month
-are both read. From the 5th of a month on, a thread with no story that month is
-logged, counted as `no_thread` and alerted to the admins once a month: that is
-exactly how the freelancer thread went in November 2025, and without it a
-thread nobody posts any more looks like a slow month.
+are both read. A thread belongs to the month in its title — one posted late
+on the 30th for the next month is the next month's — or, with no month in the
+title, to the month it was posted in. From the 5th of a month on, a thread with
+no story that month is logged, counted as `no_thread` and alerted to the admins
+once a month: that is exactly how the freelancer thread went in November 2025,
+and without it a thread nobody posts any more looks like a slow month. The
+month it was alerted for is kept in the `hn_missing` table, so a deploy does
+not alert again. A search that fails keeps what that thread found last time and
+is tried again at the next poll: one broken search — a new entry whose query
+Algolia refuses — stops no other thread being read, and is never taken for a
+missing thread. Only the very first search, with nothing to fall back on, fails
+the poll.
 
 **Reading them.** One request per poll for every thread at once — Algolia ORs
 `comment,(story_1,story_2)` — for comments newer than where the last read
-started, less an hour: Algolia indexes a comment a little after it is posted,
-and without the overlap one indexed late would fall behind the cursor for good.
-The repeats are the claim ledger's to drop. A thread no read has covered yet —
+started, less twelve hours: Algolia indexes a comment some time after it is
+posted, and without the overlap one indexed late would fall behind the cursor
+for good. The repeats are the claim ledger's to drop, and the cursor only moves
+once the whole answer has been handed over, so a poll that dies halfway is read
+again from where it started. A thread no read has covered yet —
 a new month's, or any of them after a restart — is read back to `HN_MAX_AGE`
 once, and never further: switching the source on mid-month does not replay the
 month as orders. Only top-level comments become posts; replies and anything HN
@@ -283,13 +293,17 @@ comment itself. HN has no private messages: the author on the card is a handle,
 and the post says how to reach them. Cards and drafts come out in English, like
 any order written in English.
 
-429 and 5xx are retried twice, honouring `Retry-After`; a 200 that is not a
-search response counts as `notjson` rather than as an empty month; any other
-4xx goes to the supervisor. Every failed attempt is counted in `/stats hn`.
+408, 429, 5xx, timeouts, dropped connections and a 200 that is not a search
+response (`notjson`, rather than an empty month) are retried twice, honouring
+`Retry-After`; if they still fail, the poll waits for the next interval. Any
+other 4xx goes to the supervisor. Every failed attempt is counted in
+`/stats hn`.
 
 To see what the source would read before switching it on — or after, to check
 the title patterns against a new month — dump the real threads, read-only, and
-replay them through the pipeline:
+replay them through the pipeline. The replay needs the provider key from
+`.env`, and is safe with it sourced: `replay.py` always writes into `replay.db`
+(or `REPLAY_DB`) with `DRY_RUN` on, whatever `.env` says.
 
 ```bash
 uv run python scripts/hnprobe.py -m 3 --show -o hn.jsonl
@@ -359,7 +373,10 @@ the source already runs: the reddit poll, the HN poll, the mailbox cycle, the
 Telegram poll and sweep loops. No extra request to anyone, and no change to any interval.
 `registry.supervise` records the crashes and, after two in a row, alerts the
 admins directly — otherwise `/status` only answers when somebody thinks to ask,
-and nobody asks until the orders have already stopped.
+and nobody asks until the orders have already stopped. A run counts as
+recovered only when it lasted a minute *and* got a clean cycle in: a polling
+source waits out its interval before its first request, so one that fails that
+request every time used to look long-lived, and was never alerted about.
 
 The state is in memory: "restarts since this process started" is the number an
 operator wants, and it means nothing across a restart of the service anyway.

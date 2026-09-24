@@ -11,6 +11,9 @@ A capture from any other source works the same way: a row that carries its own
 `source`, `external_id` and `url` is replayed as that post, whatever platform it
 came from. scripts/hnprobe.py writes rows like that for Hacker News.
 
+It is safe to run with the production .env sourced for the provider key: the
+run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env says.
+
 Replay drives the actual pipeline module — batching, both LLM stages, dedup, the
 score and the drafted reply — so what it prints is what the bot would have
 posted. Nothing is sent.
@@ -25,10 +28,14 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 # Shadow mode and a scratch database, so a replay never touches production
-# state or Telegram. Placeholder token: the delivery module builds its Bot at
-# import time and never connects here.
-os.environ.setdefault("DRY_RUN", "1")
-os.environ.setdefault("DB_PATH", "replay.db")
+# state or Telegram. Forced, not defaulted: the provider key usually comes from
+# sourcing .env, which names the production DB_PATH and may well say DRY_RUN=0 —
+# and a replay written into the live `orders` table folds tomorrow's real
+# reposts into cards nobody was ever sent. REPLAY_DB picks another scratch file.
+os.environ["DRY_RUN"] = "1"
+os.environ["DB_PATH"] = os.environ.get("REPLAY_DB") or "replay.db"
+# Placeholder token: the delivery module builds its Bot at import time and
+# never connects here.
 os.environ.setdefault("BOT_TOKEN", "123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")
 os.environ.setdefault("ADMIN_IDS", "0")
 
