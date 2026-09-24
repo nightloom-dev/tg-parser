@@ -16,7 +16,10 @@ work for hire (self-promo, ads, digests, bait, non-dev roles) is counted in
 `/stats` but never delivered.
 
 Every order that survives all of that and turns out to be new also gets a
-drafted first message to the client, one button-tap away from the card.
+drafted first message to the client, one button-tap away from the card, and —
+with `SCORE_TIERS` set — a score from 1 to 5 on how well it fits the team,
+read against the team's own [profile](#order-scoring). The message itself is
+kept whole, one tap away from the card too.
 
 A third, much simpler source rides alongside them: the n8n and Make community
 job boards, read out of a mailbox rather than off the sites. It is model-free —
@@ -36,9 +39,10 @@ both know about the core, the core knows about neither. Paths below are under
 | `core/models.py` | `Post` — the one shape every source produces |
 | `core/config.py` | neutral settings, fail-fast validation |
 | `core/store.py` | SQLite schema, the claim ledger, orders, stats |
-| `core/llm.py` | stage 1 batch classifier, stage 2 parser, reply drafter |
+| `core/llm.py` | stage 1 batch classifier, stage 2 parser, stage 3 score, reply drafter |
+| `core/profile.py` | reads the team profile and portfolio the score is judged against |
 | `core/dedup.py` | fingerprint, word overlap, fuzzy match |
-| `core/pipeline.py` | the sink, batching, dedup, drafting, publish |
+| `core/pipeline.py` | the sink, batching, dedup, scoring and drafting, publish |
 | `core/registry.py` | the `Source` protocol, loading by name, the supervisor |
 | `core/notify.py` | the three hooks the core reaches the outside world through |
 | `delivery/telegram.py` | the bot: commands, rendering, delivery, recap |
@@ -47,6 +51,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `sources/mail/` | forum job boards: IMAP reader, header filter, alerts |
 | `__main__.py` | validation, wiring, one supervised task per source |
 | `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter |
+| `profile/` | `team.md` and `portfolio.md`: who we are, for the score (repo root) |
 | `test_pipeline.py` | self-check, no framework (repo root) |
 
 ## Setup
@@ -226,6 +231,7 @@ adapter is the place for it.
 | `/list [telegram\|reddit\|mail]` | anywhere | admin | one message per platform with its feeds and ids (`📬` = a forum mailbox feed, `👽` = a subreddit), then topics and subscriber count; with a name, that platform alone |
 | `/stats [days] [telegram\|reddit\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
+| 📄 «исходный текст» on a card | anywhere | anyone | the message the order was read from, whole, in your DM (`/start text_<id>`, which subscribes nobody) |
 
 The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the public
@@ -516,6 +522,85 @@ in `REPLY_TIERS` — tier A alone by default. Set it to `a b` to draft for
 doubtful cards too, or leave it empty to turn the feature off. The call is
 capped by `REPLY_TIMEOUT`: delivery waits on the draft, so a provider that hangs
 loses the draft, never the order.
+
+## Order scoring
+
+Stages 1 and 2 decide whether a post is an IT order at all. Neither knows who
+we are, so a real order for 1C, for Unity, for a landing at a tenth of our
+rate, or one posted three days ago whose client has already found someone,
+reaches the feed exactly like one we would take — and the only filter left was
+reading every card to the end. Stage 3 is that reading, done once per order:
+how well does it fit this team, and is it still worth answering.
+
+The answer is the first line of the card:
+
+```
+🟢 5/5 · Бот с оплатой на aiogram — наше ядро, близко к кейсу из портфолио
+📁 Бот записи с оплатой для сети салонов
+```
+
+`🟢` 5 and 4, `🟡` 3, `🟠` 2, `🔴` 1, and `⏳` when the order looks stale. The
+second line names the closest portfolio cases, when there are any. A card with
+no score — scoring off, a provider that timed out, an answer that did not
+check out — has no such line and is otherwise the card it always was. Nothing
+is hidden or dropped by the score: it is there to be read first, not to decide.
+
+It runs once per **new** order, after dedup — a repost is folded into its
+original and keeps the original's score — and side by side with the drafted
+reply, so the card waits for the slower of the two rather than for both. It
+costs one more request on `MODEL_SCORE` (the smart model by default), capped
+by `SCORE_TIMEOUT` (30 s): a provider that hangs loses the score, not the card.
+
+What the model is given:
+
+| Part | Where from |
+|---|---|
+| the scale and the rules | `llm.SCORE_PROMPT` |
+| who we are, what we take and refuse, money and format | `profile/team.md` |
+| what we have built, one case per `## ` heading | `profile/portfolio.md` |
+| today, when the order was posted, what made stage 2 doubt it | the post, stage 2 |
+| the parsed fields and the message itself | stage 2, the post |
+
+The scale is anchored to conditions the model can check — a 5 is a direction
+and stack `team.md` lists, a close case in the portfolio, a scope that can be
+estimated, a budget not under any minimum `team.md` names — because without
+anchors nearly everything comes back a 4. The reasons are asked for before the
+number, for the same reason. What the team takes or refuses lives in the
+profile and not in the prompt: a change of positioning is a change to
+`team.md`, the way the reply's facts live in `REPLY_ABOUT_US`. The profile goes
+first in the request and is the same string every time, so a provider that
+caches prompt prefixes bills it once.
+
+What comes back is checked wherever it can be, like stage 2's verbatim quote:
+
+| Field | Check |
+|---|---|
+| `score` | one of 1..5, or there is no score |
+| `stale` | caps the score at 2, whatever number the model gave |
+| `cases` | kept only when `portfolio.md` has a `## ` heading by exactly that name |
+| `summary` | cut at 300 characters, escaped on the card |
+
+The profile is two markdown files under `PROFILE_DIR` (`profile/` by default),
+in the repo, so an edit is a reviewed commit that deploys itself. HTML comments
+in them are notes for whoever edits them and never reach the model. Keep a case
+to one to three lines — what was built, the stack, the domain, the size — and
+no client names; past about 12 000 characters the startup log says so, because
+every scored order pays for all of it.
+
+Scoring is off until `SCORE_TIERS` names a tier: `a b` scores doubtful cards
+too, which are the ones read by hand and the ones a score saves most time on;
+`a` scores clean orders only. With it on, a missing or empty `team.md` stops the
+start; a portfolio with no cases yet is a warning, and orders are then scored
+against `team.md` alone. `/status` shows what is on, the model and how many
+cases the portfolio has.
+
+Every order also keeps the message it was read from, whole, in `orders.text`.
+The card links to it next to the client — `👤 @client · 📄 исходный текст` — as
+a deep link into the bot, `/start text_<id>`: the text arrives in the DM of
+whoever tapped it, like the draft does, and that `/start` subscribes nobody.
+The source link on the card goes to the chat, which is no help once the client
+has deleted the post or to a reader who is not a member there. The text lives
+as long as the order does; an order from before this was kept says so.
 
 ## Forum job boards, by mail
 

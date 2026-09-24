@@ -15,7 +15,8 @@ anything being thrown away.
 
 A card carrying a drafted reply gets a button instead of the draft itself: the
 text is long, and whoever taps it gets it in their own DM, so a shared feed does
-not turn into two messages per order for everyone.
+not turn into two messages per order for everyone. The message an order was read
+from is pulled the same way, through a link next to the client.
 """
 
 import asyncio
@@ -60,7 +61,7 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, llm, logs, pipeline, registry, store
+from ..core import config, llm, logs, pipeline, profile, registry, store
 from ..core.config import cfg
 
 log = logging.getLogger(__name__)
@@ -83,6 +84,12 @@ def validate() -> None:
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+# The bot's own @username, learnt at startup: a card's link to the message it
+# was read from is a t.me deep link into this bot. Empty until then — and in
+# tests and replays, which never start polling — and a card simply has no link.
+BOT_USERNAME = ""
+# `/start text_<order id>`: what that link sends. Telegram allows [A-Za-z0-9_-].
+TEXT_START = "text_"
 
 
 async def _no_sources(_: str) -> str:
@@ -143,9 +150,41 @@ REJECT_LABELS = {
 }
 
 
-def render(payload: dict, links: list[str]) -> str:
+# Stage 3's verdict, first thing on the card: it is what decides whether the
+# rest is worth reading.
+SCORE_MARKS = {5: "🟢", 4: "🟢", 3: "🟡", 2: "🟠", 1: "🔴"}
+
+
+def _score_lines(score: dict) -> list[str]:
+    e = lambda v: html.escape(str(v))  # noqa: E731
+    n = score.get("n")
+    line = f"{SCORE_MARKS.get(n, '⚪')} <b>{e(n)}/5</b>"
+    if summary := score.get("summary"):
+        line += f" · {e(summary)}"
+    if score.get("stale"):
+        line += " ⏳"
+    lines = [line]
+    if cases := score.get("cases"):
+        lines.append(f"📁 {e('; '.join(cases))}")
+    return lines
+
+
+def _text_link(order_id: int | None) -> str:
+    """Link to the message this order was read from, sent by the bot in DM.
+
+    The source link on the card goes to the chat, which is no help once the
+    client has deleted the post or when the reader is not a member there."""
+    if not (BOT_USERNAME and order_id):
+        return ""
+    url = f"https://t.me/{BOT_USERNAME}?start={TEXT_START}{order_id}"
+    return f'📄 <a href="{url}">исходный текст</a>'
+
+
+def render(payload: dict, links: list[str], order_id: int | None = None) -> str:
     e = lambda v: html.escape(str(v))  # noqa: E731
     lines = []
+    if score := payload.get("score"):
+        lines += _score_lines(score)
     if payload.get("tier") == "b":
         reason = REJECT_LABELS.get(payload.get("reject"), "не подтверждено цитатой")
         lines.append(f"<i>Спорное · {e(reason)}</i>")
@@ -159,8 +198,11 @@ def render(payload: dict, links: list[str]) -> str:
         lines.append(f"\n{e(desc)}")
     if flags := payload.get("red_flags"):
         lines.append("\n⚠️ " + "\n⚠️ ".join(e(f) for f in flags))
+    original = _text_link(order_id)
     if client := payload.get("client"):
-        lines.append(f"\n👤 {e(client)}")
+        lines.append(f"\n👤 {e(client)}" + (f" · {original}" if original else ""))
+    elif original:
+        lines.append(f"\n{original}")
 
     if len(links) == 1:
         lines.append(f'\n<a href="{e(links[0])}">Источник</a>')
@@ -232,6 +274,23 @@ def render_draft(payload: dict) -> str:
         f"<i>Сгенерирован по шаблону, перечитай перед отправкой.</i>\n\n"
         f"<pre>{html.escape(str(payload.get('reply') or ''))}</pre>"
     )
+
+
+def render_source(ref: str) -> str:
+    """The message an order was read from, whole, for the card's text link."""
+    row = store.get_order(int(ref)) if ref.isdigit() else None
+    if row is None:
+        return f"Заказ не найден — в базе они живут {ORDER_DAYS} дн."
+    if not row["text"]:
+        return ("Исходный текст этого заказа не сохранён: он пришёл раньше, "
+                "чем бот начал их хранить.")
+    payload, links = json.loads(row["payload"]), json.loads(row["links"])
+    head = f"📄 <b>{html.escape(str(payload.get('role') or 'Заказ'))}</b> · исходный текст"
+    if links:
+        head += f' · <a href="{html.escape(links[0])}">источник</a>'
+    # One element on purpose: _clip drops whole lines first, and the text is the
+    # line that must survive. Cut instead, never through an entity.
+    return _clip([f"{head}\n\n{html.escape(row['text'])}"])
 
 
 # A topic off a forum job board, as it arrived by mail. No tier and no model
@@ -716,7 +775,7 @@ async def alert(text: str) -> None:
 
 
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
-    text = render(payload, links)
+    text = render(payload, links, order_id)
     tier = payload.get("tier", "a")
     markup = _keyboard(order_id, payload)
     if cfg.dry_run:
@@ -788,7 +847,7 @@ async def deliver_forum(item: dict) -> None:
 
 async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
     """A repost showed up: rewrite the already-sent notification in place."""
-    text = render(payload, links)
+    text = render(payload, links, order_id)
     if cfg.dry_run:
         log.info("[dry-run] would edit order %s to %d links:\n%s\n", order_id, len(links), text)
         return
@@ -911,8 +970,17 @@ def help_text(admin: bool) -> str:
         "Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
         "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые.",
         "",
+    ]
+    if cfg.score_tiers:
+        lines += [
+            "Первая строка карточки — оценка от 1 до 5: насколько заказ подходит "
+            "команде и актуален ли он ещё. ⏳ — похоже, уже неактуален.",
+            "",
+        ]
+    lines += [
         "Под карточкой заказа есть кнопка «Черновик ответа» — нажми, и готовое "
-        "первое сообщение клиенту придёт в личку.",
+        "первое сообщение клиенту придёт в личку. Ссылка «исходный текст» рядом "
+        "с автором присылает туда же сообщение заказа целиком.",
         "",
         f"Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.",
         "",
@@ -953,12 +1021,29 @@ async def _publish_commands() -> None:
             log.warning("no command menu for admin %s", user_id)
 
 
+@dp.startup()
+async def _learn_username() -> None:
+    """For the text link on cards. A card without it is still a card."""
+    global BOT_USERNAME
+    try:
+        BOT_USERNAME = (await bot.me()).username or ""
+    except TelegramAPIError:
+        log.warning("could not learn the bot's username: cards go without a text link",
+                    exc_info=True)
+
+
 @dp.message(Command("start"))
-async def cmd_start(m: Message) -> None:
+async def cmd_start(m: Message, command: CommandObject) -> None:
     if m.chat.type != ChatType.PRIVATE:
         # Used to be silence: the handler was filtered to private chats, so the
         # first thing a new user tried in a group did nothing at all.
         await m.answer("Подписка работает в личке — напиши мне туда /start. /help — справка.")
+        return
+    if (args := command.args or "").startswith(TEXT_START):
+        # A card's text link, not a subscription: whoever taps it in a group
+        # feed wants that one message, not every order in their DM from now on.
+        await m.answer(render_source(args.removeprefix(TEXT_START)),
+                       link_preview_options=NO_PREVIEW)
         return
     store.add_subscriber(m.chat.id)
     await m.answer("Подписка на заказы включена. ✅\n\n" + help_text(is_admin(m)))
@@ -1155,6 +1240,9 @@ def status_lines() -> list[str]:
         f"• источники: {html.escape(', '.join(cfg.sources))}",
         f"• DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
         f"• черновики для тиров: {', '.join(sorted(cfg.reply_tiers)) or 'выключено'}",
+        f"• оценка для тиров: {', '.join(sorted(cfg.score_tiers)) or 'выключено'}"
+        + (f" · {html.escape(cfg.model_score)} · кейсов в портфолио: {len(profile.cases())}"
+           if cfg.score_tiers else ""),
         f"• не доставляются: {html.escape(', '.join(sorted(cfg.drop_reasons))) or '—'}",
         f"• дайджест в {cfg.recap_hour}:00 ({html.escape(cfg.recap_tz)})",
         f"• модели: {html.escape(cfg.model_cheap)} / {html.escape(cfg.model_smart)}"
@@ -1230,7 +1318,7 @@ async def cmd_last(m: Message, command: CommandObject) -> None:
         payload = json.loads(row["payload"])
         await _send(
             m.chat.id, m.message_thread_id or 0,
-            render(payload, json.loads(row["links"])), _keyboard(row["id"], payload),
+            render(payload, json.loads(row["links"]), row["id"]), _keyboard(row["id"], payload),
         )
 
 

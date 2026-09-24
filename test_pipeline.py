@@ -1,5 +1,5 @@
-"""Self-check: dedup, drafted replies, rendering, claim atomicity, thread fan-out,
-and the forum mailbox filter.
+"""Self-check: dedup, drafted replies, the score, rendering, claim atomicity,
+thread fan-out, and the forum mailbox filter.
 
     uv run python test_pipeline.py
 """
@@ -24,7 +24,16 @@ from collections import Counter  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
 from difflib import SequenceMatcher  # noqa: E402
 
-from src.tgparser.core import dedup, llm, logs, notify, pipeline, registry, store  # noqa: E402
+from src.tgparser.core import (  # noqa: E402
+    dedup,
+    llm,
+    logs,
+    notify,
+    pipeline,
+    profile,
+    registry,
+    store,
+)
 from src.tgparser.core.config import cfg  # noqa: E402
 from src.tgparser.core.models import Post  # noqa: E402
 from src.tgparser.delivery import telegram as bot  # noqa: E402
@@ -576,6 +585,244 @@ def test_draft_is_rendered_as_a_copy_block():
     text = bot.render_draft({"role": "Верстальщик", "reply": "Привет!\n1. <b>Макет</b>?"})
     assert "<pre>" in text and "Верстальщик" in text
     assert "&lt;b&gt;Макет&lt;/b&gt;" in text, "a draft is text, never markup"
+
+
+# --- stage 3: the score -------------------------------------------------------
+
+SOLIDITY = {
+    "role": "Solidity-разработчик",
+    "stack": ["Solidity", "Hardhat"],
+    "description": "Стейкинг-контракт ERC-20 с таймлоком: написать, покрыть тестами, задеплоить.",
+}
+STAKING = "Нужен стейкинг-контракт ERC-20 на Solidity с таймлоком, тесты и деплой, бюджет 2000$."
+RUST_JOB = {
+    "role": "Rust-разработчик",
+    "stack": ["Rust", "Tokio"],
+    "description": "Штатная позиция в офисе в Казани, оклад, полный день.",
+}
+
+
+@contextlib.contextmanager
+def profile_dir(team: str, portfolio: str | None = None):
+    """A throwaway PROFILE_DIR, so no check depends on what the team wrote."""
+    import tempfile
+    saved = cfg.profile_dir
+    with tempfile.TemporaryDirectory() as d:
+        (pathlib.Path(d) / "team.md").write_text(team, encoding="utf-8")
+        if portfolio is not None:
+            (pathlib.Path(d) / "portfolio.md").write_text(portfolio, encoding="utf-8")
+        cfg.profile_dir = d
+        try:
+            yield
+        finally:
+            cfg.profile_dir = saved
+
+
+def test_score_rides_along_with_the_order():
+    """A new order gets stage 3's verdict next to its draft, stored with the
+    card so a repost's refresh and /last redraw it — and the message itself is
+    kept whole, for the card's text link."""
+    assert cfg.score_tiers == frozenset(), "off until the profile is filled in"
+    scored, sent = [], []
+
+    async def fake_parse(context, candidate):
+        return dict(SOLIDITY, tier="a", reject=None, is_order=True, client="@defi")
+
+    async def fake_score(payload, text, posted_at=0):
+        scored.append((payload["role"], text, posted_at))
+        return {"n": 4, "summary": "Наш стек, бюджет впритык", "cases": [], "stale": False}
+
+    async def fake_draft(payload, text):
+        assert "score" not in payload, "the two run side by side; neither waits on the other"
+        return "Привет! Контракт — это к нам."
+
+    async def fake_deliver(order_id, payload, links):
+        sent.append((order_id, payload))
+
+    saved = llm.parse, llm.score_order, llm.draft_reply, notify.deliver, cfg.score_tiers
+    llm.parse, llm.score_order, llm.draft_reply = fake_parse, fake_score, fake_draft
+    notify.deliver, cfg.score_tiers = fake_deliver, frozenset({"a", "b"})
+    try:
+        asyncio.run(pipeline._handle(Post(
+            source=reader.source_key(-1015), external_id="1", text=STAKING,
+            url="https://t.me/c/5/1", author="@defi", created_at=1_700_000_000,
+        )))
+    finally:
+        llm.parse, llm.score_order, llm.draft_reply, notify.deliver, cfg.score_tiers = saved
+
+    assert scored == [("Solidity-разработчик", STAKING, 1_700_000_000)], \
+        "the model gets the parsed fields, the client's own words and when they were posted"
+    order_id, payload = sent[0]
+    assert payload["score"]["n"] == 4 and payload["reply"].startswith("Привет!")
+    row = store.get_order(order_id)
+    stored = json.loads(row["payload"])
+    assert stored["score"] == payload["score"] and stored["reply"] == payload["reply"], \
+        "a restart loses neither"
+    assert row["text"] == STAKING, "the message is kept whole, not only stage 2's retelling"
+    assert "4/5" in bot.render(stored, json.loads(row["links"]), order_id)
+
+
+def test_score_is_only_for_the_configured_tiers():
+    scored = []
+
+    async def fake_parse(context, candidate):
+        return dict(RUST_JOB, tier="b", reject="vacancy", is_order=True, client="@hr2")
+
+    async def fake_score(payload, text, posted_at=0):
+        scored.append(text)
+        return {"n": 3, "summary": "", "cases": [], "stale": False}
+
+    async def fake_deliver(order_id, payload, links):
+        assert "score" not in payload
+
+    saved = llm.parse, llm.score_order, notify.deliver, cfg.score_tiers
+    llm.parse, llm.score_order, notify.deliver = fake_parse, fake_score, fake_deliver
+    cfg.score_tiers = frozenset({"a"})
+    try:
+        asyncio.run(pipeline._handle(post(
+            reader.source_key(-1016), "1", "Ищем в штат Rust-разработчика, офис в Казани.",
+            "https://t.me/c/6/1", "@hr2",
+        )))
+    finally:
+        llm.parse, llm.score_order, notify.deliver, cfg.score_tiers = saved
+    assert scored == [], "tier b is outside SCORE_TIERS=a"
+
+
+def test_score_reads_the_profile_and_distrusts_the_model():
+    """What goes over the wire is the profile and the order; what comes back is
+    checked wherever it can be, the way stage 2's quote is."""
+    seen = {}
+    body = {"fit": ["Solidity"], "gaps": [], "stale": False, "summary": "Ядро: <контракты>",
+            "cases": ["Стейкинг на EVM", "Выдуманный кейс"], "score": 5}
+
+    class Fake:
+        class chat:
+            class completions:
+                @staticmethod
+                async def create(model, messages, **kw):
+                    seen.update(model=model, system=messages[0]["content"],
+                                user=messages[1]["content"])
+                    return type("R", (), {"choices": [type("C", (), {
+                        "message": type("M", (), {
+                            "content": json.dumps(body, ensure_ascii=False)})})]})
+
+    team = "<!-- заметка для себя -->\n# Кто мы\nСмарт-контракты на Solidity.\n# Не берём\n- 1С"
+    portfolio = ("<!--\n## Пример из комментария\n-->\n"
+                 "## Стейкинг на EVM\nСтек: Solidity\n\n## Бот записи\nСтек: aiogram\n")
+    clean = dict(SOLIDITY, tier="a", reject=None)
+
+    def score(order=clean, posted_at=0):
+        return asyncio.run(llm.score_order(order, STAKING, posted_at))
+
+    orig = llm.client
+    llm.client = lambda: Fake
+    try:
+        with profile_dir(team, portfolio):
+            assert profile.cases() == {"Стейкинг на EVM", "Бот записи"}, \
+                "a heading inside a comment is not a case"
+            assert score(posted_at=int(time.time()) - 3 * 86400) == {
+                "n": 5, "summary": "Ядро: <контракты>", "cases": ["Стейкинг на EVM"],
+                "stale": False,
+            }, "a case the portfolio does not have is dropped"
+            assert seen["model"] == cfg.model_score
+            system, user = seen["system"], seen["user"]
+            assert "Смарт-контракты на Solidity" in system and "## Бот записи" in system, \
+                "the profile reaches the model"
+            assert "заметка для себя" not in system, "the comments in it do not"
+            assert "TODAY:" in user and "3 days ago" in user, "the model can tell a stale order"
+            assert STAKING in user and "Hardhat" in user, "the client's words and the fields"
+            assert "STAGE 2 FLAG" not in user, "a clean order carries no flag"
+
+            score(dict(SOLIDITY, tier="b", reject="vacancy"))
+            assert "in-house" in seen["user"], "what made stage 2 doubt it"
+            assert "POSTED: unknown" in seen["user"]
+            score(dict(SOLIDITY, tier="b", reject=None))
+            assert "names the concrete thing" in seen["user"], "tier b without a reason: no quote"
+
+            body["stale"] = True
+            assert score()["n"] == llm.STALE_CAP, "a stale order is capped, whatever the number"
+            body.update(stale=False, score="4")
+            assert score()["n"] == 4, "a number sent as a string still counts"
+            for bad in (7, 0, None, "четыре", True):
+                body["score"] = bad
+                assert score() is None, f"{bad!r} is no score"
+
+        with profile_dir(team):
+            body["score"] = 3
+            assert score()["cases"] == [], "no portfolio.md, nothing to cite"
+            assert "(empty" in seen["system"]
+    finally:
+        llm.client = orig
+        llm._fails, llm._alerted_at = 0, None
+
+
+def test_score_never_holds_up_the_card():
+    async def hang(model, messages, **kw):
+        await asyncio.sleep(5)
+
+    class Stuck:
+        class chat:
+            class completions:
+                create = staticmethod(hang)
+
+    orig_client, orig_timeout = llm.client, cfg.score_timeout
+    llm.client, cfg.score_timeout = lambda: Stuck, 0.05
+    try:
+        assert asyncio.run(llm.score_order(dict(SOLIDITY, tier="a"), STAKING)) is None
+    finally:
+        llm.client, cfg.score_timeout = orig_client, orig_timeout
+        llm._fails, llm._alerted_at = 0, None
+
+
+def test_scoring_will_not_start_without_a_profile():
+    profile.validate()  # off: nothing to check
+    saved = cfg.score_tiers
+    cfg.score_tiers = frozenset({"a"})
+    try:
+        with profile_dir("<!-- одни заметки -->"):
+            try:
+                profile.validate()
+            except SystemExit as exc:
+                assert "team.md" in str(exc)
+            else:
+                raise AssertionError("scoring against an empty team.md must stop the start")
+        with profile_dir("# Кто мы\nБоты."):
+            profile.validate()  # no portfolio yet is a warning, not a stop
+        profile.validate()  # the profile shipped in the repo is enough to switch it on
+    finally:
+        cfg.score_tiers = saved
+
+
+def test_card_leads_with_the_score():
+    score = {"n": 2, "summary": "Unity — <не наше>", "cases": ["Бот записи"], "stale": True}
+    card = bot.render(dict(ORDER, score=score), ["https://t.me/chat1/10"])
+    first = card.split("\n")[0]
+    assert "2/5" in first and "&lt;не наше&gt;" in first and "⏳" in first, \
+        "the verdict is the first thing read, escaped like everything else"
+    assert "📁 Бот записи" in card
+    assert "/5" not in bot.render(ORDER, ["https://t.me/chat1/10"]), \
+        "no score, no line: the card is what it always was"
+    fresh = dict(score, stale=False)
+    doubtful = bot.render(dict(ORDER, tier="b", reject="vacancy", score=fresh), [])
+    assert doubtful.index("2/5") < doubtful.index("Спорное")
+    assert "⏳" not in doubtful
+
+
+def test_card_links_to_the_message_it_was_read_from():
+    saved = bot.BOT_USERNAME
+    try:
+        bot.BOT_USERNAME = "orders_bot"
+        card = bot.render(ORDER, ["https://t.me/chat1/10"], 42)
+        client = next(line for line in card.split("\n") if "👤" in line)
+        assert "@someclient" in client and \
+            'href="https://t.me/orders_bot?start=text_42"' in client, "right next to the client"
+        assert "start=text_42" in bot.render(dict(ORDER, client=None), [], 42), \
+            "a card with no client still has it"
+        assert "start=text_" not in bot.render(ORDER, []), "no order id, no link"
+        bot.BOT_USERNAME = ""
+        assert "start=text_" not in bot.render(ORDER, [], 42), "nor before the bot knows its name"
+    finally:
+        bot.BOT_USERNAME = saved
 
 
 def test_llm_alerts_after_repeated_failures():
@@ -2617,12 +2864,61 @@ def test_help_names_every_command_and_works_in_a_group():
     assert "/status" not in bot.help_text(admin=False), "admin commands stay admin"
 
     group = Msg(user_id=7, chat_id=-1009, chat_type="supergroup")
-    asyncio.run(bot.cmd_start(group))
+    asyncio.run(bot.cmd_start(group, args(None)))
     assert "личк" in group.replies[0], "a group /start no longer answers with silence"
     assert 7 not in store.list_subscribers(), "and does not subscribe the group either"
 
     asyncio.run(bot.cmd_help(group))
     assert "Команды:" in group.replies[-1], "help is the one справка a group has"
+
+
+def test_text_link_sends_the_message_and_subscribes_nobody():
+    """The card's text link is `/start text_<id>`. Whoever taps it in a group
+    feed wants that one message — not every order in their DM from then on."""
+    from aiogram import Bot
+    from aiogram.types import Chat, Message, Update, User
+
+    long = "Нужен бот & мини-апп. " + "Требования к боту. " * 400
+    order_id = store.insert_order(
+        "text link fixture", {"role": "Бот-разработчик"}, ["https://t.me/c/9/1"], text=long
+    )
+    bare = store.insert_order("text link fixture old", {"role": "Старый заказ"}, ["l"])
+    them = Msg(user_id=5151, chat_id=5151)
+    for ref in (f"text_{order_id}", f"text_{bare}", "text_999999", "text_abc"):
+        asyncio.run(bot.cmd_start(them, args(ref)))
+    whole, old, gone, junk = them.replies
+    assert "Бот-разработчик" in whole and "бот &amp; мини-апп" in whole
+    assert 'href="https://t.me/c/9/1"' in whole, "and where it was posted"
+    assert len(whole) <= 4096, "a long post is cut, not refused by Telegram"
+    assert "не сохранён" in old, "an order from before the text was kept says so"
+    assert "не найден" in gone and "не найден" in junk
+    assert 5151 not in store.list_subscribers(), "a tap on a card is not a subscription"
+    asyncio.run(bot.cmd_start(them, args(None)))
+    assert 5151 in store.list_subscribers(), "a plain /start still subscribes"
+    store.remove_subscriber(5151)
+
+    # Once through the real dispatcher: that the deep link's argument reaches
+    # the handler is the part that only breaks in production otherwise.
+    answers = []
+
+    class FakeBot(Bot):
+        async def __call__(self, method, request_timeout=None):
+            answers.append(getattr(method, "text", None))
+            return True
+
+    fake = FakeBot(token=os.environ["BOT_TOKEN"])
+    user = User(id=5152, is_bot=False, first_name="Ops")
+
+    async def tap():
+        await bot.dp.feed_update(fake, Update(update_id=1, message=Message(
+            message_id=1, date=datetime.now(), chat=Chat(id=5152, type="private"),
+            from_user=user, text=f"/start text_{order_id}",
+        )))
+        await fake.session.close()
+
+    asyncio.run(tap())
+    assert answers and "Бот-разработчик" in answers[0]
+    assert 5152 not in store.list_subscribers()
 
 
 def test_bind_promises_only_what_it_can_deliver():

@@ -90,6 +90,19 @@ class Config:
     reply_timeout = float(os.environ.get("REPLY_TIMEOUT", "45"))
     reply_max_chars = int(os.environ.get("REPLY_MAX_CHARS", "1200"))
 
+    # --- stage 3: how well a new order fits the team, 1..5 ---
+    # Which tiers get a score. Off by default: a score is only as good as the
+    # profile it is read against, and an existing deployment upgrades without
+    # touching its .env. 'a b' scores doubtful cards too — the ones read by
+    # hand, so the ones a score saves the most time on.
+    score_tiers = frozenset(x for x in words("SCORE_TIERS", "") if x in ("a", "b"))
+    # A judgement against the profile, not a writing task: the smart model.
+    model_score = os.environ.get("MODEL_SCORE") or model_smart
+    score_timeout = float(os.environ.get("SCORE_TIMEOUT", "30"))
+    # team.md and portfolio.md. Relative to the working directory, which the
+    # systemd unit sets to the checkout.
+    profile_dir = os.environ.get("PROFILE_DIR", "profile")
+
     # --- daily recap (direct messages only, never groups) ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")

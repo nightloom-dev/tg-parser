@@ -66,7 +66,12 @@ CREATE TABLE IF NOT EXISTS orders (
     text_hash TEXT,
     -- Normalised client handle. Two orders naming the same client are held to a
     -- lower similarity bar — that is the repost people actually make.
-    client    TEXT
+    client    TEXT,
+    -- The message as posted, whole. The payload only has stage 2's retelling,
+    -- and the original is what a card's "исходный текст" link sends — it
+    -- outlives a message the client deleted, and reads the same from a chat
+    -- the reader is not a member of.
+    text      TEXT
 );
 
 -- Where each order was posted, so a later repost can edit instead of re-send.
@@ -223,6 +228,7 @@ def connect() -> sqlite3.Connection:
     for table, column, decl in (
         ("orders", "text_hash", "TEXT"),
         ("orders", "client", "TEXT"),
+        ("orders", "text", "TEXT"),
     ):
         if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -347,20 +353,21 @@ def order_by_hash(text_hash: str, window: int) -> int | None:
 
 
 def insert_order(
-    norm: str, payload: dict, links: list[str], text_hash: str = "", client: str | None = None
+    norm: str, payload: dict, links: list[str], text_hash: str = "", client: str | None = None,
+    text: str = "",
 ) -> int:
     cur = _db.execute(
-        "INSERT INTO orders (norm, payload, links, created_at, text_hash, client)"
-        " VALUES (?,?,?,?,?,?)",
+        "INSERT INTO orders (norm, payload, links, created_at, text_hash, client, text)"
+        " VALUES (?,?,?,?,?,?,?)",
         (norm, json.dumps(payload, ensure_ascii=False), json.dumps(links), now(),
-         text_hash or None, client),
+         text_hash or None, client, text or None),
     )
     _db.commit()
     return int(cur.lastrowid)
 
 
 def update_payload(order_id: int, payload: dict) -> None:
-    """Rewrite the parsed fields of an order — used when a draft reply lands."""
+    """Rewrite the parsed fields of an order — used when a score or a draft lands."""
     _db.execute(
         "UPDATE orders SET payload=? WHERE id=?",
         (json.dumps(payload, ensure_ascii=False), order_id),
