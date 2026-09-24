@@ -5,11 +5,12 @@ request per ~20 messages instead of one per message. Stage 2 re-reads only the
 survivors with their preceding messages, applies the strict criteria, and
 extracts fields. Whatever fails those criteria is tiered down, never dropped.
 
-A third call, `draft_reply`, runs only for orders that survived all of that and
-turned out to be new: the first message to send the client. There is no template
-behind it — the model sizes and shapes the reply to the order itself, so a
-five-page landing gets a couple of sentences and a year of app development gets
-a real proposal.
+Two more calls run only for orders that survived all of that and turned out to
+be new, side by side. `score_order` is stage 3: how well the order fits this
+team, 1 to 5, read against the profile in `core.profile`. `draft_reply` is the
+first message to send the client. There is no template behind it — the model
+sizes and shapes the reply to the order itself, so a five-page landing gets a
+couple of sentences and a year of app development gets a real proposal.
 """
 
 import asyncio
@@ -18,10 +19,11 @@ import json
 import logging
 import re
 from collections.abc import Sequence
+from datetime import datetime
 
 from openai import AsyncOpenAI
 
-from . import notify
+from . import config, notify, profile
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -188,7 +190,75 @@ Return JSON only:
 # getting short replies, not for anything downstream.
 REPLY_SIZES = ("small", "medium", "large")
 
+# Stage 3. Stages 1 and 2 decide whether a post is an IT order at all; neither
+# knows who we are. This one does, and nothing else: the scale is anchored to
+# conditions the model can check, because without them nearly everything comes
+# back a 4, and what the team takes or refuses lives in the profile, not here.
+SCORE_PROMPT = """\
+You are the last check before an order reaches the people who answer it. The \
+stages before you already decided this is a real IT order; do not judge that \
+again. Your question is a different one: how well does it fit THIS team, and is \
+it still worth answering. Answer on a scale of 1 to 5.
+
+TEAM — who we are, what we build and with what:
+{team}
+
+PORTFOLIO — projects we have done, one per "##" heading:
+{portfolio}
+
+THE SCALE. Pick the highest level whose every condition holds:
+5 — our core: the direction and the stack are ones TEAM lists, a PORTFOLIO case \
+is close to it (waived while the portfolio is empty), the scope is clear enough \
+to estimate, the budget, if stated, is not below any minimum TEAM names, and \
+nothing suggests the order is closed.
+4 — ours: the direction and the stack match TEAM, but there is no close case, or \
+one open question: no budget, a vague scope.
+3 — doable: we could build it, but it is off our core — part of the stack is not \
+in TEAM, or the direction is one TEAM does not list — or it is ours with a real \
+risk: a low budget, an unrealistic deadline, an unpaid test task.
+2 — unlikely: mostly a stack or a direction TEAM does not list, a way of working \
+TEAM says it does not take, a budget clearly under its minimum, or a stale order.
+1 — no: something TEAM says it does not take at all, or an order that is clearly \
+closed or expired.
+
+FRESHNESS. TODAY and POSTED are given. The order is stale when a deadline in it \
+has already passed, when it says the work is taken ("нашли", "закрыто", \
+"неактуально", "found someone", "closed"), or when an urgent task ("срочно", \
+"сегодня", "ASAP") was posted days ago. A stale order scores 2 at most.
+
+Judge only by the order, TEAM and PORTFOLIO. Never assume a technology TEAM does \
+not list, never assume the client will pay more than stated. A STAGE 2 FLAG, when \
+there is one, is what already made the order doubtful: weigh it against what TEAM \
+says about it.
+
+Return JSON only, keys in this order — the reasons first, the number last:
+{{
+  "fit":     ["what matches: direction, stack, domain; a few words each"],
+  "gaps":    ["what does not match, or a risk; a few words each"],
+  "cases":   ["the exact '##' title of each close PORTFOLIO case, at most 2"],
+  "stale":   true | false,
+  "summary": "one sentence in Russian for the person reading the card: why this score",
+  "score":   1 | 2 | 3 | 4 | 5
+}}"""
+
+SCORE_LEVELS = range(1, 6)
+# Whatever the model put in "score", a stale order is never read as worth answering.
+STALE_CAP = 2
+SCORE_SUMMARY_CHARS = 300
+
 REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
+
+# What made stage 2 doubt an order, in the words stage 3 is shown. Every reason
+# is here, not only `vacancy`: which of them get delivered is DROP_REASONS.
+STAGE2_FLAGS = {
+    "not_dev": "the work may not be software development",
+    "vacancy": "full-time, in-house or office employment rather than an order",
+    "ad": "may be advertising rather than an order",
+    "self_promo": "may be a freelancer or a studio advertising themselves",
+    "digest": "several unrelated openings in one post",
+    "no_task": "money or urgency, but no stated deliverable",
+    None: "no fragment of the text names the concrete thing to build",
+}
 
 # Reasons that mean "not IT work for hire at all": dropped outright, never
 # delivered. `vacancy` stays deliverable — an in-house dev role is still IT, and
@@ -261,17 +331,25 @@ _FENCE = re.compile(r"```(?:json)?\s*(.+?)\s*```", re.S)
 
 
 def _loads(raw: str) -> dict:
-    """json.loads, then the two ways a model gets JSON almost right."""
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        pass
-    fenced = _FENCE.search(raw)
-    if fenced:
-        return json.loads(fenced.group(1))
+    """json.loads, then the two ways a model gets JSON almost right.
+
+    Only an object counts. Every caller reads keys off the result, so a bare
+    `4` or a list — both perfectly valid JSON — would otherwise get past this
+    and blow up there, instead of being retried like any other non-answer.
+    """
+    candidates = [raw]
+    if fenced := _FENCE.search(raw):
+        candidates.append(fenced.group(1))
     start, end = raw.find("{"), raw.rfind("}")
     if start != -1 and end > start:
-        return json.loads(raw[start:end + 1])
+        candidates.append(raw[start:end + 1])
+    for text in candidates:
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            return data
     raise json.JSONDecodeError("no JSON object in the response", raw, 0)
 
 
@@ -391,3 +469,94 @@ async def draft_reply(payload: dict, text: str) -> str | None:
     size = data.get("size") if data.get("size") in REPLY_SIZES else "?"
     log.info("reply draft: size=%s, %d chars", size, len(draft))
     return draft[:cfg.reply_max_chars]
+
+
+def _posted(at: int, now: datetime) -> str:
+    """POSTED as the model is shown it: the moment, and how long before TODAY."""
+    if not at:
+        return "unknown"
+    posted = datetime.fromtimestamp(at, now.tzinfo)
+    # From the timestamps, not `now - posted`: two datetimes sharing a tzinfo
+    # are subtracted as wall-clock times, an hour off across a DST change.
+    hours = max(0.0, (now.timestamp() - at) / 3600)
+    ago = f"{hours:.0f} h ago" if hours < 48 else f"{hours / 24:.0f} days ago"
+    return f"{posted:%Y-%m-%d %H:%M} ({ago})"
+
+
+def _level(raw: object) -> int | None:
+    """The score as one of 1..5, or None. A whole float and a number sent as a
+    string still count; True does not, though Python would call it 1."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    if isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdigit():
+        raw = int(raw.strip())
+    return raw if isinstance(raw, int) and raw in SCORE_LEVELS else None
+
+
+def _cited(raw: object) -> list[str]:
+    """Portfolio cases the model named that portfolio.md actually has, spelled
+    the way portfolio.md spells them. At most two."""
+    known = {case.casefold(): case for case in profile.cases()}
+    found: list[str] = []
+    for item in raw if isinstance(raw, list) else []:
+        name = str(item).strip().lstrip("#").strip().strip("\"'«»").strip()
+        case = known.get(name.casefold())
+        if case and case not in found:
+            found.append(case)
+    return found[:2]
+
+
+async def score_order(payload: dict, text: str, posted_at: int = 0) -> dict | None:
+    """Stage 3: how well a new order fits the team, as
+    {"n": 1..5, "summary": str, "cases": [str], "stale": bool}. None when it
+    could not be scored — and then the card goes out as it always did.
+
+    Called once per *new* order, next to draft_reply and with the same contract:
+    never raises, whatever breaks — the provider, the answer, the profile on
+    disk — and a provider that hangs loses the score, not the order.
+    """
+    try:
+        return await asyncio.wait_for(_score(payload, text, posted_at), cfg.score_timeout)
+    except TimeoutError:
+        log.warning("score timed out after %ss", cfg.score_timeout)
+    except Exception:
+        log.exception("score failed")
+    return None
+
+
+async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
+    """score_order without the guard. What can be checked here is not taken on
+    trust: the number has to be one of the five, a stale order is capped
+    whatever the model said, and a case is kept only when portfolio.md has a
+    heading by that name."""
+    now = datetime.now(config.tz())
+    head = [f"TODAY: {now:%Y-%m-%d %H:%M}", f"POSTED: {_posted(posted_at, now)}"]
+    if payload.get("tier") == "b":
+        head.append(f"STAGE 2 FLAG: {STAGE2_FLAGS.get(payload.get('reject'), STAGE2_FLAGS[None])}")
+    order = {k: payload.get(k) for k in ("role", "stack", "budget", "description", "red_flags")}
+    # Same window stage 2 and the draft read.
+    user = (
+        "\n".join(head)
+        + f"\n\nORDER (parsed):\n{json.dumps(order, ensure_ascii=False, indent=1)}\n\n"
+        f"ORIGINAL MESSAGE:\n{text[:4000]}"
+    )
+    # The same string on every call as long as the profile is unchanged, and it
+    # goes first: a provider that caches prompt prefixes bills it once.
+    prompt = SCORE_PROMPT.format(
+        team=profile.team() or "(empty)",
+        portfolio=profile.portfolio() or "(empty: judge by TEAM alone)",
+    )
+    data = await _json_call(cfg.model_score, prompt, user)
+    n = _level(data.get("score"))
+    if n is None:
+        log.warning("score is not 1..5: %.100r", data.get("score"))
+        return None
+    stale = data.get("stale") in (True, "true")
+    if stale:
+        n = min(n, STALE_CAP)
+    cases = _cited(data.get("cases"))
+    summary = str(data.get("summary") or "").strip()[:SCORE_SUMMARY_CHARS]
+    log.info("score %d/5%s, %d case(s)", n, " (stale)" if stale else "", len(cases))
+    return {"n": n, "summary": summary, "cases": cases, "stale": stale}

@@ -29,6 +29,9 @@ def ids(name: str) -> set[int]:
 # Kept private to this module; adapters use `req`/`words`/`ids` above.
 _req = req
 
+TIERS = ("a", "b")
+DEFAULT_SCORE_TIERS = "a b"
+
 
 class Config:
     # --- which sources run ---
@@ -90,6 +93,19 @@ class Config:
     reply_timeout = float(os.environ.get("REPLY_TIMEOUT", "45"))
     reply_max_chars = int(os.environ.get("REPLY_MAX_CHARS", "1200"))
 
+    # --- stage 3: how well a new order fits the team, 1..5 ---
+    # Which tiers get a score. Both, out of the box: doubtful cards are the ones
+    # read by hand, so the ones a score saves the most time on. 'a' scores clean
+    # orders only; empty turns it off. Anything else stops the start (validate).
+    score_tiers = frozenset(x.lower() for x in words("SCORE_TIERS", DEFAULT_SCORE_TIERS)
+                            if x.lower() in TIERS)
+    # A judgement against the profile, not a writing task: the smart model.
+    model_score = os.environ.get("MODEL_SCORE") or model_smart
+    score_timeout = float(os.environ.get("SCORE_TIMEOUT", "30"))
+    # team.md and portfolio.md. Relative to the working directory, which the
+    # systemd unit sets to the checkout.
+    profile_dir = os.environ.get("PROFILE_DIR", "profile")
+
     # --- daily recap (direct messages only, never groups) ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")
@@ -132,4 +148,11 @@ def validate() -> None:
         raise SystemExit("SOURCES is empty: nothing would be read")
     if not 0 <= cfg.recap_hour <= 23:
         raise SystemExit(f"RECAP_HOUR must be 0-23, got {cfg.recap_hour}")
+    # Scoring is on unless this says otherwise, so a value it cannot read —
+    # `true`, `1`, `yes` — must not quietly read as "off".
+    if bad := [x for x in words("SCORE_TIERS", DEFAULT_SCORE_TIERS) if x.lower() not in TIERS]:
+        raise SystemExit(
+            f"SCORE_TIERS takes the tiers to score, 'a' and/or 'b', or nothing to"
+            f" turn scoring off; got {' '.join(bad)!r}"
+        )
     tz()

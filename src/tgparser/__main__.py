@@ -9,7 +9,7 @@ import asyncio
 import functools
 import logging
 
-from .core import config, logs, notify, pipeline, registry, store
+from .core import config, logs, notify, pipeline, profile, registry, store
 from .core.config import cfg
 from .delivery import telegram as delivery
 
@@ -49,6 +49,7 @@ def _wire(sources: list[registry.Source]) -> None:
 async def main() -> None:
     logs.setup()
     config.validate()
+    profile.validate()
     delivery.validate()
     store.connect()
 

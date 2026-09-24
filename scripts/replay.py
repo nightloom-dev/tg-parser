@@ -7,9 +7,9 @@ real pipeline offline.
     # 2. replay as many times as you like while editing prompts
     uv run python scripts/replay.py run samples.jsonl
 
-Replay drives the actual pipeline module — batching, both LLM stages, dedup and
-the drafted reply — so what it prints is what the bot would have posted. Nothing
-is sent.
+Replay drives the actual pipeline module — batching, both LLM stages, dedup, the
+score and the drafted reply — so what it prints is what the bot would have
+posted. Nothing is sent.
 """
 
 import argparse
@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import logging  # noqa: E402
 
-from src.tgparser.core import notify, pipeline, store  # noqa: E402
+from src.tgparser.core import notify, pipeline, profile, store  # noqa: E402
 from src.tgparser.core.config import cfg  # noqa: E402
 from src.tgparser.core.models import Post  # noqa: E402
 from src.tgparser.delivery import telegram as delivery  # noqa: E402
@@ -66,6 +66,8 @@ async def dump(ref: str, limit: int, out: Path) -> None:
                 "username": getattr(entity, "username", None),
                 "msg_id": msg.id,
                 "sender": tg._sender_handle(msg),
+                # When it was posted: the score reads it to tell a stale order.
+                "date": int(msg.date.timestamp()) if msg.date else 0,
                 "text": text,
             }, ensure_ascii=False) + "\n")
             written += 1
@@ -75,6 +77,7 @@ async def dump(ref: str, limit: int, out: Path) -> None:
 
 async def run(path: Path) -> None:
     store.connect()
+    profile.validate()
     context: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=cfg.context_size + 1))
     counts: dict[str, int] = defaultdict(int)
 
@@ -90,6 +93,8 @@ async def run(path: Path) -> None:
             text=row["text"],
             url=tg.link_for(row["chat_id"], row.get("username"), row["msg_id"]),
             author=row.get("sender"),
+            # Captures made before the date was recorded score as "posted: unknown".
+            created_at=row.get("date", 0),
             context=tuple(ctx),
             raw=row,
         ))
@@ -100,10 +105,14 @@ async def run(path: Path) -> None:
     worker = asyncio.create_task(pipeline.run())
     while not pipeline.queue.empty():
         await asyncio.sleep(0.5)
-    # Let in-flight stage-2 calls land, plus one draft per new order — a card is
-    # only logged once its draft has come back, so cutting this short would hide
-    # orders the run did find. REPLY_TIERS= skips that half entirely.
-    await asyncio.sleep(20 + (cfg.reply_timeout if cfg.reply_tiers else 0))
+    # Let in-flight stage-2 calls land, plus the draft and the score of each new
+    # order — a card is only logged once both have come back, so cutting this
+    # short would hide orders the run did find. They run side by side, so the
+    # wait is the longer of the two; REPLY_TIERS= and SCORE_TIERS= skip them.
+    await asyncio.sleep(20 + max(
+        cfg.reply_timeout if cfg.reply_tiers else 0,
+        cfg.score_timeout if cfg.score_tiers else 0,
+    ))
     worker.cancel()
 
     orders = store.recent_orders(10**9)

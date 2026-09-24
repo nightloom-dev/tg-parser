@@ -1,4 +1,4 @@
-"""Queue consumer: batch classify -> parse -> dedup -> draft -> notify.
+"""Queue consumer: batch classify -> parse -> dedup -> score + draft -> notify.
 
 Stage 2 tiers what it parses: tier A is a clean order and goes everywhere, tier B
 is doubtful and goes to private chats only. Anything rejected for a reason in
@@ -93,7 +93,8 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
             links = _fold(existing, post)
         else:
             order_id = store.insert_order(
-                norm, payload, [post.url], text_hash, dedup.client_key(payload.get("client"))
+                norm, payload, [post.url], text_hash, dedup.client_key(payload.get("client")),
+                post.text,
             )
             store.bump(post.source, "orders" if payload.get("tier") == "a" else "maybe")
     if existing is not None:
@@ -103,14 +104,43 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         return
     log.info("order %s from %s · tier %s · %s", order_id, post.source,
              payload.get("tier", "a"), str(payload.get("role") or "?")[:60])
-    # Outside the lock: drafting is another round trip to the provider, and the
-    # lock is only there to stop two copies of one order being inserted at once.
-    if payload.get("tier", "a") in cfg.reply_tiers:
-        if draft := await llm.draft_reply(payload, post.text):
-            payload["reply"] = draft
-            store.update_payload(order_id, payload)
-            store.bump(post.source, "replies")
-    await notify.deliver(order_id, payload, [post.url])
+    # Outside the lock: the score and the draft are round trips to the provider,
+    # and the lock is only there to stop two copies of one order being inserted
+    # at once. Neither needs the other, so they run side by side and the card
+    # waits for the slower of the two, not for both in a row.
+    tier = payload.get("tier", "a")
+    score, draft = await asyncio.gather(
+        llm.score_order(payload, post.text, post.created_at)
+        if tier in cfg.score_tiers else _nothing(),
+        llm.draft_reply(payload, post.text) if tier in cfg.reply_tiers else _nothing(),
+        return_exceptions=True,
+    )
+    # Both promise never to raise. One that breaks the promise anyway costs its
+    # own half and never the card: the order is already stored and counted, so
+    # a card that is not sent now is an order lost for good — and every repost
+    # of it would be folded into that card nobody ever saw.
+    for what, result in (("score", score), ("draft", draft)):
+        if isinstance(result, BaseException):
+            log.error("order %s: %s failed", order_id, what, exc_info=result)
+    score = None if isinstance(score, BaseException) else score
+    draft = None if isinstance(draft, BaseException) else draft
+    if score:
+        payload["score"] = score
+    if draft:
+        payload["reply"] = draft
+        store.bump(post.source, "replies")
+    if score or draft:
+        store.update_payload(order_id, payload)
+    # Reposts folded in while those two were on their way already tried to
+    # refresh a card that did not exist yet: send it with every link it has by
+    # now, not only the one it started with.
+    row = store.get_order(order_id)
+    await notify.deliver(order_id, payload, json.loads(row["links"]) if row else [post.url])
+
+
+async def _nothing() -> None:
+    """The half of the gather above that a tier is not configured for."""
+    return None
 
 
 async def _handle(post: Post) -> None:
