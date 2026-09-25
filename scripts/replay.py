@@ -89,6 +89,10 @@ async def dump(ref: str, limit: int, out: Path) -> None:
 async def run(path: Path) -> None:
     store.connect()
     profile.validate()
+    # The scratch database outlives a run, and a run cut short leaves its queue
+    # behind: this run reads this capture and nothing else.
+    store.conn().execute("DELETE FROM pending")
+    store.conn().commit()
     context: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=cfg.context_size + 1))
     counts: dict[str, int] = defaultdict(int)
 
@@ -112,7 +116,8 @@ async def run(path: Path) -> None:
         ctx = context[row["chat_id"]]
         # Straight onto the queue rather than through pipeline.sink: a replay is
         # run over the same capture again and again, and the claim ledger would
-        # throw every message away after the first pass.
+        # throw every message away after the first pass. A message captured
+        # twice is queued once, the way the bot would have read it.
         pipeline.enqueue(Post(
             source=tg.source_key(row["chat_id"]),
             external_id=str(row["msg_id"]),

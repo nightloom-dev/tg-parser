@@ -426,13 +426,13 @@ platforms sit in one report and each chat still keeps its own row:
 |---|---|
 | `seen` | claimed off the source and queued |
 | `cheap` → `passed` | went through the stage-1 classifier / survived it |
-| `smart` | cost a stage-2 parse on the expensive model |
+| `smart` | got a verdict from stage 2 on the expensive model |
 | `orders` | became a new tier-A order |
 | `maybe` | became a new tier-B card (DMs only) |
 | `replies` | got a drafted reply to the client |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
 | `dropped` | stage 2 found no offer of work at all |
-| `unparsed` | stage 2 gave no verdict: the request was refused, or no answer held JSON |
+| `unparsed` | stage 2 gave up on it: its request kept failing while the model answered others |
 | `failed` | was an order, and the card never reached a destination |
 | `rej:<reason>` | why it was refused — stage 2's reason, or the mailbox's verdict |
 | `label:ours`, `label:any` | a forum card that was, or was not, our kind of work |
@@ -546,31 +546,48 @@ different space-separated list, or to nothing, to change that.
 Nothing is lost to it. A post is claimed and written to the `pending` table in
 one transaction the moment a source hands it over, and it leaves that table
 only when the pipeline has a verdict on it. The table is the queue: a restart
-reads whatever is left in it first, and a source never waits on the models to
-hand a post over.
+reads whatever is left in it first — a post stage 1 already let through goes
+straight to stage 2, and one that had already become an order gets its card
+finished, skipping any chat that already has it. A source never waits on the
+models to hand a post over.
 
-An outage — a rate limit (429), no credits (402), a dead key (401), the model
-or route gone (404), a timeout, a 5xx, a dropped connection — pauses the
-pipeline instead of failing it. The call waits and asks again, one call at a
-time while the provider is down, `LLM_RETRY_MIN` seconds later (default 15),
-doubling up to `LLM_RETRY_MAX` (default 600). When the provider names its
-reset — `Retry-After`, or OpenRouter's `X-RateLimit-Reset` in the error body —
-that moment is waited out instead, but the provider is still asked every
+A model that is down pauses the calls to it instead of failing them. The pause
+is per model, because limits are: a free model's daily cap does not hold up the
+paid one the score runs on. One call at a time goes out to see whether it is
+back, `LLM_RETRY_MIN` seconds later (default 15), doubling up to
+`LLM_RETRY_MAX` (default 600). When the provider names its reset —
+`Retry-After`, or OpenRouter's `X-RateLimit-Reset` in the error body — that
+moment is waited out instead, but the model is still asked every
 `LLM_RETRY_MAX` seconds, so credits bought mid-way are picked up within
-minutes. New posts keep arriving and wait in the queue; once the provider
+minutes. New posts keep arriving and wait in the queue; once the model
 answers, the backlog is read oldest first. `/status` shows the pause and the
-queue depth.
+queue depth. A single request may take `LLM_TIMEOUT` seconds (default 120).
 
-Anything else refuses one request — a 400, a 403 for moderation — and is
-retried like an answer with no JSON in it (`LLM_JSON_ATTEMPTS`); after that
-stage 1 passes the batch through to stage 2, and stage 2 counts the post as
-`unparsed`.
+What counts as "down" is decided by evidence, not by the status code alone:
+
+* 401, 402, 429 and a 403 that is not moderation are the account: the calls
+  wait, however long.
+* A 5xx, 404, 408, a timeout or a dropped connection usually is the provider,
+  and can be one request's doing. Stage 1 halves a batch that keeps failing
+  like that: during an outage each half waits just as the whole did, and when
+  one message is what fails, the rest of its batch is classified and that
+  message goes to stage 2 on its own.
+* Stage 2 gives a post up — `unparsed` — only after `LLM_JSON_ATTEMPTS`
+  failures that each came while the same model was answering other calls. Then
+  it is the request that fails, whatever the error: a 400, a 403 for
+  moderation, a 5xx, an answer with no JSON. As long as nobody is being
+  answered, the model is down and the post waits.
+* An empty answer — no choices, empty content — or an object without the keys
+  asked for is no answer, and is retried like one.
+* The draft and the score give up after `LLM_JSON_ATTEMPTS`, as before: a card
+  is waiting on them, and goes out without them.
 
 After `LLM_ALERT_AFTER` consecutive failed requests (default 3) the admins get
-a DM with the error text, how many posts are waiting and, when the provider
-said, when its limit resets — repeated every `LLM_ALERT_EVERY` seconds (default
-1800) while it lasts, and once more when the provider answers again. Alerts
-never reach a bound topic, and a failed alert is logged rather than raised.
+a DM with the error text, the model, how many posts are waiting and, when the
+provider said, when its limit resets — repeated every `LLM_ALERT_EVERY` seconds
+(default 1800) while it lasts, and once more when the provider answers again.
+Alerts never reach a bound topic, and a failed alert is logged rather than
+raised.
 
 ## Reposts and duplicates
 

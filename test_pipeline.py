@@ -1036,7 +1036,7 @@ def api_error(status: int, body: object = None, headers: dict | None = None) -> 
     return kind(f"Error code: {status} - {body}", response=response, body=body)
 
 
-def answered(content: str):
+def answered(content: object):
     return type("R", (), {"choices": [type("C", (), {
         "message": type("M", (), {"content": content})})]})
 
@@ -1069,26 +1069,41 @@ def provider(create, retry_min: float = 0.01, retry_max: float = 0.05):
     async def fake_alert(text):
         alerts.append(text)
 
-    saved = llm.client, llm._probe, cfg.llm_retry_min, cfg.llm_retry_max, notify.alert
-    # A lock remembers the loop it first waited in, and every check is a new one.
-    llm.client, llm._probe = (lambda: Fake), asyncio.Lock()
+    saved = llm.client, dict(llm._gates), cfg.llm_retry_min, cfg.llm_retry_max, notify.alert
+    # A gate's lock remembers the loop it first waited in, and every check runs
+    # in a new one: fresh gates, every time.
+    llm.client = lambda: Fake
+    llm._gates.clear()
     cfg.llm_retry_min, cfg.llm_retry_max, notify.alert = retry_min, retry_max, fake_alert
-    llm._up()
     llm._fails, llm._alerted_at = 0, None
     try:
         yield alerts
     finally:
-        llm.client, llm._probe, cfg.llm_retry_min, cfg.llm_retry_max, notify.alert = saved
-        llm._up()
+        llm.client, gates, cfg.llm_retry_min, cfg.llm_retry_max, notify.alert = saved
+        llm._gates.clear()
+        llm._gates.update(gates)
         llm._fails, llm._alerted_at = 0, None
+
+
+def moderated() -> openai.PermissionDeniedError:
+    return api_error(403, {"error": {"code": 403, "message": "Input flagged", "metadata": {
+        "reasons": ["violence"], "flagged_input": "...", "provider_name": "x"}}})
 
 
 def test_what_counts_as_the_provider_being_down():
     """Down is about the provider or the account; anything else is about the
-    one request, and waiting would not change its answer."""
-    for status in (401, 402, 404, 408, 429, 500, 502, 503):
-        assert llm._outage(api_error(status)), status
-    for status in (400, 403, 413, 422):
+    one request. Last night's reviewer found the 403 case: OpenRouter sends it
+    for a key over its spending limit too, and only moderation is per request."""
+    for status in (401, 402, 429):
+        assert llm._certain(api_error(status)) and llm._outage(api_error(status)), status
+    key_limit = api_error(403, {"error": {"code": 403, "message": "Key limit exceeded"}})
+    assert llm._certain(key_limit), "a key over its limit is the account, not the post"
+    assert not llm._outage(moderated()), "moderation is about this one input"
+    for status in (404, 408, 500, 502, 503):
+        error = api_error(status)
+        assert llm._outage(error) and not llm._certain(error), \
+            f"{status}: usually the provider, sometimes the request"
+    for status in (400, 413, 422):
         assert not llm._outage(api_error(status)), status
     request = httpx2.Request("POST", "https://llm.test")
     assert llm._outage(openai.APIConnectionError(request=request))
@@ -1132,14 +1147,15 @@ def test_last_nights_rate_limit_is_waited_out_not_answered_no():
         with provider(create, retry_min=0.01, retry_max=5.0) as alerts:
             assert asyncio.run(llm.classify(["ищу разработчика", "мем"])) == [True, False], \
                 "the batch is classified, not waved through to stage 2"
-            assert len(calls) == failures + 1
+            assert len(calls) == failures + 1, "a limit is never a reason to split the batch"
             assert all(b - a >= 0.08 for a, b in zip(calls, calls[1:])), \
                 "each try waits for the reset, not for the backoff"
-            assert llm._down_until is None and llm._fails == 0
+            assert llm.paused() == [] and llm._fails == 0
             warned = alerts[0]
             assert "не теряются" in warned and "в очереди" in warned, \
                 "the admins hear that the posts are kept, not that parsing stopped"
             assert "сбросится в" in warned, "and when the provider says it is back"
+            assert cfg.model_cheap in warned, "and which model it is"
             assert "free-models-per-day" in warned, "with the provider's own words"
             assert "снова отвечает" in alerts[-1]
     finally:
@@ -1150,27 +1166,29 @@ def test_a_long_reset_is_still_asked_about_every_few_minutes():
     """A daily limit resets at midnight UTC, but credits bought at nine in the
     morning lift it at nine: the provider is asked again after LLM_RETRY_MAX."""
     with provider(None, retry_min=15, retry_max=600):
-        assert llm._hold(daily_limit(10 * 3600), probe=False) == 600
-        assert llm._resume_at is not None and llm._resume_at - time.time() > 9 * 3600, \
+        gate = llm._gate("m")
+        assert llm._hold(gate, daily_limit(10 * 3600), probe=False) == 600
+        assert gate.resume_at is not None and gate.resume_at - time.time() > 9 * 3600, \
             "the reset itself is kept for the alert"
-        assert 39 < llm._hold(daily_limit(40), probe=True) <= 40, "a nearer one is waited out"
-        assert llm._hold(daily_limit(0.5), probe=True) == 15, "never sooner than LLM_RETRY_MIN"
-        assert llm._hold(daily_limit(-5), probe=True) == 15, "nor a reset already gone"
-        llm._up()
-        assert llm._hold(api_error(503), probe=False) == 15
-        assert llm._hold(api_error(503), probe=True) == 30, "no reset named: the backoff doubles"
-        assert llm._hold(api_error(503), probe=False) <= 30, \
+        assert 39 < llm._hold(gate, daily_limit(40), probe=True) <= 40, "a nearer one is waited out"
+        assert llm._hold(gate, daily_limit(0.5), probe=True) == 15, "never sooner than LLM_RETRY_MIN"
+        assert llm._hold(gate, daily_limit(-5), probe=True) == 15, "nor a reset already gone"
+        gate.up()
+        assert llm._hold(gate, api_error(503), probe=False) == 15
+        assert llm._hold(gate, api_error(503), probe=True) == 30, "no reset named: the backoff doubles"
+        assert llm._hold(gate, api_error(503), probe=False) <= 30, \
             "a call already in flight joins the wait instead of doubling it again"
         for _ in range(10):
-            wait = llm._hold(api_error(503), probe=True)
+            wait = llm._hold(gate, api_error(503), probe=True)
         assert wait == 600, "up to LLM_RETRY_MAX"
+        assert llm.paused() == ["m"] and llm._gate("other").down_until is None, \
+            "limits are per model, and so is the pause"
 
 
 def test_a_provider_that_is_down_is_asked_by_one_call_at_a_time():
     """Five calls fail together; after that one of them at a time goes to see
     whether the provider is back, and all five get their answer once it is."""
     state = {"down": True, "calls": 0, "probing": 0, "most": 0}
-    first_wave = asyncio.Event()
 
     async def create(**kw):
         state["calls"] += 1
@@ -1184,7 +1202,7 @@ def test_a_provider_that_is_down_is_asked_by_one_call_at_a_time():
             else:
                 await asyncio.sleep(0.005)
             if state["down"]:
-                raise api_error(503, {"error": {"message": "no provider available"}})
+                raise daily_limit(-1)  # a limit with no useful reset: the backoff decides
             return answered('{"ok": %d}' % state["calls"])
         finally:
             if probing:
@@ -1197,23 +1215,25 @@ def test_a_provider_that_is_down_is_asked_by_one_call_at_a_time():
         first_wave.set()
         for _ in range(20):
             await asyncio.sleep(0)
-        assert llm._backoff == cfg.llm_retry_min, \
+        # The first probe is 0.2s away, so nothing but the first wave has run.
+        assert llm._gate("m").backoff == cfg.llm_retry_min, \
             "five calls failing at once are one failure, not five doublings"
-        await asyncio.sleep(0.3)
-        assert state["most"] == 1, "never more than one call at a time while it is down"
-        assert llm._fails >= cfg.llm_alert_after
+        await asyncio.sleep(0.5)
+        assert state["calls"] > 5 and state["most"] == 1, \
+            "never more than one call at a time while it is down"
         state["down"] = False
         return await asyncio.wait_for(asyncio.gather(*calls), 5)
 
-    with provider(create, retry_min=0.02, retry_max=0.05):
+    with provider(create, retry_min=0.2, retry_max=0.2):
         first_wave = asyncio.Event()
         results = asyncio.run(go())
     assert len(results) == 5 and all("ok" in r for r in results)
 
 
-def test_a_refused_request_is_retried_and_is_not_an_outage():
-    """400 is about this request: retried like an answer with no JSON — behind a
-    router alias the next call is another model — then raised as it was."""
+def test_a_card_and_stage_1_still_give_up_on_a_refusal():
+    """400 is about this request. The draft and the score retry it like an
+    answer with no JSON and then give up — a card is waiting on them — and
+    stage 1 waves the batch through to stage 2, as it always has."""
     calls = []
 
     async def create(**kw):
@@ -1228,14 +1248,101 @@ def test_a_refused_request_is_retried_and_is_not_an_outage():
         else:
             raise AssertionError("a refusal still ends in a raise")
         assert len(calls) == llm._JSON_ATTEMPTS
-        assert llm._down_until is None, "one request refused is not the provider down"
+        assert llm.paused() == [], "one request refused is not the provider down"
         assert llm._fails == 1, "one call, one failure"
+        assert asyncio.run(llm.classify(["a", "b"])) == [True, True]
+
+
+def test_an_empty_answer_is_no_answer():
+    """A reasoning model out of tokens, a content filter, a 200 with no choices:
+    each used to read as "{}" — no ids, so a whole batch of "no" from stage 1,
+    and "not an order" from stage 2."""
+    for nothing in (answered(""), answered("  \n"), answered(None),
+                    type("R", (), {"choices": None})(), type("R", (), {"choices": []})()):
+        try:
+            llm._content(nothing)
+        except json.JSONDecodeError:
+            pass
+        else:
+            raise AssertionError(f"{nothing!r} is not an answer")
+    replies = iter([answered(""), type("R", (), {"choices": None})(), answered('{"ids": [1]}')])
+
+    async def create(**kw):
+        return next(replies)
+
+    with provider(create):
+        assert asyncio.run(llm.classify(["мем", "ищу разработчика"])) == [False, True], \
+            "retried until something is said"
+
+    async def shapeless(**kw):
+        return answered('{"answer": "yes"}')
+
+    with provider(shapeless):
         assert asyncio.run(llm.classify(["a", "b"])) == [True, True], \
-            "and stage 1 still waves a refused batch through to stage 2"
+            "an object without ids is not stage 1 saying no to everything"
+
+
+def test_stage_2_waits_while_nobody_is_answered_and_gives_up_only_alone():
+    """The rule behind every "no verdict": stage 2 gives a post up only when
+    its request keeps failing while the model answers others — that request
+    is the problem. While nobody is answered, whatever the error, the model is
+    down and the post waits. The same 400 is either, depending on that."""
+    state = {"broken": True}
+    order = '{"is_order": true, "reject": null, "dev_evidence": null, "role": "Бот"}'
+
+    async def everyone_refused(**kw):
+        if state["broken"]:
+            raise api_error(400, {"error": {"message": "response_format is not supported"}})
+        return answered(order)
+
+    async def go():
+        parse = asyncio.create_task(llm.parse([], "нужен бот"))
+        await asyncio.sleep(0.3)
+        assert not parse.done(), "a model that refuses everyone is down, not a verdict"
+        state["broken"] = False
+        return await asyncio.wait_for(parse, 5)
+
+    with provider(everyone_refused, retry_min=0.01, retry_max=0.02):
+        assert asyncio.run(go())["role"] == "Бот", "and it is read once the model is fixed"
+
+    async def one_poisoned(**kw):
+        if "POISON" in kw["messages"][1]["content"]:
+            raise api_error(503, {"error": {"message": "upstream error"}})
+        await asyncio.sleep(0.005)
+        return answered(order)
+
+    async def traffic():
+        poisoned = asyncio.create_task(llm.parse([], "POISON"))
+        while not poisoned.done():
+            await llm.parse([], "нужен бот")
+        return poisoned
+
+    with provider(one_poisoned, retry_min=0.01, retry_max=0.02):
+        poisoned = asyncio.run(asyncio.wait_for(traffic(), 10))
+        assert isinstance(poisoned.exception(), (llm.Stalled, openai.APIStatusError)), \
+            "failing alone while others are answered: given up, not waited on forever"
+
+
+def test_a_poison_message_does_not_stall_stage_1():
+    """One message that makes every batch it is in fail like an outage used to
+    hold stage 1 for every source, for ever. Halving finds it; the rest of its
+    batch is classified, and it goes to stage 2 on its own."""
+    async def create(**kw):
+        text = kw["messages"][1]["content"]
+        if "POISON" in text:
+            raise api_error(502, {"error": {"message": "provider returned error"}})
+        blocks = text.split("### ")[1:]
+        return answered(json.dumps({"ids": [
+            int(b.split("\n", 1)[0]) for b in blocks if "order" in b]}))
+
+    with provider(create, retry_min=0.01, retry_max=0.02):
+        mask = asyncio.run(asyncio.wait_for(
+            llm.classify(["order a", "мем", "POISON", "order b", "мем 2"]), 10))
+    assert mask == [True, False, True, True, False], mask
 
 
 def test_stage_2_without_a_verdict_is_not_counted_as_junk():
-    """No verdict is not "not an order": its own counter, and the reason in the log."""
+    """No verdict is not "not an order", and not "разобрано" either."""
     source = "noverdict:feed"
 
     async def refused(context, candidate):
@@ -1253,7 +1360,28 @@ def test_stage_2_without_a_verdict_is_not_counted_as_junk():
         quiet.setLevel(level)
     today = store.day()
     counts = store.stats_between(today, today)[source]
-    assert counts.get("unparsed") == 1 and "dropped" not in counts, counts
+    assert counts.get("unparsed") == 1, counts
+    assert "dropped" not in counts and "smart" not in counts, counts
+
+
+async def _settle(check, seconds: float = 5.0) -> None:
+    for _ in range(int(seconds / 0.01)):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("never settled")
+
+
+async def _restart(worker: asyncio.Task) -> asyncio.Task:
+    """What a stop does to the pipeline: every task of it gone, mid-await."""
+    here = asyncio.current_task()
+    tasks = [t for t in asyncio.all_tasks() if t is not here]
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    return asyncio.create_task(pipeline.run())
 
 
 def test_posts_wait_out_an_outage_and_a_restart_in_the_queue():
@@ -1271,34 +1399,21 @@ def test_posts_wait_out_an_outage_and_a_restart_in_the_queue():
             return answered(json.dumps({"ids": ids}))
         return answered('{"is_order": false}')
 
-    async def settle(check, seconds=5.0):
-        for _ in range(int(seconds / 0.02)):
-            if check():
-                return
-            await asyncio.sleep(0.02)
-        raise AssertionError("never settled")
-
-    async def stop(worker):
-        worker.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await worker
-
     async def go():
         drain()
         for i in range(3):
             assert await pipeline.sink(post(feed, str(i), f"нужен бот {i}", f"https://t.me/c/5/{i}"))
         worker = asyncio.create_task(pipeline.run())
-        await settle(lambda: llm._fails >= 3)
+        await _settle(lambda: llm._fails >= 3)
         assert store.pending_count() == 3, "nothing leaves the queue while the provider is down"
         # A restart in the middle of the outage: a deploy, a crash, a reboot.
-        await stop(worker)
+        worker = await _restart(worker)
         assert store.pending_count() == 3, "and nothing is lost to a restart"
-        worker = asyncio.create_task(pipeline.run())
         await asyncio.sleep(0.05)
         assert store.pending_count() == 3
         state["down"] = False
-        await settle(lambda: store.pending_count() == 0)
-        await stop(worker)
+        await _settle(lambda: store.pending_count() == 0)
+        await _restart(worker)
 
     saved = cfg.classify_wait
     cfg.classify_wait = 0.01
@@ -1316,6 +1431,93 @@ def test_posts_wait_out_an_outage_and_a_restart_in_the_queue():
         "each got a verdict from the model, and not while it was away"
     assert any("в очереди 3" in text for text in alerts), "the alert counts the backlog"
     assert "снова отвечает" in alerts[-1]
+
+
+def test_a_restart_goes_on_from_where_the_post_was():
+    """Past stage 1, a restart goes straight to stage 2 — stage 1 is neither
+    billed nor counted twice. Past the order, it finishes the card: that post
+    used to be folded into its own order, and the card was never sent."""
+    feed = "restart:feed"
+    fresh = dict(ORDER, role="Инженер по восстановлению", stack=["sqlite"],
+                 description="Нужно, чтобы бот переживал перезапуск на любом шаге.")
+    hang = {"parse": True, "score": True}
+    sent, calls = [], Counter()
+
+    async def fake_classify(texts):
+        calls["classify"] += 1
+        return [True] * len(texts)
+
+    async def fake_parse(context, candidate):
+        calls["parse"] += 1
+        while hang["parse"]:
+            await asyncio.sleep(0.01)
+        return dict(fresh, tier="a", reject=None, is_order=True)
+
+    async def fake_score(payload, text, posted_at=0):
+        calls["score"] += 1
+        while hang["score"]:
+            await asyncio.sleep(0.01)
+        return {"n": 5, "summary": "ядро", "cases": [], "stale": False}
+
+    async def fake_draft(payload, text):
+        return None
+
+    async def fake_deliver(order_id, payload, links):
+        sent.append((order_id, payload.get("score", {}).get("n")))
+
+    async def go():
+        drain()
+        assert await pipeline.sink(post(feed, "1", "нужен бот, который переживёт рестарт",
+                                        "https://t.me/c/6/1"))
+        worker = asyncio.create_task(pipeline.run())
+        await _settle(lambda: calls["parse"] == 1)
+        worker = await _restart(worker)  # stopped in the middle of stage 2
+        await _settle(lambda: calls["parse"] == 2)
+        assert calls["classify"] == 1, "stage 1 is not asked twice about the same post"
+        hang["parse"] = False
+        await _settle(lambda: calls["score"] == 1)
+        row = store.conn().execute("SELECT order_id FROM pending").fetchone()
+        assert row and row["order_id"], "the order is written against the post it came from"
+        worker = await _restart(worker)  # stopped with the order stored and no card sent
+        hang["score"] = False
+        await _settle(lambda: store.pending_count() == 0)
+        await _restart(worker)
+
+    saved = (llm.classify, llm.parse, llm.score_order, llm.draft_reply, notify.deliver,
+             cfg.classify_wait, cfg.score_tiers)
+    llm.classify, llm.parse, llm.score_order, llm.draft_reply = (
+        fake_classify, fake_parse, fake_score, fake_draft)
+    notify.deliver, cfg.classify_wait, cfg.score_tiers = fake_deliver, 0.01, frozenset({"a"})
+    try:
+        asyncio.run(go())
+    finally:
+        (llm.classify, llm.parse, llm.score_order, llm.draft_reply, notify.deliver,
+         cfg.classify_wait, cfg.score_tiers) = saved
+        pipeline._arrived = None
+    assert len(sent) == 1 and sent[0][1] == 5, f"the card went out once, scored: {sent}"
+    today = store.day()
+    counts = store.stats_between(today, today)[feed]
+    assert counts["cheap"] == counts["passed"] == counts["smart"] == counts["orders"] == 1, counts
+    assert "dupes" not in counts, "the post is not a repost of itself"
+
+
+def test_a_resumed_card_skips_whoever_already_has_it():
+    order_id = store.insert_order("resume fixture", dict(ORDER, tier="a"), ["l"])
+    store.record_delivery(order_id, -100301, 0, 11)
+    sent = []
+
+    async def fake_send(chat_id, thread_id, text, markup=None):
+        sent.append(chat_id)
+        return type("M", (), {"message_id": 12})()
+
+    saved = bot._send, bot._destinations, cfg.dry_run
+    bot._send, cfg.dry_run = fake_send, False
+    bot._destinations = lambda tier="a": [(-100301, 0), (-100302, 0)]
+    try:
+        asyncio.run(bot.deliver(order_id, dict(ORDER, tier="a"), ["l"]))
+    finally:
+        bot._send, bot._destinations, cfg.dry_run = saved
+    assert sent == [-100302], "a second card only where there was none"
 
 
 def test_tier_b_stays_out_of_group_feeds():

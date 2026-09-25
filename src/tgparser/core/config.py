@@ -64,6 +64,10 @@ class Config:
     # so credits bought mid-way are picked up within minutes, not at midnight.
     llm_retry_min = max(1.0, float(os.environ.get("LLM_RETRY_MIN", "15")))
     llm_retry_max = max(llm_retry_min, float(os.environ.get("LLM_RETRY_MAX", "600")))
+    # Seconds one request may take. The SDK's own default is ten minutes, and it
+    # retries twice more on its own, so a hung call held a post for half an hour
+    # before anything here could call it an outage.
+    llm_timeout = float(os.environ.get("LLM_TIMEOUT", "120"))
 
     # --- Behaviour knobs ---
     db_path = os.environ.get("DB_PATH", "tgparser.db")

@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 
 import openai
@@ -38,7 +38,9 @@ _client = None
 def client() -> AsyncOpenAI:
     global _client
     if _client is None:
-        _client = AsyncOpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key)
+        _client = AsyncOpenAI(
+            base_url=cfg.llm_base_url, api_key=cfg.llm_api_key, timeout=cfg.llm_timeout
+        )
     return _client
 
 
@@ -302,13 +304,12 @@ _fails = 0
 _alerted_at: float | None = None
 
 
-async def _health(exc: BaseException | None) -> None:
+async def _health(exc: BaseException | None, gate: "_Gate | None" = None) -> None:
     """Watch the provider through the only signal we have: consecutive failures.
 
     One failure is a bad response; a run of them is the account, the key or the
-    endpoint. Nothing else notices — an outage is waited out quietly in
-    _request, anything else falls back quietly at the call site — so an
-    expired subscription would otherwise only show up in the log.
+    endpoint. Nothing else notices — every call waits or falls back quietly —
+    so an expired subscription would otherwise only show up in the log.
     """
     global _fails, _alerted_at
     now = asyncio.get_running_loop().time()
@@ -329,24 +330,22 @@ async def _health(exc: BaseException | None) -> None:
     if _alerted_at is not None and now - _alerted_at < cfg.llm_alert_every:
         return
     _alerted_at = now
+    model = f" · {html.escape(gate.model)}" if gate is not None else ""
     await notify.alert(
-        f"🚨 <b>LLM не отвечает</b>\n{_fails} ошибок подряд. {_what_waits(exc)}\n\n"
+        f"🚨 <b>LLM не отвечает</b>\n{_fails} ошибок подряд{model}. {_what_waits(gate)}\n\n"
         f"<code>{html.escape(f'{type(exc).__name__}: {exc}')[:600]}</code>\n\n"
         f"Проверь ключ, подписку и {html.escape(cfg.llm_base_url)}"
     )
 
 
-def _what_waits(exc: BaseException) -> str:
+def _what_waits(gate: "_Gate | None") -> str:
     """What the admins are told happens to the messages meanwhile."""
-    if not _outage(exc):
-        # Refused, request by request: those posts are not waiting for anything.
-        return "Сообщения, на которых запрос падает, не разбираются — в /stats это «не разобрано»."
     text = (
-        f"Разбор на паузе, сообщения не теряются: в очереди {store.pending_count()}. "
+        f"Разбор ждёт, сообщения не теряются: в очереди {store.pending_count()}. "
         "Продолжу сам, как только LLM ответит."
     )
-    if _resume_at is not None:
-        at = datetime.fromtimestamp(_resume_at, config.tz())
+    if gate is not None and gate.resume_at is not None:
+        at = datetime.fromtimestamp(gate.resume_at, config.tz())
         when = f"{at:%H:%M}" if at.date() == datetime.now(config.tz()).date() else f"{at:%d.%m %H:%M}"
         text += f"\nЛимит провайдера сбросится в {when} ({html.escape(cfg.recap_tz)})."
     return text
@@ -354,32 +353,80 @@ def _what_waits(exc: BaseException) -> str:
 
 # --- when the provider is down -----------------------------------------------
 
-# Statuses that are about the provider or the account, never about the one
-# request: the key (401), credits (402), the model or route not there (404),
-# a timeout (408), a rate limit (429), the provider itself (5xx). A call that
-# gets one waits and asks again, so the post behind it is answered later
-# rather than answered "no". Everything else refuses this request alone — 400,
-# 403 for moderation, 413, 422 — and is retried like an answer with no JSON.
-_OUTAGE_STATUSES = frozenset({401, 402, 404, 408, 429})
+# About the account, never about one request: the key (401), credits (402), a
+# rate limit (429). A call that gets one waits for as long as it takes.
+_ACCOUNT = frozenset({401, 402, 429})
+
+
+def _moderated(exc: BaseException) -> bool:
+    """OpenRouter's 403 for input that a moderated model flagged. Every other
+    403 it sends is about the account — a key or a budget over its limit."""
+    body = getattr(exc, "body", None)
+    error = body.get("error", body) if isinstance(body, dict) else None
+    meta = error.get("metadata") if isinstance(error, dict) else None
+    return isinstance(meta, dict) and ("reasons" in meta or "flagged_input" in meta)
+
+
+def _certain(exc: BaseException) -> bool:
+    """An outage that cannot be this request's fault."""
+    if not isinstance(exc, openai.APIStatusError):
+        return False
+    return exc.status_code in _ACCOUNT or (exc.status_code == 403 and not _moderated(exc))
 
 
 def _outage(exc: BaseException) -> bool:
-    if isinstance(exc, openai.APIConnectionError):  # timeouts included
+    """The provider is not answering, as far as one response can tell: the
+    certain kind above, or the kind that usually is and can be one request's
+    doing — the model or route not there (404), a timeout, a 5xx, a dropped
+    connection. Everything else refuses this request alone."""
+    if _certain(exc) or isinstance(exc, openai.APIConnectionError):  # timeouts included
         return True
     return isinstance(exc, openai.APIStatusError) and (
-        exc.status_code in _OUTAGE_STATUSES or exc.status_code >= 500
+        exc.status_code in (404, 408) or exc.status_code >= 500
     )
 
 
-# Set while the provider is down: when the next call may go out, on the
-# monotonic clock, and the wall-clock moment the provider named for its reset,
-# if it named one — that one is only ever shown to people.
-_down_until: float | None = None
-_resume_at: float | None = None
-_backoff = 0.0
-# Held by the one call that goes out to see whether the provider is back.
-# Everybody else waits behind it rather than fails alongside it.
-_probe = asyncio.Lock()
+class _Gate:
+    """One model's standing with the provider.
+
+    Per model, because limits are: a free model's daily cap says nothing about
+    the paid one the score runs on, and one model's outage must not pause the
+    others. `answered` counts usable answers, ever — the evidence that a call
+    which keeps failing is failing on its own (see _json_call).
+    """
+
+    def __init__(self, model: str) -> None:
+        self.model = model
+        # While it is down: when the next call may go out, on the monotonic
+        # clock, and the wall-clock moment the provider named for its reset,
+        # if it named one — that one is only ever shown to people.
+        self.down_until: float | None = None
+        self.resume_at: float | None = None
+        self.backoff = 0.0
+        # Held by the one call that goes out to see whether the model is back.
+        # Everybody else waits behind it rather than fails alongside it.
+        self.probe = asyncio.Lock()
+        self.answered = 0
+
+    def up(self) -> None:
+        self.down_until = self.resume_at = None
+        self.backoff = 0.0
+
+
+_gates: dict[str, _Gate] = {}
+
+
+def _gate(model: str) -> _Gate:
+    if (gate := _gates.get(model)) is None:
+        gate = _gates[model] = _Gate(model)
+    return gate
+
+
+def paused() -> list[str]:
+    """Models the pipeline is waiting on right now, for /status."""
+    return sorted(model for model, gate in _gates.items() if gate.down_until is not None)
+
+
 # A daily limit is the longest wait anyone names. A reset further out than
 # this is a misread header, and is not repeated to the admins as a time.
 _RESET_BELIEVABLE = 2 * 86400
@@ -424,16 +471,16 @@ def _reset_after(exc: BaseException) -> float | None:
     return None
 
 
-def _hold(exc: BaseException, probe: bool) -> float:
-    """Mark the provider down after `exc`. Seconds until the next try."""
-    global _down_until, _resume_at, _backoff
+def _hold(gate: _Gate, exc: BaseException, probe: bool) -> float:
+    """Mark the model down after `exc`. Seconds until the next try."""
     now = time.monotonic()
-    if _down_until is not None and not probe:
+    if gate.down_until is not None and not probe:
         # Went out before the outage was noticed and failed with it: it joins
         # the wait, rather than doubling the backoff once per call in flight.
-        return max(0.0, _down_until - now)
-    _backoff = cfg.llm_retry_min if _down_until is None else min(_backoff * 2, cfg.llm_retry_max)
-    wait, _resume_at = _backoff, None
+        return max(0.0, gate.down_until - now)
+    gate.backoff = (cfg.llm_retry_min if gate.down_until is None
+                    else min(gate.backoff * 2, cfg.llm_retry_max))
+    wait, gate.resume_at = gate.backoff, None
     if (reset := _reset_after(exc)) is not None:
         # The provider's own word beats a guess, both ways: sooner than the
         # backoff, though never sooner than LLM_RETRY_MIN, or later — up to
@@ -441,56 +488,70 @@ def _hold(exc: BaseException, probe: bool) -> float:
         # lifted early by buying credits.
         wait = min(max(reset, cfg.llm_retry_min), cfg.llm_retry_max)
         if 0 < reset <= _RESET_BELIEVABLE:
-            _resume_at = time.time() + reset
-    _down_until = now + wait
+            gate.resume_at = time.time() + reset
+    gate.down_until = now + wait
     return wait
 
 
-def _up() -> None:
-    global _down_until, _resume_at, _backoff
-    _down_until = _resume_at = None
-    _backoff = 0.0
+class Stalled(Exception):
+    """A call that failed _STALL_AFTER times in a row the way an outage usually
+    does — a 5xx, a timeout — though nothing says the whole account is down.
+    It may be the provider; it may be this one request. The caller decides."""
 
 
-async def _request(**kw):
-    """client().chat.completions.create, however long the provider is away.
+# How many of those a call takes before it asks its caller that question.
+_STALL_AFTER = 3
+
+
+async def _request(stall_after: int | None = None, **kw):
+    """client().chat.completions.create, however long the model is away.
 
     An outage is waited out here, so nothing above has to tell "the model said
     no" from "the model was not there": a post only ever gets the first. While
-    the provider is down one call at a time goes out, at the pace _hold sets,
-    and the rest queue behind it. Anything but an outage is raised as it was.
+    a model is down one call at a time goes out to it, at the pace _hold sets,
+    and the rest queue behind it. Anything but an outage is raised as it was;
+    so is Stalled, after `stall_after` failures that could be this request's.
     """
+    gate = _gate(kw["model"])
+    streak = 0
     while True:
-        probe = _down_until is not None
+        probe = gate.down_until is not None
         if probe:
-            await _probe.acquire()
-            if _down_until is None:
-                # The probe ahead of this one found the provider back.
-                _probe.release()
+            await gate.probe.acquire()
+            if gate.down_until is None:
+                # The probe ahead of this one found the model back.
+                gate.probe.release()
                 continue
         try:
             if probe:
-                await asyncio.sleep(max(0.0, _down_until - time.monotonic()))
+                await asyncio.sleep(max(0.0, gate.down_until - time.monotonic()))
             resp = await client().chat.completions.create(**kw)
         except Exception as exc:
             if not _outage(exc):
-                if isinstance(exc, openai.APIStatusError):
-                    _up()  # it answered, if only to refuse
+                if probe and isinstance(exc, openai.APIStatusError):
+                    # The probe was answered, if only with a refusal. Not any
+                    # call's refusal: one that went out before the pause says
+                    # nothing about now.
+                    gate.up()
                 raise
             # Before the lock is let go below, so the next in line already
             # sleeps to the new time.
-            failure, wait = exc, _hold(exc, probe)
+            failure, wait = exc, _hold(gate, exc, probe)
         else:
-            _up()
+            gate.up()
             return resp
         finally:
             if probe:
-                _probe.release()
+                gate.probe.release()
         log.warning(
-            "provider unavailable, next try in %.0fs: %s: %.300s",
-            wait, type(failure).__name__, failure,
+            "%s unavailable, next try in %.0fs: %s: %.300s",
+            gate.model, wait, type(failure).__name__, failure,
         )
-        await _health(failure)
+        await _health(failure, gate)
+        if not _certain(failure):
+            streak += 1
+            if stall_after is not None and streak >= stall_after:
+                raise Stalled(f"{type(failure).__name__}: {failure}") from failure
 
 
 # A model that answers in prose, or wraps the object in ```json, is still
@@ -521,6 +582,22 @@ def _loads(raw: str) -> dict:
     raise json.JSONDecodeError("no JSON object in the response", raw, 0)
 
 
+def _content(resp: object) -> str:
+    """The text of the first choice.
+
+    No choices, or nothing in them — a reasoning model out of tokens, a content
+    filter, a route that answered 200 with an error inside — is no answer, and
+    is retried like one. It used to read as "{}": no ids, so a whole batch of
+    "no" from stage 1, and "not an order" from stage 2.
+    """
+    choices = getattr(resp, "choices", None) or []
+    message = getattr(choices[0], "message", None) if choices else None
+    content = getattr(message, "content", None)
+    if not isinstance(content, str) or not content.strip():
+        raise json.JSONDecodeError("empty answer", str(content or ""), 0)
+    return content
+
+
 # `response_format` is a request, not a guarantee: a router alias like
 # `openrouter/free` picks a different model per call, and some of what it picks
 # are not general-purpose chat models at all — a content-safety classifier
@@ -530,81 +607,172 @@ def _loads(raw: str) -> dict:
 _JSON_ATTEMPTS = cfg.llm_json_attempts
 
 
-async def _json_call(model: str, system: str, user: str) -> dict:
+def _pause(failures: int) -> float:
+    """How long a call that keeps failing with nobody answered waits on its own."""
+    return min(cfg.llm_retry_min * 2 ** min(failures - _JSON_ATTEMPTS, 16), cfg.llm_retry_max)
+
+
+async def _json_call(
+    model: str, system: str, user: str, *,
+    check: Callable[[dict], bool] | None = None, hold: bool = False, split: bool = False,
+) -> dict:
+    """One JSON object from `model`, shaped the way `check` wants it.
+
+    How long it keeps at it depends on what waits on it:
+    * by default — the draft and the score, which a card waits on — a request
+      that fails _JSON_ATTEMPTS times is given up;
+    * `split`, stage 1: the same, except that a call failing as if the model
+      were down raises Stalled, so the batch can be halved;
+    * `hold`, stage 2, where a post has nothing but this call: a request is
+      given up only after _JSON_ATTEMPTS failures that each came while the
+      model answered somebody else. Then it is the request that fails, and it
+      would fail again. As long as nobody is answered the model is down,
+      whatever the error says, and the call waits for it.
+    """
+    gate = _gate(model)
+    mark = gate.answered
+    failures = strikes = 0
     last: Exception | None = None
-    for attempt in range(_JSON_ATTEMPTS):
+    while True:
         # Named before the call: httpx raises JSONDecodeError of its own when a
         # provider answers with a non-JSON body, and that lands in the handler
         # below with neither of these assigned.
-        raw, served_by = "", model
+        raw, served_by, stalled = "", model, False
         try:
             resp = await _request(
+                _STALL_AFTER if hold or split else None,
                 model=model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 response_format={"type": "json_object"},
                 temperature=0,
             )
             served_by = getattr(resp, "model", None) or model
-            raw = resp.choices[0].message.content or "{}"
+            raw = _content(resp)
             data = _loads(raw)
+            if check is not None and not check(data):
+                raise json.JSONDecodeError("not the object asked for", raw, 0)
+        except Stalled as exc:
+            if split:
+                raise
+            # _request has reported each of these to _health already.
+            last, stalled = exc, True
         except json.JSONDecodeError as exc:
             # The model answered something; naming it and quoting the answer is
             # the only way to tell a bad prompt from a bad model in the log.
             last = exc
             log.warning(
-                "%s (attempt %d/%d) returned no JSON: %s: %.200r",
-                served_by, attempt + 1, _JSON_ATTEMPTS, type(exc).__name__, raw,
+                "%s (attempt %d) returned no JSON: %s: %.200r",
+                served_by, failures + 1, exc.msg, raw,
             )
-            continue
         except openai.APIError as exc:
-            # This one request refused (an outage never gets here, _request
-            # waits those out). Same reasoning as a non-JSON answer: behind a
-            # router alias the next call is another model.
+            # This one request refused. Same reasoning as a non-JSON answer:
+            # behind a router alias the next call is another model.
             last = exc
             log.warning(
-                "%s (attempt %d/%d) refused: %s: %.200s",
-                model, attempt + 1, _JSON_ATTEMPTS, type(exc).__name__, exc,
+                "%s (attempt %d) refused: %s: %.200s",
+                model, failures + 1, type(exc).__name__, exc,
             )
-            continue
         except Exception as exc:
-            await _health(exc)
+            await _health(exc, gate)
             raise
-        await _health(None)
-        return data
-    await _health(last)
-    raise last  # type: ignore[misc]
+        else:
+            gate.answered += 1
+            await _health(None)
+            return data
+        failures += 1
+        # Somebody got an answer from this model since this call last failed:
+        # that failure was this request's own.
+        strikes += gate.answered > mark
+        mark = gate.answered
+        if (strikes if hold else failures) >= _JSON_ATTEMPTS:
+            break
+        if hold and failures >= _JSON_ATTEMPTS and not stalled:
+            # Past the quick retries, and nobody else is being answered either:
+            # as good as an outage. It waits on its own rather than closing the
+            # gate, so the calls the model does answer are not held up by it.
+            await _health(last, gate)
+            await asyncio.sleep(_pause(failures))
+    if not stalled:
+        await _health(last, gate)
+    raise last
+
+
+def _ids(data: dict) -> set[int] | None:
+    """Stage 1's answer as message numbers, or None when it is not one."""
+    ids = data.get("ids")
+    if not isinstance(ids, list):
+        return None
+    out = set()
+    for i in ids:
+        if isinstance(i, bool):
+            return None
+        try:
+            out.add(int(i))
+        except (TypeError, ValueError):
+            return None
+    return out
 
 
 async def classify(texts: list[str]) -> list[bool]:
     """Stage 1. Returns a mask the same length as `texts`."""
     if not texts:
         return []
-    numbered = "\n\n".join(f"### {i}\n{t[:1500]}" for i, t in enumerate(texts))
     try:
-        data = await _json_call(cfg.model_cheap, CLASSIFY_PROMPT, numbered)
-        hits = {int(i) for i in data.get("ids", [])}
+        return await _classify(texts, _gate(cfg.model_cheap).answered)
     except Exception:
         # Recall over precision: a broken classifier must not silently swallow
         # orders, so an unclassifiable batch goes through to stage 2 whole. A
-        # provider that is down never gets here — the call waits for it — or
-        # every batch of the outage would be billed to stage 2 one post at a time.
+        # model that is down never gets here — the call waits for it — or every
+        # batch of the outage would be billed to stage 2 one post at a time.
         log.exception("stage-1 failed, passing batch through")
         return [True] * len(texts)
+
+
+async def _classify(texts: list[str], since: int) -> list[bool]:
+    """classify(), halving a batch that fails as if the model were down.
+
+    Either it is — then each half waits just as the whole did, and a failed
+    call costs nothing — or one message in the batch is what fails, and halving
+    finds it. A message left on its own that still fails while the rest of its
+    batch was answered goes to stage 2, like any batch stage 1 cannot read.
+    """
+    numbered = "\n\n".join(f"### {i}\n{t[:1500]}" for i, t in enumerate(texts))
+    while True:
+        try:
+            data = await _json_call(
+                cfg.model_cheap, CLASSIFY_PROMPT, numbered,
+                check=lambda d: _ids(d) is not None, split=True,
+            )
+            break
+        except Stalled:
+            if len(texts) > 1:
+                half = len(texts) // 2
+                return await _classify(texts[:half], since) + await _classify(texts[half:], since)
+            if _gate(cfg.model_cheap).answered > since:
+                log.warning("stage-1 fails on one message alone, passing it through")
+                return [True]
+            # Nobody has been answered since the batch was taken: down. Wait on.
+    hits = _ids(data) or set()
     return [i in hits for i in range(len(texts))]
+
+
+def _verdict(data: dict) -> bool:
+    return data.get("is_order") in (True, False, "true", "false")
 
 
 async def parse(context: Sequence[str], candidate: str) -> dict | None:
     """Stage 2. The strict gate: same criteria stage 1 lists, applied for real,
     plus a tier. None only when the message is not an offer of work at all.
 
-    Raises when there is no verdict to be had — a refusal, no JSON after every
-    attempt. The caller must not read that as "not an order": that is how a
-    night of rate limits once went into "мимо" as a column of non-orders.
+    Raises when there is no verdict to be had — only for a request that keeps
+    failing while the model answers others (see _json_call). The caller must
+    not read that as "not an order": that is how a night of rate limits once
+    went into "мимо" as a column of non-orders.
     """
     ctx = "\n---\n".join(context[-cfg.context_size:]) or "(none)"
     user = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
-    data = await _json_call(cfg.model_smart, PARSE_PROMPT, user)
-    if not data.get("is_order"):
+    data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=_verdict, hold=True)
+    if data.get("is_order") in (False, "false"):
         return None
     if data.get("reject") not in REJECT_REASONS:
         data["reject"] = None

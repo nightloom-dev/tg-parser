@@ -51,6 +51,13 @@ CREATE TABLE IF NOT EXISTS pending (
     external_id TEXT NOT NULL,
     post        TEXT NOT NULL,          -- json: the Post, whole
     at          INTEGER NOT NULL,
+    -- 0: waiting for stage 1. 1: through it, so a restart takes the post
+    -- straight to stage 2 instead of billing and counting stage 1 twice.
+    stage       INTEGER NOT NULL DEFAULT 0,
+    -- The order this post became, written in the same transaction as the
+    -- order. A restart before its card went out finishes the card, where it
+    -- used to fold the post into an order nobody was ever sent.
+    order_id    INTEGER,
     UNIQUE (source, external_id)
 );
 
@@ -302,17 +309,42 @@ def enqueue(source: str, external_id: str, post: str) -> None:
     _db.commit()
 
 
-def pending(limit: int, skip: Collection[int] = ()) -> list[sqlite3.Row]:
-    """The oldest queued posts, leaving out the ids in `skip` — the ones the
-    pipeline is already working on."""
-    rows = _db.execute(
-        "SELECT id, post FROM pending ORDER BY id LIMIT ?", (limit + len(skip),)
+def pending(limit: int) -> list[sqlite3.Row]:
+    """The oldest posts still waiting for stage 1. Ids first, so a long queue
+    costs an index scan rather than parsing posts nobody asked for."""
+    ids = [r["id"] for r in _db.execute(
+        "SELECT id FROM pending WHERE stage = 0 ORDER BY id LIMIT ?", (limit,)
+    )]
+    if not ids:
+        return []
+    return _db.execute(
+        f"SELECT id, post FROM pending WHERE id IN ({_marks(ids)}) ORDER BY id", ids
     ).fetchall()
-    return [row for row in rows if row["id"] not in skip][:limit]
 
 
-def pending_count() -> int:
-    return int(_db.execute("SELECT COUNT(*) c FROM pending").fetchone()["c"])
+def past_stage_1() -> list[sqlite3.Row]:
+    """Posts stage 1 let through that never got further — left by a restart."""
+    return _db.execute(
+        "SELECT id, post, order_id FROM pending WHERE stage > 0 ORDER BY id"
+    ).fetchall()
+
+
+def pending_count(stage: int | None = None) -> int:
+    sql, args = "SELECT COUNT(*) c FROM pending", ()
+    if stage is not None:
+        sql, args = sql + " WHERE stage = ?", (stage,)
+    return int(_db.execute(sql, args).fetchone()["c"])
+
+
+def screened(passed: Iterable[int], dropped: Iterable[int]) -> None:
+    """Stage 1's answer on a batch, in one transaction: the posts it let
+    through move on, the rest leave the queue."""
+    passed, dropped = list(passed), list(dropped)
+    with _db:
+        if passed:
+            _db.execute(f"UPDATE pending SET stage = 1 WHERE id IN ({_marks(passed)})", passed)
+        if dropped:
+            _db.execute(f"DELETE FROM pending WHERE id IN ({_marks(dropped)})", dropped)
 
 
 def done(ids: Iterable[int]) -> None:
@@ -320,8 +352,12 @@ def done(ids: Iterable[int]) -> None:
     ids = list(ids)
     if not ids:
         return
-    _db.execute(f"DELETE FROM pending WHERE id IN ({','.join('?' * len(ids))})", ids)
+    _db.execute(f"DELETE FROM pending WHERE id IN ({_marks(ids)})", ids)
     _db.commit()
+
+
+def _marks(ids: Collection[int]) -> str:
+    return ",".join("?" * len(ids))
 
 
 # How often the retention sweep runs. It used to ride on the Telegram sweep
@@ -422,15 +458,21 @@ def order_by_hash(text_hash: str, window: int) -> int | None:
 
 def insert_order(
     norm: str, payload: dict, links: list[str], text_hash: str = "", client: str | None = None,
-    text: str = "",
+    text: str = "", pending_id: int | None = None,
 ) -> int:
-    cur = _db.execute(
-        "INSERT INTO orders (norm, payload, links, created_at, text_hash, client, text)"
-        " VALUES (?,?,?,?,?,?,?)",
-        (norm, json.dumps(payload, ensure_ascii=False), json.dumps(links), now(),
-         text_hash or None, client, text or None),
-    )
-    _db.commit()
+    """A new order. `pending_id` is the queued post it came from, which is told
+    the order's id in the same transaction — see `pending.order_id`."""
+    with _db:
+        cur = _db.execute(
+            "INSERT INTO orders (norm, payload, links, created_at, text_hash, client, text)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (norm, json.dumps(payload, ensure_ascii=False), json.dumps(links), now(),
+             text_hash or None, client, text or None),
+        )
+        if pending_id is not None:
+            _db.execute(
+                "UPDATE pending SET order_id = ? WHERE id = ?", (cur.lastrowid, pending_id)
+            )
     return int(cur.lastrowid)
 
 
