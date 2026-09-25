@@ -169,7 +169,7 @@ def _verdicts(rows: list[dict]) -> None:
         first = (row["text"].splitlines() or [""])[0][:90]
         order = by_link.get(row["url"])
         if order is None:
-            print(f"  {'—':>6}              {first}")
+            print(f"  {'—':<6} {'':7}     {first}")
             continue
         payload = json.loads(order["payload"])
         score = (payload.get("score") or {}).get("n", "?")
