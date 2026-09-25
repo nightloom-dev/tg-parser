@@ -1271,7 +1271,11 @@ def status_lines() -> list[str]:
         f"• оценка для тиров: {', '.join(sorted(cfg.score_tiers)) or 'выключено'}"
         + (f" · {html.escape(cfg.model_score)} · кейсов в портфолио: {len(profile.cases())}"
            if cfg.score_tiers else ""),
-        f"• не доставляются: {html.escape(', '.join(sorted(cfg.drop_reasons))) or '—'}",
+        # The gate as it runs, which is llm's: an unknown word in DROP_REASONS
+        # is ignored there, and showing it here would report a gate that is off.
+        f"• не доставляются: {html.escape(', '.join(sorted(llm.DROP_REASONS))) or '—'}"
+        + (f" · не понял: {html.escape(', '.join(sorted(ignored)))}"
+           if (ignored := cfg.drop_reasons - llm.DROP_REASONS) else ""),
         f"• дайджест в {cfg.recap_hour}:00 ({html.escape(cfg.recap_tz)})",
         f"• модели: {html.escape(cfg.model_cheap)} / {html.escape(cfg.model_smart)}"
         f" / {html.escape(cfg.model_reply)}",

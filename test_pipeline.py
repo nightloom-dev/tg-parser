@@ -328,12 +328,39 @@ def test_tier_needs_a_quote_from_the_text():
     ) == "a", "an unknown reason is not a reason"
 
 
+def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
+    """Every post from a board carries the board's line, and "n8n work" is in
+    all of them. Quoted as dev_evidence it passed the tier-A check on anything,
+    so the model is shown it and the check is not."""
+    sent = []
+
+    async def fake_json_call(model, system, user, check=None):
+        sent.append(user)
+        return {"is_order": True, "reject": None, "dev_evidence": "hire for n8n work"}
+
+    saved = llm._json_call, cfg.context_size
+    llm._json_call = fake_json_call
+    try:
+        about = mail.FORUMS[0].about
+        assert "hire for n8n work" in about, "the quote below really is the board's line"
+        data = asyncio.run(llm.parse((), "Need help with my business, DM me", about))
+        assert sent[0].startswith(f"POSTED IN: {about}\n\n"), "the model is told where"
+        assert data["tier"] == "b", "and a quote of it is not a quote of the order"
+
+        cfg.context_size = 0
+        asyncio.run(llm.parse(("earlier message",), "Нужен бот на aiogram"))
+        assert "earlier message" not in sent[1], "CONTEXT_SIZE=0 is none, not all of it"
+        assert "POSTED IN" not in sent[1], "nothing to say where, nothing said"
+    finally:
+        llm._json_call, cfg.context_size = saved
+
+
 def test_junk_is_never_delivered():
     """Self-promo, ads and non-dev roles are counted but never sent anywhere."""
     sent = []
     orig_parse, orig_publish = llm.parse, pipeline._publish
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         reason = candidate.removeprefix("причина:").strip() or None
         return dict(ORDER, tier="b", reject=reason, is_order=True)
 
@@ -361,7 +388,7 @@ def test_exact_repost_never_reaches_the_expensive_model():
     """
     parsed, edited, delivered = [], [], []
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         parsed.append(candidate)
         return dict(BOT_ORDER, tier="a", reject=None, is_order=True, client="@botclient")
 
@@ -396,11 +423,51 @@ def test_exact_repost_never_reaches_the_expensive_model():
     assert store.stats_between(today, today)[CHAT]["dupes"] == 1
 
 
+def test_a_repost_whose_card_cannot_be_edited_is_still_a_repost():
+    """The link is stored before the card is edited. When the edit raised, the
+    post was tried again, found its link already there and skipped the edit
+    anyway — so the card was never fixed, and a reworded repost was billed to
+    stage 2 once more for nothing."""
+    parsed, delivered, edits = [], [], []
+    text = "Нужен бот записи в барбершоп на aiogram, с оплатой картой и напоминаниями."
+    chat = reader.source_key(-1071)
+
+    async def fake_parse(context, candidate, about=""):
+        parsed.append(candidate)
+        return dict(BOT_ORDER, role="Разработчик бота записи", stack=["aiogram"],
+                    description="Бот записи в барбершоп с оплатой и напоминаниями.",
+                    tier="a", reject=None, is_order=True, client="@barber")
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    async def fake_deliver(order_id, payload, links):
+        delivered.append(order_id)
+
+    async def down(order_id, payload, links):
+        edits.append(links)
+        raise RuntimeError("telegram is down")
+
+    saved = llm.parse, llm.draft_reply, llm.score_order, notify.deliver, notify.refresh
+    llm.parse, llm.draft_reply, llm.score_order = fake_parse, nothing, nothing
+    notify.deliver, notify.refresh = fake_deliver, down
+    try:
+        asyncio.run(pipeline._handle(post(chat, "1", text, "https://t.me/c/71/1", "@barber")))
+        asyncio.run(pipeline._handle(post(chat, "2", text, "https://t.me/c/71/2", "@barber")))
+    finally:
+        llm.parse, llm.draft_reply, llm.score_order, notify.deliver, notify.refresh = saved
+
+    assert len(delivered) == 1 and len(parsed) == 1, "one card, one stage-2 bill"
+    assert edits == [["https://t.me/c/71/1", "https://t.me/c/71/2"]], "the edit was tried"
+    links = json.loads(store.get_order(delivered[0])["links"])
+    assert links == ["https://t.me/c/71/1", "https://t.me/c/71/2"], "and /last has both links"
+
+
 def test_draft_reply_rides_along_with_the_order():
     """A new order gets a first message to the client, stored with the card."""
     sent = []
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         return dict(SHOP_ORDER, tier="a", reject=None, is_order=True, client="@shop")
 
     async def fake_draft(payload, text):
@@ -442,7 +509,7 @@ def test_draft_is_only_drafted_for_the_configured_tiers():
     assert cfg.reply_tiers == frozenset({"a"}), "clean orders only, out of the box"
     drafted = []
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         return dict(OTHER, tier="b", reject="vacancy", is_order=True, client="@hr")
 
     async def fake_draft(payload, text):
@@ -648,7 +715,7 @@ def test_score_rides_along_with_the_order():
     assert config.Config.score_tiers == frozenset({"a", "b"}), "on out of the box, both tiers"
     scored, sent = [], []
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         return dict(SOLIDITY, tier="a", reject=None, is_order=True, client="@defi")
 
     async def fake_score(payload, text, posted_at=0):
@@ -695,7 +762,7 @@ def test_a_score_that_breaks_never_costs_the_card():
     stored and counted — a card not sent now is never sent."""
     sent = []
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         return dict(BROKEN_SCORE, tier="a", reject=None, is_order=True, client="@gql")
 
     async def fake_score(payload, text, posted_at=0):
@@ -720,26 +787,27 @@ def test_a_score_that_breaks_never_costs_the_card():
     assert len(sent) == 1 and "score" not in sent[0], "the card goes out, without a score"
 
 
-def test_score_tiers_it_cannot_read_stop_the_start():
-    """Scoring is on unless SCORE_TIERS says otherwise, so `true` or `1` must
-    not quietly read as "off"."""
-    try:
-        for value, ok in (("a b", True), ("A", True), ("", True), ("true", False), ("1", False)):
-            os.environ["SCORE_TIERS"] = value
-            try:
-                config.validate()
-            except SystemExit as exc:
-                assert not ok and "SCORE_TIERS" in str(exc), value
-            else:
-                assert ok, f"{value!r} must stop the start"
-    finally:
-        os.environ.pop("SCORE_TIERS", None)
+def test_tiers_it_cannot_read_stop_the_start():
+    """Scoring and drafts are on unless SCORE_TIERS and REPLY_TIERS say
+    otherwise, so `true` or `1` must not quietly read as "off"."""
+    for name in ("SCORE_TIERS", "REPLY_TIERS"):
+        try:
+            for value, ok in (("a b", True), ("A", True), ("", True), ("true", False), ("1", False)):
+                os.environ[name] = value
+                try:
+                    config.validate()
+                except SystemExit as exc:
+                    assert not ok and name in str(exc), (name, value)
+                else:
+                    assert ok, f"{name}={value!r} must stop the start"
+        finally:
+            os.environ.pop(name, None)
 
 
 def test_score_is_only_for_the_configured_tiers():
     scored = []
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         return dict(RUST_JOB, tier="b", reject="vacancy", is_order=True, client="@hr2")
 
     async def fake_score(payload, text, posted_at=0):
@@ -1360,7 +1428,7 @@ def test_stage_2_without_a_verdict_is_not_counted_as_anything():
     is handed back to be set aside, and nothing is counted yet."""
     source = "noverdict:feed"
 
-    async def refused(context, candidate):
+    async def refused(context, candidate, about=""):
         raise api_error(400, {"error": {"message": "Provider returned error"}})
 
     saved = llm.parse
@@ -1575,7 +1643,7 @@ def test_a_card_telegram_would_not_take_is_sent_later():
     async def fake_classify(texts):
         return [True] * len(texts)
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         attempts["parse"] += 1
         return dict(fresh, tier="a", reject=None, is_order=True)
 
@@ -1627,7 +1695,7 @@ def test_a_restart_goes_on_from_where_the_post_was():
         calls["classify"] += 1
         return [True] * len(texts)
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         calls["parse"] += 1
         while hang["parse"]:
             await asyncio.sleep(0.01)
@@ -2723,7 +2791,8 @@ def test_mail_reads_a_new_job_topic():
     assert post.author == "acme_ops"
     assert post.url == "https://community.n8n.io/t/need-help/12345", "List-Archive, unwrapped"
     assert post.created_at == 1789895520, "the Date header, for stage 3's freshness"
-    assert post.context == (mail.FORUMS[0].about,), "stage 2 is told where it was posted"
+    assert post.about == mail.FORUMS[0].about and post.context == (), \
+        "stage 2 is told where it was posted, and nothing else"
     assert "Visit Topic" not in post.text and "unsubscribe" not in post.text, \
         "the signature is the same on every letter, and noise to a model"
     assert not post.text.rstrip().endswith("-"), "and so is the rule above it"
@@ -2792,7 +2861,7 @@ def test_mail_reads_the_make_board_too():
     assert verdict == "ok" and forum is mail.FORUMS[1]
     assert item.raw["title"] == "Stripe webhook into a Make scenario"
     assert item.url == "https://community.make.com/t/stripe-webhook/777"
-    assert item.source == "mail:make" and "Make Community" in item.context[0]
+    assert item.source == "mail:make" and "Make Community" in item.about
 
 
 def test_mail_subject_shape_is_not_a_gate():
@@ -2909,8 +2978,8 @@ def test_mail_topics_meet_the_same_gate_as_a_chat_message():
     context, and what it rejects stays out of the feed."""
     read, cards = [], []
 
-    async def fake_parse(context, candidate):
-        read.append((tuple(context), candidate))
+    async def fake_parse(context, candidate, about=""):
+        read.append((about, candidate))
         if "[offer]" in candidate.lower() or "my services" in candidate:
             return dict(OTHER, tier="b", reject="self_promo", is_order=True)
         return dict(ORDER, role="n8n-разработчик", stack=["n8n", "Redis"], tier="a",
@@ -2938,7 +3007,7 @@ def test_mail_topics_meet_the_same_gate_as_a_chat_message():
     finally:
         llm.parse, llm.draft_reply, llm.score_order, notify.deliver = saved
 
-    assert read[0][0] == (mail.FORUMS[0].about,), "stage 2 is told which board it reads"
+    assert read[0][0] == mail.FORUMS[0].about, "stage 2 is told which board it reads"
     assert read[0][1].startswith("Need help moving the n8n queue to Redis"), \
         "and gets the title with the post"
     assert len(cards) == 1, "the contractor's advert never reaches the chat"
@@ -3567,6 +3636,20 @@ def test_list_survives_a_wall_of_chats():
         "an unknown name says which ones there are"
 
 
+def test_status_shows_the_drop_gate_as_it_runs():
+    """A typo in DROP_REASONS is ignored by the gate, so /status showing the
+    raw list reported a gate that was not there."""
+    saved = cfg.drop_reasons, llm.DROP_REASONS
+    cfg.drop_reasons = frozenset({"not-dev", "ad"})
+    llm.DROP_REASONS = frozenset(x for x in cfg.drop_reasons if x in llm.REJECT_REASONS)
+    try:
+        admin = Msg(user_id=7)
+        asyncio.run(bot.cmd_status(admin))
+    finally:
+        cfg.drop_reasons, llm.DROP_REASONS = saved
+    assert "не доставляются: ad · не понял: not-dev" in admin.replies[0], admin.replies[0]
+
+
 def test_a_command_tells_a_stranger_that_it_exists():
     """Every admin command used to exit through a bare `return`: from the other
     side that is indistinguishable from a typo."""
@@ -3785,7 +3868,7 @@ def test_the_log_answers_why_a_source_produced_nothing():
     fresh = dict(ORDER, role="Инженер наблюдаемости", stack=["logging"],
                  description="Нужно привести логи парсера к одному формату.")
 
-    async def fake_parse(context, candidate):
+    async def fake_parse(context, candidate, about=""):
         if candidate == "реклама курсов":
             return dict(fresh, tier="b", reject="ad", is_order=True)
         return dict(fresh, tier="a", reject=None, is_order=True)
@@ -4543,7 +4626,7 @@ def test_hn_reads_a_comment_the_way_algolia_writes_one():
     assert p.url == "https://news.ycombinator.com/item?id=48361270", "the post itself, not the thread"
     assert p.author == "fnmnlmusic", "the email in the post is spelled from the handle"
     assert p.created_at == 1780341157
-    assert p.context == (HN_STORY["title"],), \
+    assert p.about == HN_STORY["title"] and p.context == (), \
         "stage 2 is told which thread it is reading, and nothing else"
     assert p.text.startswith("SEEKING FREELANCER | Remote (US+EU only)\n\nStack: Vue3"), \
         "each <p> is a paragraph of its own"
@@ -4554,7 +4637,7 @@ def test_hn_reads_a_comment_the_way_algolia_writes_one():
     assert ("https://careers.tether.io/o/technical-lead-gpu-infrastructure-pakistan"
             "?source=Hackernews") in linked.text, "the href is kept, it is where to apply"
     assert "infrastructur..." not in linked.text, "and not the cut-short text HN shows"
-    assert linked.context == (), "no title, no context"
+    assert linked.about == "" and linked.context == (), "no title, nothing to say where"
 
     assert hn.plain("budget &lt;$500, need &gt;2 years") == "budget <$500, need >2 years", \
         "a tag is taken off before an entity is decoded, never after"
@@ -4728,7 +4811,7 @@ def test_hn_a_new_thread_is_one_entry_in_the_list():
         asyncio.run(source._poll(api, pipeline.sink))
         assert api.searched == ["hiring", "gigs"], "searched for like any other"
         drained = drain()
-        assert [p.source for p in drained] == ["hn:gigs"] and drained[0].context == (story["title"],)
+        assert [p.source for p in drained] == ["hn:gigs"] and drained[0].about == story["title"]
         lines = source.describe()
         month = story["title"].rsplit("(", 1)[1].rstrip(")")
         assert any("hn:gigs" in line and month in line for line in lines), lines

@@ -20,6 +20,7 @@ before it is deployed: nothing is claimed, nothing is sent.
 Needs MAIL_USER and MAIL_PASS in the environment, nothing else.
 """
 
+import dataclasses
 import email
 import email.policy
 import imaplib
@@ -95,11 +96,8 @@ def main() -> int:
             if mail is not None:
                 verdict, forum, post = mail.examine(raw)
                 if post is not None:
-                    rows.append({
-                        "source": post.source, "external_id": post.external_id,
-                        "text": post.text, "url": post.url, "author": post.author,
-                        "created_at": post.created_at, "context": list(post.context),
-                    })
+                    # Every field but `raw`, which replay.py fills with the row.
+                    rows.append({k: v for k, v in dataclasses.asdict(post).items() if k != "raw"})
                 if brief:
                     title = post.raw["title"] if post else " ".join(str(msg.get("Subject", "")).split())
                     print(f"{uid:>7} {verdict:<11} {(forum.key if forum else '-'):<5} {title[:90]}")

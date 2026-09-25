@@ -101,9 +101,8 @@ class Forum(NamedTuple):
     categories: tuple[str, ...]
     subject: re.Pattern[str]
     base: str
-    # The one line of context stage 2 reads the post with, the way a hiring
-    # thread's title goes with an HN comment: where it was posted, and so what
-    # a post there usually is.
+    # Post.about: where it was posted, and so what a post there usually is,
+    # the way a hiring thread's title goes with an HN comment.
     about: str
 
     @property
@@ -341,7 +340,7 @@ def examine(raw: bytes) -> tuple[str, Forum | None, Post | None]:
         # When the forum mailed it, which is what stage 3 judges freshness by
         # and /status measures the lag from. 0 when the letter does not say.
         created_at=int(sent_at),
-        context=(forum.about,),
+        about=forum.about,
         # For /mail and the log. Nothing in core reads it.
         raw={"title": title},
     )

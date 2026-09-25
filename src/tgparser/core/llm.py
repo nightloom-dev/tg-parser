@@ -77,7 +77,9 @@ Return JSON only: {"ids": [<id of every message that qualifies>]}"""
 
 PARSE_PROMPT = """\
 Extract the client's order from the CANDIDATE message. The PRECEDING messages are \
-context from the same chat and may hold parts of the same order.
+context from the same chat and may hold parts of the same order. POSTED IN, when \
+present, names the board or thread the message was posted in: it is the setting, \
+not part of the message, and never a source for "dev_evidence".
 
 Stage 1 was deliberately loose, so most of what reaches you is not an order. You \
 are the strict gate: apply the criteria below literally, never stretch them to fit.
@@ -743,7 +745,7 @@ def _verdict(data: dict) -> bool:
     return data.get("is_order") in (True, False, "true", "false")
 
 
-async def parse(context: Sequence[str], candidate: str) -> dict | None:
+async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict | None:
     """Stage 2. The strict gate: same criteria stage 1 lists, applied for real,
     plus a tier. None only when the message is not an offer of work at all.
 
@@ -751,16 +753,21 @@ async def parse(context: Sequence[str], candidate: str) -> dict | None:
     as "not an order" — that is how a night of rate limits once went into
     "мимо" as a column of non-orders: the post is set aside and tried again.
     """
-    ctx = "\n---\n".join(context[-cfg.context_size:]) or "(none)"
-    user = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
+    # A slice from -0 is the whole tuple, so CONTEXT_SIZE=0 has to be spelled
+    # out: it means none, not all.
+    shown = context[-cfg.context_size:] if cfg.context_size > 0 else ()
+    ctx = "\n---\n".join(shown) or "(none)"
+    message = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
+    user = f"POSTED IN: {about}\n\n{message}" if about else message
     data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=_verdict)
     if data.get("is_order") in (False, "false"):
         return None
     if data.get("reject") not in REJECT_REASONS:
         data["reject"] = None
-    # Checked against the same string the model was shown, so a quote it "found"
-    # outside the truncated window counts as not found.
-    data["tier"] = tier(data, user)
+    # Checked against the messages as the model was shown them, so a quote it
+    # "found" outside the truncated window counts as not found — and without
+    # the POSTED IN line, which is the same words on every post from a board.
+    data["tier"] = tier(data, message)
     return data
 
 

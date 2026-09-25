@@ -103,6 +103,7 @@ class MySource:
 | `external_id` | the platform's own id for the post, unique within `source` |
 | `text`, `url`, `author`, `created_at` | the post itself |
 | `context` | preceding messages, for stage 2. Empty where a platform has none |
+| `about` | where it was posted — an HN thread's title, a forum board — shown to stage 2 as the setting, and never accepted as the `dev_evidence` quote |
 | `raw` | the platform's payload, kept for debugging. Core never reads it |
 
 The sink returns `False` when that `(source, external_id)` has been handled
@@ -289,8 +290,8 @@ again.
 
 Each post is the comment as text — paragraphs kept, every link replaced by its
 full `href` (HN cuts the visible text of a long URL short, and that is where the
-application form is) — with the thread's title as its one line of context, so
-stage 2 knows it is reading a hiring thread. The link on the card is the
+application form is) — with the thread's title as its `about`, so stage 2
+knows it is reading a hiring thread. The link on the card is the
 comment itself. HN has no private messages: the author on the card is a handle,
 and the post says how to reach them. Cards and drafts come out in English, like
 any order written in English.
@@ -678,7 +679,8 @@ code block, which Telegram gives a one-tap copy. Someone who has never run
 Drafting costs one more request on the expensive model, so it runs only for
 orders that are new (a repost is folded in long before) and only for the tiers
 in `REPLY_TIERS` — tier A alone by default. Set it to `a b` to draft for
-doubtful cards too, or leave it empty to turn the feature off. The call is
+doubtful cards too, or leave it empty to turn the feature off; anything else
+(`true`, `yes`) stops the start rather than reading as off. The call is
 capped by `REPLY_TIMEOUT`: delivery waits on the draft, so a provider that hangs
 loses the draft, never the order.
 
@@ -820,8 +822,10 @@ subject that does not match is logged and read anyway.
 What passes is a `Post` like any other: the title, a blank line, the whole post
 with the forum's signature block cut off; the topic link from `List-Archive`;
 the forum handle as the author; the letter's `Date` as when it was posted; and
-one line of context naming the board, the way an HN comment carries its
-thread's title. From there it is the pipeline's: stage 1, the strict stage-2
+an `about` line naming the board, the way an HN comment carries its thread's
+title. It is shown to stage 2 as where the post was made and kept out of the
+`dev_evidence` check: every post from the board carries the same words
+("n8n work"), and a quote of them would pass anything as tier A. From there it is the pipeline's: stage 1, the strict stage-2
 gate, dedup against every other feed, the score, the draft and the ordinary
 order card — tier B, a vacancy say, to private chats only. Both prompts name
 workflow automation and integrations (n8n, Make, Zapier) as development

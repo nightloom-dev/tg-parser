@@ -22,6 +22,7 @@ posted. Nothing is sent.
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 import sys
@@ -57,6 +58,8 @@ notify.deliver, notify.refresh, notify.alert = (
 )
 
 reader = tg.TelegramSource()
+# What a normalised row may carry. `raw` is the row itself.
+_POST_FIELDS = frozenset(f.name for f in dataclasses.fields(Post)) - {"raw"}
 
 
 async def dump(ref: str, limit: int, out: Path) -> None:
@@ -91,8 +94,12 @@ async def run(path: Path) -> None:
     store.connect()
     profile.validate()
     # The scratch database outlives a run, and a run cut short leaves its queue
-    # behind: this run reads this capture and nothing else.
-    store.conn().execute("DELETE FROM pending")
+    # behind: this run reads this capture and nothing else. Its orders too — left
+    # in, a second replay of the same capture folds every post into the first
+    # run's orders as an exact repost, the prompt being tuned is never asked,
+    # and the table at the end reports the old run's verdicts as this one's.
+    for table in ("pending", "deliveries", "orders"):
+        store.conn().execute(f"DELETE FROM {table}")
     store.conn().commit()
     context: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=cfg.context_size + 1))
     counts: dict[str, int] = defaultdict(int)
@@ -101,17 +108,13 @@ async def run(path: Path) -> None:
     for row in rows:
         if "source" in row:
             # Already a normalised post, context and all — another platform's
-            # capture, which has no chat to rebuild the context from.
-            pipeline.enqueue(Post(
-                source=row["source"],
-                external_id=str(row["external_id"]),
-                text=row["text"],
-                url=row["url"],
-                author=row.get("author"),
-                created_at=row.get("created_at", 0),
-                context=tuple(row.get("context") or ()),
-                raw=row,
-            ))
+            # capture, which has no chat to rebuild the context from. Every
+            # field the row has, so a field the probes start writing is read
+            # without a line here.
+            data = {k: row[k] for k in _POST_FIELDS if k in row}
+            data["external_id"] = str(data["external_id"])
+            data["context"] = tuple(data.get("context") or ())
+            pipeline.enqueue(Post(**data, raw=row))
             counts[row["source"]] += 1
             continue
         ctx = context[row["chat_id"]]

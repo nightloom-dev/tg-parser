@@ -31,6 +31,7 @@ _req = req
 
 TIERS = ("a", "b")
 DEFAULT_SCORE_TIERS = "a b"
+DEFAULT_REPLY_TIERS = "a"
 
 
 class Config:
@@ -101,7 +102,8 @@ class Config:
     # --- auto-drafted replies ---
     # Which tiers get a ready-to-send first message to the client. Empty turns
     # the feature off entirely; 'a b' drafts for doubtful cards too.
-    reply_tiers = frozenset(x for x in words("REPLY_TIERS", "a") if x in ("a", "b"))
+    reply_tiers = frozenset(x.lower() for x in words("REPLY_TIERS", DEFAULT_REPLY_TIERS)
+                            if x.lower() in TIERS)
     reply_timeout = float(os.environ.get("REPLY_TIMEOUT", "45"))
     reply_max_chars = int(os.environ.get("REPLY_MAX_CHARS", "1200"))
 
@@ -166,5 +168,11 @@ def validate() -> None:
         raise SystemExit(
             f"SCORE_TIERS takes the tiers to score, 'a' and/or 'b', or nothing to"
             f" turn scoring off; got {' '.join(bad)!r}"
+        )
+    # Same for the drafts: `true` or `A B` used to read as no drafts at all.
+    if bad := [x for x in words("REPLY_TIERS", DEFAULT_REPLY_TIERS) if x.lower() not in TIERS]:
+        raise SystemExit(
+            f"REPLY_TIERS takes the tiers to draft a reply for, 'a' and/or 'b', or"
+            f" nothing to turn drafts off; got {' '.join(bad)!r}"
         )
     tz()

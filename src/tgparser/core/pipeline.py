@@ -50,6 +50,10 @@ _wake: asyncio.Event | None = None
 # Rows past stage 1 that a task is working on right now. In memory on purpose:
 # after a restart nothing is, and every row left is picked up again.
 _running: set[int] = set()
+# The tasks themselves. The loop keeps only a weak reference to a task, so one
+# nobody holds can be collected mid-run — and its row would then sit in
+# `_running` until the next restart, never dispatched again.
+_tasks: set[asyncio.Task] = set()
 # For each row that has been tried: how many answers its model had given at
 # its last failed try (or when it was first taken). A row that fails again
 # after that number moved failed while the model answered others.
@@ -131,8 +135,19 @@ async def _show_links(order_id: int, links: list[str] | None) -> None:
     if not links:
         return
     row = store.get_order(order_id)
-    if row:
+    if not row:
+        return
+    try:
         await notify.refresh(order_id, json.loads(row["payload"]), links)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # The link is stored and the post has its verdict: it is a repost.
+        # Trying the whole post again would find the link already there and
+        # skip this edit anyway — after billing stage 2 again for a reworded
+        # one. So the edit is given up here and said so; /last draws the card
+        # with every link it has.
+        log.exception("order %s: its card could not be rewritten with the new link", order_id)
 
 
 async def _collapse(post: Post, text_hash: str) -> bool:
@@ -228,7 +243,7 @@ async def _handle(post: Post) -> None:
         return
     async with _parse_slots:
         try:
-            payload = await llm.parse(post.context, post.text)
+            payload = await llm.parse(post.context, post.text, post.about)
         except Exception as exc:
             # Not "not an order": that is how a night of rate limits once went
             # into "мимо". The post is set aside and tried again (_setback).
@@ -385,7 +400,9 @@ def _dispatch() -> None:
             store.done([row["id"]])
             continue
         _running.add(row["id"])
-        asyncio.create_task(_process(row["id"], post, row["order_id"]))
+        task = asyncio.create_task(_process(row["id"], post, row["order_id"]))
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
 
 
 async def _next_batch() -> list[tuple[int, Post]]:

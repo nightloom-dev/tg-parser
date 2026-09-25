@@ -98,7 +98,7 @@ def plain(markup: str) -> str:
 def normalize(hit: dict, thread: Thread, title: str = "") -> Post | None:
     """One comment as a Post, or None if it is not a post worth reading.
 
-    `title` is the story's, and goes in as the one line of context: stage 2 is
+    `title` is the story's, and goes in as where it was posted: stage 2 is
     then told it is reading a hiring thread, where "SEEKING WORK" is somebody
     advertising themselves.
     """
@@ -124,7 +124,7 @@ def normalize(hit: dict, thread: Thread, title: str = "") -> Post | None:
         # reach them. The post itself says how — an address, a form.
         author=str(hit.get("author") or "").strip() or None,
         created_at=int(hit.get("created_at_i") or 0),
-        context=(title,) if title else (),
+        about=title,
         raw=hit,
     )
 
