@@ -13,6 +13,7 @@ import json
 import logging
 import sqlite3
 import time
+from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 
 from . import config
@@ -39,6 +40,33 @@ CREATE TABLE IF NOT EXISTS seen (
     at          INTEGER NOT NULL,
     PRIMARY KEY (source, external_id)
 ) WITHOUT ROWID;
+
+-- The pipeline's queue. A post is claimed in `seen` the moment it arrives, so
+-- from then on this row is the only copy of it: it stays until the pipeline
+-- reaches a verdict, through a provider that is down for the night and through
+-- a restart, and the next start reads whatever is left first. Oldest first, by id.
+CREATE TABLE IF NOT EXISTS pending (
+    id          INTEGER PRIMARY KEY,
+    source      TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    post        TEXT NOT NULL,          -- json: the Post, whole
+    at          INTEGER NOT NULL,
+    -- 0: waiting for stage 1. 1: through it, so a restart takes the post
+    -- straight to stage 2 instead of billing and counting stage 1 twice.
+    stage       INTEGER NOT NULL DEFAULT 0,
+    -- The order this post became, written in the same transaction as the
+    -- order. A restart before its card went out finishes the card, where it
+    -- used to fold the post into an order nobody was ever sent.
+    order_id    INTEGER,
+    -- Tries that ended without a verdict, and how many of those came while
+    -- the model was answering other posts — the ones that say it is this post
+    -- that fails, not the model. A post is set aside until `not_before`
+    -- rather than dropped; see pipeline._setback.
+    fails       INTEGER NOT NULL DEFAULT 0,
+    strikes     INTEGER NOT NULL DEFAULT 0,
+    not_before  REAL NOT NULL DEFAULT 0,
+    UNIQUE (source, external_id)
+);
 
 CREATE TABLE IF NOT EXISTS subscribers (
     user_id INTEGER PRIMARY KEY,
@@ -92,8 +120,8 @@ CREATE TABLE IF NOT EXISTS stats (
                                 -- ('reddit': polls, errors — see bump_platform),
                                 -- or GLOBAL ('') for process-wide bookkeeping
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
-                                -- | replies | dupes | dropped | failed
-                                -- | rej:<reason>
+                                -- | replies | dupes | dropped | unparsed
+                                -- | failed | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, source, kind)
 ) WITHOUT ROWID;
@@ -229,6 +257,12 @@ def connect() -> sqlite3.Connection:
         ("orders", "text_hash", "TEXT"),
         ("orders", "client", "TEXT"),
         ("orders", "text", "TEXT"),
+        # The queue as its first version wrote it had none of these.
+        ("pending", "stage", "INTEGER NOT NULL DEFAULT 0"),
+        ("pending", "order_id", "INTEGER"),
+        ("pending", "fails", "INTEGER NOT NULL DEFAULT 0"),
+        ("pending", "strikes", "INTEGER NOT NULL DEFAULT 0"),
+        ("pending", "not_before", "REAL NOT NULL DEFAULT 0"),
     ):
         if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -254,6 +288,125 @@ def claim(source: str, external_id: str) -> bool:
     )
     _db.commit()
     return cur.rowcount > 0
+
+
+# --- the pipeline's queue ----------------------------------------------------
+
+def admit(source: str, external_id: str, post: str) -> bool:
+    """Claim a post and queue it, in one transaction. True if it was new.
+
+    Together or not at all: a claim without its row is a post nobody will ever
+    read, and a row without its claim would be read twice.
+    """
+    with _db:
+        cur = _db.execute(
+            "INSERT OR IGNORE INTO seen (source, external_id, at) VALUES (?,?,?)",
+            (source, external_id, now()),
+        )
+        if cur.rowcount <= 0:
+            return False
+        _db.execute(
+            "INSERT OR IGNORE INTO pending (source, external_id, post, at) VALUES (?,?,?,?)",
+            (source, external_id, post, now()),
+        )
+    return True
+
+
+def enqueue(source: str, external_id: str, post: str) -> None:
+    """Queue a post without claiming it. scripts/replay.py runs the same capture
+    again and again, and the claim ledger would throw it all away after the first."""
+    _db.execute(
+        "INSERT OR IGNORE INTO pending (source, external_id, post, at) VALUES (?,?,?,?)",
+        (source, external_id, post, now()),
+    )
+    _db.commit()
+
+
+def pending(limit: int) -> list[sqlite3.Row]:
+    """The oldest posts due for stage 1. Ids first, so a long queue costs an
+    index scan rather than parsing posts nobody asked for."""
+    ids = [r["id"] for r in _db.execute(
+        "SELECT id FROM pending WHERE stage = 0 AND not_before <= ? ORDER BY id LIMIT ?",
+        (time.time(), limit),
+    )]
+    return _posts(ids)
+
+
+def due_past_stage_1(skip: Collection[int]) -> list[sqlite3.Row]:
+    """Posts through stage 1 and due for what comes after it, minus `skip` —
+    the ones something is already working on."""
+    ids = [r["id"] for r in _db.execute(
+        "SELECT id FROM pending WHERE stage > 0 AND not_before <= ? ORDER BY id", (time.time(),)
+    ) if r["id"] not in skip]
+    return _posts(ids)
+
+
+def _posts(ids: list[int]) -> list[sqlite3.Row]:
+    if not ids:
+        return []
+    return _db.execute(
+        f"SELECT id, post, order_id FROM pending WHERE id IN ({_marks(ids)}) ORDER BY id", ids
+    ).fetchall()
+
+
+def next_due(stage: int) -> float | None:
+    """When the earliest post set aside at `stage` (0, or past stage 1) is due
+    again, if any is."""
+    row = _db.execute(
+        "SELECT MIN(not_before) at FROM pending WHERE not_before > ? AND"
+        + (" stage = 0" if stage == 0 else " stage > 0"),
+        (time.time(),),
+    ).fetchone()
+    return row["at"]
+
+
+def set_aside(pending_id: int, not_before: float, strike: bool) -> tuple[int, int]:
+    """A try without a verdict: counted, and the post put off until
+    `not_before`. Answers (fails, strikes) as they stand now."""
+    with _db:
+        _db.execute(
+            "UPDATE pending SET fails = fails + 1, strikes = strikes + ?, not_before = ?"
+            " WHERE id = ?",
+            (int(strike), not_before, pending_id),
+        )
+    row = _db.execute("SELECT fails, strikes FROM pending WHERE id = ?", (pending_id,)).fetchone()
+    return (row["fails"], row["strikes"]) if row else (0, 0)
+
+
+def pending_count(stage: int | None = None) -> int:
+    sql, args = "SELECT COUNT(*) c FROM pending", ()
+    if stage is not None:
+        sql, args = sql + " WHERE stage = ?", (stage,)
+    return int(_db.execute(sql, args).fetchone()["c"])
+
+
+def screened(passed: Iterable[int], dropped: Iterable[int]) -> None:
+    """Stage 1's answer on a batch, in one transaction: the posts it let
+    through move on, with stage 2's tries still to come, and the rest leave
+    the queue."""
+    passed, dropped = list(passed), list(dropped)
+    with _db:
+        if passed:
+            _db.execute(
+                "UPDATE pending SET stage = 1, fails = 0, strikes = 0, not_before = 0"
+                f" WHERE id IN ({_marks(passed)})",
+                passed,
+            )
+        if dropped:
+            _db.execute(f"DELETE FROM pending WHERE id IN ({_marks(dropped)})", dropped)
+
+
+def done(ids: Iterable[int]) -> None:
+    """Off the queue: the pipeline has its verdict on these."""
+    ids = list(ids)
+    if not ids:
+        return
+    _db.execute(f"DELETE FROM pending WHERE id IN ({_marks(ids)})", ids)
+    _db.commit()
+
+
+def _marks(ids: Collection[int]) -> str:
+    return ",".join("?" * len(ids))
 
 
 # How often the retention sweep runs. It used to ride on the Telegram sweep
@@ -285,6 +438,17 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     sent = _db.execute(
         "DELETE FROM deliveries WHERE order_id NOT IN (SELECT id FROM orders)"
     ).rowcount
+    # A post still queued after as long as its claim is kept has been tried
+    # all week and never answered — and past this point its source could hand
+    # it over again anyway. Named one by one: this is the only place a queued
+    # post is ever given up.
+    stale = _db.execute(
+        "SELECT source, external_id, fails FROM pending WHERE at < ?", (now() - max_age,)
+    ).fetchall()
+    for row in stale:
+        log.error("gave up on %s/%s: queued for a week, %d tries without a verdict",
+                  row["source"], row["external_id"], row["fails"])
+    _db.execute("DELETE FROM pending WHERE at < ?", (now() - max_age,))
     _db.commit()
     # Only when it removed something: the sweep runs hourly, and twenty-four
     # lines a day of "nothing to do" is a tenth of the buffer /logs reads from.
@@ -354,15 +518,21 @@ def order_by_hash(text_hash: str, window: int) -> int | None:
 
 def insert_order(
     norm: str, payload: dict, links: list[str], text_hash: str = "", client: str | None = None,
-    text: str = "",
+    text: str = "", pending_id: int | None = None,
 ) -> int:
-    cur = _db.execute(
-        "INSERT INTO orders (norm, payload, links, created_at, text_hash, client, text)"
-        " VALUES (?,?,?,?,?,?,?)",
-        (norm, json.dumps(payload, ensure_ascii=False), json.dumps(links), now(),
-         text_hash or None, client, text or None),
-    )
-    _db.commit()
+    """A new order. `pending_id` is the queued post it came from, which is told
+    the order's id in the same transaction — see `pending.order_id`."""
+    with _db:
+        cur = _db.execute(
+            "INSERT INTO orders (norm, payload, links, created_at, text_hash, client, text)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (norm, json.dumps(payload, ensure_ascii=False), json.dumps(links), now(),
+             text_hash or None, client, text or None),
+        )
+        if pending_id is not None:
+            _db.execute(
+                "UPDATE pending SET order_id = ? WHERE id = ?", (cur.lastrowid, pending_id)
+            )
     return int(cur.lastrowid)
 
 

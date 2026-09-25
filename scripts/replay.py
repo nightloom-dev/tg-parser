@@ -89,6 +89,10 @@ async def dump(ref: str, limit: int, out: Path) -> None:
 async def run(path: Path) -> None:
     store.connect()
     profile.validate()
+    # The scratch database outlives a run, and a run cut short leaves its queue
+    # behind: this run reads this capture and nothing else.
+    store.conn().execute("DELETE FROM pending")
+    store.conn().commit()
     context: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=cfg.context_size + 1))
     counts: dict[str, int] = defaultdict(int)
 
@@ -97,7 +101,7 @@ async def run(path: Path) -> None:
         if "source" in row:
             # Already a normalised post, context and all — another platform's
             # capture, which has no chat to rebuild the context from.
-            await pipeline.queue.put(Post(
+            pipeline.enqueue(Post(
                 source=row["source"],
                 external_id=str(row["external_id"]),
                 text=row["text"],
@@ -112,8 +116,9 @@ async def run(path: Path) -> None:
         ctx = context[row["chat_id"]]
         # Straight onto the queue rather than through pipeline.sink: a replay is
         # run over the same capture again and again, and the claim ledger would
-        # throw every message away after the first pass.
-        await pipeline.queue.put(Post(
+        # throw every message away after the first pass. A message captured
+        # twice is queued once, the way the bot would have read it.
+        pipeline.enqueue(Post(
             source=tg.source_key(row["chat_id"]),
             external_id=str(row["msg_id"]),
             text=row["text"],
@@ -129,16 +134,15 @@ async def run(path: Path) -> None:
 
     print(f"replaying {len(rows)} messages from {len(counts)} feed(s)\n")
     worker = asyncio.create_task(pipeline.run())
-    while not pipeline.queue.empty():
+    # A post leaves the queue only once it is finished with — stage 2, the
+    # draft, the score and the card logged — so an empty queue is the end of
+    # the run, not the end of stage 1. A provider that is down holds it here
+    # until it is back, the same as it holds the bot. A post stage 2 struck out
+    # on would be tried again in hours; the run does not wait for those.
+    while store.conn().execute(
+        "SELECT COUNT(*) FROM pending WHERE stage = 0 OR strikes < ?", (pipeline.STRIKES,)
+    ).fetchone()[0]:
         await asyncio.sleep(0.5)
-    # Let in-flight stage-2 calls land, plus the draft and the score of each new
-    # order — a card is only logged once both have come back, so cutting this
-    # short would hide orders the run did find. They run side by side, so the
-    # wait is the longer of the two; REPLY_TIERS= and SCORE_TIERS= skip them.
-    await asyncio.sleep(20 + max(
-        cfg.reply_timeout if cfg.reply_tiers else 0,
-        cfg.score_timeout if cfg.score_tiers else 0,
-    ))
     worker.cancel()
 
     orders = store.recent_orders(10**9)

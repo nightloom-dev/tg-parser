@@ -426,19 +426,21 @@ platforms sit in one report and each chat still keeps its own row:
 |---|---|
 | `seen` | claimed off the source and queued |
 | `cheap` → `passed` | went through the stage-1 classifier / survived it |
-| `smart` | cost a stage-2 parse on the expensive model |
+| `smart` | got a verdict from stage 2 on the expensive model |
 | `orders` | became a new tier-A order |
 | `maybe` | became a new tier-B card (DMs only) |
 | `replies` | got a drafted reply to the client |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
 | `dropped` | stage 2 found no offer of work at all |
+| `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
 | `failed` | was an order, and the card never reached a destination |
 | `rej:<reason>` | why it was refused — stage 2's reason, or the mailbox's verdict |
 | `label:ours`, `label:any` | a forum card that was, or was not, our kind of work |
 
 `failed` is deliberately not `dropped`: those above it were never orders, this
 one was and was lost on the way out, and counting the two together is how an
-outage hides inside a healthy-looking "мимо" column.
+outage hides inside a healthy-looking "мимо" column. `unparsed` is kept apart
+for the same reason: nobody knows whether those were orders.
 
 Stage 1 batches messages from *different* sources — different platforms,
 even — into one request, so the cheap model is billed per request but counted
@@ -541,13 +543,63 @@ different space-separated list, or to nothing, to change that.
 
 ## When the provider dies
 
-Every LLM failure is handled quietly by design — stage 1 passes the batch
-through, stage 2 returns nothing — so an expired subscription or a revoked key
-looks like a bot that simply stopped finding orders. After
-`LLM_ALERT_AFTER` consecutive failed requests (default 3) the admins get a DM
-with the error text, repeated every `LLM_ALERT_EVERY` seconds (default 1800)
-while it lasts, and once more when the provider answers again. Alerts never
-reach a bound topic, and a failed alert is logged rather than raised.
+Nothing is lost to it. A post is claimed and written to the `pending` table in
+one transaction the moment a source hands it over, and it leaves that table
+only with a verdict, or with its card sent. The table is the queue: a restart
+reads whatever is left in it — a post stage 1 already let through goes
+straight to stage 2, and one that had already become an order gets its card
+finished, skipping any chat that already has it. A source never waits on the
+models to hand a post over.
+
+**An account-wide outage is waited out.** A rate limit (429), no credits
+(402), a dead key (401) or a key or budget over its limit (a 403 without
+moderation metadata) pauses the calls to that model instead of failing them.
+The pause is per model, because limits are: a free model's daily cap does not
+hold up the paid one the score runs on. One call at a time goes out to see
+whether it is back, `LLM_RETRY_MIN` seconds later (default 15), doubling up to
+`LLM_RETRY_MAX` (default 600). When the provider names its reset —
+`Retry-After`, or OpenRouter's `X-RateLimit-Reset` in the error body — that
+moment is waited out instead, but the model is still asked every
+`LLM_RETRY_MAX` seconds, so credits bought mid-way are picked up within
+minutes. New posts keep arriving and wait in the queue; once the model
+answers, the backlog is read oldest first.
+
+**Anything else sets the post aside, and evidence decides whose fault it
+was.** A 5xx, 404, 408, a timeout or a dropped connection (after three in a
+row), a refusal such as a 400 or a moderation 403, an answer with no JSON,
+an empty answer, or an object without the keys asked for — none of them is a
+verdict. The post goes back to the queue with a `not_before`, and its
+stage-2 slot is free for the others meanwhile. What happens next depends on
+whether the same model answered other posts since this one last failed:
+
+* **Nobody was answered:** the model is down, whatever the error said. Nothing
+  counts against the post; it is tried again in `LLM_RETRY_MIN`, doubling to
+  `LLM_RETRY_MAX`, for as long as that lasts.
+* **Others were answered:** it is this post — a strike. After three, a post
+  still at stage 1 goes to stage 2 on its own, like any batch stage 1 cannot
+  read; a post at stage 2 is counted `unparsed`, logged with its link, and
+  from then on tried every 6 hours, because on a bad day a provider fails at
+  random and a post that was only unlucky still gets read.
+
+A card Telegram would not take is set aside the same way and sent on the next
+try. The only place a queued post is ever given up is the retention sweep, a
+week after it arrived, with an error in the log. Stage 1 also keeps its old
+fallback: a batch whose answer is refused or unreadable three times goes
+through to stage 2 whole. The draft and the score give up after
+`LLM_JSON_ATTEMPTS`, as before: a card is waiting on them, and goes out
+without them.
+
+A single request may take `LLM_TIMEOUT` seconds (default 120); the SDK's own
+retries are off, so the rules above are the only ones. `/status` shows, per
+model, the failures in a row and whether it is paused, and the queue depth.
+
+After `LLM_ALERT_AFTER` consecutive failed requests to a model (default 3) the
+admins get a DM with the error text, the model, what happens meanwhile — the
+posts wait, or the cards go out without a score and a draft — how many posts
+are queued and, when the provider said, when its limit resets. It is repeated
+every `LLM_ALERT_EVERY` seconds (default 1800) while it lasts, and once more
+when that model answers again. Alerts never reach a bound topic, and a failed
+alert is logged rather than raised.
 
 ## Reposts and duplicates
 

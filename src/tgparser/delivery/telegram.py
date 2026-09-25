@@ -64,7 +64,7 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, llm, logs, pipeline, profile, registry, store
+from ..core import config, llm, logs, profile, registry, store
 from ..core.config import cfg
 
 log = logging.getLogger(__name__)
@@ -383,6 +383,9 @@ COUNTER_LABELS = (
     ("replies", "черновиков"),
     ("dupes", "дублей"),
     ("dropped", "мимо"),
+    # Sent to stage 2 and no verdict came back: refused, or no JSON in any
+    # answer. Not "мимо" — nobody knows whether it was an order.
+    ("unparsed", "не разобрано"),
     # Parsed, claimed, and then never delivered. Its own bucket because it is
     # the opposite problem to everything above it: those were not orders, this
     # one was, and it was lost on the way out.
@@ -553,6 +556,7 @@ def _overview(
             ("replies", "черновиков"),
             ("dupes", "дублей"),
             ("dropped", "мимо"),
+            ("unparsed", "не разобрано"),
             ("failed", "не доставлено"),
         )
         if total(kind)
@@ -844,14 +848,19 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
             log.info("[dry-run] draft reply for order %s:\n%s\n", order_id, payload["reply"])
         return
     sent = 0
+    # A card finished after a restart (pipeline._resume) may already be in some
+    # of these: they keep the one they have rather than get a second.
+    already = {(r["chat_id"], r["thread_id"]) for r in store.list_deliveries(order_id)}
     for chat_id, thread_id in _destinations(tier):
+        if (chat_id, thread_id) in already:
+            continue
         msg = await _send(chat_id, thread_id, text, markup)
         if msg:
             store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
             sent += 1
     if sent:
         log.info("order %s (tier %s) sent to %d destination(s)", order_id, tier, sent)
-    else:
+    elif not already:
         # Everything upstream worked and the card went nowhere. Tier b has no
         # group feed by design, so an operator with no private /start gets
         # silence that looks exactly like "no orders today".
@@ -1305,10 +1314,15 @@ def status_lines() -> list[str]:
     if not registry.health:
         lines.append("Ни один источник ещё не стартовал.")
 
-    llm_state = "ошибок подряд: " + str(llm._fails) if llm._fails else "отвечает"
+    # Per model, the way the pause is: the queue number next to a paused one
+    # is the backlog, not the traffic.
+    llm_state = "; ".join(
+        f"{html.escape(model)} — " + ("на паузе, " if paused else "") + f"ошибок подряд: {fails}"
+        for model, fails, paused in llm.state()
+    ) or "отвечает"
     lines += [
         "",
-        f"⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {pipeline.queue.qsize()}"
+        f"⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {store.pending_count()}"
         f" · LLM {llm_state}",
         f"📤 Привязок: {len(store.list_targets())} · подписок: {len(store.list_subscribers())}",
         "",
