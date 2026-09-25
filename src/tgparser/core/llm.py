@@ -48,12 +48,15 @@ def client() -> AsyncOpenAI:
 
 
 CLASSIFY_PROMPT = """\
-You screen messages from freelance chats. Decide which ones are a CLIENT LOOKING \
-TO HIRE for IT work (development, design, devops, QA, data).
+You screen messages from freelance chats and job boards. Decide which ones are a \
+CLIENT LOOKING TO HIRE for IT work (development, design, devops, QA, data).
 
 Only software development counts: backend, frontend, mobile, devops, QA, data, \
-Telegram bots, game dev, embedded, and other engineering roles. UI/UX and product \
-design count only when bundled with frontend work. Everything outside IT is no, \
+Telegram bots, game dev, embedded, workflow automation and integrations (n8n, \
+Make, Zapier, API and webhook glue), and other engineering roles. Building an \
+automation counts even when what it automates does not: an n8n workflow for a \
+sales team is development, doing the sales is not. UI/UX and product design \
+count only when bundled with frontend work. Everything outside IT is no, \
 however well paid: SMM, targeting and ads, SEO, copywriting, presentation or \
 graphic design, marketplace and Avito managers, support, moderation, sales, \
 mass-mailing, account farming, cold calls, manual data entry.
@@ -81,14 +84,16 @@ are the strict gate: apply the criteria below literally, never stretch them to f
 
 QUALIFIES: a client with a concrete software task, looking to pay someone to build \
 it — freelance orders, project work, briefs, RFPs. Software development only: \
-backend, frontend, mobile, devops, QA, data, Telegram bots, game dev, embedded. \
+backend, frontend, mobile, devops, QA, data, Telegram bots, game dev, embedded, \
+workflow automation and integrations (n8n, Make, Zapier, API and webhook glue). \
 UI/UX and product design count only when bundled with the frontend work they belong to.
 
 DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
   "not_dev"    — the work is not software development: SMM, targeting and ads, \
 copywriting, SEO, WhatsApp or Telegram mass-mailing, cold calls, account farming, \
 standalone graphic or presentation design, marketplace/Avito management, manual \
-data entry, moderation, support, sales.
+data entry, moderation, support, sales. Building an automation or an integration \
+FOR any of these is development and does not take this reason.
   "vacancy"    — full-time, in-house or office employment: monthly salary, \
 probation month, staff position, fixed schedule. Applies even to developer roles.
   "ad"         — advertising: a course or channel promo, a service offer, \

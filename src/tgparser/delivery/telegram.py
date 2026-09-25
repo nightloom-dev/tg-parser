@@ -39,9 +39,7 @@ from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
     TelegramForbiddenError,
-    TelegramNetworkError,
     TelegramRetryAfter,
-    TelegramServerError,
 )
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
@@ -154,9 +152,9 @@ REJECT_LABELS = {
     "self_promo": "самопиар или резюме",
     "digest": "дайджест из нескольких вакансий",
     "no_task": "нет задачи, только обещание денег",
-    # The mailbox reads its letters without a model, so its own verdicts land in
-    # the same rej:* buckets — that is what makes "why so few cards from a busy
-    # forum" a question /stats answers rather than one that needs the log.
+    # What the mailbox's header filter stops before a model sees the letter. In
+    # the same rej:* buckets as stage 2's reasons — that is what makes "why so
+    # few cards from a busy forum" a question /stats answers, not the log.
     "reply": "ответ в уже известной теме",
     "not_a_post": "дайджест или служебное письмо",
     "ours": "наш собственный пост",
@@ -336,27 +334,6 @@ def render_source(arg: str) -> str:
     return _clip([f"{head}\n\n{body}"])
 
 
-# A topic off a forum job board, as it arrived by mail. No tier and no model
-# behind it: the letter is one topic, already written by the client.
-FORUM_LABELS = {"ours": "🎯 наш", "any": "общий"}
-
-
-def render_forum(item: dict) -> str:
-    """Card for a forum topic. Every field comes from the letter itself, so the
-    body is escaped rather than parsed — it is markdown, not HTML."""
-    e = lambda v: html.escape(str(v))  # noqa: E731
-    label = FORUM_LABELS.get(item.get("label", "any"), FORUM_LABELS["any"])
-    lines = [f"<i>{e(item.get('forum') or 'форум')} · {e(label)}</i>",
-             f"<b>{e(item.get('title') or 'Новая тема')}</b>"]
-    if who := item.get("sender"):
-        lines.append(f"👤 {e(who)}")
-    if body := item.get("body"):
-        lines.append(f"\n{e(body)}")
-    if link := item.get("link"):
-        lines.append(f'\n<a href="{e(link)}">Тема на форуме</a>')
-    return _clip(lines)
-
-
 # Header first, then the columns that answer "is this source worth keeping".
 STATS_COLUMNS = (
     ("Источник", None),
@@ -374,6 +351,9 @@ STATS_ROWS = 80
 # is the only place `cheap`, `smart`, `replies`, `dupes` and `dropped` were
 # ever visible per source rather than summed into the "Итого" line.
 COUNTER_LABELS = (
+    # Only the mailbox has these: every letter of a forum's, before its header
+    # filter. `seen` is then what got past it.
+    ("letters", "писем"),
     ("seen", "прочитано"),
     ("cheap", "в фильтр"),
     ("passed", "прошло фильтр"),
@@ -391,10 +371,10 @@ COUNTER_LABELS = (
     # one was, and it was lost on the way out.
     ("failed", "не доставлено"),
 )
-# The same funnel, in the words that fit each platform. Telegram, Reddit and
-# Hacker News go through the models, so theirs is the wide table with the filter
-# spelled out; the mailbox has no model at all, so "passed" is a first post,
-# "orders" a card sent, and "maybe" is never anything but zero.
+# The same funnel, in the words that fit each platform. Every platform goes
+# through the models, so every table has the filter spelled out; the mailbox
+# has one step in front of them — the letters its headers stopped — so its
+# table starts with every letter and "Прочитано" is what reached the models.
 PLATFORM_COLUMNS = {
     "telegram": (
         ("Чат", None),
@@ -422,10 +402,11 @@ PLATFORM_COLUMNS = {
     ),
     "mail": (
         ("Форум", None),
-        ("Писем", "seen"),
-        ("Первых постов", "passed"),
-        ("Карточек", "orders"),
-        ("🎯 наш", "label:ours"),
+        ("Писем", "letters"),
+        ("Новых тем", "seen"),
+        ("Прошло фильтр", "passed"),
+        ("Заказы", "orders"),
+        ("Спорные", "maybe"),
         ("Дубли", "dupes"),
     ),
 }
@@ -678,8 +659,8 @@ def render_platform_stats(
     """/stats reddit, /stats mail: one platform, in columns that fit it.
 
     The wide table is the Telegram pipeline's; here a subreddit shows what the
-    filter let through and a forum shows how many of its cards were ours, with
-    the platform's own polls, cycles and errors underneath.
+    filter let through and a forum how many of its letters were new topics,
+    with the platform's own polls, cycles and errors underneath.
     """
     columns = PLATFORM_COLUMNS.get(platform, STATS_COLUMNS)
     blocks: list = [InputRichBlockSectionHeading(text=header, size=2)]
@@ -690,8 +671,9 @@ def render_platform_stats(
         totals: Counter = Counter()
         for counters in data.values():
             totals.update(counters)
-        labels = COUNTER_LABELS + (("label:ours", "🎯 наших"),)
-        summary = " · ".join(f"{label} {totals[kind]}" for kind, label in labels if totals[kind])
+        summary = " · ".join(
+            f"{label} {totals[kind]}" for kind, label in COUNTER_LABELS if totals[kind]
+        )
         blocks.append(InputRichBlockParagraph(
             text=[RichTextBold(text="Итого: "), summary or "ни одного сообщения"]
         ))
@@ -868,50 +850,6 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
             "order %s (tier %s) reached no destination — /bind a topic or /start in private",
             order_id, tier,
         )
-
-
-async def deliver_forum(item: dict) -> None:
-    """A forum topic goes everywhere a clean order goes.
-
-    No deliveries row is kept: a mailed topic has no repost to fold into it
-    later, so there is never a card to edit.
-
-    Raises only when Telegram itself would not take the card — an outage, not a
-    destination that is simply gone. The mailbox reader reads a raised send as
-    "this letter was not delivered" and keeps it for another cycle, so the
-    distinction is what stands between a lost order and a feed that retries one
-    undeliverable card forever. A card `_send` rejects outright (a deleted topic
-    answers `TelegramBadRequest`, which does not drop the destination) is as
-    delivered as it will ever be: logged, and not worth stopping the mailbox for.
-    """
-    text = render_forum(item)
-    if cfg.dry_run:
-        log.info("[dry-run] would send forum topic %s:\n%s\n", item.get("topic_id"), text)
-        return
-    sent = retryable = 0
-    for chat_id, thread_id in _destinations("a"):
-        try:
-            sent += bool(await _send(chat_id, thread_id, text))
-        except (TelegramNetworkError, TelegramServerError):
-            # The two that say nothing about this card or this destination.
-            retryable += 1
-            log.warning("forum card to %s/%s failed, will retry", chat_id, thread_id)
-        except TelegramAPIError:
-            # Everything else aiogram raises past _send is permanent for this
-            # destination: a group migrated to a supergroup under its old id, a
-            # chat that is gone, a token that is not valid. All of them are
-            # siblings of TelegramBadRequest rather than subclasses, so none of
-            # them is swallowed upstream, and none of them improves by waiting.
-            log.exception("forum card to %s/%s refused", chat_id, thread_id)
-    if sent:
-        log.info("forum topic %s sent to %d destination(s)", item.get("topic_id"), sent)
-    elif not retryable:
-        log.warning(
-            "forum topic %s reached no destination — /bind a topic or /start in private",
-            item.get("topic_id"),
-        )
-    if retryable and not sent:
-        raise TelegramAPIError(method=None, message="forum card reached no destination")
 
 
 async def refresh(order_id: int, payload: dict, links: list[str]) -> None:

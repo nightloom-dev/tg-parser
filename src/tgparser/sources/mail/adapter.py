@@ -9,19 +9,24 @@ Read-only twice over: the folder is opened with EXAMINE and every fetch uses
 BODY.PEEK, so no letter can be flagged, moved or deleted even by accident. The
 inbox is still read from a phone while the bot is young.
 
-The path is deliberately model-free. A forum letter is already one topic with a
-title, an author, a link and the post as markdown, so it is filtered on headers,
-labelled against a word list and delivered. Neither LLM stage is billed for it.
+What the headers can settle is settled here, for free: which forum, whether it
+is the first post of a topic, a contractor's [For Hire] tag, our own account.
+Everything else is the models' question, exactly as for a Telegram chat — a
+first post becomes a Post and goes through the same two stages, the same dedup,
+the score and the draft. It used to be the other way round, a word list and
+straight to the chat, and the chat filled up with every topic the boards had.
+Only letters from a watched forum ever reach a model: the rest of the inbox is
+stopped by the headers and never leaves this module.
 
 Polling, not IDLE: the forum itself sits on the mail for about ten minutes, so a
 60-second loop costs nothing that matters, and `imaplib` has no IDLE — that
 would mean another dependency for latency nobody would notice.
 
 It is a registry source like any other — `SOURCES=telegram,mail` switches it on,
-supervise() restarts it, /list and /stats name its feeds — with one difference
-that follows from being model-free: it never calls `sink`, because a post that
-goes through the sink goes through both model stages. It claims its own topics
-instead, and hands the card straight to `notify.deliver_forum`.
+supervise() restarts it, /list and /stats name its feeds, and every first post
+goes to `sink`. On top of the sink's own claim it keeps a topic ledger that is
+never pruned (store.mail_seen): the sink forgets a claim after a week, and a
+letter redelivered months later must not become an order again.
 """
 
 import asyncio
@@ -40,6 +45,7 @@ from email.message import EmailMessage
 from typing import NamedTuple
 
 from ...core import notify, registry, store
+from ...core.models import Post
 from ...core.registry import Sink
 from . import store as mail_store
 
@@ -60,19 +66,12 @@ POLL = float(os.environ.get("MAIL_POLL", "60"))
 TIMEOUT = float(os.environ.get("MAIL_TIMEOUT", "60"))
 # Ceiling per cycle, so a backlog cannot turn into one long burst of cards.
 BATCH = int(os.environ.get("MAIL_BATCH", "50"))
-BODY_CHARS = int(os.environ.get("MAIL_BODY_CHARS", "800"))
 # Cycles one letter the server will not hand over may hold the queue up before
 # it is skipped. Never zero: a letter is worth a few retries, and never
 # unbounded: one of them must not stop the feed for good.
 RETRIES = max(1, int(os.environ.get("MAIL_RETRIES", "5")))
 # Our own forum account: it posts, and its own posts are not orders.
 SELF = os.environ.get("MAIL_SELF", "nightloom")
-# Comma separated, because the entries are phrases ("self hosted") as often as
-# words. Empty keeps the list in OURS_WORDS below.
-OURS_ENV = os.environ.get("MAIL_OURS_WORDS", "")
-# Same format: phrases that make a topic a job in somebody's office rather than
-# work for a contractor. Empty keeps STAFF_WORDS below.
-STAFF_ENV = os.environ.get("MAIL_STAFF_WORDS", "")
 ALERT_AFTER = int(os.environ.get("MAIL_ALERT_AFTER", "3"))
 ALERT_EVERY = float(os.environ.get("MAIL_ALERT_EVERY", "1800"))
 
@@ -102,6 +101,10 @@ class Forum(NamedTuple):
     categories: tuple[str, ...]
     subject: re.Pattern[str]
     base: str
+    # The one line of context stage 2 reads the post with, the way a hiring
+    # thread's title goes with an HN comment: where it was posted, and so what
+    # a post there usually is.
+    about: str
 
     @property
     def source(self) -> str:
@@ -116,6 +119,8 @@ FORUMS = (
         categories=("jobs",),
         subject=re.compile(r"^\s*\[n8n community\]\s*\[jobs\]\s*(?P<title>.+)", re.IGNORECASE | re.DOTALL),
         base="https://community.n8n.io",
+        about="A new topic in the Jobs category of the n8n Community forum,"
+              " where people hire for n8n work and offer it.",
     ),
     Forum(
         key="make",
@@ -126,6 +131,8 @@ FORUMS = (
             r"^\s*\[make community\]\s*\[hire a pro/hire help\]\s*(?P<title>.+)", re.IGNORECASE | re.DOTALL
         ),
         base="https://community.make.com",
+        about="A new topic in the Hire a Pro / Hire Help category of the Make"
+              " Community forum, where people hire for Make work and offer it.",
     ),
 )
 
@@ -133,31 +140,11 @@ FORUMS = (
 # forums' own convention; the bare forms catch the ones who skip it.
 SELF_PROMO = re.compile(r"\[for hire\]|\[offer\]|\bfor hire\b|\bhire me\b", re.IGNORECASE)
 
-# Stack and shape we actually take. Matched as prefixes, so "monitor" catches
-# "monitoring" — see _word_pattern.
-OURS_WORDS = (
-    "self-host", "self hosted", "docker", "caddy", "nginx", "traefik", "queue", "worker",
-    "redis", "postgres", "supabase", "api", "webhook", "stripe", "hmac", "backend",
-    "fastapi", "python", "node", "typescript", "migration", "migrate", "cron", "monitor",
-    "deploy", "vps", "hetzner", "aws",
-)
-
-# A staff job, not a client: it names a place to live or an office to sit in.
-# Such a topic is never "ours", whatever stack it lists — n8n Jobs topic 315553
-# was a Porto office role ("only if you are based in Porto") full of our words.
-# Whole phrases, unlike OURS_WORDS: as a prefix "based in" would also catch the
-# "n8n-based integration" half the board is asking for.
-STAFF_WORDS = (
-    "based in", "on-site", "onsite", "in our office", "relocate", "relocation",
-    "full-time employee", "full-time employees",
-)
-
-_WORDS = re.compile(r"\w+", re.UNICODE)
 # Leading "[n8n Community] [Jobs]" and friends, for a subject that does not match
 # the shape we expect.
 _TAGS = re.compile(r"^(?:\s*\[[^\]]*\])+")
 # Where the forum's own signature starts. Everything below it is the same three
-# lines on every letter, and they would eat half of the 800 characters.
+# lines on every letter, and they are the same noise to a model as to a person.
 _FOOTER = (
     re.compile(r"^\s*\[?Visit Topic\]?", re.MULTILINE | re.IGNORECASE),
     re.compile(r"^\s*To respond,? reply to this email", re.MULTILINE | re.IGNORECASE),
@@ -170,45 +157,6 @@ _TRAILING_RULE = re.compile(r"(?:\n\s*-{3,}[ \t]*)+\Z")
 _SCRIPTS = re.compile(r"<(script|style)\b.*?</\1>", re.IGNORECASE | re.DOTALL)
 _TAGS_HTML = re.compile(r"<[^>]+>")
 _URL = re.compile(r"https?://[^\s<>\]]+")
-
-
-def _norm(text: str) -> str:
-    """Words only, lowercase, single-spaced. Punctuation is not a signal here,
-    and it is what makes "self-hosted" and "self hosted" the same two tokens."""
-    return " ".join(_WORDS.findall(text.lower()))
-
-
-def _word_pattern(words: tuple[str, ...], whole: bool = False) -> re.Pattern[str]:
-    """Prefix matching, bounded on the left only — or whole phrases.
-
-    "monitor" has to catch "monitoring" and "deploy" "deployment", so the right
-    side is open. The left boundary is what keeps "api" out of "rapid". `whole`
-    closes the right side too, for phrases that must not run on into a word.
-    """
-    alts = sorted({_norm(w) for w in words if _norm(w)}, key=len, reverse=True)
-    if not alts:
-        # An empty list would compile to a pattern that matches everything.
-        return re.compile(r"(?!)")
-    tail = r"(?!\w)" if whole else r"\w*"
-    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(a) for a in alts) + ")" + tail)
-
-
-def _listed(env: str, default: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(w.strip() for w in env.split(",") if w.strip()) or default
-
-
-WORDS = _listed(OURS_ENV, OURS_WORDS)
-_OURS = _word_pattern(WORDS)
-_STAFF = _word_pattern(_listed(STAFF_ENV, STAFF_WORDS), whole=True)
-
-
-def label(text: str) -> str:
-    """'ours' when the topic names something we actually do and is not a staff
-    job in somebody's office, 'any' otherwise."""
-    text = _norm(text)
-    if _STAFF.search(text):
-        return "any"
-    return "ours" if _OURS.search(text) else "any"
 
 
 # --- reading one letter ------------------------------------------------------
@@ -306,29 +254,26 @@ def strip_footer(text: str) -> str:
     return _TRAILING_RULE.sub("", body).rstrip()
 
 
-def clip(text: str, limit: int) -> str:
-    """First `limit` characters, cut on a word boundary when one is near."""
-    text = text.strip()
-    if len(text) <= limit:
-        return text
-    cut = text[:limit]
-    if (space := cut.rfind(" ")) > limit - 60:
-        cut = cut[:space]
-    return cut.rstrip() + "…"
-
-
 def link_of(msg: EmailMessage, forum: Forum, topic_id: str) -> str:
     """The topic's own page. List-Archive carries it; /t/<id> is what Discourse
-    itself redirects from, so it works when the header is missing."""
+    itself redirects from, so it works when the header is missing. The board
+    itself when neither is there: an order card always has a source to open."""
     if m := _URL.search(_get(msg, "List-Archive")):
         return m.group(0)
-    return f"{forum.base}/t/{topic_id}" if topic_id.isdigit() else ""
+    return f"{forum.base}/t/{topic_id}" if topic_id.isdigit() else forum.base
+
+
+def topic_key(post: Post) -> str:
+    """The key in the topic ledger. Topic ids are per forum and both boards are
+    in the same low range, so the key names the forum too — otherwise one
+    board's topic 4120 would suppress the other's forever."""
+    return f"{post.source}:{post.external_id}"
 
 
 # What each verdict means to the operator reading /mail. Only letters from a
 # watched forum are journalled, so `foreign` and `unparsable` never show up.
 VERDICT_LABELS = {
-    "ok": "новая тема",
+    "ok": "новая тема, передана в разбор",
     "not_a_post": "дайджест или служебное письмо",
     "reply": "ответ в уже известной теме",
     "self_promo": "исполнитель рекламирует себя",
@@ -337,14 +282,14 @@ VERDICT_LABELS = {
 }
 
 
-def examine(raw: bytes) -> tuple[str, Forum | None, dict | None]:
-    """What to do with one letter: (verdict, forum, item).
+def examine(raw: bytes) -> tuple[str, Forum | None, Post | None]:
+    """What to do with one letter: (verdict, forum, post).
 
     Verdicts, in the order they are decided: `foreign` (not one of the watched
     lists), `not_a_post` (a digest or forum admin mail), `reply` (a post inside
     an existing topic), `self_promo` (a contractor advertising), `ours` (our own
     account), `no_topic` (nothing to deduplicate on) and `ok`, the only one that
-    carries an item.
+    carries a post: the first post of a topic, as the pipeline will read it.
     """
     try:
         msg = email.message_from_bytes(raw, policy=email.policy.default)
@@ -368,13 +313,12 @@ def examine(raw: bytes) -> tuple[str, Forum | None, dict | None]:
         return "ours", forum, None
 
     # Message-Id as a fallback key: without something stable to remember, a
-    # re-delivered letter would alert twice.
+    # re-delivered letter would be read twice.
     topic_id = _get(msg, H_TOPIC) or _get(msg, "Message-Id")
     if not topic_id:
         return "no_topic", forum, None
 
     title = title_of(subject, forum)
-    post = strip_footer(body_text(msg))
     try:
         sent = email.utils.parsedate_to_datetime(_get(msg, "Date"))
         # "-0000" parses without a zone, which .timestamp() would read as the
@@ -382,26 +326,25 @@ def examine(raw: bytes) -> tuple[str, Forum | None, dict | None]:
         sent_at = (sent if sent.tzinfo else sent.replace(tzinfo=UTC)).timestamp()
     except (TypeError, ValueError, IndexError, OverflowError):
         sent_at = 0.0
-    item = {
-        # Topic ids are per forum and both boards are in the same low range, so
-        # the ledger key has to name the forum too — otherwise one board's topic
-        # 4120 would suppress the other's forever.
-        "key": f"{forum.source}:{topic_id}",
-        "topic_id": topic_id,
-        "forum": forum.title,
-        "title": title,
-        "sender": sender or None,
-        "link": link_of(msg, forum, _get(msg, H_TOPIC)),
-        "body": clip(post, BODY_CHARS),
-        # The whole post, not the 800 characters shown: job posts put the stack
-        # in a requirements block at the bottom, which is exactly what the clip
-        # cuts off.
-        "label": label(f"{title}\n{post}"),
-        # When the forum mailed it, so /status can say how long a topic takes
-        # from the forum's outbox to a card. 0 when the letter does not say.
-        "sent_at": sent_at,
-    }
-    return "ok", forum, item
+    return "ok", forum, Post(
+        source=forum.source,
+        external_id=topic_id,
+        # The title first: on a job board it is half the order ("n8n expert for
+        # a HubSpot sync"), and the post under it rarely says it again. Then the
+        # whole post, not an excerpt — job posts put the stack in a requirements
+        # block at the bottom, and the stages cut to their own windows anyway.
+        text=f"{title}\n\n{strip_footer(body_text(msg))}".strip(),
+        url=link_of(msg, forum, _get(msg, H_TOPIC)),
+        # The forum handle: the card's "who", and the client key dedup groups
+        # reposts by. Written to on the forum, not in Telegram.
+        author=sender or None,
+        # When the forum mailed it, which is what stage 3 judges freshness by
+        # and /status measures the lag from. 0 when the letter does not say.
+        created_at=int(sent_at),
+        context=(forum.about,),
+        # For /mail and the log. Nothing in core reads it.
+        raw={"title": title},
+    )
 
 
 # --- IMAP --------------------------------------------------------------------
@@ -531,12 +474,11 @@ def _fetch_new(known_validity: int, last_uid: int) -> tuple[int, int, list[tuple
     return _validity, last_uid, letters
 
 
-# Consecutive failures per uid and per topic. Neither a letter the server will
-# not hand over nor a card Telegram will not take may hold up the letters behind
-# it forever, and which failures are permanent is not something a list of
-# exception classes can be trusted to know — so both are simply bounded.
+# Consecutive failed fetches per uid. A letter the server will not hand over
+# must not hold up the letters behind it forever, and which failures are
+# permanent is not something a list of exception classes can be trusted to
+# know — so the count is simply bounded.
 _retries: dict[int, int] = {}
-_send_fails: dict[str, int] = {}
 
 
 def _attempts_left(counter: dict, key, limit: int) -> bool:
@@ -556,67 +498,16 @@ def _cursor() -> int:
 
 # --- the loop ----------------------------------------------------------------
 
-async def _deliver(forum: Forum, item: dict) -> str:
-    """Claim the topic, then send. Answers with what happened to it.
-
-    Claiming first is what stops a crash between the send and the cursor write
-    from turning one topic into a stream of identical alerts. It has to be given
-    back when the send itself fails, though: the delivery channel swallows a
-    dead destination, but an outage raises right past it, and a claimed topic
-    with no card sent would be an order lost in silence.
-
-    BaseException, so a shutdown mid-fan-out gives the claim back too. That can
-    re-send a card to a destination that already had it when the process comes
-    back; the other way round loses the letter outright, and a duplicate is at
-    least something you can see.
-    """
-    global _last_lag
-    if not mail_store.claim_topic(item["key"]):
-        store.bump(forum.source, "dupes")
-        return "dupe"
-    try:
-        await notify.deliver_forum(item)
-    except Exception as exc:
-        if _attempts_left(_send_fails, item["key"], RETRIES):
-            mail_store.release_topic(item["key"])
-            raise
-        # Enough. The claim stays this time, so the card is not tried again —
-        # whatever Telegram objects to about it will not be fixed by a sixth
-        # attempt, and the letters behind it are still waiting.
-        _send_fails.pop(item["key"], None)
-        # `failed`, not `dropped`: this one was a real order and it was lost on
-        # the way out. Counting it next to the self-promo the filter threw away
-        # is how an outage hides inside a healthy-looking "мимо" column.
-        store.bump(forum.source, "failed")
-        log.error(
-            "giving up on topic %s after %d failed sends: %s: %s",
-            item["key"], RETRIES, type(exc).__name__, exc,
-        )
-        return "failed"
-    except BaseException:
-        mail_store.release_topic(item["key"])
-        raise
-    _send_fails.pop(item["key"], None)
-    store.bump(forum.source, "orders")
-    # "Наш" against "общий" is the question the mailbox is read to answer, and
-    # without this it was only ever on the cards themselves.
-    store.bump(forum.source, f"label:{item['label']}")
-    if item.get("sent_at"):
-        _last_lag = time.time() - item["sent_at"]
-    log.info("new topic %s · %s · %s", item["key"], item["label"], item["title"][:80])
-    return "sent"
-
-
-async def _handle(raw: bytes, uid: int = 0) -> str:
+async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
     """What one letter turned out to be.
 
     The verdict is returned rather than logged here: a busy inbox is dozens of
     letters a cycle, and the useful line is the breakdown of a whole batch.
     """
-    global _last_letter
+    global _last_letter, _last_lag
     _last_letter = time.time()
     store.bump_platform(NAME, "letters")
-    verdict, forum, item = examine(raw)
+    verdict, forum, post = examine(raw)
     if forum is None:
         # Everything else in the inbox: password resets, digests, people writing
         # to the address. Not counted against a forum, because it is not theirs
@@ -625,33 +516,54 @@ async def _handle(raw: bytes, uid: int = 0) -> str:
         store.bump_platform(NAME, "foreign")
         return verdict
     # The journal is written before anything can fail below, so a letter that
-    # breaks delivery still shows up in /mail — that is precisely the one the
+    # breaks the cycle still shows up in /mail — that is precisely the one the
     # operator is looking for. Titles are only known for `ok`: every other
     # verdict is decided before examine() gets that far.
     mail_store.log_letter(
         forum.title, verdict, uid,
-        subject=(item or {}).get("title", ""),
-        sender=(item or {}).get("sender"),
-        topic_id=(item or {}).get("topic_id"),
+        subject=post.raw["title"] if post else "",
+        sender=post.author if post else None,
+        topic_id=post.external_id if post else None,
     )
+    # Every letter of the forum's, whatever it turns out to be. Not `seen`: the
+    # sink counts that one, for what reached the models, the same as for every
+    # other feed — so the gap between the two is what the headers stopped.
     # Counted per read, not per letter: a cycle that fails part-way is read
-    # again, so a letter can be counted twice. Bounded by MAIL_RETRIES, and the
-    # alternative — counting only what survives — would hide the letters that
-    # never do.
-    store.bump(forum.source, "seen")
-    if item is None:
-        store.bump(forum.source, "dropped")
-        # Every verdict, not only self_promo: "forty letters, two cards" is a
+    # again. Bounded by MAIL_RETRIES, and the alternative — counting only what
+    # survives — would hide the letters that never do.
+    store.bump(forum.source, "letters")
+    if post is None:
+        # Every verdict, not only self_promo: "forty letters, two orders" is a
         # question /stats can only answer if it can say the other thirty-eight
         # were replies. `self_promo` lands in the same bucket a freelancer
         # advertising in a Telegram chat does.
         store.bump(forum.source, f"rej:{verdict}")
         return verdict
-    store.bump(forum.source, "passed")
-    return await _deliver(forum, item)
+    key = topic_key(post)
+    if not mail_store.claim_topic(key):
+        store.bump(forum.source, "dupes")
+        return "dupe"
+    try:
+        fresh = await sink(post)
+    except BaseException:
+        # The queue did not take it, or took it and failed after: either way the
+        # next read of the letter tries again, and the sink's own claim answers
+        # for a post it already has. A topic left claimed here would be an order
+        # lost in silence.
+        mail_store.release_topic(key)
+        raise
+    if not fresh:
+        # Claimed by the sink but not by the ledger: the second read of a letter
+        # whose first read failed after the queue already had it.
+        store.bump(forum.source, "dupes")
+        return "dupe"
+    if post.created_at:
+        _last_lag = time.time() - post.created_at
+    log.info("new topic %s · %s", key, post.raw["title"][:80])
+    return "queued"
 
 
-async def _cycle() -> None:
+async def _cycle(sink: Sink) -> None:
     known = int(mail_store.state("uidvalidity") or 0)
     last_uid = _cursor()
     validity, baseline, letters = await asyncio.to_thread(_fetch_new, known, last_uid)
@@ -665,13 +577,13 @@ async def _cycle() -> None:
         mail_store.set_state("uidvalidity", str(validity))
     verdicts: Counter[str] = Counter()
     for uid, raw in letters:
-        # The cursor moves per letter, and only after that letter is done. A
-        # failure here — Telegram down, the database locked — stops the cycle
+        # The cursor moves per letter, and only after that letter is queued. A
+        # failure here — the database locked, the disk full — stops the cycle
         # with the cursor still behind it, so the rest of the batch is read
         # again next minute instead of being walked past. A letter that fails
         # forever therefore blocks the feed and alerts, which beats losing
         # orders quietly; examine() already absorbs the unparsable ones.
-        verdicts[await _handle(raw, uid)] += 1
+        verdicts[await _handle(raw, uid, sink)] += 1
         mail_store.set_state("last_uid", str(uid))
     if letters:
         log.info("%d letter(s): %s", len(letters),
@@ -681,8 +593,9 @@ async def _cycle() -> None:
 _fails = 0
 _alerted_at: float | None = None
 # For /status: when the last letter of any kind was handled, and how long the
-# last delivered topic took from the forum's outbox to its card. In memory —
-# "since this process started" is what the operator asks about.
+# last new topic took from the forum's outbox to the queue. In memory — "since
+# this process started" is what the operator asks about. The models' share of
+# the wait is the pipeline's, and /status shows the queue for that.
 _last_letter = 0.0
 _last_lag: float | None = None
 
@@ -748,7 +661,7 @@ class MailSource:
         ]
 
     def legend(self) -> list[str]:
-        return ["📬 письма с форумов — разбираются без моделей, настраиваются в .env"]
+        return ["📬 письма с форумов — новые темы разбираются моделями, как сообщения из чатов"]
 
     def vitals(self) -> list[str]:
         """Under the mailbox's line in /status: the last letter and today's cycles."""
@@ -757,7 +670,7 @@ class MailSource:
         else:
             head = "с запуска писем не было"
         if _last_lag is not None:
-            head += f" · от форума до карточки ~{registry.span(_last_lag)}"
+            head += f" · от форума до разбора ~{registry.span(_last_lag)}"
         today = store.day()
         ops = store.platform_stats(today, today).get(NAME, {})
         line = (f"сегодня: циклов {ops.get('cycle', 0)} · неудачных {ops.get('cycle_fail', 0)}"
@@ -771,6 +684,9 @@ class MailSource:
         logins and fetches outside the schedule, and `imaplib` is not thread
         safe — a second connection next to the poll loop is a bug waiting for
         a busy minute. Everything here was already read in a scheduled cycle.
+
+        ✅ is a new topic handed to the models; what they made of it is in
+        /stats mail and /last, like any other feed's.
         """
         lines = []
         for row in mail_store.recent_letters(limit):
@@ -785,16 +701,13 @@ class MailSource:
         return lines
 
     async def run(self, sink: Sink) -> None:
-        """Read the mailbox forever. `sink` is deliberately unused — see the
-        module docstring: a forum letter is already one topic, and paying for
-        two model stages to learn that again is the one thing this path avoids.
-        """
+        """Read the mailbox forever, handing every new topic to `sink`."""
         log.info("reading %s as %s every %ss · forums: %s", FOLDER, USER, POLL,
                  ", ".join(forum.key for forum in FORUMS))
         while True:
             try:
                 store.bump_platform(NAME, "cycle")
-                await _cycle()
+                await _cycle(sink)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

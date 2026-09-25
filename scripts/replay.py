@@ -9,7 +9,8 @@ real pipeline offline.
 
 A capture from any other source works the same way: a row that carries its own
 `source`, `external_id` and `url` is replayed as that post, whatever platform it
-came from. scripts/hnprobe.py writes rows like that for Hacker News.
+came from. scripts/hnprobe.py writes rows like that for Hacker News, and
+scripts/mailprobe.py -o for the forum boards in the mailbox.
 
 It is safe to run with the production .env sourced for the provider key: the
 run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env says.
@@ -147,6 +148,32 @@ async def run(path: Path) -> None:
 
     orders = store.recent_orders(10**9)
     print(f"\n=== {len(orders)} distinct orders out of {len(rows)} messages ===")
+    _verdicts([row for row in rows if "source" in row])
+
+
+def _verdicts(rows: list[dict]) -> None:
+    """One line per normalised post: the order it became, or a dash.
+
+    A board read by mail is a few dozen topics, and the question a replay of
+    one answers is which of them would have reached the chat — the log above
+    says why, this says what. Matched by link, which is what a card keeps.
+    """
+    if not rows:
+        return
+    by_link = {}
+    for order in store.conn().execute("SELECT id, payload, links FROM orders"):
+        for link in json.loads(order["links"]):
+            by_link[link] = order
+    print("\n=== per post: order · tier · score, or — for not delivered ===")
+    for row in rows:
+        first = (row["text"].splitlines() or [""])[0][:90]
+        order = by_link.get(row["url"])
+        if order is None:
+            print(f"  {'—':>6}              {first}")
+            continue
+        payload = json.loads(order["payload"])
+        score = (payload.get("score") or {}).get("n", "?")
+        print(f"  #{order['id']:<5} {payload.get('tier', 'a')} · {score}/5     {first}")
 
 
 def main() -> None:

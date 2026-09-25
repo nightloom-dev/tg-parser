@@ -2714,16 +2714,19 @@ def letter(body: str = N8N_BODY, **over) -> bytes:
 
 
 def test_mail_reads_a_new_job_topic():
-    verdict, forum, item = mail.examine(letter())
+    verdict, forum, post = mail.examine(letter())
     assert verdict == "ok" and forum is mail.FORUMS[0]
-    assert item["title"] == "Need help moving the n8n queue to Redis", "tags are not the title"
-    assert item["topic_id"] == "12345" and item["sender"] == "acme_ops"
-    assert item["link"] == "https://community.n8n.io/t/need-help/12345", "List-Archive, unwrapped"
-    assert item["label"] == "ours", "self-hosted, Redis and Postgres are our work"
-    assert item["body"].startswith("Hi everyone,")
-    assert "Visit Topic" not in item["body"] and "unsubscribe" not in item["body"], \
-        "the signature is the same on every letter and would eat the 800 characters"
-    assert not item["body"].rstrip().endswith("-"), "and so is the rule above it"
+    assert post.source == "mail:n8n" and post.external_id == "12345"
+    assert post.raw["title"] == "Need help moving the n8n queue to Redis", "tags are not the title"
+    assert post.text.startswith("Need help moving the n8n queue to Redis\n\nHi everyone,"), \
+        "the title goes to the models too: on a job board it is half the order"
+    assert post.author == "acme_ops"
+    assert post.url == "https://community.n8n.io/t/need-help/12345", "List-Archive, unwrapped"
+    assert post.created_at == 1789895520, "the Date header, for stage 3's freshness"
+    assert post.context == (mail.FORUMS[0].about,), "stage 2 is told where it was posted"
+    assert "Visit Topic" not in post.text and "unsubscribe" not in post.text, \
+        "the signature is the same on every letter, and noise to a model"
+    assert not post.text.rstrip().endswith("-"), "and so is the rule above it"
 
 
 def test_mail_skips_everything_that_is_not_a_first_post():
@@ -2787,8 +2790,9 @@ def test_mail_reads_the_make_board_too():
         body="We need a scenario that verifies the Stripe signature before writing to Airtable.",
     ))
     assert verdict == "ok" and forum is mail.FORUMS[1]
-    assert item["title"] == "Stripe webhook into a Make scenario"
-    assert item["link"] == "https://community.make.com/t/stripe-webhook/777"
+    assert item.raw["title"] == "Stripe webhook into a Make scenario"
+    assert item.url == "https://community.make.com/t/stripe-webhook/777"
+    assert item.source == "mail:make" and "Make Community" in item.context[0]
 
 
 def test_mail_subject_shape_is_not_a_gate():
@@ -2796,40 +2800,29 @@ def test_mail_subject_shape_is_not_a_gate():
     its subject format must not quietly cost us orders."""
     verdict, _, item = mail.examine(letter(subject="[n8n Community] Quick fix on a workflow"))
     assert verdict == "ok"
-    assert item["title"] == "Quick fix on a workflow", "leading tags are still stripped"
+    assert item.raw["title"] == "Quick fix on a workflow", "leading tags are still stripped"
 
 
 def test_mail_falls_back_to_a_link_it_can_build():
     _, _, item = mail.examine(letter(list_archive=None))
-    assert item["link"] == "https://community.n8n.io/t/12345", "/t/<id> is what Discourse redirects"
+    assert item.url == "https://community.n8n.io/t/12345", "/t/<id> is what Discourse redirects"
+    # No List-Archive and a Message-Id where the topic id should be: the board,
+    # never an empty link on the card.
+    _, _, item = mail.examine(letter(list_archive=None, x_discourse_topic_id=None))
+    assert item.external_id == "<topic/12345/67890@community.n8n.io>"
+    assert item.url == "https://community.n8n.io"
 
 
-def test_mail_label_separates_our_work_from_the_rest():
-    assert mail.label("Self-hosted n8n on a VPS") == "ours"
-    assert mail.label("self hosted instance, docker compose") == "ours"
-    assert mail.label("Need help with monitoring and deployment") == "ours", "prefixes count"
-    assert mail.label("Looking for someone to redesign our landing") == "any"
-    assert mail.label("rapid therapist questionnaire") == "any", "'api' is not hiding in 'rapid'"
-
-
-def test_mail_label_never_calls_a_staff_job_ours():
-    """n8n Jobs topic 315553: a Porto office role, full of our words, labelled
-    наш. A place to live or an office to sit in makes it a job, not a client."""
-    porto = ("Automation engineer (n8n, Python, Postgres, API integrations)\n"
-             "Full-time, hybrid. Only if you are based in Porto — 3 days a week in our office.")
-    assert mail.label(porto) == "any"
-    for phrase in ("On-site in Lisbon", "onsite", "willing to relocate",
-                   "relocation package", "as a full-time employee"):
-        assert mail.label(f"Python backend with Docker and Redis. {phrase}.") == "any", phrase
-    assert mail.label("n8n-based integration with a webhook and Postgres") == "ours", \
-        "'based' followed by 'integration' is not 'based in'"
-
-
-def test_mail_body_is_trimmed_to_the_cap():
-    long_post = "word " * 400 + "\n---\n[Visit Topic](https://x) or reply to this email.\n"
-    _, _, item = mail.examine(letter(body=long_post))
-    assert len(item["body"]) <= mail.BODY_CHARS + 1, "800 characters, plus the ellipsis"
-    assert item["body"].endswith("…") and "Visit Topic" not in item["body"]
+def test_mail_hands_the_models_the_whole_post():
+    """Job posts put the stack in a requirements block at the bottom. The card
+    used to show 800 characters of it, and a word list read the rest; now the
+    models read it, so the adapter cuts nothing but the forum's own signature."""
+    tail = "Stack: Postgres and Redis, self-hosted."
+    long_post = ("We are a small agency looking for a long-term partner. " * 40 + tail
+                 + "\n---\n[Visit Topic](https://x) or reply to this email.\n")
+    _, _, post = mail.examine(letter(body=long_post))
+    assert post.text.endswith(tail), "the bottom of the post survives, the signature does not"
+    assert len(post.text) > 2000, "no excerpt: the stages cut to their own windows"
 
 
 def test_mail_topic_is_alerted_on_once():
@@ -2845,45 +2838,119 @@ def test_mail_state_survives_a_rewrite():
     assert mail_store.state("never-written") is None
 
 
-def test_mail_delivers_once_and_counts_every_letter():
-    sent = []
+def collecting(into: list):
+    """A sink that keeps what it is handed, for the IMAP half of the mailbox:
+    what the pipeline does with a post is the pipeline's tests' business."""
+    async def sink(post):
+        into.append(post)
+        return True
+    return sink
 
-    async def fake_deliver(item):
-        sent.append(item)
 
+def test_mail_queues_each_topic_once_and_counts_every_letter():
+    """A new topic goes into the one queue every feed shares, and meets the same
+    two stages there. The headers stop the rest before a model is billed."""
     source = mail.FORUMS[0].source
     today = store.day()
     before = store.stats_between(today, today).get(source, {})
-    saved = notify.deliver_forum
-    notify.deliver_forum = fake_deliver
-    try:
-        asyncio.run(mail._handle(letter(x_discourse_topic_id="55501")))
-        # The same topic again: a redelivered letter, or a restart mid-cycle.
-        asyncio.run(mail._handle(letter(x_discourse_topic_id="55501")))
-        asyncio.run(mail._handle(letter(
-            x_discourse_topic_id="55502",
-            subject="[n8n Community] [Jobs] [For Hire] n8n consultant",
-        )))
-        asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello"))
-    finally:
-        notify.deliver_forum = saved
 
+    async def go():
+        drain()  # whatever an earlier check left queued is not this one's
+        for raw in (
+            letter(x_discourse_topic_id="55501"),
+            # The same topic again: a redelivered letter, or a restart mid-cycle.
+            letter(x_discourse_topic_id="55501"),
+            letter(x_discourse_topic_id="55502",
+                   subject="[n8n Community] [Jobs] [For Hire] n8n consultant"),
+            b"Subject: password reset\r\n\r\nhello",
+        ):
+            await mail._handle(raw, 0, pipeline.sink)
+        return drain()
+
+    queued = asyncio.run(go())
     after = store.stats_between(today, today)[source]
     delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
-    assert len(sent) == 1, "a topic already alerted on must not be sent twice"
-    assert sent[0]["key"].startswith(f"{source}:"), "the ledger key names the forum"
-    assert delta["seen"] == 3, "a letter that belongs to no watched list is not counted at all"
-    assert delta["orders"] == 1 and delta["dupes"] == 1
-    assert delta["dropped"] == 1 and delta["rej:self_promo"] == 1
+    assert [(p.source, p.external_id) for p in queued] == [(source, "55501")], \
+        "a topic already queued is not queued twice, and a [For Hire] never is"
+    assert delta["letters"] == 3, "a letter that belongs to no watched list is not counted at all"
+    assert delta["seen"] == 1, "what reached the models, counted by the sink like any feed's"
+    assert delta["dupes"] == 1 and delta["rej:self_promo"] == 1
+    assert delta.get("orders", 0) == 0 and delta.get("dropped", 0) == 0, \
+        "whether it is an order is the models' to say, and to count"
+
+
+def test_both_gates_count_workflow_automation_as_development():
+    """The mailed boards are n8n and Make work. A gate that does not name it
+    reads the whole board as not_dev, and not_dev is dropped without a card."""
+    for prompt in (llm.CLASSIFY_PROMPT, llm.PARSE_PROMPT):
+        assert "n8n" in prompt and "Make" in prompt and "automation" in prompt
+
+
+def test_mail_topic_already_in_the_queue_is_not_queued_again():
+    """The sink's claim and the ledger's are two commits. A read that failed
+    between them gave the ledger's back; the next read of the letter must find
+    the post already queued, not queue a second copy of it."""
+    raw = letter(x_discourse_topic_id="55601")
+    _, _, post = mail.examine(raw)
+
+    async def go():
+        drain()
+        assert await pipeline.sink(post), "the first read got as far as the queue"
+        return await mail._handle(raw, 0, pipeline.sink), drain()
+
+    verdict, queued = asyncio.run(go())
+    assert verdict == "dupe" and len(queued) == 1, "one post in the queue, not two"
+    assert not mail_store.claim_topic(mail.topic_key(post)), "and the ledger has it now"
+
+
+def test_mail_topics_meet_the_same_gate_as_a_chat_message():
+    """Mail used to go to the chat on a word list, and the chat filled up with
+    every topic the boards had. Now stage 2 reads a topic with the board as its
+    context, and what it rejects stays out of the feed."""
+    read, cards = [], []
+
+    async def fake_parse(context, candidate):
+        read.append((tuple(context), candidate))
+        if "[offer]" in candidate.lower() or "my services" in candidate:
+            return dict(OTHER, tier="b", reject="self_promo", is_order=True)
+        return dict(ORDER, role="n8n-разработчик", stack=["n8n", "Redis"], tier="a",
+                    reject=None, is_order=True, client=None,
+                    description="Перенести очередь self-hosted n8n на Redis и писать заказы в Postgres.")
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    async def fake_deliver(order_id, payload, links):
+        cards.append((payload, links))
+
+    _, _, order = mail.examine(letter(x_discourse_topic_id="55701"))
+    _, _, promo = mail.examine(letter(
+        x_discourse_topic_id="55702", subject="[n8n Community] [Jobs] Automation agency",
+        body="Check out my services: 200 workflows shipped, DM me.\n",
+    ))
+    saved = llm.parse, llm.draft_reply, llm.score_order, notify.deliver
+    llm.parse, llm.draft_reply, llm.score_order, notify.deliver = (
+        fake_parse, nothing, nothing, fake_deliver
+    )
+    try:
+        asyncio.run(pipeline._handle(order))
+        asyncio.run(pipeline._handle(promo))
+    finally:
+        llm.parse, llm.draft_reply, llm.score_order, notify.deliver = saved
+
+    assert read[0][0] == (mail.FORUMS[0].about,), "stage 2 is told which board it reads"
+    assert read[0][1].startswith("Need help moving the n8n queue to Redis"), \
+        "and gets the title with the post"
+    assert len(cards) == 1, "the contractor's advert never reaches the chat"
+    payload, links = cards[0]
+    assert payload["client"] == "acme_ops", "the forum handle, when stage 2 names nobody"
+    assert links == ["https://community.n8n.io/t/need-help/12345"], "the card opens the topic"
 
 
 def test_mail_first_run_does_not_replay_the_inbox():
     """A fresh install starts at the newest letter. Replaying an inbox would be
     a hundred alerts for topics that closed months ago."""
     sent, calls = [], []
-
-    async def fake_deliver(item):
-        sent.append(item)
 
     def fake_fetch(known_validity, last_uid):
         calls.append((known_validity, last_uid))
@@ -2893,32 +2960,19 @@ def test_mail_first_run_does_not_replay_the_inbox():
 
     store._db.execute("DELETE FROM mail_state")
     store._db.commit()
-    saved = mail._fetch_new, notify.deliver_forum
-    mail._fetch_new, notify.deliver_forum = fake_fetch, fake_deliver
+    saved = mail._fetch_new
+    mail._fetch_new = fake_fetch
     try:
-        asyncio.run(mail._cycle())
+        asyncio.run(mail._cycle(collecting(sent)))
         assert sent == [], "the first cycle only writes down where the mailbox is"
         assert mail_store.state("last_uid") == "4321"
-        asyncio.run(mail._cycle())
+        asyncio.run(mail._cycle(collecting(sent)))
     finally:
-        mail._fetch_new, notify.deliver_forum = saved
+        mail._fetch_new = saved
 
-    assert len(sent) == 1 and sent[0]["topic_id"] == "9001"
+    assert len(sent) == 1 and sent[0].external_id == "9001"
     assert mail_store.state("last_uid") == "4322", "the cursor moves per letter, not per cycle"
     assert calls == [(0, -1), (99, 4321)], "the second cycle resumes where the first stopped"
-
-
-def test_render_forum_escapes_what_the_client_wrote():
-    text = bot.render_forum({
-        "forum": "n8n · Jobs", "title": "Need <b>help</b> & fast", "sender": "acme_ops",
-        "link": "https://community.n8n.io/t/x/1", "body": "Write to <ops@acme.io>",
-        "label": "ours",
-    })
-    assert "&lt;b&gt;help&lt;/b&gt;" in text and "&amp;" in text, "the body is markdown, not HTML"
-    assert "🎯 наш" in text and "n8n · Jobs" in text
-    assert '<a href="https://community.n8n.io/t/x/1">' in text
-    assert "общий" in bot.render_forum({"title": "Тема", "label": "any"}), \
-        "a card with nothing but a title still renders"
 
 
 class FakeIMAP:
@@ -3020,9 +3074,10 @@ def test_mail_topic_ids_do_not_collide_between_the_two_boards():
         x_discourse_category="Hire a Pro/Hire Help",
         x_discourse_topic_id="4120",
     ))
-    assert n8n["key"] != make["key"] and n8n["topic_id"] == make["topic_id"] == "4120"
-    assert mail_store.claim_topic(n8n["key"]), "first board, first alert"
-    assert mail_store.claim_topic(make["key"]), "the other board's topic 4120 is a different topic"
+    assert mail.topic_key(n8n) != mail.topic_key(make) and n8n.external_id == make.external_id == "4120"
+    assert mail_store.claim_topic(mail.topic_key(n8n)), "first board, first alert"
+    assert mail_store.claim_topic(mail.topic_key(make)), \
+        "the other board's topic 4120 is a different topic"
 
 
 def test_mail_cursor_never_passes_a_letter_it_could_not_read():
@@ -3047,62 +3102,44 @@ def test_mail_cursor_never_passes_a_letter_it_could_not_read():
         mail._conn = saved
 
 
-def test_mail_gives_the_claim_back_when_the_send_fails():
-    """Telegram being down raises past the delivery channel. The topic must not stay
-    claimed, or the retry would count it as a duplicate and lose the order."""
-    async def boom(item):
-        raise RuntimeError("telegram is down")
+def test_mail_gives_the_claim_back_when_the_queue_fails():
+    """A database that will not take the post raises past the sink. The topic
+    must not stay claimed, or the retry would count it as a duplicate and lose
+    the order."""
+    async def boom(post):
+        raise sqlite3.OperationalError("database is locked")
 
     raw = letter(x_discourse_topic_id="7700")
-    saved = notify.deliver_forum
-    notify.deliver_forum = boom
     try:
-        asyncio.run(mail._handle(raw))
-    except RuntimeError:
+        asyncio.run(mail._handle(raw, 0, boom))
+    except sqlite3.OperationalError:
         pass
     else:
         raise AssertionError("the failure has to reach the cycle, which keeps the cursor back")
-    finally:
-        notify.deliver_forum = saved
 
-    _, _, item = mail.examine(raw)
-    assert mail_store.claim_topic(item["key"]), "the topic is free again for the next read"
-
-
-def test_mail_label_reads_the_whole_post_not_the_excerpt():
-    """Job posts put the stack in a requirements block at the bottom, which is
-    exactly what the 800-character clip cuts off."""
-    tail = "Stack: Postgres and Redis, self-hosted."
-    post = "We are a small agency looking for a long-term partner. " * 20 + tail
-    _, _, item = mail.examine(letter(body=post))
-    assert tail not in item["body"], "the stack sits past what the card shows"
-    assert item["label"] == "ours"
+    _, _, post = mail.examine(raw)
+    assert mail_store.claim_topic(mail.topic_key(post)), "the topic is free again for the next read"
 
 
 def test_mail_first_letter_into_an_empty_inbox_is_delivered():
     """A fresh mailbox baselines at uid 0, and a missing cursor is not uid 0:
     reading them as the same swallows the first letter that ever arrives."""
     sent = []
-
-    async def fake_deliver(item):
-        sent.append(item)
-
     store._db.execute("DELETE FROM mail_state")
     mail_store.set_state("uidvalidity", str(mail._validity))
     store._db.commit()
-    saved_conn, saved_deliver = mail._conn, notify.deliver_forum
-    notify.deliver_forum = fake_deliver
+    saved_conn = mail._conn
     try:
         mail._conn = FakeIMAP({})
-        asyncio.run(mail._cycle())
+        asyncio.run(mail._cycle(collecting(sent)))
         assert sent == [] and mail_store.state("last_uid") == "0", \
             "an empty inbox still writes down where it starts"
         mail._conn = FakeIMAP({7: letter(x_discourse_topic_id="7007")})
-        asyncio.run(mail._cycle())
+        asyncio.run(mail._cycle(collecting(sent)))
     finally:
-        mail._conn, notify.deliver_forum = saved_conn, saved_deliver
+        mail._conn = saved_conn
 
-    assert [i["topic_id"] for i in sent] == ["7007"], "the first letter is an alert, not a baseline"
+    assert [p.external_id for p in sent] == ["7007"], "the first letter is read, not a baseline"
     assert mail_store.state("last_uid") == "7"
 
 
@@ -3113,7 +3150,7 @@ def test_mail_without_a_sender_is_not_mistaken_for_our_own_post():
     mail.SELF = ""
     try:
         verdict, _, item = mail.examine(letter(x_discourse_sender=None))
-        assert verdict == "ok" and item["sender"] is None
+        assert verdict == "ok" and item.author is None
     finally:
         mail.SELF = saved
 
@@ -3143,9 +3180,10 @@ def test_mail_reads_a_letter_shaped_the_way_discourse_sends_them():
 
     verdict, forum, item = mail.examine(raw)
     assert verdict == "ok" and forum is mail.FORUMS[0]
-    assert item["title"] == "Café API sur un n8n self-hosted", "encoded subjects decode"
-    assert item["body"] == "Nous avons besoin d'une API café déployée sur Docker."
-    assert item["label"] == "ours"
+    assert item.raw["title"] == "Café API sur un n8n self-hosted", "encoded subjects decode"
+    assert item.text == ("Café API sur un n8n self-hosted\n\n"
+                         "Nous avons besoin d'une API café déployée sur Docker."), \
+        "the plain part, decoded, without the signature"
 
 
 def test_mail_falls_back_to_the_html_part():
@@ -3162,73 +3200,8 @@ def test_mail_falls_back_to_the_html_part():
     msg.set_content("<p>We need a <b>webhook</b> &amp; a queue worker.</p>", subtype="html")
 
     _, _, item = mail.examine(msg.as_bytes())
-    assert "webhook" in item["body"] and "<b>" not in item["body"], "tags out, text kept"
-    assert "&amp;" not in item["body"] and "&" in item["body"], "entities are unescaped"
-    assert item["label"] == "ours"
-
-
-def test_forum_card_fails_only_when_nothing_got_through():
-    """The mailbox reader reads a raised send as "not delivered" and keeps the
-    letter, so a single dead destination must not look like an outage."""
-    from aiogram.exceptions import TelegramAPIError, TelegramMigrateToChat, TelegramNetworkError
-
-    store.add_subscriber(4242)
-    item = {"forum": "n8n · Jobs", "title": "Queue work", "body": "b", "label": "any",
-            "link": "https://community.n8n.io/t/x/1", "topic_id": "1", "key": "mail:n8n:1"}
-    tried = []
-
-    async def dead(chat_id, thread_id, text, markup=None):
-        tried.append(chat_id)
-        raise TelegramNetworkError(method=None, message="connection reset")
-
-    async def flaky(chat_id, thread_id, text, markup=None):
-        tried.append(chat_id)
-        if chat_id == 4242:
-            return object()  # one destination is enough to call it delivered
-        raise TelegramNetworkError(method=None, message="connection reset")
-
-    saved = bot._send
-    try:
-        bot._send = dead
-        try:
-            asyncio.run(bot.deliver_forum(item))
-        except TelegramAPIError:
-            pass
-        else:
-            raise AssertionError("nothing got through, so the letter has to be kept")
-        assert tried, "every destination is tried before giving up"
-
-        # One destination reachable is a delivery, not an outage: raising here
-        # would re-send the card to everyone who already got it.
-        bot._send = flaky
-        asyncio.run(bot.deliver_forum(item))
-
-        # And the case that actually wedges a feed: _send swallows a
-        # TelegramBadRequest — a deleted topic, a card the API will not take —
-        # and returns None without dropping the destination. Nothing got
-        # through, but retrying it every minute forever would stop the mailbox.
-        async def refused(chat_id, thread_id, text, markup=None):
-            # None is exactly what _send returns after a swallowed BadRequest.
-            tried.append(chat_id)
-
-        bot._send = refused
-        asyncio.run(bot.deliver_forum(item))
-
-        # The same thing arriving as an exception. A group Telegram upgraded to
-        # a supergroup answers TelegramMigrateToChat under its old id — forever,
-        # since nothing rewrites the bound target — and that is a sibling of
-        # TelegramBadRequest, not a subclass, so _send never sees it.
-        async def migrated(chat_id, thread_id, text, markup=None):
-            tried.append(chat_id)
-            raise TelegramMigrateToChat(
-                method=None, message="group upgraded", migrate_to_chat_id=-1009999999999
-            )
-
-        bot._send = migrated
-        asyncio.run(bot.deliver_forum(item))
-    finally:
-        bot._send = saved
-        store.remove_subscriber(4242)
+    assert "webhook" in item.text and "<b>" not in item.text, "tags out, text kept"
+    assert "&amp;" not in item.text and "&" in item.text, "entities are unescaped"
 
 
 def test_mail_rebuilt_mailbox_starts_over_at_the_newest_letter():
@@ -3236,20 +3209,15 @@ def test_mail_rebuilt_mailbox_starts_over_at_the_newest_letter():
     it and _fetch_new acts on it — this is the test that joins the two halves,
     which is what made the broken read of it invisible before."""
     sent = []
-
-    async def fake_deliver(item):
-        sent.append(item)
-
     store._db.execute("DELETE FROM mail_state")
     store._db.commit()
-    saved = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity, notify.deliver_forum
+    saved = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity
     mail._conn = None
     mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
         {40: letter(x_discourse_topic_id="8001")}, validity=b"111"
     )
-    notify.deliver_forum = fake_deliver
     try:
-        asyncio.run(mail._cycle())
+        asyncio.run(mail._cycle(collecting(sent)))
         assert (mail_store.state("uidvalidity"), mail_store.state("last_uid")) == ("111", "40")
 
         # The folder is rebuilt: same mailbox, new numbering from 1.
@@ -3257,9 +3225,9 @@ def test_mail_rebuilt_mailbox_starts_over_at_the_newest_letter():
         mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
             {1: letter(x_discourse_topic_id="8002")}, validity=b"222"
         )
-        asyncio.run(mail._cycle())
+        asyncio.run(mail._cycle(collecting(sent)))
     finally:
-        mail.imaplib.IMAP4_SSL, mail._conn, mail._validity, notify.deliver_forum = saved
+        mail.imaplib.IMAP4_SSL, mail._conn, mail._validity = saved
 
     assert mail_store.state("uidvalidity") == "222"
     assert mail_store.state("last_uid") == "1", "the cursor follows the new numbering"
@@ -3270,10 +3238,6 @@ def test_mail_one_unreadable_letter_does_not_stop_the_feed_forever():
     """The cursor waits for a letter the server refuses — but not indefinitely,
     or one bad uid would hold up every order behind it."""
     sent = []
-
-    async def fake_deliver(item):
-        sent.append(item)
-
     store._db.execute("DELETE FROM mail_state")
     mail_store.set_state("uidvalidity", str(mail._validity))
     mail_store.set_state("last_uid", "49")
@@ -3281,64 +3245,27 @@ def test_mail_one_unreadable_letter_does_not_stop_the_feed_forever():
         {50: letter(x_discourse_topic_id="8100"), 51: letter(x_discourse_topic_id="8101")},
         fails={50},
     )
-    saved = mail._conn, notify.deliver_forum, dict(mail._retries)
-    mail._conn, notify.deliver_forum = conn, fake_deliver
+    saved = mail._conn, dict(mail._retries)
+    mail._conn = conn
     mail._retries.clear()
     try:
         for attempt in range(mail.RETRIES - 1):
             try:
-                asyncio.run(mail._cycle())
+                asyncio.run(mail._cycle(collecting(sent)))
             except mail.imaplib.IMAP4.error:
                 pass
             else:
                 raise AssertionError(f"attempt {attempt}: a refused fetch has to fail the cycle")
             assert mail_store.state("last_uid") == "49", "the cursor stays behind the letter"
             assert sent == [], "and nothing behind it is delivered out of order"
-        asyncio.run(mail._cycle())  # the last attempt gives up on uid 50
+        asyncio.run(mail._cycle(collecting(sent)))  # the last attempt gives up on uid 50
     finally:
-        mail._conn, notify.deliver_forum = saved[0], saved[1]
+        mail._conn = saved[0]
         mail._retries.clear()
-        mail._retries.update(saved[2])
+        mail._retries.update(saved[1])
 
-    assert [i["topic_id"] for i in sent] == ["8101"], "the letter behind it finally gets through"
+    assert [p.external_id for p in sent] == ["8101"], "the letter behind it finally gets through"
     assert mail_store.state("last_uid") == "51"
-
-
-def test_mail_gives_up_on_a_card_telegram_keeps_refusing():
-    """Which failures are permanent is not something a list of exception classes
-    can be trusted to know, so the retry is bounded whatever they say."""
-    from aiogram.exceptions import TelegramNetworkError
-
-    raw = letter(x_discourse_topic_id="7800")
-    key = f"{mail.FORUMS[0].source}:7800"
-
-    async def down(item):
-        raise TelegramNetworkError(method=None, message="connection reset")
-
-    def claimed():
-        row = store._db.execute("SELECT 1 FROM mail_seen WHERE topic_id=?", (key,)).fetchone()
-        return row is not None
-
-    saved_deliver, saved_fails = notify.deliver_forum, dict(mail._send_fails)
-    notify.deliver_forum = down
-    mail._send_fails.clear()
-    try:
-        for attempt in range(mail.RETRIES - 1):
-            try:
-                asyncio.run(mail._handle(raw))
-            except TelegramNetworkError:
-                pass
-            else:
-                raise AssertionError(f"attempt {attempt}: the cycle has to see the failure")
-            assert not claimed(), "the topic goes back, so the next cycle can deliver it"
-        asyncio.run(mail._handle(raw))  # the last one gives up instead of raising
-    finally:
-        notify.deliver_forum = saved_deliver
-        mail._send_fails.clear()
-        mail._send_fails.update(saved_fails)
-
-    assert claimed(), "the claim stays, so this card is not retried for ever"
-    assert mail._send_fails.get(key) is None, "and the counter does not leak"
 
 
 # --- the operator's commands -------------------------------------------------
@@ -3561,31 +3488,22 @@ def test_stats_routes_a_number_a_word_and_a_source_key():
 def test_mail_journal_reads_the_database_and_nothing_else():
     """A command that opened its own IMAP connection would add logins and
     fetches outside the schedule; every row here was read by a scheduled cycle."""
-    sent = []
-
-    async def keep(item):
-        sent.append(item)
-
+    sink = collecting([])
     conn = store.conn()
     conn.execute("DELETE FROM mail_log")
     conn.commit()
-    saved = notify.deliver_forum
-    notify.deliver_forum = keep
-    try:
-        asyncio.run(mail._handle(letter(x_discourse_topic_id="9001"), 42))
-        asyncio.run(mail._handle(
-            letter(subject="[n8n Community] [For Hire] Python dev", x_discourse_topic_id="9002")
-        ))
-        # Not from a watched forum: never counted against one, never journalled.
-        asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello"))
-    finally:
-        notify.deliver_forum = saved
+    asyncio.run(mail._handle(letter(x_discourse_topic_id="9001"), 42, sink))
+    asyncio.run(mail._handle(
+        letter(subject="[n8n Community] [For Hire] Python dev", x_discourse_topic_id="9002"), 0, sink
+    ))
+    # Not from a watched forum: never counted against one, never journalled.
+    asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello", 0, sink))
 
     rows = mail_store.recent_letters(10)
     assert len(rows) == 2, "only letters from a watched forum are kept"
     assert rows[0]["verdict"] == "self_promo", "newest first"
-    assert rows[1]["uid"] == 42 and rows[1]["subject"], "a delivered topic keeps its title"
-    assert rows[1]["topic_id"] == "9001"
+    assert rows[1]["uid"] == 42 and rows[1]["subject"], "a queued topic keeps its title"
+    assert rows[1]["topic_id"] == "9001" and rows[1]["sender"] == "acme_ops"
 
     lines = mail.MailSource().letters(10)
     assert any("рекламирует" in line for line in lines), "a verdict with no title still reads"
@@ -3898,37 +3816,6 @@ def test_the_log_answers_why_a_source_produced_nothing():
     assert all(line.count(source) <= 1 for line in logs.tail("", 40)), \
         "each line names the feed once — the logger name is the prefix already"
     logs.BUFFER.clear()
-
-
-def test_a_card_lost_on_the_way_out_is_not_counted_as_junk():
-    """Пять неудачных отправок — это потерянный заказ, а не отсеянный спам.
-
-    Both used to be `dropped`, so an outage that swallowed real orders read as a
-    healthy "мимо" column next to the self-promo the filter throws away daily.
-    """
-    async def boom(item):
-        raise RuntimeError("telegram is down")
-
-    source = mail.FORUMS[0].source
-    today = store.day()
-    before = store.stats_between(today, today).get(source, {})
-    raw = letter(x_discourse_topic_id="9911")
-    saved = notify.deliver_forum
-    notify.deliver_forum = boom
-    try:
-        for _ in range(mail.RETRIES):
-            # Every attempt but the last gives the claim back and re-raises, so
-            # the cycle keeps its cursor behind the letter and reads it again.
-            with contextlib.suppress(RuntimeError):
-                assert asyncio.run(mail._handle(raw)) == "failed", "and the last one gives up"
-    finally:
-        notify.deliver_forum = saved
-
-    after = store.stats_between(today, today)[source]
-    delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
-    assert delta["failed"] == 1, "an order lost on the way out is counted as lost"
-    assert delta.get("dropped", 0) == 0, "never as something the filter threw away"
-    assert delta["seen"] == mail.RETRIES, "and every read of the letter still counts"
 
 
 # --- subreddits from the bot, and the numbers behind reddit and mail ---------
@@ -4376,32 +4263,26 @@ def test_platform_counters_stay_out_of_the_feed_reports():
         raise AssertionError("a feed key is not a platform name")
 
 
-def test_mail_counts_its_cycles_strangers_and_our_own_topics():
+def test_mail_counts_its_cycles_strangers_and_replies():
     """The mailbox's own numbers: cycles and why they failed, letters that are
-    no forum's at all, and which cards were ours — the question it is read for."""
+    no forum's at all, and what the headers stopped before a model saw it."""
     sent = []
-
-    async def keep(item):
-        sent.append(item)
-
+    sink = collecting(sent)
     source = mail.FORUMS[0].source
     today = store.day()
     before = store.stats_between(today, today).get(source, {})
     ops_before = store.platform_stats(today, today).get("mail", {})
-    saved = notify.deliver_forum, mail.POLL, mail._fails, mail._last_lag
-    notify.deliver_forum = keep
+    saved = mail.POLL, mail._fails, mail._last_lag
     try:
-        asyncio.run(mail._handle(letter(x_discourse_topic_id="77001")))
+        asyncio.run(mail._handle(letter(x_discourse_topic_id="77001"), 0, sink))
         asyncio.run(mail._handle(letter(
-            "Looking for someone to draw a mascot for our community.\n",
-            x_discourse_topic_id="77002",
-            subject="[n8n Community] [Jobs] Mascot illustration",
-        )))
-        asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello"))
+            x_discourse_topic_id="77001", in_reply_to="<topic/77001@community.n8n.io>",
+        ), 0, sink))
+        asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello", 0, sink))
 
         cycles = []
 
-        async def cycle():
+        async def cycle(sink):
             cycles.append(1)
             if len(cycles) == 1:
                 raise mail.imaplib.IMAP4.error("AUTHENTICATIONFAILED")
@@ -4413,19 +4294,19 @@ def test_mail_counts_its_cycles_strangers_and_our_own_topics():
                 asyncio.run(mail.MailSource().run(None))
         vitals = mail.MailSource().vitals()
     finally:
-        notify.deliver_forum, mail.POLL, mail._fails, mail._last_lag = saved
+        mail.POLL, mail._fails, mail._last_lag = saved
 
     after = store.stats_between(today, today)[source]
     delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
-    assert [item["label"] for item in sent] == ["ours", "any"]
-    assert delta["label:ours"] == 1 and delta["label:any"] == 1
+    assert [p.external_id for p in sent] == ["77001"], "the reply stays out of the queue"
+    assert delta["letters"] == 2 and delta["rej:reply"] == 1
     ops = store.platform_stats(today, today)["mail"]
     ops_delta = {kind: n - ops_before.get(kind, 0) for kind, n in ops.items()}
     assert ops_delta["letters"] == 3 and ops_delta["foreign"] == 1, \
         "a letter that is no forum's is counted, just not against a forum"
     assert ops_delta["cycle"] == 2 and ops_delta["cycle_fail"] == 1
     assert ops_delta["err:imap"] == 1, "and the failure says it was the mailbox"
-    assert "последнее письмо" in vitals[0] and "от форума до карточки" in vitals[0], vitals
+    assert "последнее письмо" in vitals[0] and "от форума до разбора" in vitals[0], vitals
     assert "циклов" in vitals[1], vitals
 
 
@@ -4440,23 +4321,24 @@ def patched(owner, name, value):
 
 
 def test_stats_for_a_platform_has_columns_that_fit_it():
-    """The wide table describes the model pipeline. A forum has no "doubtful"
-    column to fill and a "passed" that means a first post; a subreddit's report
-    is worth nothing without the polls that did not come back."""
+    """The wide table describes the model pipeline. A forum has a step in front
+    of it — the letters its headers stopped — and a subreddit's report is worth
+    nothing without the polls that did not come back."""
     from aiogram.types import InputRichMessage
 
     mail_blocks = bot.render_platform_stats(
         "mail", "Почта за 7 дн.",
-        {"mail:n8n": {"seen": 9, "passed": 4, "orders": 3, "label:ours": 2, "dupes": 1,
-                      "dropped": 5, "rej:reply": 5}},
-        {"cycle": 1400, "cycle_fail": 2, "err:imap": 2, "letters": 12, "foreign": 3},
-        {"mail:n8n": "n8n · Jobs"}, {"2026-01-01": {"seen": 9, "orders": 3}},
+        {"mail:n8n": {"letters": 14, "seen": 9, "passed": 4, "orders": 3, "maybe": 1,
+                      "dupes": 1, "rej:reply": 5, "rej:vacancy": 1}},
+        {"cycle": 1400, "cycle_fail": 2, "err:imap": 2, "letters": 17, "foreign": 3},
+        {"mail:n8n": "n8n · Jobs"}, {"2026-01-01": {"letters": 14, "seen": 9, "orders": 3}},
     )
     text = bot._plain(mail_blocks)
-    for expected in ("Первых постов", "🎯 наш", "n8n · Jobs", "циклов 1400", "IMAP ×2",
-                     "не с форумов 3", "ответ в уже известной теме 5", "🎯 наших 2", "01-01"):
+    for expected in ("Писем", "Новых тем", "Прошло фильтр", "Спорные", "n8n · Jobs",
+                     "циклов 1400", "IMAP ×2", "не с форумов 3", "ответ в уже известной теме 5",
+                     "вакансия в штат", "писем 14", "01-01"):
         assert expected in text, (expected, text)
-    assert "Спорные" not in text, "a model-free feed has no doubtful column to leave at zero"
+    assert "🎯" not in text, "the word-list label is gone with the word list"
 
     reddit_blocks = bot.render_platform_stats(
         "reddit", "Reddit за сегодня",
