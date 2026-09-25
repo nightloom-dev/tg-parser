@@ -33,6 +33,11 @@ class Post:
     # reads them, so this is core's business and not the adapter's private
     # state; a platform with no conversational context leaves it empty.
     context: tuple[str, ...] = ()
+    # Where it was posted, in a line: a hiring thread's title, a forum board.
+    # Stage 2 reads it as the setting and never as the message — unlike the
+    # context, a quote from it is no evidence of an order, or every post from
+    # a board named "n8n Jobs" would carry one.
+    about: str = ""
     # The platform's own payload, for debugging and for anything an adapter
     # wants to keep. Nothing in core reads it.
     raw: dict = field(default_factory=dict)

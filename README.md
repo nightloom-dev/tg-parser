@@ -23,10 +23,10 @@ score from 1 to 5 on how well it fits the team, read against the team's own
 [profile](#order-scoring). The message itself is
 kept whole, one tap away from the card too.
 
-A third, much simpler source rides alongside them: the n8n and Make community
-job boards, read out of a mailbox rather than off the sites. It is model-free —
-a letter is already one topic — so it skips both stages and delivers straight. See [forum job
-boards](#forum-job-boards-by-mail).
+One more source rides alongside them: the n8n and Make community job boards,
+read out of a mailbox rather than off the sites. Its headers settle which
+letters are new topics, and each of those goes through the same two stages as a
+message from a chat. See [forum job boards](#forum-job-boards-by-mail).
 
 See [PROJECT.md](PROJECT.md) for scope and rationale.
 
@@ -51,9 +51,9 @@ both know about the core, the core knows about neither. Paths below are under
 | `sources/telegram/` | MTProto reader: live events + history polling |
 | `sources/reddit/` | subreddits, read off Reddit's `new.rss` |
 | `sources/hn/` | Hacker News hiring threads, read off `hn.algolia.com`; `threads.py` is the list |
-| `sources/mail/` | forum job boards: IMAP reader, header filter, alerts |
+| `sources/mail/` | forum job boards: IMAP reader, header filter, into the queue |
 | `__main__.py` | validation, wiring, one supervised task per source |
-| `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter |
+| `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter; `-o` writes them as `replay.py` input |
 | `scripts/hnprobe.py` | dump real HN threads, read-only, as `replay.py` input |
 | `profile/` | `team.md` and `portfolio.md`: who we are, for the score (repo root) |
 | `test_pipeline.py` | self-check, no framework (repo root) |
@@ -103,6 +103,7 @@ class MySource:
 | `external_id` | the platform's own id for the post, unique within `source` |
 | `text`, `url`, `author`, `created_at` | the post itself |
 | `context` | preceding messages, for stage 2. Empty where a platform has none |
+| `about` | where it was posted — an HN thread's title, a forum board — shown to stage 2 as the setting, and never accepted as the `dev_evidence` quote |
 | `raw` | the platform's payload, kept for debugging. Core never reads it |
 
 The sink returns `False` when that `(source, external_id)` has been handled
@@ -289,8 +290,8 @@ again.
 
 Each post is the comment as text — paragraphs kept, every link replaced by its
 full `href` (HN cuts the visible text of a long URL short, and that is where the
-application form is) — with the thread's title as its one line of context, so
-stage 2 knows it is reading a hiring thread. The link on the card is the
+application form is) — with the thread's title as its `about`, so stage 2
+knows it is reading a hiring thread. The link on the card is the
 comment itself. HN has no private messages: the author on the card is a handle,
 and the post says how to reach them. Cards and drafts come out in English, like
 any order written in English.
@@ -424,6 +425,7 @@ platforms sit in one report and each chat still keeps its own row:
 
 | Metric | Meaning |
 |---|---|
+| `letters` | mail only: every letter from that forum, before the header filter |
 | `seen` | claimed off the source and queued |
 | `cheap` → `passed` | went through the stage-1 classifier / survived it |
 | `smart` | got a verdict from stage 2 on the expensive model |
@@ -433,9 +435,8 @@ platforms sit in one report and each chat still keeps its own row:
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
-| `failed` | was an order, and the card never reached a destination |
-| `rej:<reason>` | why it was refused — stage 2's reason, or the mailbox's verdict |
-| `label:ours`, `label:any` | a forum card that was, or was not, our kind of work |
+| `failed` | was an order, and the card never reached a destination — only the mailbox's old direct path counted this; kept so its history still reads |
+| `rej:<reason>` | why it was refused — stage 2's reason, or the mailbox's header verdict |
 
 `failed` is deliberately not `dropped`: those above it were never orders, this
 one was and was lost on the way out, and counting the two together is how an
@@ -520,7 +521,7 @@ the criteria belong. It returns two extra fields:
 
   | Reason | What it catches |
   |---|---|
-  | `not_dev` | SMM, ads, copywriting, SEO, mass-mailing, standalone/presentation design, marketplace managers, support |
+  | `not_dev` | SMM, ads, copywriting, SEO, mass-mailing, standalone/presentation design, marketplace managers, support — but building an automation *for* any of those (n8n, Make, Zapier) is development |
   | `vacancy` | full-time in-house employment, even for a developer |
   | `ad` | course or channel promos, service offers, affiliate posts |
   | `self_promo` | a freelancer or studio advertising themselves, or a CV |
@@ -678,7 +679,8 @@ code block, which Telegram gives a one-tap copy. Someone who has never run
 Drafting costs one more request on the expensive model, so it runs only for
 orders that are new (a repost is folded in long before) and only for the tiers
 in `REPLY_TIERS` — tier A alone by default. Set it to `a b` to draft for
-doubtful cards too, or leave it empty to turn the feature off. The call is
+doubtful cards too, or leave it empty to turn the feature off; anything else
+(`true`, `yes`) stops the start rather than reading as off. The call is
 capped by `REPLY_TIMEOUT`: delivery waits on the draft, so a provider that hangs
 loses the draft, never the order.
 
@@ -802,7 +804,7 @@ and every fetch is a `BODY.PEEK`, so the server itself refuses to set `\Seen`,
 and neither `STORE`, `DELETE` nor `CLOSE` is ever sent. The mailbox stays
 exactly as a human left it.
 
-A letter becomes a card when all of this holds:
+A letter goes to the models when all of this holds:
 
 | Check | Why |
 |---|---|
@@ -810,43 +812,43 @@ A letter becomes a card when all of this holds:
 | `List-ID` names a watched section | `jobs.community.n8n.io` or `hire-help.hire-a-pro.community.make.com`, with `X-Discourse-Category` as the fallback |
 | subject is not an advert | `[for hire]`, `[offer]`, `for hire`, `hire me` — contractors selling themselves, not clients buying |
 | `X-Discourse-Sender` is not us | `MAIL_SELF`, default `nightloom` |
-| `X-Discourse-Topic-Id` is new | claimed in `mail_seen`, which `prune_seen` never touches. The key names the forum too (`-101:4120`): topic ids are per forum and both boards are in the same range, so a bare id would let one board silence the other |
+| `X-Discourse-Topic-Id` is new | claimed in `mail_seen`, which `prune_seen` never touches. The key names the forum too (`mail:n8n:4120`): topic ids are per forum and both boards are in the same range, so a bare id would let one board silence the other |
 
 The subject's shape (`[n8n Community] [Jobs] <title>`) is used to lift the title
 out, not to reject anything: the headers have already said what the letter is,
 and a forum changing its subject format must not quietly cost us orders. A
-subject that does not match is logged and delivered anyway.
+subject that does not match is logged and read anyway.
 
-The card carries the title, the author, the link from `List-Archive`, the first
-`MAIL_BODY_CHARS` (800) characters of the post with the forum's signature block
-cut off, and one label: **наш** when the title or the post names something we
-actually do — the list is `OURS_WORDS` in the adapter, overridable with `MAIL_OURS_WORDS`
-— or **общий** otherwise. The label reads the whole post, not the 800 characters
-shown, because a job post tends to put its stack in a requirements block at the
-bottom. Words match as prefixes, so `monitor` catches `monitoring`, while the
-left-hand boundary keeps `api` out of `rapid`; the cost of that is a rare false
-positive (`apiary`) and a spelling the list does not carry (`selfhosted` as one
-word), both cheap next to missing a real match.
+What passes is a `Post` like any other: the title, a blank line, the whole post
+with the forum's signature block cut off; the topic link from `List-Archive`;
+the forum handle as the author; the letter's `Date` as when it was posted; and
+an `about` line naming the board, the way an HN comment carries its thread's
+title. It is shown to stage 2 as where the post was made and kept out of the
+`dev_evidence` check: every post from the board carries the same words
+("n8n work"), and a quote of them would pass anything as tier A. From there it is the pipeline's: stage 1, the strict stage-2
+gate, dedup against every other feed, the score, the draft and the ordinary
+order card — tier B, a vacancy say, to private chats only. Both prompts name
+workflow automation and integrations (n8n, Make, Zapier) as development
+outright, or the whole board would read as `not_dev` and be dropped without a
+card. Nothing outside a watched section ever reaches a model: the rest of the
+inbox stops at the headers.
 
-A topic that is a job in somebody's office is never **наш**, whatever stack it
-lists: `based in`, `on-site`, `onsite`, `in our office`, `relocate`,
-`relocation`, `full-time employee` make it **общий**. The list is `STAFF_WORDS`,
-overridable with `MAIL_STAFF_WORDS`. These match as whole phrases, not
-prefixes, because `based in` as a prefix would also catch the "n8n-based
-integration" half the board asks for.
+This used to be the other way round — a word list labelled every first post
+**наш** or **общий** and sent it straight to the chat, which filled up with
+every topic the boards had. `mail_seen` is the ledger that path kept, so the
+topics it already sent are not sent again. Beside it the sink keeps its own
+claim, as for every feed, and forgets it after a week; the ledger is what stops
+a letter redelivered months later from becoming an order again.
 
-No model is involved and neither LLM bill moves: a forum letter is already one
-topic written by the client, so there is nothing to classify or parse — it is
-the one source that never calls the pipeline's `sink`. Both boards are feeds
-like any other (`📬` in `/list`, ids `mail:n8n` and `mail:make`), so `/stats`
-counts them the same way: `seen` letters from that section, `passed` first
-posts, `orders` cards sent, `dupes` topics already alerted on, `dropped`
-everything filtered out and `failed` a card given up on after `MAIL_RETRIES`
-sends; each card sent is also `label:ours` or `label:any`. The model counters (`cheap`, `smart`, `maybe`, `replies`) stay empty for
-these feeds, which is what a model-free path looks like in the report. Each
-filtered letter also lands in a `rej:<verdict>` bucket — `reply`, `not_a_post`,
-`self_promo`, `ours`, `no_topic` — so "forty letters, two cards" is a question
-`/stats` answers rather than one that needs the log.
+Both boards are feeds like any other (`📬` in `/list`, ids `mail:n8n` and
+`mail:make`), and `/stats mail` has the pipeline's columns with one in front:
+`letters`, every letter from that section, then `seen`, the new topics that
+reached the models, and on from there. The gap between the first two is what the
+headers stopped, and each of those letters lands in a `rej:<verdict>` bucket —
+`reply`, `not_a_post`, `self_promo`, `ours`, `no_topic` — next to stage 2's own
+reasons, so "forty letters, two orders" is a question `/stats` answers rather
+than one that needs the log. `dupes` also counts a second letter about a topic
+already queued.
 
 The forum holds a new topic for about ten minutes before mailing it, which is
 its own setting and not worth working around — so the loop polls once a minute
@@ -857,31 +859,21 @@ new `UIDVALIDITY` re-baselines the same way. A mailbox with nothing in it yet
 still writes that baseline down, so the first letter to ever arrive is an alert
 and not a starting point.
 
-The cursor moves one letter at a time and only once that letter is done, so
-nothing is ever walked past: a `FETCH` the server refuses, or a send that fails
-because Telegram is down, ends the cycle with the cursor still behind the letter
-and the whole batch is read again a minute later. A claimed topic is given back
-when its send fails, for the same reason.
+The cursor moves one letter at a time and only once that letter is queued, so
+nothing is ever walked past: a `FETCH` the server refuses, or a queue write that
+fails, ends the cycle with the cursor still behind the letter and the whole
+batch is read again a minute later. A claimed topic is given back when the queue
+did not take it, for the same reason. Once queued, a topic is the pipeline's: a
+provider that is down, or a card Telegram will not take, holds it in `pending`
+and retries it there, like any other post — the mailbox has already moved on.
 
-Retrying is bounded on both sides, because one letter must not be able to stop
-the feed for good. A `FETCH` that keeps failing is given up on after
-`MAIL_RETRIES` (5) cycles with an `ERROR` naming the uid, and a card that keeps
-failing to send is given up on the same way, with the topic left claimed so it
-is not tried again.
-
-A card Telegram *refuses* does not even get that far: only a network or server
-error with no destination reached at all keeps the letter for another cycle.
-Everything else aiogram raises is permanent for that destination — a group
-Telegram upgraded to a supergroup answers `TelegramMigrateToChat` under its old
-id forever, a deleted topic answers `TelegramBadRequest`, and neither is a
-subclass of the other — so each is logged and treated as delivered as far as the
-mailbox is concerned. The `MAIL_RETRIES` bound sits underneath that on purpose:
-which failures are permanent is not something a list of exception classes can be
-trusted to know, and the feed must not depend on getting it right. A mailbox that stops answering reaches the admins exactly like a
-dead LLM provider does: after `MAIL_ALERT_AFTER` failed cycles, repeated every
-`MAIL_ALERT_EVERY` seconds — and the alert says whether it was the mailbox or
-something after it, so a Telegram outage does not send anyone looking at their
-app password.
+Retrying a `FETCH` is bounded, because one letter must not be able to stop the
+feed for good: one that keeps failing is given up on after `MAIL_RETRIES` (5)
+cycles with an `ERROR` naming the uid. A mailbox that stops answering reaches
+the admins exactly like a dead LLM provider does: after `MAIL_ALERT_AFTER`
+failed cycles, repeated every `MAIL_ALERT_EVERY` seconds — and the alert says
+whether it was the mailbox or something after it, so a full disk does not send
+anyone looking at their app password.
 
 Before trusting the filter against a real inbox, dump one:
 
@@ -890,8 +882,17 @@ set -a && . ./.env && set +a && uv run python scripts/mailprobe.py 5
 ```
 
 It prints the headers of the last few letters, the verdict each one gets and the
-card that would be built — read-only, like everything else here. `--all` prints
+post the models would get — read-only, like everything else here. `--all` prints
 every header, which is how to spot one the filter does not know about yet.
+
+To see what the models make of real topics before a prompt change is deployed,
+write them out and replay them — nothing is claimed and nothing is sent, and
+the last lines of the replay are one per topic, the order it became or a dash:
+
+```bash
+uv run python scripts/mailprobe.py 300 --brief -o mail.jsonl
+uv run python scripts/replay.py run mail.jsonl
+```
 
 The monthly Hacker News threads are read now, through the model pipeline — see
 [Hacker News](#hacker-news). Later, and deliberately not in this version: a

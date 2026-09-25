@@ -1,6 +1,6 @@
 """Where the core hands finished work to the outside world.
 
-Four functions, filled in by __main__ with the delivery channel's own. The
+Three functions, filled in by __main__ with the delivery channel's own. The
 core calls them and never imports the channel, which is what keeps aiogram out
 of everything upstream of it — and lets the tests swap a list for a bot.
 
@@ -34,6 +34,3 @@ deliver: Callable[[int, dict, list[str]], Awaitable[None]] = _unwired
 refresh: Callable[[int, dict, list[str]], Awaitable[None]] = _unwired
 # Operational trouble, to the operators only — never to an order feed.
 alert: Callable[[str], Awaitable[None]] = _unwired
-# A forum topic, already whole: the mailbox source skips both model stages, so
-# there is no order row to hang it off and nothing to refresh later.
-deliver_forum: Callable[[dict], Awaitable[None]] = _unwired

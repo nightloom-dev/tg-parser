@@ -48,12 +48,15 @@ def client() -> AsyncOpenAI:
 
 
 CLASSIFY_PROMPT = """\
-You screen messages from freelance chats. Decide which ones are a CLIENT LOOKING \
-TO HIRE for IT work (development, design, devops, QA, data).
+You screen messages from freelance chats and job boards. Decide which ones are a \
+CLIENT LOOKING TO HIRE for IT work (development, design, devops, QA, data).
 
 Only software development counts: backend, frontend, mobile, devops, QA, data, \
-Telegram bots, game dev, embedded, and other engineering roles. UI/UX and product \
-design count only when bundled with frontend work. Everything outside IT is no, \
+Telegram bots, game dev, embedded, workflow automation and integrations (n8n, \
+Make, Zapier, API and webhook glue), and other engineering roles. Building an \
+automation counts even when what it automates does not: an n8n workflow for a \
+sales team is development, doing the sales is not. UI/UX and product design \
+count only when bundled with frontend work. Everything outside IT is no, \
 however well paid: SMM, targeting and ads, SEO, copywriting, presentation or \
 graphic design, marketplace and Avito managers, support, moderation, sales, \
 mass-mailing, account farming, cold calls, manual data entry.
@@ -74,21 +77,25 @@ Return JSON only: {"ids": [<id of every message that qualifies>]}"""
 
 PARSE_PROMPT = """\
 Extract the client's order from the CANDIDATE message. The PRECEDING messages are \
-context from the same chat and may hold parts of the same order.
+context from the same chat and may hold parts of the same order. POSTED IN, when \
+present, names the board or thread the message was posted in: it is the setting, \
+not part of the message, and never a source for "dev_evidence".
 
 Stage 1 was deliberately loose, so most of what reaches you is not an order. You \
 are the strict gate: apply the criteria below literally, never stretch them to fit.
 
 QUALIFIES: a client with a concrete software task, looking to pay someone to build \
 it — freelance orders, project work, briefs, RFPs. Software development only: \
-backend, frontend, mobile, devops, QA, data, Telegram bots, game dev, embedded. \
+backend, frontend, mobile, devops, QA, data, Telegram bots, game dev, embedded, \
+workflow automation and integrations (n8n, Make, Zapier, API and webhook glue). \
 UI/UX and product design count only when bundled with the frontend work they belong to.
 
 DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
   "not_dev"    — the work is not software development: SMM, targeting and ads, \
 copywriting, SEO, WhatsApp or Telegram mass-mailing, cold calls, account farming, \
 standalone graphic or presentation design, marketplace/Avito management, manual \
-data entry, moderation, support, sales.
+data entry, moderation, support, sales. Building an automation or an integration \
+FOR any of these is development and does not take this reason.
   "vacancy"    — full-time, in-house or office employment: monthly salary, \
 probation month, staff position, fixed schedule. Applies even to developer roles.
   "ad"         — advertising: a course or channel promo, a service offer, \
@@ -738,7 +745,7 @@ def _verdict(data: dict) -> bool:
     return data.get("is_order") in (True, False, "true", "false")
 
 
-async def parse(context: Sequence[str], candidate: str) -> dict | None:
+async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict | None:
     """Stage 2. The strict gate: same criteria stage 1 lists, applied for real,
     plus a tier. None only when the message is not an offer of work at all.
 
@@ -746,16 +753,21 @@ async def parse(context: Sequence[str], candidate: str) -> dict | None:
     as "not an order" — that is how a night of rate limits once went into
     "мимо" as a column of non-orders: the post is set aside and tried again.
     """
-    ctx = "\n---\n".join(context[-cfg.context_size:]) or "(none)"
-    user = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
+    # A slice from -0 is the whole tuple, so CONTEXT_SIZE=0 has to be spelled
+    # out: it means none, not all.
+    shown = context[-cfg.context_size:] if cfg.context_size > 0 else ()
+    ctx = "\n---\n".join(shown) or "(none)"
+    message = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
+    user = f"POSTED IN: {about}\n\n{message}" if about else message
     data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=_verdict)
     if data.get("is_order") in (False, "false"):
         return None
     if data.get("reject") not in REJECT_REASONS:
         data["reject"] = None
-    # Checked against the same string the model was shown, so a quote it "found"
-    # outside the truncated window counts as not found.
-    data["tier"] = tier(data, user)
+    # Checked against the messages as the model was shown them, so a quote it
+    # "found" outside the truncated window counts as not found — and without
+    # the POSTED IN line, which is the same words on every post from a board.
+    data["tier"] = tier(data, message)
     return data
 
 

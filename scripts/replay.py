@@ -9,7 +9,8 @@ real pipeline offline.
 
 A capture from any other source works the same way: a row that carries its own
 `source`, `external_id` and `url` is replayed as that post, whatever platform it
-came from. scripts/hnprobe.py writes rows like that for Hacker News.
+came from. scripts/hnprobe.py writes rows like that for Hacker News, and
+scripts/mailprobe.py -o for the forum boards in the mailbox.
 
 It is safe to run with the production .env sourced for the provider key: the
 run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env says.
@@ -21,6 +22,7 @@ posted. Nothing is sent.
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 import sys
@@ -56,6 +58,8 @@ notify.deliver, notify.refresh, notify.alert = (
 )
 
 reader = tg.TelegramSource()
+# What a normalised row may carry. `raw` is the row itself.
+_POST_FIELDS = frozenset(f.name for f in dataclasses.fields(Post)) - {"raw"}
 
 
 async def dump(ref: str, limit: int, out: Path) -> None:
@@ -90,8 +94,12 @@ async def run(path: Path) -> None:
     store.connect()
     profile.validate()
     # The scratch database outlives a run, and a run cut short leaves its queue
-    # behind: this run reads this capture and nothing else.
-    store.conn().execute("DELETE FROM pending")
+    # behind: this run reads this capture and nothing else. Its orders too — left
+    # in, a second replay of the same capture folds every post into the first
+    # run's orders as an exact repost, the prompt being tuned is never asked,
+    # and the table at the end reports the old run's verdicts as this one's.
+    for table in ("pending", "deliveries", "orders"):
+        store.conn().execute(f"DELETE FROM {table}")
     store.conn().commit()
     context: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=cfg.context_size + 1))
     counts: dict[str, int] = defaultdict(int)
@@ -100,17 +108,13 @@ async def run(path: Path) -> None:
     for row in rows:
         if "source" in row:
             # Already a normalised post, context and all — another platform's
-            # capture, which has no chat to rebuild the context from.
-            pipeline.enqueue(Post(
-                source=row["source"],
-                external_id=str(row["external_id"]),
-                text=row["text"],
-                url=row["url"],
-                author=row.get("author"),
-                created_at=row.get("created_at", 0),
-                context=tuple(row.get("context") or ()),
-                raw=row,
-            ))
+            # capture, which has no chat to rebuild the context from. Every
+            # field the row has, so a field the probes start writing is read
+            # without a line here.
+            data = {k: row[k] for k in _POST_FIELDS if k in row}
+            data["external_id"] = str(data["external_id"])
+            data["context"] = tuple(data.get("context") or ())
+            pipeline.enqueue(Post(**data, raw=row))
             counts[row["source"]] += 1
             continue
         ctx = context[row["chat_id"]]
@@ -147,6 +151,32 @@ async def run(path: Path) -> None:
 
     orders = store.recent_orders(10**9)
     print(f"\n=== {len(orders)} distinct orders out of {len(rows)} messages ===")
+    _verdicts([row for row in rows if "source" in row])
+
+
+def _verdicts(rows: list[dict]) -> None:
+    """One line per normalised post: the order it became, or a dash.
+
+    A board read by mail is a few dozen topics, and the question a replay of
+    one answers is which of them would have reached the chat — the log above
+    says why, this says what. Matched by link, which is what a card keeps.
+    """
+    if not rows:
+        return
+    by_link = {}
+    for order in store.conn().execute("SELECT id, payload, links FROM orders"):
+        for link in json.loads(order["links"]):
+            by_link[link] = order
+    print("\n=== per post: order · tier · score, or — for not delivered ===")
+    for row in rows:
+        first = (row["text"].splitlines() or [""])[0][:90]
+        order = by_link.get(row["url"])
+        if order is None:
+            print(f"  {'—':<6} {'':7}     {first}")
+            continue
+        payload = json.loads(order["payload"])
+        score = (payload.get("score") or {}).get("n", "?")
+        print(f"  #{order['id']:<5} {payload.get('tier', 'a')} · {score}/5     {first}")
 
 
 def main() -> None:

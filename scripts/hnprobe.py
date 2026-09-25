@@ -18,6 +18,7 @@ next real poll sees exactly what it would have. Needs no .env at all.
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import sys
 import time
@@ -65,11 +66,9 @@ async def probe(months: int, keys: list[str], show: bool, out: Path | None) -> i
                 for post in posts:
                     if show:
                         print(f"   {post.external_id:>9} {post.text.splitlines()[0][:110]}")
-                    rows.append({
-                        "source": post.source, "external_id": post.external_id,
-                        "text": post.text, "url": post.url, "author": post.author,
-                        "created_at": post.created_at, "context": list(post.context),
-                    })
+                    # Every field but `raw` — the whole Algolia hit, which
+                    # replay.py fills with the row instead.
+                    rows.append({k: v for k, v in dataclasses.asdict(post).items() if k != "raw"})
                 if show and posts:
                     print()
     if out is not None:
