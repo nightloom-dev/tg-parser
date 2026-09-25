@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS pending (
     -- order. A restart before its card went out finishes the card, where it
     -- used to fold the post into an order nobody was ever sent.
     order_id    INTEGER,
+    -- Tries that ended without a verdict, and how many of those came while
+    -- the model was answering other posts — the ones that say it is this post
+    -- that fails, not the model. A post is set aside until `not_before`
+    -- rather than dropped; see pipeline._setback.
+    fails       INTEGER NOT NULL DEFAULT 0,
+    strikes     INTEGER NOT NULL DEFAULT 0,
+    not_before  REAL NOT NULL DEFAULT 0,
     UNIQUE (source, external_id)
 );
 
@@ -250,6 +257,12 @@ def connect() -> sqlite3.Connection:
         ("orders", "text_hash", "TEXT"),
         ("orders", "client", "TEXT"),
         ("orders", "text", "TEXT"),
+        # The queue as its first version wrote it had none of these.
+        ("pending", "stage", "INTEGER NOT NULL DEFAULT 0"),
+        ("pending", "order_id", "INTEGER"),
+        ("pending", "fails", "INTEGER NOT NULL DEFAULT 0"),
+        ("pending", "strikes", "INTEGER NOT NULL DEFAULT 0"),
+        ("pending", "not_before", "REAL NOT NULL DEFAULT 0"),
     ):
         if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -310,23 +323,54 @@ def enqueue(source: str, external_id: str, post: str) -> None:
 
 
 def pending(limit: int) -> list[sqlite3.Row]:
-    """The oldest posts still waiting for stage 1. Ids first, so a long queue
-    costs an index scan rather than parsing posts nobody asked for."""
+    """The oldest posts due for stage 1. Ids first, so a long queue costs an
+    index scan rather than parsing posts nobody asked for."""
     ids = [r["id"] for r in _db.execute(
-        "SELECT id FROM pending WHERE stage = 0 ORDER BY id LIMIT ?", (limit,)
+        "SELECT id FROM pending WHERE stage = 0 AND not_before <= ? ORDER BY id LIMIT ?",
+        (time.time(), limit),
     )]
+    return _posts(ids)
+
+
+def due_past_stage_1(skip: Collection[int]) -> list[sqlite3.Row]:
+    """Posts through stage 1 and due for what comes after it, minus `skip` —
+    the ones something is already working on."""
+    ids = [r["id"] for r in _db.execute(
+        "SELECT id FROM pending WHERE stage > 0 AND not_before <= ? ORDER BY id", (time.time(),)
+    ) if r["id"] not in skip]
+    return _posts(ids)
+
+
+def _posts(ids: list[int]) -> list[sqlite3.Row]:
     if not ids:
         return []
     return _db.execute(
-        f"SELECT id, post FROM pending WHERE id IN ({_marks(ids)}) ORDER BY id", ids
+        f"SELECT id, post, order_id FROM pending WHERE id IN ({_marks(ids)}) ORDER BY id", ids
     ).fetchall()
 
 
-def past_stage_1() -> list[sqlite3.Row]:
-    """Posts stage 1 let through that never got further — left by a restart."""
-    return _db.execute(
-        "SELECT id, post, order_id FROM pending WHERE stage > 0 ORDER BY id"
-    ).fetchall()
+def next_due(stage: int) -> float | None:
+    """When the earliest post set aside at `stage` (0, or past stage 1) is due
+    again, if any is."""
+    row = _db.execute(
+        "SELECT MIN(not_before) at FROM pending WHERE not_before > ? AND"
+        + (" stage = 0" if stage == 0 else " stage > 0"),
+        (time.time(),),
+    ).fetchone()
+    return row["at"]
+
+
+def set_aside(pending_id: int, not_before: float, strike: bool) -> tuple[int, int]:
+    """A try without a verdict: counted, and the post put off until
+    `not_before`. Answers (fails, strikes) as they stand now."""
+    with _db:
+        _db.execute(
+            "UPDATE pending SET fails = fails + 1, strikes = strikes + ?, not_before = ?"
+            " WHERE id = ?",
+            (int(strike), not_before, pending_id),
+        )
+    row = _db.execute("SELECT fails, strikes FROM pending WHERE id = ?", (pending_id,)).fetchone()
+    return (row["fails"], row["strikes"]) if row else (0, 0)
 
 
 def pending_count(stage: int | None = None) -> int:
@@ -338,11 +382,16 @@ def pending_count(stage: int | None = None) -> int:
 
 def screened(passed: Iterable[int], dropped: Iterable[int]) -> None:
     """Stage 1's answer on a batch, in one transaction: the posts it let
-    through move on, the rest leave the queue."""
+    through move on, with stage 2's tries still to come, and the rest leave
+    the queue."""
     passed, dropped = list(passed), list(dropped)
     with _db:
         if passed:
-            _db.execute(f"UPDATE pending SET stage = 1 WHERE id IN ({_marks(passed)})", passed)
+            _db.execute(
+                "UPDATE pending SET stage = 1, fails = 0, strikes = 0, not_before = 0"
+                f" WHERE id IN ({_marks(passed)})",
+                passed,
+            )
         if dropped:
             _db.execute(f"DELETE FROM pending WHERE id IN ({_marks(dropped)})", dropped)
 
@@ -389,6 +438,17 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     sent = _db.execute(
         "DELETE FROM deliveries WHERE order_id NOT IN (SELECT id FROM orders)"
     ).rowcount
+    # A post still queued after as long as its claim is kept has been tried
+    # all week and never answered — and past this point its source could hand
+    # it over again anyway. Named one by one: this is the only place a queued
+    # post is ever given up.
+    stale = _db.execute(
+        "SELECT source, external_id, fails FROM pending WHERE at < ?", (now() - max_age,)
+    ).fetchall()
+    for row in stale:
+        log.error("gave up on %s/%s: queued for a week, %d tries without a verdict",
+                  row["source"], row["external_id"], row["fails"])
+    _db.execute("DELETE FROM pending WHERE at < ?", (now() - max_age,))
     _db.commit()
     # Only when it removed something: the sweep runs hourly, and twenty-four
     # lines a day of "nothing to do" is a tenth of the buffer /logs reads from.

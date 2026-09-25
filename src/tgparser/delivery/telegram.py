@@ -1314,10 +1314,12 @@ def status_lines() -> list[str]:
     if not registry.health:
         lines.append("Ни один источник ещё не стартовал.")
 
-    llm_state = "ошибок подряд: " + str(llm._fails) if llm._fails else "отвечает"
-    if paused := llm.paused():
-        # The queue number next to it is then the backlog, not the traffic.
-        llm_state = f"на паузе ({html.escape(', '.join(paused))}), {llm_state}"
+    # Per model, the way the pause is: the queue number next to a paused one
+    # is the backlog, not the traffic.
+    llm_state = "; ".join(
+        f"{html.escape(model)} — " + ("на паузе, " if paused else "") + f"ошибок подряд: {fails}"
+        for model, fails, paused in llm.state()
+    ) or "отвечает"
     lines += [
         "",
         f"⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {store.pending_count()}"

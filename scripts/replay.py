@@ -137,8 +137,11 @@ async def run(path: Path) -> None:
     # A post leaves the queue only once it is finished with — stage 2, the
     # draft, the score and the card logged — so an empty queue is the end of
     # the run, not the end of stage 1. A provider that is down holds it here
-    # until it is back, the same as it holds the bot.
-    while store.pending_count():
+    # until it is back, the same as it holds the bot. A post stage 2 struck out
+    # on would be tried again in hours; the run does not wait for those.
+    while store.conn().execute(
+        "SELECT COUNT(*) FROM pending WHERE stage = 0 OR strikes < ?", (pipeline.STRIKES,)
+    ).fetchone()[0]:
         await asyncio.sleep(0.5)
     worker.cancel()
 

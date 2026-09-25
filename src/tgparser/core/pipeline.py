@@ -25,6 +25,7 @@ import contextvars
 import dataclasses
 import json
 import logging
+import time
 from collections import Counter
 
 from . import dedup, llm, notify, store
@@ -43,6 +44,29 @@ _current: contextvars.ContextVar[int | None] = contextvars.ContextVar("pending",
 # Set by `sink`, so a quiet pipeline wakes up for a new post instead of polling
 # the table. Made by run(), inside the loop it belongs to.
 _arrived: asyncio.Event | None = None
+# Set when a post is set aside or passed through, so the dispatcher looks at
+# the clock again. Made by run(), like `_arrived`.
+_wake: asyncio.Event | None = None
+# Rows past stage 1 that a task is working on right now. In memory on purpose:
+# after a restart nothing is, and every row left is picked up again.
+_running: set[int] = set()
+# For each row that has been tried: how many answers its model had given at
+# its last failed try (or when it was first taken). A row that fails again
+# after that number moved failed while the model answered others.
+_marks: dict[int, int] = {}
+
+# Strikes — failures while the model answered others — before a post is taken
+# to be the problem itself: stage 1 then passes it through, like any batch it
+# cannot read, and stage 2 counts it `unparsed` and tries it only rarely.
+STRIKES = 3
+# How often a post stage 2 has struck out on is still tried. Not never: on a
+# bad day a provider fails at random, and a post that was only unlucky is
+# read on one of these, until the retention sweep gives it up after a week.
+STRUCK_OUT_EVERY = 6 * 3600
+
+
+class NoVerdict(Exception):
+    """Stage 2 could not be had for this post, this time."""
 
 _POST_FIELDS = frozenset(f.name for f in dataclasses.fields(Post))
 
@@ -205,14 +229,10 @@ async def _handle(post: Post) -> None:
     async with _parse_slots:
         try:
             payload = await llm.parse(post.context, post.text)
-        except Exception:
-            # No verdict, and only because this request failed while the model
-            # answered others (see llm._json_call) — an outage waits instead.
-            # Its own counter, because "мимо" is where a failure used to hide
-            # as a non-order.
-            store.bump(post.source, "unparsed")
-            log.exception("%s: stage 2 gave no verdict on %s", post.source, post.url)
-            return
+        except Exception as exc:
+            # Not "not an order": that is how a night of rate limits once went
+            # into "мимо". The post is set aside and tried again (_setback).
+            raise NoVerdict(f"{type(exc).__name__}: {exc}") from exc
         # Once the verdict is in, not before a call that may wait out a night.
         store.bump(post.source, "smart")
     if payload is None:
@@ -237,11 +257,14 @@ async def _handle(post: Post) -> None:
 async def _process(pending_id: int, post: Post, order_id: int | None = None) -> None:
     """Everything after stage 1 for one post, then off the queue.
 
-    Whatever happened to it, save being cut short: a shutdown leaves the row
-    where it is, and the next start picks it up at stage 2 — or, if it had
-    become an order by then, at that order's card.
+    Off the queue only with a verdict, or with its card sent. Anything short of
+    that sets it aside for another try (_setback) — a stage 2 with no answer,
+    a card Telegram would not take. A shutdown leaves the row where it is, and
+    the next start picks it up at stage 2, or at its card if it had become an
+    order by then.
     """
     _current.set(pending_id)
+    _marks.setdefault(pending_id, llm.answered(cfg.model_smart))
     try:
         if order_id is None:
             await _handle(post)
@@ -249,28 +272,129 @@ async def _process(pending_id: int, post: Post, order_id: int | None = None) -> 
             await _resume(order_id, post)
     except asyncio.CancelledError:
         raise
+    except NoVerdict as exc:
+        log.warning("%s: stage 2 gave no verdict on %s: %s", post.source, post.url, exc)
+        _setback(pending_id, post, cfg.model_smart, stage=1)
     except Exception:
-        # Past stage 2, so the order is already stored: logged, not tried again.
-        log.exception("%s: post %s failed after stage 1", post.source, post.external_id)
-    store.done([pending_id])
+        # Past stage 2. The order is stored and the row knows it, so the next
+        # try goes straight to the card, and whoever already has it is skipped.
+        log.exception("%s: post %s failed after stage 2, will try again",
+                      post.source, post.external_id)
+        _setback(pending_id, post, None, stage=1)
+    else:
+        store.done([pending_id])
+        _marks.pop(pending_id, None)
+    finally:
+        _running.discard(pending_id)
+
+
+def _setback(pending_id: int, post: Post, model: str | None, stage: int) -> None:
+    """Set a post aside after a try without a verdict, and decide what next.
+
+    The one question is whose fault it was. If `model` has answered other posts
+    since this one last failed, the post is the problem — a strike. If it has
+    not, the model is down, whatever the error said, and nothing counts against
+    the post: it is tried again in LLM_RETRY_MIN, doubling to LLM_RETRY_MAX, as
+    long as that lasts. Its slot is free meanwhile, so five bad posts cannot
+    hold stage 2 shut for everybody else.
+
+    At STRIKES a post in stage 1 goes to stage 2 on its own; one in stage 2 is
+    counted `unparsed` and from then on tried every STRUCK_OUT_EVERY.
+    """
+    strike = model is not None and llm.answered(model) > _marks.get(pending_id, 0)
+    if model is not None:
+        _marks[pending_id] = llm.answered(model)
+    row = store.conn().execute(
+        "SELECT fails, strikes FROM pending WHERE id = ?", (pending_id,)
+    ).fetchone()
+    if row is None:
+        return
+    fails, strikes = row["fails"] + 1, row["strikes"] + strike
+    if stage == 0 and strikes >= STRIKES:
+        log.warning("%s: stage 1 keeps failing on %s alone, passing it through",
+                    post.source, post.url)
+        store.screened([pending_id], [])
+        _marks.pop(pending_id, None)
+        if _wake is not None:
+            _wake.set()
+        return
+    delay = min(cfg.llm_retry_min * 2 ** min(fails - 1, 20), cfg.llm_retry_max)
+    if stage == 1 and strikes >= STRIKES:
+        delay = STRUCK_OUT_EVERY
+        if strikes == STRIKES and strike:
+            store.bump(post.source, "unparsed")
+            log.error("%s: no verdict on %s after %d tries while the model answered others;"
+                      " trying it again every %dh", post.source, post.url, fails,
+                      STRUCK_OUT_EVERY // 3600)
+    store.set_aside(pending_id, time.time() + delay, strike)
+    if _wake is not None:
+        _wake.set()
 
 
 async def _resume(order_id: int, post: Post) -> None:
-    """Finish the card of an order a restart caught between being stored and
-    being sent. Destinations that already have it are not sent it again."""
+    """Finish the card of an order whose card did not go out — a restart, or
+    Telegram — before the post leaves the queue."""
     row = store.get_order(order_id)
     if row is None:
         log.warning("order %s is gone, its card cannot be finished", order_id)
         return
-    log.info("order %s: finishing the card a restart interrupted", order_id)
-    await _complete(order_id, json.loads(row["payload"]), post)
+    payload = json.loads(row["payload"])
+    if store.list_deliveries(order_id):
+        # Some chats have the card already, as it was: the rest get the same
+        # one, without asking for a score or a draft it never had.
+        await notify.deliver(order_id, payload, json.loads(row["links"]))
+        return
+    log.info("order %s: finishing a card that did not go out", order_id)
+    await _complete(order_id, payload, post)
+
+
+async def _dispatcher() -> None:
+    """Starts the posts past stage 1 as they come due — set aside after a try,
+    passed through by stage 1, or left by the last stop.
+
+    A task of its own, next to the consumer: the consumer can spend hours
+    waiting out the stage-1 model's limit, and a post waiting for stage 2 or
+    for its card has no business waiting on that model.
+    """
+    assert _wake is not None, "run() makes the event"
+    while True:
+        try:
+            _dispatch()
+            due = store.next_due(stage=1)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("dispatch failed")
+            due = int(time.time()) + 2
+        _wake.clear()
+        # A hair past it, so the post is due for sure when the query runs.
+        timeout = None if due is None else max(0.0, due - time.time()) + 0.01
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(_wake.wait(), timeout)
+
+
+def _dispatch() -> None:
+    """A task for every post past stage 1 that is due and has none."""
+    for row in store.due_past_stage_1(_running):
+        try:
+            post = _load(row["post"])
+        except Exception:
+            # Only a row written by some other version could do this, and
+            # reading it again would fail the same way.
+            log.exception("queued post %s cannot be read, dropped", row["id"])
+            store.done([row["id"]])
+            continue
+        _running.add(row["id"])
+        asyncio.create_task(_process(row["id"], post, row["order_id"]))
 
 
 async def _next_batch() -> list[tuple[int, Post]]:
     """One post minimum, then whatever else shows up within classify_wait.
 
-    Oldest first. The consumer is the only reader of stage 0 and reads one
-    batch at a time, so a batch still being classified cannot be taken twice.
+    Oldest first, among those due — which is why the wait also ends when the
+    next post set aside comes due. The consumer is the only reader of stage 0
+    and reads one batch at a time, so a batch still being classified cannot be
+    taken twice.
     """
     assert _arrived is not None, "run() makes the event"
     loop = asyncio.get_running_loop()
@@ -285,6 +409,9 @@ async def _next_batch() -> list[tuple[int, Post]]:
         # arrives in between cannot be missed: it sets the event after.
         _arrived.clear()
         timeout = None if deadline is None else deadline - loop.time()
+        if (due := store.next_due(stage=0)) is not None:
+            until = max(0.0, due - time.time()) + 0.01
+            timeout = until if timeout is None else min(timeout, until)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(_arrived.wait(), timeout)
     batch = []
@@ -292,8 +419,6 @@ async def _next_batch() -> list[tuple[int, Post]]:
         try:
             batch.append((row["id"], _load(row["post"])))
         except Exception:
-            # Only a row written by some other version could do this, and
-            # reading it again would fail the same way.
             log.exception("queued post %s cannot be read, dropped", row["id"])
             store.done([row["id"]])
     return batch
@@ -302,15 +427,28 @@ async def _next_batch() -> list[tuple[int, Post]]:
 async def _screen(batch: list[tuple[int, Post]]) -> None:
     """Stage 1 over one batch: the misses leave the queue, the hits go on."""
     posts = [post for _, post in batch]
-    mask = await llm.classify([p.text for p in posts])
+    for pid, _ in batch:
+        _marks.setdefault(pid, llm.answered(cfg.model_cheap))
+    try:
+        mask = await llm.classify([p.text for p in posts])
+    except llm.Stalled as exc:
+        # The model failed like an outage, and nothing else was answered
+        # meanwhile. Set aside, not held: the next batch is somebody else's.
+        log.warning("stage-1 got no answer for %d post(s), set aside: %s", len(batch), exc)
+        for pid, post in batch:
+            _setback(pid, post, cfg.model_cheap, stage=0)
+        return
     hits = [(pid, post) for (pid, post), keep in zip(batch, mask, strict=True) if keep]
     # Nothing is written until stage 1 has answered, so a batch that waited out
     # an outage and a restart is simply read again. After this line it is not:
     # its hits start at stage 2 on the next start.
     store.screened((pid for pid, _ in hits),
                    (pid for (pid, _), keep in zip(batch, mask, strict=True) if not keep))
-    for pid, post in hits:
-        asyncio.create_task(_process(pid, post))
+    for pid, _ in batch:
+        _marks.pop(pid, None)
+    if hits and _wake is not None:
+        # Started by the dispatcher, like every post past stage 1.
+        _wake.set()
     # A batch deliberately spans sources, so the cheap model is billed
     # per request but counted per message — that is the only per-source
     # number that means anything here.
@@ -322,31 +460,26 @@ async def _screen(batch: list[tuple[int, Post]]) -> None:
 
 
 async def run() -> None:
-    global _arrived
-    _arrived = asyncio.Event()
-    # Left by the last stop: posts stage 1 had let through go straight on,
-    # the rest are simply the head of the queue.
-    resumed = store.past_stage_1()
-    for row in resumed:
-        try:
-            post = _load(row["post"])
-        except Exception:
-            log.exception("queued post %s cannot be read, dropped", row["id"])
-            store.done([row["id"]])
-            continue
-        asyncio.create_task(_process(row["id"], post, row["order_id"]))
+    global _arrived, _wake
+    _arrived, _wake = asyncio.Event(), asyncio.Event()
+    _running.clear()
+    _marks.clear()
     if left := store.pending_count():
         log.info("%d post(s) still queued from before the restart, %d of them past stage 1",
-                 left, len(resumed))
-    while True:
-        try:
-            batch = await _next_batch()
-            if batch:
-                await _screen(batch)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # The batch is still in the table at stage 0, so nothing is lost:
-            # the next round reads it again.
-            log.exception("pipeline iteration failed")
-            await asyncio.sleep(2)
+                 left, left - store.pending_count(stage=0))
+    dispatcher = asyncio.create_task(_dispatcher())
+    try:
+        while True:
+            try:
+                batch = await _next_batch()
+                if batch:
+                    await _screen(batch)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # The batch is still in the table at stage 0, so nothing is
+                # lost: the next round reads it again.
+                log.exception("pipeline iteration failed")
+                await asyncio.sleep(2)
+    finally:
+        dispatcher.cancel()
