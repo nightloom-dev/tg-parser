@@ -16,6 +16,7 @@ os.environ.pop("SCORE_TIERS", None)
 
 import asyncio  # noqa: E402
 import contextlib  # noqa: E402
+import email.utils  # noqa: E402
 import functools  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
@@ -25,6 +26,9 @@ import time  # noqa: E402
 from collections import Counter  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
 from difflib import SequenceMatcher  # noqa: E402
+
+import httpx2  # noqa: E402
+import openai  # noqa: E402
 
 from src.tgparser.core import (  # noqa: E402
     config,
@@ -1020,6 +1024,300 @@ def test_a_stray_model_costs_a_retry_not_the_batch():
         llm._fails, llm._alerted_at = 0, None
 
 
+# --- a provider that is down -------------------------------------------------
+
+def api_error(status: int, body: object = None, headers: dict | None = None) -> openai.APIStatusError:
+    """A provider's error, the way the openai SDK raises it."""
+    request = httpx2.Request("POST", "https://llm.test/v1/chat/completions")
+    response = httpx2.Response(status, request=request, headers=headers or {})
+    kind = {400: openai.BadRequestError, 401: openai.AuthenticationError,
+            403: openai.PermissionDeniedError, 429: openai.RateLimitError}.get(status)
+    kind = kind or (openai.InternalServerError if status >= 500 else openai.APIStatusError)
+    return kind(f"Error code: {status} - {body}", response=response, body=body)
+
+
+def answered(content: str):
+    return type("R", (), {"choices": [type("C", (), {
+        "message": type("M", (), {"content": content})})]})
+
+
+def daily_limit(reset_in: float) -> openai.RateLimitError:
+    """Last night's error, word for word where it matters: OpenRouter puts the
+    reset into the body, as an epoch in milliseconds."""
+    return api_error(429, {"error": {
+        "message": "Rate limit exceeded: free-models-per-day-high-balance. ",
+        "code": 429,
+        "metadata": {"headers": {
+            "X-RateLimit-Limit": "1000", "X-RateLimit-Remaining": "0",
+            "X-RateLimit-Reset": str(int((time.time() + reset_in) * 1000)),
+        }},
+    }})
+
+
+@contextlib.contextmanager
+def provider(create, retry_min: float = 0.01, retry_max: float = 0.05):
+    """llm.client answering through `create`, the outage state of a fresh
+    process, retries in hundredths of a second, and the alerts in a list."""
+    class Fake:
+        class chat:
+            class completions:
+                pass
+
+    Fake.chat.completions.create = staticmethod(create)
+    alerts: list[str] = []
+
+    async def fake_alert(text):
+        alerts.append(text)
+
+    saved = llm.client, llm._probe, cfg.llm_retry_min, cfg.llm_retry_max, notify.alert
+    # A lock remembers the loop it first waited in, and every check is a new one.
+    llm.client, llm._probe = (lambda: Fake), asyncio.Lock()
+    cfg.llm_retry_min, cfg.llm_retry_max, notify.alert = retry_min, retry_max, fake_alert
+    llm._up()
+    llm._fails, llm._alerted_at = 0, None
+    try:
+        yield alerts
+    finally:
+        llm.client, llm._probe, cfg.llm_retry_min, cfg.llm_retry_max, notify.alert = saved
+        llm._up()
+        llm._fails, llm._alerted_at = 0, None
+
+
+def test_what_counts_as_the_provider_being_down():
+    """Down is about the provider or the account; anything else is about the
+    one request, and waiting would not change its answer."""
+    for status in (401, 402, 404, 408, 429, 500, 502, 503):
+        assert llm._outage(api_error(status)), status
+    for status in (400, 403, 413, 422):
+        assert not llm._outage(api_error(status)), status
+    request = httpx2.Request("POST", "https://llm.test")
+    assert llm._outage(openai.APIConnectionError(request=request))
+    assert llm._outage(openai.APITimeoutError(request=request))
+    assert not llm._outage(RuntimeError("401 subscription expired")), \
+        "only what the provider said, never a guess from the words"
+
+
+def test_the_reset_is_read_wherever_the_provider_puts_it():
+    now = time.time()
+    assert 3590 < llm._reset_after(daily_limit(3600)) <= 3600, "OpenRouter: the body, in ms"
+    assert llm._reset_after(api_error(429, None, {"Retry-After": "7"})) == 7.0
+    date = email.utils.formatdate(now + 120, usegmt=True)
+    assert 110 < llm._reset_after(api_error(429, None, {"Retry-After": date})) <= 120, \
+        "Retry-After as a date"
+    assert 50 < llm._reset_after(api_error(429, None, {"X-RateLimit-Reset": str(int(now + 60))})) <= 60, \
+        "an epoch in seconds"
+    assert llm._reset_after(api_error(429, None, {"x-ratelimit-reset": "30"})) == 30.0, \
+        "or the delay itself"
+    for nothing in (api_error(429), api_error(429, "<html>busy</html>"),
+                    api_error(503, {"error": {"metadata": "x"}}), RuntimeError("no response")):
+        assert llm._reset_after(nothing) is None, nothing
+
+
+def test_last_nights_rate_limit_is_waited_out_not_answered_no():
+    """A night of 429s used to go into "мимо", post by post, while the alert
+    said the pipeline had stopped. The call now waits for the reset the
+    provider named and then answers — however many tries that takes."""
+    calls = []
+    failures = llm._JSON_ATTEMPTS + 1  # more than the retries an answer gets
+
+    async def create(**kw):
+        calls.append(time.monotonic())
+        if len(calls) <= failures:
+            raise daily_limit(0.1)
+        return answered('{"ids": [0]}')
+
+    saved = cfg.llm_alert_after
+    cfg.llm_alert_after = 2
+    try:
+        with provider(create, retry_min=0.01, retry_max=5.0) as alerts:
+            assert asyncio.run(llm.classify(["ищу разработчика", "мем"])) == [True, False], \
+                "the batch is classified, not waved through to stage 2"
+            assert len(calls) == failures + 1
+            assert all(b - a >= 0.08 for a, b in zip(calls, calls[1:])), \
+                "each try waits for the reset, not for the backoff"
+            assert llm._down_until is None and llm._fails == 0
+            warned = alerts[0]
+            assert "не теряются" in warned and "в очереди" in warned, \
+                "the admins hear that the posts are kept, not that parsing stopped"
+            assert "сбросится в" in warned, "and when the provider says it is back"
+            assert "free-models-per-day" in warned, "with the provider's own words"
+            assert "снова отвечает" in alerts[-1]
+    finally:
+        cfg.llm_alert_after = saved
+
+
+def test_a_long_reset_is_still_asked_about_every_few_minutes():
+    """A daily limit resets at midnight UTC, but credits bought at nine in the
+    morning lift it at nine: the provider is asked again after LLM_RETRY_MAX."""
+    with provider(None, retry_min=15, retry_max=600):
+        assert llm._hold(daily_limit(10 * 3600), probe=False) == 600
+        assert llm._resume_at is not None and llm._resume_at - time.time() > 9 * 3600, \
+            "the reset itself is kept for the alert"
+        assert 39 < llm._hold(daily_limit(40), probe=True) <= 40, "a nearer one is waited out"
+        assert llm._hold(daily_limit(0.5), probe=True) == 15, "never sooner than LLM_RETRY_MIN"
+        assert llm._hold(daily_limit(-5), probe=True) == 15, "nor a reset already gone"
+        llm._up()
+        assert llm._hold(api_error(503), probe=False) == 15
+        assert llm._hold(api_error(503), probe=True) == 30, "no reset named: the backoff doubles"
+        assert llm._hold(api_error(503), probe=False) <= 30, \
+            "a call already in flight joins the wait instead of doubling it again"
+        for _ in range(10):
+            wait = llm._hold(api_error(503), probe=True)
+        assert wait == 600, "up to LLM_RETRY_MAX"
+
+
+def test_a_provider_that_is_down_is_asked_by_one_call_at_a_time():
+    """Five calls fail together; after that one of them at a time goes to see
+    whether the provider is back, and all five get their answer once it is."""
+    state = {"down": True, "calls": 0, "probing": 0, "most": 0}
+    first_wave = asyncio.Event()
+
+    async def create(**kw):
+        state["calls"] += 1
+        probing = state["calls"] > 5 and state["down"]
+        if probing:
+            state["probing"] += 1
+            state["most"] = max(state["most"], state["probing"])
+        try:
+            if state["calls"] <= 5:
+                await first_wave.wait()
+            else:
+                await asyncio.sleep(0.005)
+            if state["down"]:
+                raise api_error(503, {"error": {"message": "no provider available"}})
+            return answered('{"ok": %d}' % state["calls"])
+        finally:
+            if probing:
+                state["probing"] -= 1
+
+    async def go():
+        calls = [asyncio.create_task(llm._json_call("m", "s", str(i))) for i in range(5)]
+        while state["calls"] < 5:
+            await asyncio.sleep(0)
+        first_wave.set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert llm._backoff == cfg.llm_retry_min, \
+            "five calls failing at once are one failure, not five doublings"
+        await asyncio.sleep(0.3)
+        assert state["most"] == 1, "never more than one call at a time while it is down"
+        assert llm._fails >= cfg.llm_alert_after
+        state["down"] = False
+        return await asyncio.wait_for(asyncio.gather(*calls), 5)
+
+    with provider(create, retry_min=0.02, retry_max=0.05):
+        first_wave = asyncio.Event()
+        results = asyncio.run(go())
+    assert len(results) == 5 and all("ok" in r for r in results)
+
+
+def test_a_refused_request_is_retried_and_is_not_an_outage():
+    """400 is about this request: retried like an answer with no JSON — behind a
+    router alias the next call is another model — then raised as it was."""
+    calls = []
+
+    async def create(**kw):
+        calls.append(kw)
+        raise api_error(400, {"error": {"message": "Provider returned error"}})
+
+    with provider(create):
+        try:
+            asyncio.run(llm._json_call("m", "s", "u"))
+        except openai.BadRequestError:
+            pass
+        else:
+            raise AssertionError("a refusal still ends in a raise")
+        assert len(calls) == llm._JSON_ATTEMPTS
+        assert llm._down_until is None, "one request refused is not the provider down"
+        assert llm._fails == 1, "one call, one failure"
+        assert asyncio.run(llm.classify(["a", "b"])) == [True, True], \
+            "and stage 1 still waves a refused batch through to stage 2"
+
+
+def test_stage_2_without_a_verdict_is_not_counted_as_junk():
+    """No verdict is not "not an order": its own counter, and the reason in the log."""
+    source = "noverdict:feed"
+
+    async def refused(context, candidate):
+        raise api_error(400, {"error": {"message": "Provider returned error"}})
+
+    saved = llm.parse
+    llm.parse = refused
+    quiet = logging.getLogger("src.tgparser.core.pipeline")
+    level = quiet.level
+    quiet.setLevel(logging.CRITICAL)
+    try:
+        asyncio.run(pipeline._handle(post(source, "1", "нужен бот на aiogram", "https://t.me/c/9/1")))
+    finally:
+        llm.parse = saved
+        quiet.setLevel(level)
+    today = store.day()
+    counts = store.stats_between(today, today)[source]
+    assert counts.get("unparsed") == 1 and "dropped" not in counts, counts
+
+
+def test_posts_wait_out_an_outage_and_a_restart_in_the_queue():
+    """The whole of it: the provider goes down, the posts stay queued, the
+    process restarts in the middle, and once the provider is back every post
+    gets its verdict — and only then leaves the queue."""
+    feed = "outage:feed"
+    state = {"down": True}
+
+    async def create(**kw):
+        if state["down"]:
+            raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
+        if kw["model"] == cfg.model_cheap:
+            ids = list(range(kw["messages"][1]["content"].count("### ")))
+            return answered(json.dumps({"ids": ids}))
+        return answered('{"is_order": false}')
+
+    async def settle(check, seconds=5.0):
+        for _ in range(int(seconds / 0.02)):
+            if check():
+                return
+            await asyncio.sleep(0.02)
+        raise AssertionError("never settled")
+
+    async def stop(worker):
+        worker.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await worker
+
+    async def go():
+        drain()
+        for i in range(3):
+            assert await pipeline.sink(post(feed, str(i), f"нужен бот {i}", f"https://t.me/c/5/{i}"))
+        worker = asyncio.create_task(pipeline.run())
+        await settle(lambda: llm._fails >= 3)
+        assert store.pending_count() == 3, "nothing leaves the queue while the provider is down"
+        # A restart in the middle of the outage: a deploy, a crash, a reboot.
+        await stop(worker)
+        assert store.pending_count() == 3, "and nothing is lost to a restart"
+        worker = asyncio.create_task(pipeline.run())
+        await asyncio.sleep(0.05)
+        assert store.pending_count() == 3
+        state["down"] = False
+        await settle(lambda: store.pending_count() == 0)
+        await stop(worker)
+
+    saved = cfg.classify_wait
+    cfg.classify_wait = 0.01
+    try:
+        with provider(create, retry_min=0.01, retry_max=0.02) as alerts:
+            asyncio.run(go())
+    finally:
+        cfg.classify_wait = saved
+        pipeline._arrived = None
+    today = store.day()
+    counts = store.stats_between(today, today)[feed]
+    assert counts["seen"] == 3 and counts["cheap"] == 3, \
+        "read once, however long it waited and however often it was restarted"
+    assert counts["dropped"] == 3 and "unparsed" not in counts, \
+        "each got a verdict from the model, and not while it was away"
+    assert any("в очереди 3" in text for text in alerts), "the alert counts the backlog"
+    assert "снова отвечает" in alerts[-1]
+
+
 def test_tier_b_stays_out_of_group_feeds():
     store.add_target(-1005555555555, 7, "Команда / Заказы")
     store.add_subscriber(4242)
@@ -1127,20 +1425,24 @@ def test_sink_claims_each_post_once_per_source():
     # A feed of its own, so the count below is this test's and nobody else's.
     feed = "demo:feed"
 
+    # Queued is stored: the row is all there is of a post until the pipeline
+    # is done with it, so it has to come back exactly as it went in.
+    whole = Post(source=feed, external_id="abc123", text="нужен бот", url="https://demo.test/1",
+                 author="@client", created_at=1700000000, context=("до", "него"),
+                 raw={"chat_id": -1, "nested": [1, {"a": None}]})
+
     async def go():
-        first = post(feed, "abc123", "нужен бот", "https://demo.test/1")
-        assert await pipeline.sink(first) is True
-        assert await pipeline.sink(first) is False, "the same post is never queued twice"
+        drain()  # whatever an earlier check left queued is not this one's
+        assert await pipeline.sink(whole) is True
+        assert await pipeline.sink(whole) is False, "the same post is never queued twice"
         # The same id on another platform is a different post entirely — which
         # is why the claim key carries the source.
         assert await pipeline.sink(post("telegram:-1", "abc123", "x", "l")) is True
-        drained = []
-        while not pipeline.queue.empty():
-            drained.append(pipeline.queue.get_nowait())
-        return drained
+        return drain()
 
     drained = asyncio.run(go())
-    assert [p.source for p in drained] == [feed, "telegram:-1"]
+    assert [p.source for p in drained] == [feed, "telegram:-1"], "oldest first"
+    assert drained[0] == whole, "context, raw, the date: all of it"
     today = store.day()
     assert store.stats_between(today, today)[feed]["seen"] == 1, \
         "a post counts once, however many times it is offered"
@@ -1338,10 +1640,10 @@ def recent(rows: list[dict], age: int = 60) -> list[dict]:
 
 
 def drain() -> list[Post]:
-    out = []
-    while not pipeline.queue.empty():
-        out.append(pipeline.queue.get_nowait())
-    return out
+    """Everything the sources queued, taken off the queue as the pipeline would."""
+    rows = store.pending(10**6)
+    store.done(row["id"] for row in rows)
+    return [pipeline._load(row["post"]) for row in rows]
 
 
 def test_reddit_reads_an_entry_the_way_reddit_writes_one():

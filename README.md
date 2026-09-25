@@ -432,13 +432,15 @@ platforms sit in one report and each chat still keeps its own row:
 | `replies` | got a drafted reply to the client |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
 | `dropped` | stage 2 found no offer of work at all |
+| `unparsed` | stage 2 gave no verdict: the request was refused, or no answer held JSON |
 | `failed` | was an order, and the card never reached a destination |
 | `rej:<reason>` | why it was refused — stage 2's reason, or the mailbox's verdict |
 | `label:ours`, `label:any` | a forum card that was, or was not, our kind of work |
 
 `failed` is deliberately not `dropped`: those above it were never orders, this
 one was and was lost on the way out, and counting the two together is how an
-outage hides inside a healthy-looking "мимо" column.
+outage hides inside a healthy-looking "мимо" column. `unparsed` is kept apart
+for the same reason: nobody knows whether those were orders.
 
 Stage 1 batches messages from *different* sources — different platforms,
 even — into one request, so the cheap model is billed per request but counted
@@ -541,13 +543,34 @@ different space-separated list, or to nothing, to change that.
 
 ## When the provider dies
 
-Every LLM failure is handled quietly by design — stage 1 passes the batch
-through, stage 2 returns nothing — so an expired subscription or a revoked key
-looks like a bot that simply stopped finding orders. After
-`LLM_ALERT_AFTER` consecutive failed requests (default 3) the admins get a DM
-with the error text, repeated every `LLM_ALERT_EVERY` seconds (default 1800)
-while it lasts, and once more when the provider answers again. Alerts never
-reach a bound topic, and a failed alert is logged rather than raised.
+Nothing is lost to it. A post is claimed and written to the `pending` table in
+one transaction the moment a source hands it over, and it leaves that table
+only when the pipeline has a verdict on it. The table is the queue: a restart
+reads whatever is left in it first, and a source never waits on the models to
+hand a post over.
+
+An outage — a rate limit (429), no credits (402), a dead key (401), the model
+or route gone (404), a timeout, a 5xx, a dropped connection — pauses the
+pipeline instead of failing it. The call waits and asks again, one call at a
+time while the provider is down, `LLM_RETRY_MIN` seconds later (default 15),
+doubling up to `LLM_RETRY_MAX` (default 600). When the provider names its
+reset — `Retry-After`, or OpenRouter's `X-RateLimit-Reset` in the error body —
+that moment is waited out instead, but the provider is still asked every
+`LLM_RETRY_MAX` seconds, so credits bought mid-way are picked up within
+minutes. New posts keep arriving and wait in the queue; once the provider
+answers, the backlog is read oldest first. `/status` shows the pause and the
+queue depth.
+
+Anything else refuses one request — a 400, a 403 for moderation — and is
+retried like an answer with no JSON in it (`LLM_JSON_ATTEMPTS`); after that
+stage 1 passes the batch through to stage 2, and stage 2 counts the post as
+`unparsed`.
+
+After `LLM_ALERT_AFTER` consecutive failed requests (default 3) the admins get
+a DM with the error text, how many posts are waiting and, when the provider
+said, when its limit resets — repeated every `LLM_ALERT_EVERY` seconds (default
+1800) while it lasts, and once more when the provider answers again. Alerts
+never reach a bound topic, and a failed alert is logged rather than raised.
 
 ## Reposts and duplicates
 

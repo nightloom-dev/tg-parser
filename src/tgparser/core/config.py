@@ -56,6 +56,14 @@ class Config:
     # cannot answer in JSON at all — retrying is what lands on one that
     # can. See core.llm._json_call for why that beats the fallback.
     llm_json_attempts = max(1, int(os.environ.get("LLM_JSON_ATTEMPTS", "3")))
+    # While the provider is down — a rate limit, no credits, a dead key, an
+    # outage — calls wait for it instead of failing, and the posts wait with
+    # them (see core.llm._request). The next try comes LLM_RETRY_MIN seconds
+    # later, doubling up to LLM_RETRY_MAX. A limit that names its reset is
+    # waited out to that moment, but asked again at least every LLM_RETRY_MAX,
+    # so credits bought mid-way are picked up within minutes, not at midnight.
+    llm_retry_min = max(1.0, float(os.environ.get("LLM_RETRY_MIN", "15")))
+    llm_retry_max = max(llm_retry_min, float(os.environ.get("LLM_RETRY_MAX", "600")))
 
     # --- Behaviour knobs ---
     db_path = os.environ.get("DB_PATH", "tgparser.db")

@@ -383,6 +383,9 @@ COUNTER_LABELS = (
     ("replies", "черновиков"),
     ("dupes", "дублей"),
     ("dropped", "мимо"),
+    # Sent to stage 2 and no verdict came back: refused, or no JSON in any
+    # answer. Not "мимо" — nobody knows whether it was an order.
+    ("unparsed", "не разобрано"),
     # Parsed, claimed, and then never delivered. Its own bucket because it is
     # the opposite problem to everything above it: those were not orders, this
     # one was, and it was lost on the way out.
@@ -553,6 +556,7 @@ def _overview(
             ("replies", "черновиков"),
             ("dupes", "дублей"),
             ("dropped", "мимо"),
+            ("unparsed", "не разобрано"),
             ("failed", "не доставлено"),
         )
         if total(kind)
@@ -1306,9 +1310,12 @@ def status_lines() -> list[str]:
         lines.append("Ни один источник ещё не стартовал.")
 
     llm_state = "ошибок подряд: " + str(llm._fails) if llm._fails else "отвечает"
+    if llm._down_until is not None:
+        # The queue number next to it is then the backlog, not the traffic.
+        llm_state = f"на паузе, {llm_state}"
     lines += [
         "",
-        f"⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {pipeline.queue.qsize()}"
+        f"⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {pipeline.waiting()}"
         f" · LLM {llm_state}",
         f"📤 Привязок: {len(store.list_targets())} · подписок: {len(store.list_subscribers())}",
         "",

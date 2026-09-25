@@ -14,16 +14,20 @@ couple of sentences and a year of app development gets a real proposal.
 """
 
 import asyncio
+import contextlib
+import email.utils
 import html
 import json
 import logging
 import re
+import time
 from collections.abc import Sequence
 from datetime import datetime
 
+import openai
 from openai import AsyncOpenAI
 
-from . import config, notify, profile
+from . import config, notify, profile, store
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -302,8 +306,9 @@ async def _health(exc: BaseException | None) -> None:
     """Watch the provider through the only signal we have: consecutive failures.
 
     One failure is a bad response; a run of them is the account, the key or the
-    endpoint. Nothing else notices — every call site already falls back quietly —
-    so an expired subscription would otherwise only show up in the log.
+    endpoint. Nothing else notices — an outage is waited out quietly in
+    _request, anything else falls back quietly at the call site — so an
+    expired subscription would otherwise only show up in the log.
     """
     global _fails, _alerted_at
     now = asyncio.get_running_loop().time()
@@ -314,7 +319,9 @@ async def _health(exc: BaseException | None) -> None:
         _fails = 0
         if _alerted_at is not None:
             _alerted_at = None
-            await notify.alert("✅ LLM снова отвечает.")
+            await notify.alert(
+                f"✅ LLM снова отвечает. Разбираю очередь: {store.pending_count()}."
+            )
         return
     _fails += 1
     if _fails < cfg.llm_alert_after:
@@ -323,10 +330,167 @@ async def _health(exc: BaseException | None) -> None:
         return
     _alerted_at = now
     await notify.alert(
-        f"🚨 <b>LLM не отвечает</b>\n{_fails} ошибок подряд, разбор сообщений стоит.\n\n"
+        f"🚨 <b>LLM не отвечает</b>\n{_fails} ошибок подряд. {_what_waits(exc)}\n\n"
         f"<code>{html.escape(f'{type(exc).__name__}: {exc}')[:600]}</code>\n\n"
         f"Проверь ключ, подписку и {html.escape(cfg.llm_base_url)}"
     )
+
+
+def _what_waits(exc: BaseException) -> str:
+    """What the admins are told happens to the messages meanwhile."""
+    if not _outage(exc):
+        # Refused, request by request: those posts are not waiting for anything.
+        return "Сообщения, на которых запрос падает, не разбираются — в /stats это «не разобрано»."
+    text = (
+        f"Разбор на паузе, сообщения не теряются: в очереди {store.pending_count()}. "
+        "Продолжу сам, как только LLM ответит."
+    )
+    if _resume_at is not None:
+        at = datetime.fromtimestamp(_resume_at, config.tz())
+        when = f"{at:%H:%M}" if at.date() == datetime.now(config.tz()).date() else f"{at:%d.%m %H:%M}"
+        text += f"\nЛимит провайдера сбросится в {when} ({html.escape(cfg.recap_tz)})."
+    return text
+
+
+# --- when the provider is down -----------------------------------------------
+
+# Statuses that are about the provider or the account, never about the one
+# request: the key (401), credits (402), the model or route not there (404),
+# a timeout (408), a rate limit (429), the provider itself (5xx). A call that
+# gets one waits and asks again, so the post behind it is answered later
+# rather than answered "no". Everything else refuses this request alone — 400,
+# 403 for moderation, 413, 422 — and is retried like an answer with no JSON.
+_OUTAGE_STATUSES = frozenset({401, 402, 404, 408, 429})
+
+
+def _outage(exc: BaseException) -> bool:
+    if isinstance(exc, openai.APIConnectionError):  # timeouts included
+        return True
+    return isinstance(exc, openai.APIStatusError) and (
+        exc.status_code in _OUTAGE_STATUSES or exc.status_code >= 500
+    )
+
+
+# Set while the provider is down: when the next call may go out, on the
+# monotonic clock, and the wall-clock moment the provider named for its reset,
+# if it named one — that one is only ever shown to people.
+_down_until: float | None = None
+_resume_at: float | None = None
+_backoff = 0.0
+# Held by the one call that goes out to see whether the provider is back.
+# Everybody else waits behind it rather than fails alongside it.
+_probe = asyncio.Lock()
+# A daily limit is the longest wait anyone names. A reset further out than
+# this is a misread header, and is not repeated to the admins as a time.
+_RESET_BELIEVABLE = 2 * 86400
+
+
+def _seconds(value: object) -> float | None:
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _reset_after(exc: BaseException) -> float | None:
+    """Seconds until the provider said it would take requests again, if it said.
+
+    Retry-After is the standard way, in seconds or as a date. OpenRouter says it
+    in the error body instead — metadata.headers.X-RateLimit-Reset, an epoch in
+    milliseconds — because the limit that tripped may be an upstream one.
+    """
+    headers: dict[str, object] = {}
+    response = getattr(exc, "response", None)
+    if response is not None:
+        headers.update((str(k).lower(), v) for k, v in response.headers.items())
+    body = getattr(exc, "body", None)
+    error = body.get("error", body) if isinstance(body, dict) else None
+    meta = error.get("metadata") if isinstance(error, dict) else None
+    extra = meta.get("headers") if isinstance(meta, dict) else None
+    if isinstance(extra, dict):
+        headers.update((str(k).lower(), v) for k, v in extra.items())
+    now = time.time()
+    retry = headers.get("retry-after")
+    if (delay := _seconds(retry)) is not None:
+        return delay
+    if retry:
+        with contextlib.suppress(TypeError, ValueError):
+            return email.utils.parsedate_to_datetime(str(retry)).timestamp() - now
+    if (reset := _seconds(headers.get("x-ratelimit-reset"))) is not None:
+        if reset > 1e11:  # an epoch in milliseconds
+            reset /= 1000
+        # An epoch in seconds, or from some providers the delay itself.
+        return reset - now if reset > 1e9 else reset
+    return None
+
+
+def _hold(exc: BaseException, probe: bool) -> float:
+    """Mark the provider down after `exc`. Seconds until the next try."""
+    global _down_until, _resume_at, _backoff
+    now = time.monotonic()
+    if _down_until is not None and not probe:
+        # Went out before the outage was noticed and failed with it: it joins
+        # the wait, rather than doubling the backoff once per call in flight.
+        return max(0.0, _down_until - now)
+    _backoff = cfg.llm_retry_min if _down_until is None else min(_backoff * 2, cfg.llm_retry_max)
+    wait, _resume_at = _backoff, None
+    if (reset := _reset_after(exc)) is not None:
+        # The provider's own word beats a guess, both ways: sooner than the
+        # backoff, though never sooner than LLM_RETRY_MIN, or later — up to
+        # LLM_RETRY_MAX, when it is asked anyway, because a limit can be
+        # lifted early by buying credits.
+        wait = min(max(reset, cfg.llm_retry_min), cfg.llm_retry_max)
+        if 0 < reset <= _RESET_BELIEVABLE:
+            _resume_at = time.time() + reset
+    _down_until = now + wait
+    return wait
+
+
+def _up() -> None:
+    global _down_until, _resume_at, _backoff
+    _down_until = _resume_at = None
+    _backoff = 0.0
+
+
+async def _request(**kw):
+    """client().chat.completions.create, however long the provider is away.
+
+    An outage is waited out here, so nothing above has to tell "the model said
+    no" from "the model was not there": a post only ever gets the first. While
+    the provider is down one call at a time goes out, at the pace _hold sets,
+    and the rest queue behind it. Anything but an outage is raised as it was.
+    """
+    while True:
+        probe = _down_until is not None
+        if probe:
+            await _probe.acquire()
+            if _down_until is None:
+                # The probe ahead of this one found the provider back.
+                _probe.release()
+                continue
+        try:
+            if probe:
+                await asyncio.sleep(max(0.0, _down_until - time.monotonic()))
+            resp = await client().chat.completions.create(**kw)
+        except Exception as exc:
+            if not _outage(exc):
+                if isinstance(exc, openai.APIStatusError):
+                    _up()  # it answered, if only to refuse
+                raise
+            # Before the lock is let go below, so the next in line already
+            # sleeps to the new time.
+            failure, wait = exc, _hold(exc, probe)
+        else:
+            _up()
+            return resp
+        finally:
+            if probe:
+                _probe.release()
+        log.warning(
+            "provider unavailable, next try in %.0fs: %s: %.300s",
+            wait, type(failure).__name__, failure,
+        )
+        await _health(failure)
 
 
 # A model that answers in prose, or wraps the object in ```json, is still
@@ -374,7 +538,7 @@ async def _json_call(model: str, system: str, user: str) -> dict:
         # below with neither of these assigned.
         raw, served_by = "", model
         try:
-            resp = await client().chat.completions.create(
+            resp = await _request(
                 model=model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 response_format={"type": "json_object"},
@@ -390,6 +554,16 @@ async def _json_call(model: str, system: str, user: str) -> dict:
             log.warning(
                 "%s (attempt %d/%d) returned no JSON: %s: %.200r",
                 served_by, attempt + 1, _JSON_ATTEMPTS, type(exc).__name__, raw,
+            )
+            continue
+        except openai.APIError as exc:
+            # This one request refused (an outage never gets here, _request
+            # waits those out). Same reasoning as a non-JSON answer: behind a
+            # router alias the next call is another model.
+            last = exc
+            log.warning(
+                "%s (attempt %d/%d) refused: %s: %.200s",
+                model, attempt + 1, _JSON_ATTEMPTS, type(exc).__name__, exc,
             )
             continue
         except Exception as exc:
@@ -411,7 +585,9 @@ async def classify(texts: list[str]) -> list[bool]:
         hits = {int(i) for i in data.get("ids", [])}
     except Exception:
         # Recall over precision: a broken classifier must not silently swallow
-        # orders, so an unclassifiable batch goes through to stage 2 whole.
+        # orders, so an unclassifiable batch goes through to stage 2 whole. A
+        # provider that is down never gets here — the call waits for it — or
+        # every batch of the outage would be billed to stage 2 one post at a time.
         log.exception("stage-1 failed, passing batch through")
         return [True] * len(texts)
     return [i in hits for i in range(len(texts))]
@@ -419,14 +595,15 @@ async def classify(texts: list[str]) -> list[bool]:
 
 async def parse(context: Sequence[str], candidate: str) -> dict | None:
     """Stage 2. The strict gate: same criteria stage 1 lists, applied for real,
-    plus a tier. None only when the message is not an offer of work at all."""
+    plus a tier. None only when the message is not an offer of work at all.
+
+    Raises when there is no verdict to be had — a refusal, no JSON after every
+    attempt. The caller must not read that as "not an order": that is how a
+    night of rate limits once went into "мимо" as a column of non-orders.
+    """
     ctx = "\n---\n".join(context[-cfg.context_size:]) or "(none)"
     user = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
-    try:
-        data = await _json_call(cfg.model_smart, PARSE_PROMPT, user)
-    except Exception:
-        log.exception("stage-2 failed")
-        return None
+    data = await _json_call(cfg.model_smart, PARSE_PROMPT, user)
     if not data.get("is_order"):
         return None
     if data.get("reject") not in REJECT_REASONS:

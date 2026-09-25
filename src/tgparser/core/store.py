@@ -13,6 +13,7 @@ import json
 import logging
 import sqlite3
 import time
+from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 
 from . import config
@@ -39,6 +40,19 @@ CREATE TABLE IF NOT EXISTS seen (
     at          INTEGER NOT NULL,
     PRIMARY KEY (source, external_id)
 ) WITHOUT ROWID;
+
+-- The pipeline's queue. A post is claimed in `seen` the moment it arrives, so
+-- from then on this row is the only copy of it: it stays until the pipeline
+-- reaches a verdict, through a provider that is down for the night and through
+-- a restart, and the next start reads whatever is left first. Oldest first, by id.
+CREATE TABLE IF NOT EXISTS pending (
+    id          INTEGER PRIMARY KEY,
+    source      TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    post        TEXT NOT NULL,          -- json: the Post, whole
+    at          INTEGER NOT NULL,
+    UNIQUE (source, external_id)
+);
 
 CREATE TABLE IF NOT EXISTS subscribers (
     user_id INTEGER PRIMARY KEY,
@@ -92,8 +106,8 @@ CREATE TABLE IF NOT EXISTS stats (
                                 -- ('reddit': polls, errors — see bump_platform),
                                 -- or GLOBAL ('') for process-wide bookkeeping
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
-                                -- | replies | dupes | dropped | failed
-                                -- | rej:<reason>
+                                -- | replies | dupes | dropped | unparsed
+                                -- | failed | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, source, kind)
 ) WITHOUT ROWID;
@@ -254,6 +268,60 @@ def claim(source: str, external_id: str) -> bool:
     )
     _db.commit()
     return cur.rowcount > 0
+
+
+# --- the pipeline's queue ----------------------------------------------------
+
+def admit(source: str, external_id: str, post: str) -> bool:
+    """Claim a post and queue it, in one transaction. True if it was new.
+
+    Together or not at all: a claim without its row is a post nobody will ever
+    read, and a row without its claim would be read twice.
+    """
+    with _db:
+        cur = _db.execute(
+            "INSERT OR IGNORE INTO seen (source, external_id, at) VALUES (?,?,?)",
+            (source, external_id, now()),
+        )
+        if cur.rowcount <= 0:
+            return False
+        _db.execute(
+            "INSERT OR IGNORE INTO pending (source, external_id, post, at) VALUES (?,?,?,?)",
+            (source, external_id, post, now()),
+        )
+    return True
+
+
+def enqueue(source: str, external_id: str, post: str) -> None:
+    """Queue a post without claiming it. scripts/replay.py runs the same capture
+    again and again, and the claim ledger would throw it all away after the first."""
+    _db.execute(
+        "INSERT OR IGNORE INTO pending (source, external_id, post, at) VALUES (?,?,?,?)",
+        (source, external_id, post, now()),
+    )
+    _db.commit()
+
+
+def pending(limit: int, skip: Collection[int] = ()) -> list[sqlite3.Row]:
+    """The oldest queued posts, leaving out the ids in `skip` — the ones the
+    pipeline is already working on."""
+    rows = _db.execute(
+        "SELECT id, post FROM pending ORDER BY id LIMIT ?", (limit + len(skip),)
+    ).fetchall()
+    return [row for row in rows if row["id"] not in skip][:limit]
+
+
+def pending_count() -> int:
+    return int(_db.execute("SELECT COUNT(*) c FROM pending").fetchone()["c"])
+
+
+def done(ids: Iterable[int]) -> None:
+    """Off the queue: the pipeline has its verdict on these."""
+    ids = list(ids)
+    if not ids:
+        return
+    _db.execute(f"DELETE FROM pending WHERE id IN ({','.join('?' * len(ids))})", ids)
+    _db.commit()
 
 
 # How often the retention sweep runs. It used to ride on the Telegram sweep
