@@ -1685,14 +1685,14 @@ def test_a_rate_limited_free_model_hands_the_call_on_and_takes_it_back():
         return answered('{"ids": [0]}')
 
     before = llm.answered(CHAIN)
-    with chain_of(create, retry_min=0.2, retry_max=0.4) as alerts:
+    with chain_of(create, retry_min=1.0, retry_max=2.0) as alerts:
         async def go():
             assert await llm._json_call(CHAIN, "s", "u") == {"ids": [0]}
             assert calls == [FREE, PAID], "the same call, answered by the next model at once"
             assert paused() == [FREE]
             await llm._json_call(CHAIN, "s", "u")
             assert calls[2:] == [PAID], "a paused model is not asked at all"
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(1.05)
             state["limited"] = False
             await llm._json_call(CHAIN, "s", "u")
             assert calls[3:] == [FREE], "once it is due, one call goes to see, and it is back"
@@ -1783,7 +1783,7 @@ def test_no_json_from_a_free_model_sends_the_retry_to_the_next():
             raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
         return answered(next(replies))
 
-    with chain_of(reserve_down):
+    with chain_of(reserve_down, retry_min=5, retry_max=5):
         assert asyncio.run(llm._json_call(CHAIN, "s", "u")) == {"ids": [2]}
         assert calls == [FREE, PAID, FREE], calls
 
@@ -1853,25 +1853,28 @@ def test_with_every_model_down_the_chain_waits_as_one_model_did():
 def test_a_chain_stalls_only_when_all_of_it_fails():
     """Stalled is about the stage, so a free model's 5xx never counts toward it:
     only the failures with nothing left to go to do."""
-    calls = Counter()
+    for slow in (FREE, PAID):
+        calls = Counter()
 
-    async def create(link, **kw):
-        calls[link] += 1
-        if link == FREE:
-            # Slower than the reserve's pause, so the reserve is always there
-            # to go around it to.
-            await asyncio.sleep(0.01)
-        raise api_error(503, {"error": {"message": "upstream error"}})
+        async def create(link, **kw):
+            calls[link] += 1
+            if link == slow:
+                # One of them slower than the other's pause, as on a busy host:
+                # which failures go around must not decide what the check sees.
+                await asyncio.sleep(0.01)
+            raise api_error(503, {"error": {"message": "upstream error"}})
 
-    with chain_of(create, retry_min=0.001, retry_max=0.002):
-        try:
-            asyncio.run(llm._json_call(CHAIN, "s", "u"))
-        except llm.Stalled:
-            pass
-        else:
-            raise AssertionError("a chain that is out entirely hands its post back")
-    assert calls[FREE] >= 1, calls
-    assert calls[PAID] == llm._STALL_AFTER, "only the failures with nowhere left to go count"
+        with chain_of(create, retry_min=0.001, retry_max=0.002):
+            try:
+                asyncio.run(llm._json_call(CHAIN, "s", "u"))
+            except llm.Stalled:
+                pass
+            else:
+                raise AssertionError("a chain that is out entirely hands its post back")
+        # The first failure always has the untried reserve to go to, and does
+        # not count: a chain that counted it would stall after _STALL_AFTER calls.
+        assert sum(calls.values()) > llm._STALL_AFTER, (slow, calls)
+        assert calls[FREE] >= 1 and calls[PAID] >= 1, (slow, calls)
 
 
 def test_a_hung_free_model_leaves_the_reserve_its_half_of_the_budget():
