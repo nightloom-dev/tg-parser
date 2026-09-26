@@ -491,10 +491,11 @@ def _by_platform(data: dict[str, dict[str, int]]) -> InputRichBlockTable | None:
 
 def render_stats(
     header: str, data: dict[str, dict[str, int]], titles: dict[str, str], payloads: list[dict],
-    ops: dict[str, dict[str, int]], note: str = "",
+    ops: dict[str, dict[str, int]], note: str = "", models: dict[str, int] | None = None,
 ) -> list[list]:
     """One report shared by /stats and the daily recap: the totals, then one
-    message per platform, each in the columns that fit it.
+    message per platform, each in the columns that fit it. `models` is
+    store.llm_stats over the same days: who answered, and what the reserve cost.
 
     It used to be one table of 25 rows shared round-robin between platforms,
     which at twenty chats and fifty subreddits showed half of neither.
@@ -502,7 +503,7 @@ def render_stats(
     order = {name: i for i, name in enumerate(cfg.sources)}
     platforms = sorted({_platform(s) for s in data} | set(ops),
                        key=lambda p: (order.get(p, len(order)), p))
-    return [_overview(header, data, payloads, note)] + [
+    return [_overview(header, data, payloads, note, models or {})] + [
         render_platform_stats(
             p, f"{PLATFORM_NAMES.get(p, p)} · {header}",
             {s: c for s, c in data.items() if _platform(s) == p}, ops.get(p, {}), titles, {},
@@ -512,7 +513,8 @@ def render_stats(
 
 
 def _overview(
-    header: str, data: dict[str, dict[str, int]], payloads: list[dict], note: str
+    header: str, data: dict[str, dict[str, int]], payloads: list[dict], note: str,
+    models: dict[str, int],
 ) -> list:
     """The report's first message: totals, platforms side by side, stack, rejects.
 
@@ -520,8 +522,13 @@ def _overview(
     over the wire as plain strings and cannot inject markup.
     """
     blocks: list = [InputRichBlockSectionHeading(text=header, size=2)]
+    # Before the early return: a day that only drained a backlog read nothing
+    # new, and still paid for every model it asked.
+    usage = llm_usage(models)
     if not data:
         blocks.append(InputRichBlockParagraph(text="Ни одного сообщения за период."))
+        if usage:
+            blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Модели: "), usage]))
         return blocks
 
     def total(kind: str) -> int:
@@ -545,6 +552,8 @@ def _overview(
     blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Итого: "), " · ".join(summary)]))
     if platforms := _by_platform(data):
         blocks.append(platforms)
+    if usage:
+        blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Модели: "), usage]))
 
     stacks = Counter(
         tech.strip().lower()
@@ -584,6 +593,30 @@ def _overview(
         )
     )
     return blocks
+
+
+def _tokens(n: int) -> str:
+    if n >= 999_500:  # what would round to "1000k"
+        return f"{n / 1_000_000:.1f}M"
+    return f"{n / 1000:.0f}k" if n >= 1000 else str(n)
+
+
+def llm_usage(counters: dict[str, int]) -> str:
+    """store.llm_stats as one line: answers per model, most used first, their
+    tokens, and the share the reserve took — whether the free models are
+    actually carrying the load is the question it answers. Plain text."""
+    answers = {kind[4:]: n for kind, n in counters.items() if kind.startswith("llm:")}
+    if not answers:
+        return ""
+    tokens = {kind[8:]: n for kind, n in counters.items() if kind.startswith("llm-tok:")}
+    total = sum(answers.values())
+    line = " · ".join(
+        f"{model} {n}" + (f" ({_tokens(tokens[model])} ток.)" if tokens.get(model) else "")
+        for model, n in sorted(answers.items(), key=lambda kv: (-kv[1], kv[0]))
+    )
+    if reserve := counters.get("llm-reserve", 0):
+        line += f" · резерв {reserve} из {total} ({round(100 * reserve / total)} %)"
+    return line
 
 
 def _rejects(counters: dict[str, int]) -> str:
@@ -903,6 +936,7 @@ async def recap_loop() -> None:
                 source_titles(),
                 store.order_payloads(yesterday, yesterday),
                 store.platform_stats(yesterday, yesterday),
+                models=store.llm_stats(yesterday, yesterday),
             )
             if cfg.dry_run:
                 log.info("[dry-run] would send recap:\n%s\n",
@@ -956,9 +990,10 @@ PUBLIC_COMMANDS = (
     ("help", "что умеет бот"),
 )
 ADMIN_COMMANDS = (
-    ("status", "живы ли источники"),
+    ("status", "живы ли источники и модели"),
     ("list", "[telegram | reddit | hn | mail] — источники, ветки, подписки"),
     ("stats", "[дней | telegram | reddit | hn | mail | ключ | дни] — что разобрано"),
+    ("llm", "[дней] — модели: кто отвечает, кто на паузе, сколько ушло в резерв"),
     ("logs", "[сервис] — последние строки лога"),
     ("mail", "[n] — последние письма с форумов"),
     ("last", "[n] — перерисовать последние заказы"),
@@ -1201,7 +1236,7 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
     else:
         reports = render_stats(
             f"Статистика {period}", data, titles, store.order_payloads(first, last),
-            store.platform_stats(first, last), note,
+            store.platform_stats(first, last), note, store.llm_stats(first, last),
         )
     for blocks in reports:
         await _send_rich(m.chat.id, m.message_thread_id or 0, blocks)
@@ -1252,16 +1287,15 @@ def status_lines() -> list[str]:
     if not registry.health:
         lines.append("Ни один источник ещё не стартовал.")
 
-    # Per model, the way the pause is: the queue number next to a paused one
-    # is the backlog, not the traffic.
-    llm_state = "; ".join(
-        f"{html.escape(model)} — " + ("на паузе, " if paused else "") + f"ошибок подряд: {fails}"
-        for model, fails, paused in llm.state()
-    ) or "отвечает"
     lines += [
         "",
-        f"⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {store.pending_count()}"
-        f" · LLM {llm_state}",
+        f"⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {store.pending_count()}",
+    ]
+    # Per chain, the way the pause is per model: the queue number above next
+    # to a paused one is the backlog, not the traffic. The details are /llm's.
+    lines += [f"🧠 {html.escape(', '.join(roles))}: {_chain_line(spec)}"
+              for roles, _, spec in _llm_roles()]
+    lines += [
         f"📤 Привязок: {len(store.list_targets())} · подписок: {len(store.list_subscribers())}",
         "",
         "<b>Конфигурация</b>",
@@ -1269,19 +1303,108 @@ def status_lines() -> list[str]:
         f"• DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
         f"• черновики для тиров: {', '.join(sorted(cfg.reply_tiers)) or 'выключено'}",
         f"• оценка для тиров: {', '.join(sorted(cfg.score_tiers)) or 'выключено'}"
-        + (f" · {html.escape(cfg.model_score)} · кейсов в портфолио: {len(profile.cases())}"
-           if cfg.score_tiers else ""),
+        + (f" · кейсов в портфолио: {len(profile.cases())}" if cfg.score_tiers else ""),
         # The gate as it runs, which is llm's: an unknown word in DROP_REASONS
         # is ignored there, and showing it here would report a gate that is off.
         f"• не доставляются: {html.escape(', '.join(sorted(llm.DROP_REASONS))) or '—'}"
         + (f" · не понял: {html.escape(', '.join(sorted(ignored)))}"
            if (ignored := cfg.drop_reasons - llm.DROP_REASONS) else ""),
         f"• дайджест в {cfg.recap_hour}:00 ({html.escape(cfg.recap_tz)})",
-        f"• модели: {html.escape(cfg.model_cheap)} / {html.escape(cfg.model_smart)}"
-        f" / {html.escape(cfg.model_reply)}",
         # Values, never secrets: this message lands in a chat that outlives it.
-        f"• BOT_TOKEN {_secret(BOT_TOKEN)} · LLM_API_KEY {_secret(cfg.llm_api_key)}",
+        " · ".join([f"• BOT_TOKEN {_secret(BOT_TOKEN)}"] + [
+            f"{p.env}_API_KEY {_secret(p.api_key)}" for p in _llm_providers()
+        ]),
     ]
+    return lines
+
+
+# What each MODEL_* is for, in the words /status and /llm use.
+ROLE_TITLES = {
+    "MODEL_CHEAP": "stage 1", "MODEL_SMART": "stage 2",
+    "MODEL_SCORE": "оценка", "MODEL_REPLY": "черновик",
+}
+# A model's state at a glance, in the order a chain skips them: gone for good,
+# paused, failing, answering.
+LLM_MARKS = (("gone", "⛔"), ("paused", "⏸"), ("fails", "🟡"))
+LLM_LEGEND = (
+    "🟢 отвечает · 🟡 ошибки подряд · ⏸ на паузе, запросы идут к следующей · "
+    "⛔ сама не вернётся: поправь ключ или MODEL_*"
+)
+
+
+def _llm_roles() -> list[tuple[list[str], list[str], str]]:
+    """(roles, their variables, chain) for every role that runs. Roles on the
+    same chain are one entry: the score and the draft default to stage 2's, and
+    three identical lines would read as three sets of models."""
+    grouped: dict[str, tuple[list[str], list[str]]] = {}
+    for var, spec in config.chains():
+        roles, names = grouped.setdefault(spec, ([], []))
+        roles.append(ROLE_TITLES.get(var, var))
+        names.append(var)
+    return [(roles, names, spec) for spec, (roles, names) in grouped.items()]
+
+
+def _llm_providers() -> list[config.Provider]:
+    """The providers some running chain uses, in the order they first appear."""
+    used = dict.fromkeys(one.provider for _, spec in config.chains() for one in config.links(spec))
+    return [cfg.providers[name] for name in used]
+
+
+def _mark(model: dict) -> str:
+    return next((mark for key, mark in LLM_MARKS if model[key]), "🟢")
+
+
+def _chain_line(spec: str) -> str:
+    return " → ".join(f"{_mark(m)} {html.escape(m['link'])}" for m in llm.chain_state(spec))
+
+
+def _clock(at: float) -> str:
+    moment = datetime.fromtimestamp(at, config.tz())
+    today = datetime.now(config.tz()).date()
+    return f"{moment:%H:%M}" if moment.date() == today else f"{moment:%d.%m %H:%M}"
+
+
+def _model_detail(model: dict) -> str:
+    """What /llm says after a model's name. Escaped HTML."""
+    parts = []
+    if model["gone"]:
+        parts.append(html.escape(f"{model['gone']}: {llm.PERMANENT.get(model['gone'], '')}"))
+    elif model["paused"]:
+        parts.append(f"пауза до {_clock(model['until'])}")
+        if model["reset"]:
+            parts.append(f"лимит сбросится в {_clock(model['reset'])}")
+    if model["fails"]:
+        parts.append(f"ошибок подряд: {model['fails']}")
+    if model["error"] and not model["gone"]:
+        parts.append(html.escape(f"последняя: {model['error']}"))
+    if not model["json_mode"]:
+        parts.append("без JSON-режима")
+    return f" — {' · '.join(parts)}" if parts else ""
+
+
+def llm_lines(days: int = 1) -> list[str]:
+    """Everything /llm prints, as escaped HTML lines: every chain model by
+    model, the providers behind them, and what was asked of each."""
+    lines = ["🧠 <b>Модели</b>", ""]
+    for roles, names, spec in _llm_roles():
+        lines.append(f"<b>{html.escape(', '.join(roles))}</b> · {html.escape(', '.join(names))}")
+        chain = llm.chain_state(spec)
+        for i, model in enumerate(chain, 1):
+            reserve = " · резерв" if len(chain) > 1 and i == len(chain) else ""
+            lines.append(f"{i}. {_mark(model)} {html.escape(model['link'])}{reserve}"
+                         f"{_model_detail(model)}")
+        lines.append("")
+    lines.append("<b>Провайдеры</b>")
+    lines += [
+        f"• {html.escape(p.name)} · {html.escape(p.shown_url)} · {p.env}_API_KEY "
+        f"{_secret(p.api_key)} · таймаут {p.timeout:g} с"
+        for p in _llm_providers()
+    ]
+    first, last = store.day(-(days - 1)), store.day()
+    period = "за сегодня" if days == 1 else f"за {days} дн."
+    usage = llm_usage(store.llm_stats(first, last))
+    lines += ["", f"<b>Запросы {period}</b>", html.escape(usage) if usage else "ни одного", "",
+              f"<i>{LLM_LEGEND}</i>"]
     return lines
 
 
@@ -1290,6 +1413,14 @@ async def cmd_status(m: Message) -> None:
     if not await _admin_only(m):
         return
     await m.answer(_clip(status_lines()), link_preview_options=NO_PREVIEW)
+
+
+@dp.message(Command("llm"))
+async def cmd_llm(m: Message, command: CommandObject) -> None:
+    if not await _admin_only(m):
+        return
+    days = next((max(1, min(90, int(t))) for t in (command.args or "").split() if t.isdigit()), 1)
+    await m.answer(_clip(llm_lines(days)), link_preview_options=NO_PREVIEW)
 
 
 @dp.message(Command("logs"))
