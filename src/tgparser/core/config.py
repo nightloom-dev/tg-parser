@@ -7,6 +7,8 @@ another. `req`, `ids` and `words` are shared with the adapters for that.
 """
 
 import os
+import re
+from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -26,8 +28,83 @@ def ids(name: str) -> set[int]:
     return {int(x) for x in words(name)}
 
 
-# Kept private to this module; adapters use `req`/`words`/`ids` above.
-_req = req
+# --- LLM providers ------------------------------------------------------------
+# A provider is an OpenAI-compatible endpoint: <NAME>_BASE_URL, <NAME>_API_KEY
+# and <NAME>_TIMEOUT. Any name works once its BASE_URL is set; these two have
+# theirs built in, so a key is all they need. `llm` is the provider this used
+# to be the only one of — LLM_BASE_URL, LLM_API_KEY — and a model named
+# without a provider in front still goes there.
+DEFAULT_PROVIDER = "llm"
+PROVIDER_URLS = {
+    "nim": "https://integrate.api.nvidia.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+# A free provider that hangs must not hold a post for the two minutes the paid
+# one behind it gets: NIM gives up sooner, and the next model in line takes it.
+PROVIDER_TIMEOUTS = {"nim": 40.0}
+_PROVIDER_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+class Provider(NamedTuple):
+    name: str
+    base_url: str
+    api_key: str
+    timeout: float
+
+    @property
+    def env(self) -> str:
+        """The prefix of its variables, for messages that tell what to set."""
+        return self.name.upper()
+
+
+def _providers() -> dict[str, Provider]:
+    names = {DEFAULT_PROVIDER, *PROVIDER_URLS}
+    names |= {
+        key[: -len("_BASE_URL")].lower() for key in os.environ
+        if key.endswith("_BASE_URL") and _PROVIDER_NAME.fullmatch(key[: -len("_BASE_URL")].lower())
+    }
+    default_timeout = float(os.environ.get("LLM_TIMEOUT", "120"))
+    out = {}
+    for name in names:
+        env = name.upper()
+        url = os.environ.get(f"{env}_BASE_URL") or PROVIDER_URLS.get(name, "")
+        if name == DEFAULT_PROVIDER:
+            url = url or "https://api.openai.com/v1"
+        timeout = os.environ.get(f"{env}_TIMEOUT") or PROVIDER_TIMEOUTS.get(name, default_timeout)
+        out[name] = Provider(name, url, os.environ.get(f"{env}_API_KEY", ""), float(timeout))
+    return out
+
+
+class Link(NamedTuple):
+    """One model on one provider: a link in a role's chain."""
+
+    provider: str
+    model: str
+
+    def __str__(self) -> str:
+        # Spelled the way MODEL_* spells it, so the log, the alerts and
+        # /status name a model exactly as the .env does.
+        return self.model if self.provider == DEFAULT_PROVIDER else f"{self.provider}:{self.model}"
+
+
+def link(word: str) -> Link:
+    """`provider:model`, or a bare model on the default provider.
+
+    Only a provider the configuration knows counts as a prefix: model names
+    carry colons of their own (`qwen/qwen3.8-27b:free`), and a bare one of those
+    is a model on LLM_BASE_URL, as it always was.
+    """
+    name, sep, model = word.partition(":")
+    if sep and name.lower() in cfg.providers:
+        return Link(name.lower(), model)
+    return Link(DEFAULT_PROVIDER, word)
+
+
+def links(spec: str) -> tuple[Link, ...]:
+    """A MODEL_* value: its links, most preferred first. The last one is the
+    reserve — the stable model the rest fall back to."""
+    return tuple(link(w) for w in spec.replace(",", " ").split())
+
 
 TIERS = ("a", "b")
 DEFAULT_SCORE_TIERS = "a b"
@@ -43,8 +120,14 @@ class Config:
     # --- LLM (OpenAI-compatible, provider-agnostic) ---
     llm_base_url = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1")
     llm_api_key = os.environ.get("LLM_API_KEY", "")
-    model_cheap = os.environ.get("MODEL_CHEAP", "gpt-4o-mini")
-    model_smart = os.environ.get("MODEL_SMART", "gpt-4o")
+    # Every provider there is a BASE_URL for, and the built-in ones.
+    providers = _providers()
+    # Each model below is a chain: `provider:model` words, most preferred
+    # first, and the last one is the reserve. A call goes to the first one that
+    # is up; one that is down or rate-limited is skipped until it answers
+    # again. A single bare name is one model on LLM_BASE_URL, as it always was.
+    model_cheap = os.environ.get("MODEL_CHEAP") or "gpt-4o-mini"
+    model_smart = os.environ.get("MODEL_SMART") or "gpt-4o"
     # Drafting a reply is a writing task, not a judgement call — the smart model
     # by default, but worth pointing at a cheaper one if the bill says so.
     model_reply = os.environ.get("MODEL_REPLY") or model_smart
@@ -53,6 +136,10 @@ class Config:
     # the log for hours, and keep reminding them while it stays down.
     llm_alert_after = int(os.environ.get("LLM_ALERT_AFTER", "3"))
     llm_alert_every = float(os.environ.get("LLM_ALERT_EVERY", "1800"))
+    # How long a chain may run on its reserve alone — every model in front of
+    # it down — before the admins hear that the free ones are gone and the
+    # paid one is being billed. Once per such stretch, and once when it ends.
+    llm_fallback_alert_after = float(os.environ.get("LLM_FALLBACK_ALERT_AFTER", "1800"))
     # A router alias serves a different model per call, and some of them
     # cannot answer in JSON at all — retrying is what lands on one that
     # can. See core.llm._json_call for why that beats the fallback.
@@ -67,7 +154,8 @@ class Config:
     llm_retry_max = max(llm_retry_min, float(os.environ.get("LLM_RETRY_MAX", "600")))
     # Seconds one request may take. The SDK's own default is ten minutes, and it
     # used to retry twice more on its own (core.llm.client turns that off), so a
-    # hung call held a post for half an hour before anything here saw it.
+    # hung call held a post for half an hour before anything here saw it. The
+    # default for every provider; <NAME>_TIMEOUT sets one of them apart.
     llm_timeout = float(os.environ.get("LLM_TIMEOUT", "120"))
 
     # --- Behaviour knobs ---
@@ -151,13 +239,42 @@ def tz() -> ZoneInfo:
     return _tz
 
 
+def chains() -> list[tuple[str, str]]:
+    """(variable, chain) for every role that runs: the two stages always, the
+    score and the draft only when some tier gets them."""
+    out = [("MODEL_CHEAP", cfg.model_cheap), ("MODEL_SMART", cfg.model_smart)]
+    if cfg.score_tiers:
+        out.append(("MODEL_SCORE", cfg.model_score))
+    if cfg.reply_tiers:
+        out.append(("MODEL_REPLY", cfg.model_reply))
+    return out
+
+
+def _check_chain(name: str, spec: str) -> None:
+    chain = links(spec)
+    if not chain:
+        raise SystemExit(f"{name} is empty: no model to ask")
+    for i, one in enumerate(chain):
+        if not one.model:
+            raise SystemExit(f"{name}: no model after {one.provider}:")
+        if one in chain[:i]:
+            raise SystemExit(f"{name} names {one} twice")
+        provider = cfg.providers[one.provider]
+        if not provider.api_key:
+            raise SystemExit(
+                f"{provider.env}_API_KEY is not set, and {name} sends {one} to"
+                f" {provider.base_url}"
+            )
+
+
 def validate() -> None:
     """Fail fast at startup rather than at first use.
 
     Only the neutral half. Every enabled source, and the delivery channel,
     validate their own environment — see registry.load and __main__.
     """
-    _req("LLM_API_KEY")
+    for name, spec in chains():
+        _check_chain(name, spec)
     if not cfg.sources:
         raise SystemExit("SOURCES is empty: nothing would be read")
     if not 0 <= cfg.recap_hour <= 23:

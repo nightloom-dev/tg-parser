@@ -118,7 +118,8 @@ CREATE TABLE IF NOT EXISTS stats (
     day    TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
     source TEXT NOT NULL,       -- a feed ('reddit:forhire'), a whole platform
                                 -- ('reddit': polls, errors — see bump_platform),
-                                -- or GLOBAL ('') for process-wide bookkeeping
+                                -- or GLOBAL ('') for process-wide bookkeeping:
+                                -- the recap, and the models (see llm_stats)
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
                                 -- | replies | dupes | dropped | unparsed
                                 -- | failed | rej:<reason>
@@ -657,6 +658,18 @@ def platform_stats(first_day: str, last_day: str) -> dict[str, dict[str, int]]:
     for row in rows:
         out.setdefault(row["source"], {})[row["kind"]] = int(row["n"])
     return out
+
+
+def llm_stats(first_day: str, last_day: str) -> dict[str, int]:
+    """{kind: n}: what the models were asked over an inclusive range, from
+    core.llm._count — `llm:<model>` answers, `llm-tok:<model>` tokens, and
+    `llm-reserve`, the answers the last model of a chain gave."""
+    rows = _db.execute(
+        "SELECT kind, SUM(n) n FROM stats WHERE day BETWEEN ? AND ? AND source = ?"
+        " AND (kind LIKE 'llm:%' OR kind LIKE 'llm-%') GROUP BY kind",
+        (first_day, last_day, GLOBAL),
+    )
+    return {row["kind"]: int(row["n"]) for row in rows}
 
 
 def stats_by_day(first_day: str, last_day: str, sources: list[str] | None = None) -> dict:

@@ -39,9 +39,9 @@ both know about the core, the core knows about neither. Paths below are under
 | File | Role |
 |---|---|
 | `core/models.py` | `Post` — the one shape every source produces |
-| `core/config.py` | neutral settings, fail-fast validation |
+| `core/config.py` | neutral settings, the LLM providers and model chains, fail-fast validation |
 | `core/store.py` | SQLite schema, the claim ledger, orders, stats |
-| `core/llm.py` | stage 1 batch classifier, stage 2 parser, stage 3 score, reply drafter |
+| `core/llm.py` | stage 1 batch classifier, stage 2 parser, stage 3 score, reply drafter; the fallback along each model chain |
 | `core/profile.py` | reads the team profile and portfolio the score is judged against |
 | `core/dedup.py` | fingerprint, word overlap, fuzzy match |
 | `core/pipeline.py` | the sink, batching, dedup, scoring and drafting, publish |
@@ -55,6 +55,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `__main__.py` | validation, wiring, one supervised task per source |
 | `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter; `-o` writes them as `replay.py` input |
 | `scripts/hnprobe.py` | dump real HN threads, read-only, as `replay.py` input |
+| `scripts/llmprobe.py` | try every model the chains name: listed, JSON mode, latency, rate-limit headers, `--burst` for the real limit |
 | `profile/` | `team.md` and `portfolio.md`: who we are, for the score (repo root) |
 | `test_pipeline.py` | self-check, no framework (repo root) |
 
@@ -75,6 +76,12 @@ set -a && . ./.env && set +a && uv run python -m src.tgparser
 `SOURCES` decides what is read — `telegram` alone by default. Each source
 validates its own environment at startup, so a deployment that reads only
 Reddit never has to invent a `TG_SESSION`.
+
+The models are `MODEL_CHEAP`, `MODEL_SMART` and, optionally, `MODEL_SCORE` and
+`MODEL_REPLY`. Each is one model on `LLM_BASE_URL`, as it always was, or a
+chain of free models with a paid one behind them — see
+[models and providers](#models-and-providers). Before trusting a new model with
+the posts, `scripts/llmprobe.py` tries it.
 
 > **Upgrading from the Telegram-only version:** the first start migrates the
 > `seen` and `stats` tables from Telegram-shaped keys to `(source,
@@ -319,7 +326,8 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 |---|---|---|---|
 | `/start`, `/stop` | DM | anyone | subscribe / unsubscribe your DM |
 | `/help` | anywhere | anyone | what the bot does, plus the admin list if you are one |
-| `/status` | anywhere | admin | are the sources alive, what is the queue, what is configured |
+| `/status` | anywhere | admin | are the sources and the models alive, what is the queue, what is configured |
+| `/llm [days]` | anywhere | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
 | `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
 | `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
 | `/last [n]` | anywhere | admin | redraw the newest order cards |
@@ -365,11 +373,21 @@ A non-admin running an admin command gets told so. It used to be a bare
   5th when it was not) and today's polls, errors and new posts; the mailbox when
   the last letter came, how long the last topic took from the forum's outbox to
   a card, and today's cycles;
-* process uptime, pipeline queue depth, whether the LLM provider is answering;
+* process uptime and pipeline queue depth;
+* one line per model chain — roles on the same chain share it — with each
+  model marked 🟢 answering, 🟡 failing, ⏸ paused (calls go to the next one) or
+  ⛔ gone until someone fixes the key or `MODEL_*`;
 * the configuration that decides what you see: `SOURCES`, `DRY_RUN` (a bot that
   works perfectly and sends nothing looks exactly like a quiet day), reply
-  tiers, drop reasons, recap hour, model names, and whether each secret is set
-  — never its value.
+  tiers, drop reasons, recap hour, and whether each secret is set — the bot
+  token and every provider key a chain uses — never its value.
+
+`/llm [days]` is the same about the models, in full: each chain model by
+model, the reserve marked, when a paused one is asked again and when its
+provider said its limit resets, its failures in a row and the last error, and
+whether it was switched out of JSON mode; then each provider in use with its
+URL, whether its key is set and its timeout; then who answered how much over
+the period, with the tokens and the reserve's share.
 
 The heartbeat behind it is `registry.beat(name)`, called at the end of a cycle
 the source already runs: the reddit poll, the HN poll, the mailbox cycle, the
@@ -467,6 +485,14 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
 | `mail` | `letters`, `foreign` | every letter handled, and the ones from no watched forum |
 
+The models are counted the same way, under the process-wide key: an answer
+per model (`llm:<model>`, spelled as `MODEL_*` spells it), its tokens
+(`llm-tok:<model>`), and `llm-reserve`, the answers the last model of a chain
+gave. They are a request billed, not a post read — stage 1 answers for twenty
+posts at once — and the report shows them as one line, "Модели: nim:… 700
+(1.2M ток.) · openrouter:… 37 · резерв 37 из 737 (5 %)": whether the free
+models are carrying the load is the question it answers.
+
 `/stats` reports today by default, `/stats 7` the last seven days. The first
 message is the totals: with more than one platform in the period, a row per
 platform — feeds, read, orders, doubtful, duplicates — so the recap compares
@@ -542,6 +568,74 @@ reject that stays deliverable, as a tier-B card in DMs with the reason on it: an
 in-house dev role is still IT and the operator decides. Set `DROP_REASONS` to a
 different space-separated list, or to nothing, to change that.
 
+## Models and providers
+
+A provider is any OpenAI-compatible endpoint: `<NAME>_BASE_URL`,
+`<NAME>_API_KEY` and `<NAME>_TIMEOUT`. Any name works once its base URL is set,
+and three need only the key:
+
+| Name | Base URL | Key | Timeout |
+|---|---|---|---|
+| `nim` | `https://integrate.api.nvidia.com/v1` (NVIDIA NIM, free models) | `NIM_API_KEY` | `NIM_TIMEOUT`, 40 s |
+| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `OPENROUTER_TIMEOUT`, `LLM_TIMEOUT` |
+| `llm` | `LLM_BASE_URL` | `LLM_API_KEY` | `LLM_TIMEOUT`, 120 s |
+
+Each `MODEL_*` is a chain of `provider:model` words, most preferred first:
+
+```
+MODEL_CHEAP=nim:<free model> openrouter:<free model>:free openrouter:openai/gpt-4o-mini
+MODEL_SMART=nim:<free model> openrouter:<free model>:free openrouter:openai/gpt-4o
+```
+
+**The last model is the reserve** — the stable, paid one. A word with no known
+provider in front is a model on `LLM_BASE_URL`, so a single bare name is exactly
+what it always was, and a model's own colon (`qwen/qwen3.8-27b:free`) is never
+read as a provider. A key is required for every provider a running chain uses,
+and nothing else: a chain with no model, a model after `nim:` missing, or one
+model twice stops the start.
+
+A call goes to the first model in the chain that can take it:
+
+* **A free model that fails is gone around at once.** A 429, a 5xx, a
+  timeout, a dropped connection, a 401/403 or a 404 from it, and the same call
+  goes to the next model in the same second. The one that failed is paused for
+  everybody the way a lone model always was — its `Retry-After` or reset, or
+  `LLM_RETRY_MIN` doubling to `LLM_RETRY_MAX` — so while it rests nobody asks it,
+  and nothing waits: the next one takes the traffic. Once it is due, one call
+  goes to see whether it is back, and the others go on to the next model
+  rather than line up behind that probe. When it answers, the traffic is its
+  again.
+* **Two free models in front of the reserve** share the load that way on their
+  own: while the first rests after a 429, the second carries it, and the paid
+  model is asked only when both are out.
+* **A refusal of one request** — a 400, a context too long, a moderation 403 —
+  sends that request to the next model and pauses nobody. **An answer with no
+  JSON** sends the retry to the next model too: at temperature 0 a model that
+  could not do it once will not the second time.
+* **A retired model** — NIM answers 410 for one, before it even looks at the
+  key — is rested for `LLM_RETRY_MAX` at once, and the admins hear about it
+  right away, as they do about a 401 or 404 on a model the chain went around:
+  none of those pass by themselves.
+* **Every model down** — the free ones limited and the reserve out of credits —
+  and the chain behaves exactly as a lone model does below: the call waits, the
+  posts wait in the queue, and the admins hear that none of the models answers.
+
+Some NIM models refuse `response_format` with a 400; such a model is asked
+again without it, and from then on never with. A reasoning model's
+`<think>…</think>` is cut before the answer is read.
+
+The score and the draft are waited for, `SCORE_TIMEOUT` and `REPLY_TIMEOUT`,
+and a free model that hangs could otherwise use it all up. Half of it is kept
+for the reserve: the free models share the other half, and a time-out within
+it only sends that one call on — it does not pause the model.
+
+**What it costs.** While the reserve alone answers — every model in front of it
+down — for longer than `LLM_FALLBACK_ALERT_AFTER` (30 minutes), the admins get
+one 🟡 message: the free models are out, and this is being billed. One more
+when a free model answers again. Put a spending limit on the OpenRouter key as
+well: over it, OpenRouter answers 403, and the chain waits instead of paying.
+`/stats`, the recap and `/llm` show the reserve's share of the answers.
+
 ## When the provider dies
 
 Nothing is lost to it. A post is claimed and written to the `pending` table in
@@ -552,9 +646,14 @@ straight to stage 2, and one that had already become an order gets its card
 finished, skipping any chat that already has it. A source never waits on the
 models to hand a post over.
 
+Everything below is about a model with nothing left behind it: a lone model,
+or the last of a chain whose others are down too. A model with another behind
+it is gone around instead (see [models and providers](#models-and-providers)).
+
 **An account-wide outage is waited out.** A rate limit (429), no credits
-(402), a dead key (401) or a key or budget over its limit (a 403 without
-moderation metadata) pauses the calls to that model instead of failing them.
+(402), a dead key (401), a key or budget over its limit (a 403 without
+moderation metadata) or a retired model (410) pauses the calls to that model
+instead of failing them.
 The pause is per model, because limits are: a free model's daily cap does not
 hold up the paid one the score runs on. One call at a time goes out to see
 whether it is back, `LLM_RETRY_MIN` seconds later (default 15), doubling up to
@@ -590,17 +689,19 @@ through to stage 2 whole. The draft and the score give up after
 `LLM_JSON_ATTEMPTS`, as before: a card is waiting on them, and goes out
 without them.
 
-A single request may take `LLM_TIMEOUT` seconds (default 120); the SDK's own
-retries are off, so the rules above are the only ones. `/status` shows, per
-model, the failures in a row and whether it is paused, and the queue depth.
+A single request may take `LLM_TIMEOUT` seconds (default 120), or its
+provider's own `<NAME>_TIMEOUT`; the SDK's own retries are off, so the rules
+above are the only ones. `/status` shows, per model, whether it is failing or
+paused, and the queue depth; `/llm` the details.
 
 After `LLM_ALERT_AFTER` consecutive failed requests to a model (default 3) the
 admins get a DM with the error text, the model, what happens meanwhile — the
 posts wait, or the cards go out without a score and a draft — how many posts
-are queued and, when the provider said, when its limit resets. It is repeated
-every `LLM_ALERT_EVERY` seconds (default 1800) while it lasts, and once more
-when that model answers again. Alerts never reach a bound topic, and a failed
-alert is logged rather than raised.
+are queued and, when the provider said, when its limit resets. On a chain it
+comes only when no model of it is left to answer, and names each of them with
+its last error. It is repeated every `LLM_ALERT_EVERY` seconds (default 1800)
+while it lasts, and once more when a model of it answers again. Alerts never
+reach a bound topic, and a failed alert is logged rather than raised.
 
 ## Reposts and duplicates
 
@@ -711,6 +812,8 @@ original and keeps the original's score — and side by side with the drafted
 reply, so the card waits for the slower of the two rather than for both. It
 costs one more request on `MODEL_SCORE` (the smart model by default), capped
 by `SCORE_TIMEOUT` (30 s): a provider that hangs loses the score, not the card.
+On a chain, half of that is kept for its last model, so a free one that hangs
+cannot use it all up.
 
 What the model is given:
 
@@ -758,7 +861,7 @@ start rather than quietly reading as "off". A missing, empty or unreadable
 `team.md` stops the start too, and since the self-check validates the repo's
 own profile, `deploy.sh` refuses such a commit before restarting anything. A
 portfolio with no cases yet is only a warning: orders are then scored against
-`team.md` alone. `/status` shows what is on, the model and how many cases the
+`team.md` alone. `/status` shows what is on, the chain and how many cases the
 portfolio has.
 
 If the score itself breaks — the provider hangs, answers a bare number, the

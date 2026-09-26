@@ -1,4 +1,4 @@
-"""LLM pipeline over any OpenAI-compatible endpoint.
+"""LLM pipeline over OpenAI-compatible endpoints.
 
 Stage 1 classifies a *batch* of bare messages (cheap model, no context) — one
 request per ~20 messages instead of one per message. Stage 2 re-reads only the
@@ -11,6 +11,12 @@ team, 1 to 5, read against the profile in `core.profile`. `draft_reply` is the
 first message to send the client. There is no template behind it — the model
 sizes and shapes the reply to the order itself, so a five-page landing gets a
 couple of sentences and a year of app development gets a real proposal.
+
+Every call runs on a chain of models (MODEL_* and config.links): free ones
+first, a stable paid one last. One that is rate-limited or down is skipped
+until it answers again, and the call goes to the next in line at once. Only
+when none of them can take it does the call wait, the way it always did for
+the one provider there used to be.
 """
 
 import asyncio
@@ -32,19 +38,19 @@ from .config import cfg
 
 log = logging.getLogger(__name__)
 
-_client = None
+_clients: dict[str, AsyncOpenAI] = {}
 
 
-def client() -> AsyncOpenAI:
-    global _client
-    if _client is None:
+def client(provider: str = config.DEFAULT_PROVIDER) -> AsyncOpenAI:
+    """The SDK client for one provider, made on its first call."""
+    if (made := _clients.get(provider)) is None:
+        p = cfg.providers[provider]
         # No retries of the SDK's own: _request is the one retry policy, and
         # the SDK's would triple every probe and every timeout under it.
-        _client = AsyncOpenAI(
-            base_url=cfg.llm_base_url, api_key=cfg.llm_api_key,
-            timeout=cfg.llm_timeout, max_retries=0,
+        made = _clients[provider] = AsyncOpenAI(
+            base_url=p.base_url, api_key=p.api_key, timeout=p.timeout, max_retries=0,
         )
-    return _client
+    return made
 
 
 CLASSIFY_PROMPT = """\
@@ -310,7 +316,7 @@ def tier(data: dict, haystack: str) -> str:
     return "a" if len(quote) >= 8 and quote in _flat(haystack) else "b"
 
 
-async def _health(exc: BaseException | None, gate: "_Gate") -> None:
+async def _health(exc: BaseException | None, gate: "_Gate", spec: str | None = None) -> None:
     """Watch a model through the only signal we have: consecutive failures.
 
     One failure is a bad response; a run of them is the account, the key or the
@@ -318,6 +324,10 @@ async def _health(exc: BaseException | None, gate: "_Gate") -> None:
     so an expired subscription would otherwise only show up in the log. Per
     model, like the pause: one model's limit is not another's outage, and a
     model that works must not keep announcing that one which does not is back.
+
+    In a chain this hears only about the model a call could not get past: a
+    free one the chain went around is not news (see _request), a chain with
+    nothing left to go to is.
     """
     now = asyncio.get_running_loop().time()
     if exc is None:
@@ -325,8 +335,13 @@ async def _health(exc: BaseException | None, gate: "_Gate") -> None:
             # Only on the way back up: this runs after every successful call.
             log.info("%s answering again after %d failure(s) in a row", gate.model, gate.fails)
         gate.fails = 0
-        if gate.alerted_at is not None:
-            gate.alerted_at = None
+        # The alert said the chain was out, whichever of its models it named:
+        # any of them answering is what ends it.
+        told = [g for g in dict.fromkeys([gate, *map(_gate, config.links(spec or ""))])
+                if g.alerted_at is not None]
+        if told:
+            for g in told:
+                g.alerted_at = None
             await notify.alert(
                 f"✅ LLM снова отвечает · {html.escape(gate.model)}. "
                 f"Разбираю очередь: {store.pending_count()}."
@@ -340,17 +355,18 @@ async def _health(exc: BaseException | None, gate: "_Gate") -> None:
     gate.alerted_at = now
     await notify.alert(
         f"🚨 <b>LLM не отвечает</b> · {html.escape(gate.model)}\n"
-        f"{gate.fails} ошибок подряд. {_what_waits(gate)}\n\n"
+        f"{gate.fails} ошибок подряд. {_what_waits(gate, spec)}\n\n"
         f"<code>{html.escape(f'{type(exc).__name__}: {exc}')[:600]}</code>\n\n"
-        f"Проверь ключ, подписку и {html.escape(cfg.llm_base_url)}"
+        + _chain_note(spec)
+        + f"Проверь ключ, подписку и {html.escape(_provider(gate).base_url)}"
     )
 
 
-def _what_waits(gate: "_Gate") -> str:
+def _what_waits(gate: "_Gate", spec: str | None = None) -> str:
     """What the admins are told happens meanwhile — which depends on what the
     model is for: the posts wait for the two stages, the cards do not wait for
     the score or the draft."""
-    if gate.model in (cfg.model_cheap, cfg.model_smart):
+    if (spec or gate.model) in (cfg.model_cheap, cfg.model_smart):
         text = (
             f"Разбор ждёт, сообщения не теряются: в очереди {store.pending_count()}. "
             "Продолжу сам, как только LLM ответит."
@@ -364,11 +380,94 @@ def _what_waits(gate: "_Gate") -> str:
     return text
 
 
+def _chain_note(spec: str | None) -> str:
+    """For a chain, every model in it and what the last try of each got: the
+    alert is about all of them being out, not about one."""
+    chain = config.links(spec) if spec else ()
+    if len(chain) < 2:
+        return ""
+    return "Не отвечает ни одна модель по очереди: " + " → ".join(
+        html.escape(f"{one} ({_gate(one).error})" if _gate(one).error else str(one))
+        for one in chain
+    ) + "\n"
+
+
+async def _gone(gate: "_Gate", exc: openai.APIStatusError) -> None:
+    """A model that will not come back by itself — a key refused, a model the
+    provider does not have or has retired — said at once, while the chain goes
+    around it. Waiting for a streak would say it only when the reserve fails
+    too; until then nobody would know the free model is gone for good."""
+    if gate.gone_told:
+        return
+    gate.gone_told = True
+    what = PERMANENT[exc.status_code]
+    provider = _provider(gate)
+    await notify.alert(
+        f"🚨 <b>{html.escape(gate.model)}</b>: {what} ({exc.status_code}).\n"
+        "Запросы идут к следующей модели, но эта сама не вернётся: поправь "
+        f"{provider.env}_API_KEY или MODEL_* в .env.\n\n"
+        f"<code>{html.escape(str(exc))[:600]}</code>"
+    )
+
+
+# --- the reserve -----------------------------------------------------------------
+
+# Chains that nothing but their reserve has answered since the moment below
+# (monotonic): every model in front of it was down when it did. Tracked across
+# chains, so one outage of a provider every role starts with is one alert.
+_on_reserve: dict[str, float] = {}
+_reserve = {"told": False, "answers": 0}
+
+
+async def _billed(spec: str, chain: tuple[config.Link, ...], one: config.Link) -> None:
+    """Keep track of who answered a chain: a free model, or the paid reserve
+    because the free ones are down. The admins hear about the second once it
+    has lasted LLM_FALLBACK_ALERT_AFTER — it costs money, not posts — and once
+    more when a free model is back."""
+    if len(chain) < 2:
+        return
+    if one != chain[-1]:
+        if _on_reserve.pop(spec, None) is not None and not _on_reserve:
+            told, _reserve["told"], _reserve["answers"] = _reserve["told"], False, 0
+            if told:
+                await notify.alert("✅ Бесплатные модели снова отвечают, резерв больше не нужен.")
+        return
+    if any(_gate(other).down_until is None for other in chain[:-1]):
+        # A free model is up: the reserve took a request it refused, not the
+        # traffic.
+        return
+    now = time.monotonic()
+    since = _on_reserve.setdefault(spec, now)
+    _reserve["answers"] += 1
+    if _reserve["told"] or now - since < cfg.llm_fallback_alert_after:
+        return
+    _reserve["told"] = True
+    lines = dict.fromkeys(
+        " · ".join(
+            html.escape(f"{other} — {_gate(other).error or 'на паузе'}") for other in each[:-1]
+        ) + f" → {html.escape(str(each[-1]))}"
+        for each in (config.links(s) for s in _on_reserve)
+    )
+    await notify.alert(
+        f"🟡 <b>Бесплатные модели не отвечают {int((now - min(_on_reserve.values())) // 60)}"
+        " мин</b> — работаю на резерве, это платно.\n"
+        + "\n".join(lines)
+        + f"\nОтветов резерва за это время: {_reserve['answers']}. "
+        "Скажу, когда бесплатные вернутся."
+    )
+
+
 # --- when the provider is down -----------------------------------------------
 
 # About the account, never about one request: the key (401), credits (402), a
 # rate limit (429). A call that gets one waits for as long as it takes.
 _ACCOUNT = frozenset({401, 402, 429})
+# A model the provider has retired. NIM answers this for one, before it even
+# looks at the key, and it is not coming back: only a new MODEL_* is.
+GONE = 410
+# What will not pass by itself, and what it means, for the alert that says so.
+PERMANENT = {401: "ключ не принят", 404: "у провайдера нет такой модели",
+              GONE: "модель снята с провайдера"}
 
 
 def _moderated(exc: BaseException) -> bool:
@@ -384,7 +483,8 @@ def _certain(exc: BaseException) -> bool:
     """An outage that cannot be this request's fault."""
     if not isinstance(exc, openai.APIStatusError):
         return False
-    return exc.status_code in _ACCOUNT or (exc.status_code == 403 and not _moderated(exc))
+    return (exc.status_code in _ACCOUNT or exc.status_code == GONE
+            or (exc.status_code == 403 and not _moderated(exc)))
 
 
 def _outage(exc: BaseException) -> bool:
@@ -399,17 +499,44 @@ def _outage(exc: BaseException) -> bool:
     )
 
 
+def _permanent(exc: BaseException) -> bool:
+    return isinstance(exc, openai.APIStatusError) and exc.status_code in PERMANENT
+
+
+def _brief(exc: BaseException) -> str:
+    """What a model's last failure was, in a word, for /status and the alerts."""
+    if isinstance(exc, openai.APIStatusError):
+        return str(exc.status_code)
+    if isinstance(exc, openai.APITimeoutError):
+        return "таймаут"
+    if isinstance(exc, openai.APIConnectionError):
+        return "нет связи"
+    return type(exc).__name__
+
+
+def _no_json_mode(exc: BaseException) -> bool:
+    """A refusal of `response_format` itself, which some NIM models send
+    rather than ignore it."""
+    if not isinstance(exc, openai.APIStatusError) or exc.status_code not in (400, 422):
+        return False
+    text = f"{exc.message} {exc.body}".lower()
+    return any(word in text for word in ("response_format", "json_object", "json mode", "json_mode"))
+
+
 class _Gate:
-    """One model's standing with the provider.
+    """One model's standing with its provider.
 
     Per model, because limits are: a free model's daily cap says nothing about
     the paid one the score runs on, and one model's outage must not pause the
-    others. `answered` counts usable answers, ever — the evidence that a
-    request which keeps failing is failing on its own (see pipeline._setback).
+    others. And per provider: the same model on two providers is two limits.
+    `answered` counts usable answers, ever — the evidence that a request which
+    keeps failing is failing on its own (see _request).
     """
 
     def __init__(self, model: str) -> None:
+        # The link as MODEL_* spells it; a bare name is one on LLM_BASE_URL.
         self.model = model
+        self.link = config.link(model)
         # While it is down: when the next call may go out, on the monotonic
         # clock, and the wall-clock moment the provider named for its reset,
         # if it named one — that one is only ever shown to people.
@@ -417,12 +544,23 @@ class _Gate:
         self.resume_at: float | None = None
         self.backoff = 0.0
         # Held by the one call that goes out to see whether the model is back.
-        # Everybody else waits behind it rather than fails alongside it.
+        # Everybody with nowhere else to go waits behind it rather than fails
+        # alongside it; `queued` counts them, so a call that does have
+        # somewhere else never lines up behind them.
         self.probe = asyncio.Lock()
+        self.queued = 0
         self.answered = 0
         # Consecutive failures, and when the admins last heard about them.
         self.fails = 0
         self.alerted_at: float | None = None
+        # The last failure in a word, and whether it was one that does not pass
+        # by itself (a status from PERMANENT) and the admins were told.
+        self.error = ""
+        self.gone = 0
+        self.gone_told = False
+        # Off once the model refused `response_format`: it is asked without,
+        # and _loads digs the object out of whatever it says.
+        self.json_mode = True
 
     def up(self) -> None:
         self.down_until = self.resume_at = None
@@ -430,26 +568,57 @@ class _Gate:
 
 
 _gates: dict[str, _Gate] = {}
+# Usable answers per chain, whichever of its models gave them.
+_answered: dict[str, int] = {}
 
 
-def _gate(model: str) -> _Gate:
-    if (gate := _gates.get(model)) is None:
-        gate = _gates[model] = _Gate(model)
+def _gate(model: "config.Link | str") -> _Gate:
+    key = str(model)
+    if (gate := _gates.get(key)) is None:
+        gate = _gates[key] = _Gate(key)
     return gate
 
 
-def answered(model: str) -> int:
-    """Usable answers `model` has given since the start. The pipeline compares
-    two readings to tell a post that fails alone from a model that is down."""
-    return _gate(model).answered
+def _provider(gate: _Gate) -> config.Provider:
+    return cfg.providers[gate.link.provider]
+
+
+def answered(spec: str) -> int:
+    """Usable answers the chain `spec` has given since the start, from any of
+    its models. The pipeline compares two readings to tell a post that fails
+    alone from a stage that is down."""
+    return _answered.get(spec, 0)
 
 
 def state() -> list[tuple[str, int, bool]]:
-    """(model, failures in a row, paused) for every model in trouble, for /status."""
+    """(model, failures in a row, paused) for every model in trouble."""
     return sorted(
         (model, gate.fails, gate.down_until is not None)
         for model, gate in _gates.items() if gate.fails or gate.down_until is not None
     )
+
+
+def chain_state(spec: str) -> list[dict]:
+    """Every model of a chain as /status and /llm show it, most preferred first.
+
+    `until` is the wall-clock moment the next call may go to a paused model,
+    `reset` the one its provider named, if it named one.
+    """
+    out = []
+    for one in config.links(spec):
+        gate = _gates.get(str(one))
+        paused = gate is not None and gate.down_until is not None
+        out.append({
+            "link": str(one),
+            "fails": gate.fails if gate else 0,
+            "paused": paused,
+            "until": time.time() + max(0.0, gate.down_until - time.monotonic()) if paused else None,
+            "reset": gate.resume_at if gate else None,
+            "error": gate.error if gate else "",
+            "gone": gate.gone if gate else 0,
+            "json_mode": gate.json_mode if gate else True,
+        })
+    return out
 
 
 # A daily limit is the longest wait anyone names. A reset further out than
@@ -503,8 +672,13 @@ def _hold(gate: _Gate, exc: BaseException, probe: bool) -> float:
         # Went out before the outage was noticed and failed with it: it joins
         # the wait, rather than doubling the backoff once per call in flight.
         return max(0.0, gate.down_until - now)
-    gate.backoff = (cfg.llm_retry_min if gate.down_until is None
-                    else min(gate.backoff * 2, cfg.llm_retry_max))
+    if isinstance(exc, openai.APIStatusError) and exc.status_code == GONE:
+        # Retired: asked again only as rarely as anything is, in case the
+        # provider brings it back.
+        gate.backoff = cfg.llm_retry_max
+    else:
+        gate.backoff = (cfg.llm_retry_min if gate.down_until is None
+                        else min(gate.backoff * 2, cfg.llm_retry_max))
     wait, gate.resume_at = gate.backoff, None
     if (reset := _reset_after(exc)) is not None:
         # The provider's own word beats a guess, both ways: sooner than the
@@ -529,56 +703,185 @@ class Stalled(Exception):
 _STALL_AFTER = 3
 
 
-async def _request(**kw):
-    """client().chat.completions.create, through the model's gate.
+def _usable(gate: _Gate, now: float) -> bool:
+    """Up, or due for its probe with nobody at it or waiting for it: a call
+    can go to it right now."""
+    if gate.down_until is None:
+        return True
+    return gate.down_until <= now and not gate.probe.locked() and not gate.queued
 
-    An account-wide outage — a rate limit, no credits, a dead key — is waited
-    out here, however long: nothing above has to tell "the model said no" from
-    "the model was not there". While a model is down one call at a time goes
-    out to it, at the pace _hold sets, and the rest queue behind it.
 
-    An outage that could be this request's doing ends sooner. If the model
-    answered other calls since this one started, it is this request: the
-    error is raised as it is, and the model is not paused over it. If nobody
-    was answered, the call waits like for any outage, and after _STALL_AFTER
-    such failures raises Stalled. Anything else is raised as it was.
+def _open(chain: tuple[config.Link, ...], refused: dict, free_until: float | None,
+          now: float) -> list[config.Link]:
+    """The links this request may still go to: not the ones that refused it,
+    and not the free ones once their half of a budget is spent."""
+    return [one for one in chain if one not in refused
+            and (free_until is None or one == chain[-1] or now < free_until)]
+
+
+async def _pick(
+    chain: tuple[config.Link, ...], avoid: frozenset, refused: dict, free_until: float | None,
+) -> tuple[config.Link | None, bool]:
+    """The link a call goes to next, and whether it goes as the probe of a
+    model that is down — then holding its lock, which the caller lets go.
+
+    The first one in the chain that can take a call now, any not in `avoid`
+    before those that are. None when this request was refused by one and no
+    other can take it now: waiting would only hold its post. With every link
+    down it waits the way a lone model always did, behind the probe of the one
+    due back first.
     """
-    gate = _gate(kw["model"])
-    started, streak = gate.answered, 0
     while True:
-        probe = gate.down_until is not None
-        if probe:
-            await gate.probe.acquire()
+        now = time.monotonic()
+        candidates = _open(chain, refused, free_until, now)
+        if not candidates:
+            return None, False
+        ready = [one for one in candidates if _usable(_gate(one), now)]
+        for one in sorted(ready, key=lambda one: one in avoid):
+            gate = _gate(one)
             if gate.down_until is None:
-                # The probe ahead of this one found the model back.
-                gate.probe.release()
-                continue
+                return one, False
+            # Free and nobody waiting for it: this does not wait either.
+            await gate.probe.acquire()
+            return one, True
+        if refused:
+            return None, False
+        gate = min((_gate(one) for one in candidates), key=lambda gate: gate.down_until)
+        gate.queued += 1
+        try:
+            await gate.probe.acquire()
+        finally:
+            gate.queued -= 1
+        if gate.down_until is None:
+            # The probe ahead of this one found it back.
+            gate.probe.release()
+            continue
+        return gate.link, True
+
+
+def _count(chain: tuple[config.Link, ...], one: config.Link, resp: object) -> None:
+    """What was billed where: a request per answer, its tokens, and whether
+    the reserve gave it — for /stats and the recap."""
+    usage = getattr(resp, "usage", None)
+    tokens = getattr(usage, "total_tokens", None)
+    try:
+        store.bump(store.GLOBAL, f"llm:{one}")
+        if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0:
+            store.bump(store.GLOBAL, f"llm-tok:{one}", tokens)
+        if len(chain) > 1 and one == chain[-1]:
+            store.bump(store.GLOBAL, "llm-reserve")
+    except Exception:
+        # Bookkeeping: a counter the database would not take must not cost
+        # the answer it counts.
+        log.warning("could not count a request to %s", one, exc_info=True)
+
+
+async def _request(
+    spec: str, *, avoid: frozenset = frozenset(), free_until: float | None = None, **kw,
+) -> tuple[object, config.Link]:
+    """client().chat.completions.create along the chain `spec`, through each
+    model's gate. The answer, and the link it came from.
+
+    A model that is down is skipped, and so is one that fails now: the call
+    goes on to the next one in the chain at once, and the one that failed is
+    paused for everybody as _hold says — so while it is, no call asks it, and
+    once it is due one call goes to see whether it is back. The models in
+    front of the last one never make a call wait.
+
+    The last one that could take the call — the reserve, or whichever is left
+    when the others are down — is waited on the way a lone model always was:
+    an account-wide outage, a rate limit, no credits, a dead key, however long
+    it takes, one call at a time going out to it at the pace _hold sets and
+    the rest queued behind that one. An outage that could be this request's
+    doing ends sooner: after _STALL_AFTER such failures with nothing answered,
+    Stalled.
+
+    Whatever is this request's own doing — a refusal, or an outage-like error
+    from a model that has answered others since this call started — moves it
+    on to the next model without pausing the one that refused. When no model
+    is left to try, the last refusal is raised as it was.
+
+    `avoid` is the models this request would rather not have again (an answer
+    with no JSON, see _json_call): tried after the rest, not never.
+    `free_until` ends the free models' share of a budget: past it, only the
+    last one is asked, and until then none of them may take longer.
+    """
+    chain = config.links(spec)
+    started = {one: _gate(one).answered for one in chain}
+    refused: dict[config.Link, BaseException] = {}
+    streak = 0
+    while True:
+        one, probe = await _pick(chain, avoid, refused, free_until)
+        if one is None:
+            raise list(refused.values())[-1]
+        gate = _gate(one)
+        provider = cfg.providers[one.provider]
+        call = dict(kw, model=one.model)
+        if not gate.json_mode:
+            call.pop("response_format", None)
+        capped = False
         try:
             if probe:
                 await asyncio.sleep(max(0.0, gate.down_until - time.monotonic()))
-            resp = await client().chat.completions.create(**kw)
+            if free_until is not None and one != chain[-1]:
+                # The reserve keeps its half of the budget whatever this one does.
+                call["timeout"] = min(provider.timeout, max(1.0, free_until - time.monotonic()))
+                capped = call["timeout"] < provider.timeout
+            resp = await client(one.provider).chat.completions.create(**call)
         except Exception as exc:
-            if not _outage(exc) or (not _certain(exc) and gate.answered > started):
+            if "response_format" in call and _no_json_mode(exc):
+                gate.json_mode = False
+                if probe:
+                    gate.up()
+                log.warning("%s refuses response_format, asking it without: %.200s", one, exc)
+                continue
+            if (not _outage(exc) or (not _certain(exc) and gate.answered > started[one])
+                    or (capped and isinstance(exc, openai.APITimeoutError))):
                 if probe and isinstance(exc, openai.APIStatusError):
                     # The probe was answered, if only with a refusal. Not any
                     # call's refusal: one that went out before the pause says
                     # nothing about now.
                     gate.up()
-                raise
+                # So _json_call can tell whose refusal it was.
+                with contextlib.suppress(AttributeError):
+                    exc.llm_link = one
+                refused[one] = exc
+                if len(refused) < len(chain):
+                    log.info("%s refused this request, trying the next model: %s: %.200s",
+                             one, type(exc).__name__, exc)
+                continue
             # Before the lock is let go below, so the next in line already
             # sleeps to the new time.
             failure, wait = exc, _hold(gate, exc, probe)
         else:
             gate.up()
-            return resp
+            gate.error, gate.gone, gate.gone_told = "", 0, False
+            _count(chain, one, resp)
+            return resp, one
         finally:
             if probe:
                 gate.probe.release()
+        gate.error = _brief(failure)
+        if _permanent(failure):
+            gate.gone = failure.status_code
+        now = time.monotonic()
+        if any(_usable(_gate(other), now)
+               for other in _open(chain, refused, free_until, now) if other != one):
+            # Somewhere else to go: this model's trouble costs the call nothing,
+            # and is only news when it will not pass by itself.
+            gate.fails += 1
+            log.warning(
+                "%s unavailable for %.0fs, the next model takes it: %s: %.300s",
+                one, wait, type(failure).__name__, failure,
+            )
+            if _permanent(failure):
+                await _gone(gate, failure)
+            continue
         log.warning(
             "%s unavailable, next try in %.0fs: %s: %.300s",
             gate.model, wait, type(failure).__name__, failure,
         )
-        await _health(failure, gate)
+        await _health(failure, gate, spec)
         if not _certain(failure):
             streak += 1
             if streak >= _STALL_AFTER:
@@ -588,6 +891,8 @@ async def _request(**kw):
 # A model that answers in prose, or wraps the object in ```json, is still
 # answering — the object is in there and only needs digging out.
 _FENCE = re.compile(r"```(?:json)?\s*(.+?)\s*```", re.S)
+# A reasoning model thinks out loud before it answers, braces and all.
+_THINK = re.compile(r"<think>.*?</think>", re.S)
 
 
 def _loads(raw: str) -> dict:
@@ -614,7 +919,7 @@ def _loads(raw: str) -> dict:
 
 
 def _content(resp: object) -> str:
-    """The text of the first choice.
+    """The text of the first choice, without the thinking in front of it.
 
     No choices, or nothing in them — a reasoning model out of tokens, a content
     filter, a route that answered 200 with an error inside — is no answer, and
@@ -624,9 +929,20 @@ def _content(resp: object) -> str:
     choices = getattr(resp, "choices", None) or []
     message = getattr(choices[0], "message", None) if choices else None
     content = getattr(message, "content", None)
+    if isinstance(content, str) and "<think>" in content:
+        # The braces of a thought would otherwise be dug out as the answer.
+        # Still open at the end: it ran out of tokens thinking, and said nothing.
+        content = _THINK.sub("", content).split("<think>", 1)[0]
     if not isinstance(content, str) or not content.strip():
         raise json.JSONDecodeError("empty answer", str(content or ""), 0)
     return content
+
+
+def _served(one: config.Link, resp: object) -> str:
+    """The link, and the model behind it when the provider names another —
+    a router alias like `openrouter/free` picks one per call."""
+    model = getattr(resp, "model", None)
+    return f"{one} → {model}" if isinstance(model, str) and model and model != one.model else str(one)
 
 
 # `response_format` is a request, not a guarantee: a router alias like
@@ -634,35 +950,46 @@ def _content(resp: object) -> str:
 # are not general-purpose chat models at all — a content-safety classifier
 # answers "User Safety: safe" to any prompt on earth. Retrying is what fixes
 # that, because the next call lands on a different model; the attempt is cheap
-# next to the batch of messages that otherwise skips the stage entirely.
+# next to the batch of messages that otherwise skips the stage entirely. In a
+# chain the retry goes to the next model instead of the same one again.
 _JSON_ATTEMPTS = cfg.llm_json_attempts
 
 
 async def _json_call(
-    model: str, system: str, user: str, *, check: Callable[[dict], bool] | None = None,
+    spec: str, system: str, user: str, *, check: Callable[[dict], bool] | None = None,
+    budget: float | None = None,
 ) -> dict:
-    """One JSON object from `model`, shaped the way `check` wants it.
+    """One JSON object from the chain `spec`, shaped the way `check` wants it.
 
     A request that gets no usable answer — no JSON, a refusal, an outage that
     turned out to be its own — is tried _JSON_ATTEMPTS times and then raised.
-    Stalled is raised at once: the model looks down, and the post is better
-    off set aside than held here (see pipeline._setback).
+    An answer with no JSON from a model with another behind it sends the next
+    try to that one: a free model that could not do it once at temperature 0
+    will not do it the second time either. Stalled is raised at once: the
+    stage looks down, and the post is better off set aside than held here
+    (see pipeline._setback).
+
+    `budget` is the time the caller gives the whole call. Half of it is kept
+    for the last model in the chain, so a free one that hangs cannot use it up.
     """
-    gate = _gate(model)
+    chain = config.links(spec)
+    free_until = time.monotonic() + budget / 2 if budget and len(chain) > 1 else None
+    avoid: set[config.Link] = set()
     last: Exception | None = None
+    blame = chain[-1]
     for attempt in range(_JSON_ATTEMPTS):
         # Named before the call: httpx raises JSONDecodeError of its own when a
         # provider answers with a non-JSON body, and that lands in the handler
-        # below with neither of these assigned.
-        raw, served_by = "", model
+        # below with none of these assigned.
+        raw, one, served_by = "", None, spec
         try:
-            resp = await _request(
-                model=model,
+            resp, one = await _request(
+                spec, avoid=frozenset(avoid), free_until=free_until,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 response_format={"type": "json_object"},
                 temperature=0,
             )
-            served_by = getattr(resp, "model", None) or model
+            served_by = _served(one, resp)
             raw = _content(resp)
             data = _loads(raw)
             if check is not None and not check(data):
@@ -674,28 +1001,36 @@ async def _json_call(
             # The model answered something; naming it and quoting the answer is
             # the only way to tell a bad prompt from a bad model in the log.
             last = exc
+            if one is not None:
+                blame = one
+                if one != chain[-1]:
+                    avoid.add(one)
             log.warning(
                 "%s (attempt %d/%d) returned no JSON: %s: %.200r",
                 served_by, attempt + 1, _JSON_ATTEMPTS, exc.msg, raw,
             )
             continue
         except openai.APIError as exc:
-            # This one request refused, or failed while the model answered
-            # others. Same reasoning as a non-JSON answer: behind a router
-            # alias the next call is another model.
+            # Every model that could take this one request refused it, or
+            # failed while answering others. Same reasoning as a non-JSON
+            # answer: behind a router alias the next call is another model.
             last = exc
+            blame = getattr(exc, "llm_link", blame)
             log.warning(
                 "%s (attempt %d/%d) refused: %s: %.200s",
-                model, attempt + 1, _JSON_ATTEMPTS, type(exc).__name__, exc,
+                blame, attempt + 1, _JSON_ATTEMPTS, type(exc).__name__, exc,
             )
             continue
         except Exception as exc:
-            await _health(exc, gate)
+            await _health(exc, _gate(getattr(exc, "llm_link", blame)), spec)
             raise
+        gate = _gate(one)
         gate.answered += 1
-        await _health(None, gate)
+        _answered[spec] = _answered.get(spec, 0) + 1
+        await _health(None, gate, spec)
+        await _billed(spec, chain, one)
         return data
-    await _health(last, gate)
+    await _health(last, _gate(blame), spec)
     raise last  # type: ignore[misc]
 
 
@@ -792,7 +1127,7 @@ async def draft_reply(payload: dict, text: str) -> str | None:
     prompt = REPLY_PROMPT.format(about=REPLY_ABOUT_US, max_chars=cfg.reply_max_chars)
     try:
         data = await asyncio.wait_for(
-            _json_call(cfg.model_reply, prompt, user), cfg.reply_timeout
+            _json_call(cfg.model_reply, prompt, user, budget=cfg.reply_timeout), cfg.reply_timeout
         )
     except TimeoutError:
         # Delivery waits on this call, so a hung provider must not hold the card.
@@ -886,7 +1221,7 @@ async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
         team=profile.team() or "(empty)",
         portfolio=profile.portfolio() or "(empty: judge by TEAM alone)",
     )
-    data = await _json_call(cfg.model_score, prompt, user)
+    data = await _json_call(cfg.model_score, prompt, user, budget=cfg.score_timeout)
     n = _level(data.get("score"))
     if n is None:
         log.warning("score is not 1..5: %.100r", data.get("score"))

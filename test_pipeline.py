@@ -540,7 +540,7 @@ def test_draft_reply_is_shaped_by_the_order_not_by_a_template():
     seen = {}
     body = {"size": "medium", "reply": "Привет! Увидел задачу на бота. " + "и так далее. " * 300}
 
-    def responder():
+    def responder(*_):
         class Fake:
             class chat:
                 class completions:
@@ -602,7 +602,7 @@ def test_draft_reply_never_holds_up_the_card():
                 create = staticmethod(hang)
 
     orig_client, orig_timeout = llm.client, cfg.reply_timeout
-    llm.client, cfg.reply_timeout = lambda: Stuck, 0.05
+    llm.client, cfg.reply_timeout = lambda *_: Stuck, 0.05
     try:
         assert asyncio.run(llm.draft_reply(ORDER, REAL)) is None
     finally:
@@ -863,7 +863,7 @@ def test_score_reads_the_profile_and_distrusts_the_model():
         alerts.append(text)
 
     orig, orig_alert = llm.client, notify.alert
-    llm.client, notify.alert = (lambda: Fake), fake_alert
+    llm.client, notify.alert = (lambda *_: Fake), fake_alert
     try:
         with profile_dir(team, portfolio):
             assert profile.cases() == {"Стейкинг на EVM", "Бот записи"}, \
@@ -932,7 +932,7 @@ def test_score_never_holds_up_the_card():
                 create = staticmethod(hang)
 
     orig_client, orig_timeout = llm.client, cfg.score_timeout
-    llm.client, cfg.score_timeout = lambda: Stuck, 0.05
+    llm.client, cfg.score_timeout = lambda *_: Stuck, 0.05
     try:
         assert asyncio.run(llm.score_order(dict(SOLIDITY, tier="a"), STAKING)) is None
     finally:
@@ -1011,7 +1011,7 @@ def test_llm_alerts_after_repeated_failures():
                 async def create(**kw):
                     raise RuntimeError("401 subscription expired")
 
-    notify.alert, llm.client = fake_alert, lambda: Boom
+    notify.alert, llm.client = fake_alert, lambda *_: Boom
     try:
         async def run():
             for _ in range(6):
@@ -1041,7 +1041,7 @@ def test_llm_alerts_after_repeated_failures():
                     async def create(**kw):
                         return type("R", (), {"choices": [type("C", (), {
                             "message": type("M", (), {"content": '{"ids": []}'})})]})
-        llm.client = lambda: Fine
+        llm.client = lambda *_: Fine
         assert asyncio.run(llm._json_call("m", "s", "u")) == {"ids": []}
         assert llm._gate("m").fails == 0 and llm._gate("m").alerted_at is None
         assert len(sent) == 3 and "снова" in sent[2]
@@ -1076,17 +1076,17 @@ def test_a_stray_model_costs_a_retry_not_the_batch():
 
     bot.alert = fake_alert
     try:
-        llm.client = lambda: answering(replies)
+        llm.client = lambda *_: answering(replies)
         assert asyncio.run(llm.classify(["чат", "ищу разработчика"])) == [False, True]
         assert len(calls) == 2, "the unusable answer is retried, not swallowed"
         assert llm._gate(cfg.model_cheap).fails == 0, "a retry that worked is not an outage"
 
         # Fenced or prefixed, the object still gets dug out without a second call.
-        llm.client = lambda: answering(['Here you go:\n{"ids": [0]}'])
+        llm.client = lambda *_: answering(['Here you go:\n{"ids": [0]}'])
         assert asyncio.run(llm.classify(["ищу бота"])) == [True]
 
         # And when nothing parses, the old promise holds: recall over precision.
-        llm.client = lambda: answering(["nope"] * llm._JSON_ATTEMPTS)
+        llm.client = lambda *_: answering(["nope"] * llm._JSON_ATTEMPTS)
         assert asyncio.run(llm.classify(["a", "b"])) == [True, True]
     finally:
         bot.alert, llm.client = orig_alert, orig_client
@@ -1150,14 +1150,21 @@ def provider(create, retry_min: float = 0.01, retry_max: float = 0.05):
     saved = llm.client, cfg.llm_retry_min, cfg.llm_retry_max, notify.alert
     # A gate's lock remembers the loop it first waited in, and every check runs
     # in a new one: fresh gates on the way in, and none left on the way out.
-    llm.client = lambda: Fake
-    llm._gates.clear()
+    llm.client = lambda *_: Fake
+    fresh_gates()
     cfg.llm_retry_min, cfg.llm_retry_max, notify.alert = retry_min, retry_max, fake_alert
     try:
         yield alerts
     finally:
         llm.client, cfg.llm_retry_min, cfg.llm_retry_max, notify.alert = saved
-        llm._gates.clear()
+        fresh_gates()
+
+
+def fresh_gates() -> None:
+    """Every model's standing forgotten, and the reserve's with it."""
+    llm._gates.clear()
+    llm._on_reserve.clear()
+    llm._reserve.update(told=False, answers=0)
 
 
 @contextlib.contextmanager
@@ -1629,6 +1636,502 @@ def test_posts_are_not_lost_to_a_provider_failing_at_random():
         pipeline.STRUCK_OUT_EVERY = saved
     today = store.day()
     assert store.stats_between(today, today)[feed]["dropped"] == 12
+
+
+# --- a chain of models ---------------------------------------------------------
+
+FREE, SECOND, PAID = "nim:free-model", "openrouter:free-model-2:free", "openrouter:paid-model"
+CHAIN = f"{FREE} {PAID}"
+
+
+@contextlib.contextmanager
+def chain_of(create, retry_min: float = 0.01, retry_max: float = 0.05):
+    """provider(), with the provider told apart: `create(link, **kw)` gets the
+    model it answers as, spelled the way MODEL_* spells it."""
+    def client(name=config.DEFAULT_PROVIDER):
+        class Fake:
+            class chat:
+                class completions:
+                    @staticmethod
+                    async def create(**kw):
+                        return await answer(str(config.Link(name, kw["model"])), **kw)
+        return Fake
+
+    answer = create
+    with provider(None, retry_min, retry_max) as alerts:
+        llm.client = client
+        yield alerts
+
+
+def test_a_rate_limited_free_model_hands_the_call_on_and_takes_it_back():
+    """NIM's 429 costs the call nothing: the same call is answered by the paid
+    model at once, the free one is not asked while it is paused, and once it is
+    due one call goes to see — after which it carries the traffic again."""
+    calls = []
+    state = {"limited": True}
+
+    async def create(link, **kw):
+        calls.append(link)
+        if link == FREE and state["limited"]:
+            raise api_error(429, {"error": {"message": "Too Many Requests"}})
+        return answered('{"ids": [0]}')
+
+    before = llm.answered(CHAIN)
+    with chain_of(create, retry_min=0.2, retry_max=0.4) as alerts:
+        async def go():
+            assert await llm._json_call(CHAIN, "s", "u") == {"ids": [0]}
+            assert calls == [FREE, PAID], "the same call, answered by the next model at once"
+            assert paused() == [FREE]
+            await llm._json_call(CHAIN, "s", "u")
+            assert calls[2:] == [PAID], "a paused model is not asked at all"
+            await asyncio.sleep(0.25)
+            state["limited"] = False
+            await llm._json_call(CHAIN, "s", "u")
+            assert calls[3:] == [FREE], "once it is due, one call goes to see, and it is back"
+            await llm._json_call(CHAIN, "s", "u")
+            assert calls[4:] == [FREE]
+
+        asyncio.run(go())
+        assert paused() == [] and not alerts, "a free model resting is not news"
+    assert llm.answered(CHAIN) - before == 4, "every answer counts for the chain, whoever gave it"
+
+
+def test_a_free_model_that_is_down_is_gone_around_at_the_first_failure():
+    """A lone model gets three tries before its post is set aside; with a model
+    behind it there is no reason to try it twice."""
+    request = httpx2.Request("POST", "https://llm.test")
+    for failure in (api_error(503), api_error(404), openai.APITimeoutError(request=request),
+                    openai.APIConnectionError(request=request)):
+        calls = []
+
+        async def create(link, **kw):
+            calls.append(link)
+            if link == FREE:
+                raise failure
+            return answered('{"ids": []}')
+
+        with chain_of(create):
+            assert asyncio.run(llm._json_call(CHAIN, "s", "u")) == {"ids": []}, failure
+            assert calls == [FREE, PAID], (failure, calls)
+            assert paused() == [FREE], failure
+
+
+def test_a_refusal_moves_the_request_on_and_pauses_nobody():
+    """A 400 is about the request — a context too long for the free model, say.
+    The paid one gets that request; the free one keeps everybody else's."""
+    calls = []
+
+    async def create(link, **kw):
+        calls.append(link)
+        if link == FREE and "TOO LONG" in kw["messages"][1]["content"]:
+            raise api_error(400, {"error": {"message": "context length exceeded"}})
+        return answered('{"ids": []}')
+
+    with chain_of(create):
+        async def go():
+            await llm._json_call(CHAIN, "s", "TOO LONG")
+            assert calls == [FREE, PAID]
+            assert paused() == [], "one request refused is not the model down"
+            await llm._json_call(CHAIN, "s", "short")
+            assert calls[2:] == [FREE], "the next request is the free model's again"
+            assert llm._on_reserve == {}, "the reserve took one request, not the traffic"
+
+        asyncio.run(go())
+
+    # Refused by every model: raised, as a lone model's refusal always was.
+    async def refuse(link, **kw):
+        raise api_error(400, {"error": {"message": "nope"}})
+
+    with chain_of(refuse):
+        try:
+            asyncio.run(llm._json_call(CHAIN, "s", "u"))
+        except openai.BadRequestError:
+            pass
+        else:
+            raise AssertionError("a request nobody will take ends in a raise")
+
+
+def test_no_json_from_a_free_model_sends_the_retry_to_the_next():
+    """At temperature 0 a model that could not answer in JSON once will not the
+    second time either. A router alias would; a free model does not."""
+    calls = []
+
+    async def create(link, **kw):
+        calls.append(link)
+        return answered("I think the answer is yes" if link == FREE else '{"ids": [1]}')
+
+    with chain_of(create):
+        data = asyncio.run(llm._json_call(CHAIN, "s", "u", check=lambda d: llm._ids(d) is not None))
+        assert data == {"ids": [1]} and calls == [FREE, PAID]
+        assert paused() == [], "a model that answered is not down"
+
+    # With the reserve down, it is asked again rather than the call waiting.
+    calls.clear()
+    replies = iter(["nope", '{"ids": [2]}'])
+
+    async def reserve_down(link, **kw):
+        calls.append(link)
+        if link == PAID:
+            raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
+        return answered(next(replies))
+
+    with chain_of(reserve_down):
+        assert asyncio.run(llm._json_call(CHAIN, "s", "u")) == {"ids": [2]}
+        assert calls == [FREE, PAID, FREE], calls
+
+
+def test_nobody_waits_for_a_free_model_being_probed():
+    """A lone model's probe makes every other call wait for it: there is
+    nowhere else to go. In a chain there is."""
+    state = {"down": True}
+
+    async def create(link, **kw):
+        if link == PAID:
+            return answered('{"ok": "paid"}')
+        if state["down"]:
+            raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
+        await release.wait()  # the probe hangs
+        return answered('{"ok": "free"}')
+
+    async def go():
+        assert await llm._json_call(CHAIN, "s", "u") == {"ok": "paid"}
+        state["down"] = False
+        await asyncio.sleep(0.03)  # due for its probe
+        probing = asyncio.create_task(llm._json_call(CHAIN, "s", "probe"))
+        await asyncio.sleep(0.01)
+        others = await asyncio.wait_for(
+            asyncio.gather(*(llm._json_call(CHAIN, "s", str(i)) for i in range(3))), 1
+        )
+        assert others == [{"ok": "paid"}] * 3, "they go to the paid model, not behind the probe"
+        release.set()
+        assert await probing == {"ok": "free"}
+
+    with chain_of(create):
+        release = asyncio.Event()
+        asyncio.run(go())
+
+
+def test_with_every_model_down_the_chain_waits_as_one_model_did():
+    """Nothing to fall back to: the call waits, the posts with it, and the
+    admins hear that none of the models answers — and when one does."""
+    state = {"down": True}
+    calls = Counter()
+
+    async def create(link, **kw):
+        calls[link] += 1
+        if state["down"]:
+            raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
+        return answered('{"ids": []}')
+
+    saved = cfg.llm_alert_after
+    cfg.llm_alert_after = 2
+    try:
+        with chain_of(create, retry_min=0.01, retry_max=0.02) as alerts:
+            async def go():
+                call = asyncio.create_task(llm._json_call(CHAIN, "s", "u"))
+                await _settle(lambda: calls[PAID] >= 4)
+                assert not call.done(), "nothing answered: the call waits, it does not fail"
+                state["down"] = False
+                assert await asyncio.wait_for(call, 2) == {"ids": []}
+
+            asyncio.run(go())
+    finally:
+        cfg.llm_alert_after = saved
+    warned = [text for text in alerts if "не отвечает" in text]
+    assert warned and "ни одна модель" in warned[0] and FREE in warned[0] and PAID in warned[0], alerts
+    assert "снова отвечает" in alerts[-1], "whichever model answers first closes it"
+
+
+def test_a_chain_stalls_only_when_all_of_it_fails():
+    """Stalled is about the stage, so a free model's 5xx never counts toward it:
+    only the failures with nothing left to go to do."""
+    calls = Counter()
+
+    async def create(link, **kw):
+        calls[link] += 1
+        raise api_error(503, {"error": {"message": "upstream error"}})
+
+    with chain_of(create, retry_min=0.001, retry_max=0.002):
+        try:
+            asyncio.run(llm._json_call(CHAIN, "s", "u"))
+        except llm.Stalled:
+            pass
+        else:
+            raise AssertionError("a chain that is out entirely hands its post back")
+    assert calls[FREE] >= 1 and calls[PAID] >= 1, calls
+
+
+def test_a_hung_free_model_leaves_the_reserve_its_half_of_the_budget():
+    """The score waits SCORE_TIMEOUT for the whole chain. A free model that
+    hangs used to get all of it, and the card went out without a score exactly
+    when a paid model was there to give one."""
+    seen = {}
+
+    async def create(link, **kw):
+        if link == FREE:
+            seen["timeout"] = kw.get("timeout")
+            await asyncio.sleep(kw.get("timeout") or 60)
+            raise openai.APITimeoutError(request=httpx2.Request("POST", "https://llm.test"))
+        return answered(json.dumps({"fit": [], "gaps": [], "cases": [], "stale": False,
+                                    "summary": "ок", "score": 4}))
+
+    saved = cfg.model_score, cfg.score_timeout
+    cfg.model_score, cfg.score_timeout = CHAIN, 2.4
+    try:
+        with chain_of(create):
+            score = asyncio.run(llm.score_order(dict(SOLIDITY, tier="a"), STAKING))
+            assert score and score["n"] == 4, "the paid model answered within the budget"
+            assert seen["timeout"] <= 1.2 + 0.01, seen
+            assert paused() == [], "too slow for one call's budget is not down"
+    finally:
+        cfg.model_score, cfg.score_timeout = saved
+
+
+def test_a_retired_model_is_reported_at_once_and_rested_long():
+    """NIM retires models and answers 410 for them, before it looks at the key.
+    It is not coming back: said at once, asked again only every LLM_RETRY_MAX."""
+    retired = api_error(410, {
+        "type": "about:blank", "title": "Gone", "status": 410,
+        "detail": "The model 'meta/llama-3.3-70b-instruct' has reached its end of life"
+                  " on 2026-08-26T09:00:00Z and is no longer available.",
+    })
+    assert llm._certain(retired) and llm._outage(retired), "never this request's doing"
+    calls = []
+
+    async def create(link, **kw):
+        calls.append(link)
+        if link == FREE:
+            raise retired
+        return answered('{"ids": []}')
+
+    with chain_of(create, retry_min=0.01, retry_max=5) as alerts:
+        async def go():
+            for _ in range(3):
+                await llm._json_call(CHAIN, "s", "u")
+                await asyncio.sleep(0.02)
+
+        asyncio.run(go())
+        assert calls == [FREE, PAID, PAID, PAID], "rested for LLM_RETRY_MAX, not LLM_RETRY_MIN"
+        assert len(alerts) == 1, alerts
+        assert "снята" in alerts[0] and FREE in alerts[0] and "MODEL_" in alerts[0]
+        assert llm.chain_state(CHAIN)[0]["gone"] == 410
+
+
+def test_a_second_free_model_takes_over_before_the_paid_one():
+    calls = []
+    limited = {FREE}
+    three = f"{FREE} {SECOND} {PAID}"
+
+    async def create(link, **kw):
+        calls.append(link)
+        if link in limited:
+            raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
+        return answered('{"ids": []}')
+
+    with chain_of(create, retry_min=5, retry_max=5):
+        async def go():
+            await llm._json_call(three, "s", "u")
+            assert calls == [FREE, SECOND], "the second free model, and the reserve untouched"
+            limited.add(SECOND)
+            await llm._json_call(three, "s", "u")
+            assert calls[2:] == [SECOND, PAID], "the paid one only once both free ones are out"
+            await llm._json_call(three, "s", "u")
+            assert calls[4:] == [PAID]
+
+        asyncio.run(go())
+
+
+def test_the_admins_hear_when_only_the_paid_model_is_left():
+    """Money, not posts: once, after LLM_FALLBACK_ALERT_AFTER, and once when a
+    free model answers again."""
+    state = {"limited": True}
+
+    async def create(link, **kw):
+        if link == FREE and state["limited"]:
+            raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
+        return answered('{"ids": []}')
+
+    saved = cfg.llm_fallback_alert_after
+    cfg.llm_fallback_alert_after = 0.05
+    try:
+        with chain_of(create, retry_min=0.01, retry_max=0.02) as alerts:
+            async def go():
+                await llm._json_call(CHAIN, "s", "u")
+                assert not alerts, "a stretch on the reserve is news only once it lasts"
+                await asyncio.sleep(0.06)
+                for _ in range(3):
+                    await llm._json_call(CHAIN, "s", "u")
+                assert len(alerts) == 1 and "платно" in alerts[0] and PAID in alerts[0], alerts
+                assert "429" in alerts[0], "and why the free one is out"
+                state["limited"] = False
+                await asyncio.sleep(0.05)
+                await llm._json_call(CHAIN, "s", "u")
+                assert len(alerts) == 2 and "снова отвечают" in alerts[1], alerts
+
+            asyncio.run(go())
+    finally:
+        cfg.llm_fallback_alert_after = saved
+
+
+def test_a_model_that_refuses_json_mode_is_asked_without_it():
+    """Some NIM models answer response_format with a 400 instead of ignoring
+    it. The model is asked again without, and from then on never with."""
+    seen = []
+
+    async def create(link, **kw):
+        seen.append("response_format" in kw)
+        if "response_format" in kw:
+            raise api_error(400, {"error": {
+                "message": "response_format json_object is not supported for this model"}})
+        return answered('Sure: {"ids": [0]}')
+
+    with chain_of(create):
+        async def go():
+            assert await llm._json_call(FREE, "s", "u") == {"ids": [0]}
+            assert seen == [True, False]
+            await llm._json_call(FREE, "s", "u")
+            assert seen[2:] == [False], "remembered"
+
+        asyncio.run(go())
+        assert paused() == [] and not llm.chain_state(FREE)[0]["json_mode"]
+
+
+def test_thinking_out_loud_is_not_the_answer():
+    thought = '<think>maybe {"ids": [5]}? no</think>\n{"ids": [1]}'
+    assert llm._loads(llm._content(answered(thought))) == {"ids": [1]}
+    for unfinished in ('<think>still going {"ids": [5]}', "<think>x</think>  "):
+        try:
+            llm._content(answered(unfinished))
+        except json.JSONDecodeError:
+            pass
+        else:
+            raise AssertionError(f"{unfinished!r} said nothing")
+
+
+def test_model_chains_are_read_the_way_the_env_writes_them():
+    links, Link = config.links, config.Link
+    assert links("gpt-4o-mini") == (Link("llm", "gpt-4o-mini"),), "a bare name, as it always was"
+    assert links("nim:a/b openrouter:q/w:free, openrouter:p") == (
+        Link("nim", "a/b"), Link("openrouter", "q/w:free"), Link("openrouter", "p"))
+    assert links("meta-llama/x:free") == (Link("llm", "meta-llama/x:free"),), \
+        "a colon of the model's own is not a provider"
+    assert [str(one) for one in links("llm:gpt-4o NIM:a")] == ["gpt-4o", "nim:a"]
+    saved = cfg.model_cheap, dict(cfg.providers)
+    try:
+        for spec, said in (("nim:a", "NIM_API_KEY"), ("nim:", "no model"),
+                           ("gpt-4o gpt-4o", "twice"), ("  ", "empty")):
+            cfg.model_cheap = spec
+            try:
+                config.validate()
+            except SystemExit as exc:
+                assert said in str(exc) and "MODEL_CHEAP" in str(exc), (spec, exc)
+            else:
+                raise AssertionError(f"MODEL_CHEAP={spec!r} must stop the start")
+        cfg.providers["nim"] = cfg.providers["nim"]._replace(api_key="k")
+        cfg.model_cheap = "nim:a gpt-4o-mini"
+        config.validate()
+    finally:
+        cfg.model_cheap = saved[0]
+        cfg.providers.clear()
+        cfg.providers.update(saved[1])
+
+
+def test_the_stats_say_which_model_answered_and_what_the_reserve_took():
+    free, paid = "nim:stats-free", "openrouter:stats-paid"
+    state = {"limited": False}
+
+    async def create(link, **kw):
+        if link == free and state["limited"]:
+            raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
+        resp = answered('{"ids": []}')
+        resp.usage = type("U", (), {"total_tokens": 1500})()
+        return resp
+
+    today = store.day()
+    before = store.llm_stats(today, today)
+    with chain_of(create, retry_min=5, retry_max=5):
+        async def go():
+            for limited in (False, False, True, True):
+                state["limited"] = limited
+                await llm._json_call(f"{free} {paid}", "s", "u")
+
+        asyncio.run(go())
+    after = store.llm_stats(today, today)
+    delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
+    assert delta[f"llm:{free}"] == 2 and delta[f"llm:{paid}"] == 2, delta
+    assert delta[f"llm-tok:{free}"] == 3000 and delta["llm-reserve"] == 2, delta
+    assert store.GLOBAL not in store.stats_between(today, today), "not a feed's traffic"
+
+    line = bot.llm_usage({"llm:nim:a": 90, "llm:openrouter:b": 10,
+                          "llm-tok:nim:a": 1_200_000, "llm-reserve": 10})
+    assert line == "nim:a 90 (1.2M ток.) · openrouter:b 10 · резерв 10 из 100 (10 %)", line
+    assert bot.llm_usage({}) == ""
+    report = plain_all(bot.render_stats("Итоги", {"telegram:-1": {"seen": 1}}, {}, [], {},
+                                        models={"llm:nim:a": 3}))
+    assert "Модели: nim:a 3" in report, report
+
+
+def test_status_and_llm_show_every_model_of_a_chain():
+    saved = cfg.model_cheap, cfg.model_smart, dict(cfg.providers)
+    cfg.model_cheap = cfg.model_smart = CHAIN
+    cfg.providers["nim"] = cfg.providers["nim"]._replace(api_key="secret-nim-key")
+    cfg.providers["openrouter"] = cfg.providers["openrouter"]._replace(api_key="")
+    try:
+        with chain_of(None, retry_min=60, retry_max=60):
+            gate = llm._gate(FREE)
+            gate.down_until, gate.error, gate.fails = time.monotonic() + 60, "429", 2
+            status = "\n".join(bot.status_lines())
+            assert f"stage 1, stage 2: ⏸ {FREE} → 🟢 {PAID}" in status, status
+            assert "NIM_API_KEY задан" in status and "OPENROUTER_API_KEY НЕ ЗАДАН" in status
+            assert "secret-nim-key" not in status
+            text = "\n".join(bot.llm_lines(7))
+            assert f"2. 🟢 {PAID} · резерв" in text and "пауза до" in text, text
+            assert "ошибок подряд: 2" in text and "последняя: 429" in text
+            assert "https://integrate.api.nvidia.com/v1" in text and "за 7 дн." in text
+            assert "secret-nim-key" not in text
+            admin, stranger = Msg(user_id=7), Msg(user_id=999)
+            asyncio.run(bot.cmd_llm(admin, args("")))
+            asyncio.run(bot.cmd_llm(stranger, args("")))
+            assert "Модели" in admin.replies[0] and "только для админов" in stranger.replies[0]
+    finally:
+        cfg.model_cheap, cfg.model_smart = saved[:2]
+        cfg.providers.clear()
+        cfg.providers.update(saved[2])
+
+
+def test_posts_flow_through_the_reserve_while_the_free_models_are_limited():
+    """The pipeline end to end on chains: NIM limited the whole time, every
+    post read by the paid models, and nothing the admins need to hear about
+    until it has lasted."""
+    feed = "chain:feed"
+
+    async def create(link, **kw):
+        if link.startswith("nim:"):
+            raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
+        if link == "openrouter:cheap-paid":
+            return stage_1_answers_all(kw)
+        return answered('{"is_order": false}')
+
+    async def go():
+        drain()
+        for i in range(4):
+            assert await pipeline.sink(post(feed, str(i), f"нужен бот {i}", f"https://t.me/c/12/{i}"))
+        worker = asyncio.create_task(pipeline.run())
+        await _settle(lambda: not queued(feed))
+        await _restart(worker)
+
+    saved = cfg.model_cheap, cfg.model_smart
+    cfg.model_cheap = "nim:cheap openrouter:cheap-paid"
+    cfg.model_smart = "nim:smart openrouter:smart-paid"
+    try:
+        with chain_of(create, retry_min=0.01, retry_max=0.02) as alerts, quick_pipeline():
+            asyncio.run(go())
+    finally:
+        cfg.model_cheap, cfg.model_smart = saved
+    today = store.day()
+    counts = store.stats_between(today, today)[feed]
+    assert counts["dropped"] == 4 and "unparsed" not in counts, counts
+    assert not any("не отвечает" in text for text in alerts), alerts
 
 
 def test_a_card_telegram_would_not_take_is_sent_later():
