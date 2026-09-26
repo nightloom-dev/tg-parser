@@ -19,7 +19,8 @@ reads it from.
 the free tier's real limit, and what its 429 looks like — Retry-After or not.
 Every request is billed like any other, so name the free models, not the chain.
 
-Nothing is written anywhere: no database, no queue, no Telegram.
+Nothing is written anywhere: no database, no queue, no Telegram. Exits 1 when
+any model did not give the answer asked for, or is not in its provider's list.
 """
 
 import argparse
@@ -96,8 +97,9 @@ def report_error(exc: BaseException) -> None:
         if (reset := llm._reset_after(exc)) is not None:
             print(f"    core.llm reads the reset as {reset:.0f}s away")
         what = (
-            "retired — the chain goes around it, and the admins hear at once"
-            if exc.status_code == llm.GONE else
+            f"{llm.PERMANENT[exc.status_code]} — will not pass by itself: the chain goes"
+            " around it and the admins hear at once; a lone model waits for a fix"
+            if exc.status_code in llm.PERMANENT else
             "the account or a limit — the next model takes the call; a lone one waits it out"
             if llm._certain(exc) else
             "an outage, maybe this request's — the next model takes the call"
@@ -109,7 +111,8 @@ def report_error(exc: BaseException) -> None:
         print(f"  ✗ {type(exc).__name__}: {exc}")
 
 
-async def once(one: config.Link) -> None:
+async def once(one: config.Link) -> bool:
+    """One request to `one`, reported. True when it gave the answer asked for."""
     provider = cfg.providers[one.provider]
     api = client(provider)
     seconds, raw, exc = await ask(api, one.model, json_mode=True)
@@ -118,9 +121,16 @@ async def once(one: config.Link) -> None:
         seconds, raw, exc = await ask(api, one.model, json_mode=False)
     if exc is not None:
         report_error(exc)
-        return
-    resp = raw.parse()
-    text = (resp.choices[0].message.content if resp.choices else None) or ""
+        return False
+    try:
+        resp = raw.parse()
+        text = (resp.choices[0].message.content if resp.choices else None) or ""
+    except Exception as err:
+        # A 200 that is not a completion: a base URL without /v1, a web page.
+        print(f"  ✗ 200 that is no completion ({raw.headers.get('content-type', '?')}):"
+              f" {type(err).__name__}: {err}")
+        print(f"    body: {raw.http_response.text[:300]!r}")
+        return False
     try:
         answer = llm._loads(llm._content(resp))
         right = llm._ids(answer) == {0}
@@ -129,12 +139,13 @@ async def once(one: config.Link) -> None:
     except json.JSONDecodeError as err:
         right, verdict = False, f"no JSON ({err.msg})"
     tokens = getattr(resp.usage, "total_tokens", None) if resp.usage else None
-    print(f"  ✓ {seconds:.1f}s · {verdict}")
+    print(f"  {'✓' if right else '✗'} {seconds:.1f}s · {verdict}")
     print(f"    answered by {resp.model or '?'} · tokens {tokens if tokens is not None else '?'}"
           f"{' · thinks out loud first' if '<think>' in text else ''}")
     print(f"    {limits(raw.headers)}")
     if not right:
         print(f"    raw: {text[:300]!r}")
+    return right
 
 
 async def burst(one: config.Link, n: int) -> None:
@@ -182,20 +193,26 @@ async def main() -> int:
         for name in dict.fromkeys(one.provider for one in links):
             catalogs[name] = await listed(session, cfg.providers[name])
 
+    failed = 0
     for one in links:
         provider = cfg.providers[one.provider]
-        print(f"== {one}  ({provider.base_url}, timeout {provider.timeout:g}s)")
-        if not provider.api_key:
-            print(f"  {provider.env}_API_KEY is not set: only the catalog can be checked")
+        print(f"== {one}  ({provider.shown_url}, timeout {provider.timeout:g}s)")
+        ok = True
         catalog = catalogs.get(one.provider)
         if catalog is not None:
             print(f"  listed by the provider: {'yes' if one.model in catalog else 'NO'}")
-        if provider.api_key:
-            await once(one)
+            ok = one.model in catalog
+        if not provider.api_key:
+            print(f"  {provider.env}_API_KEY is not set: only the catalog was checked")
+            ok = False
+        else:
+            ok = await once(one) and ok
             if args.burst:
                 await burst(one, args.burst)
+        failed += not ok
         print()
-    return 0
+    print(f"{len(links) - failed} of {len(links)} model(s) answered as asked")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

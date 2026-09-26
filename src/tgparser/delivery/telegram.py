@@ -522,8 +522,13 @@ def _overview(
     over the wire as plain strings and cannot inject markup.
     """
     blocks: list = [InputRichBlockSectionHeading(text=header, size=2)]
+    # Before the early return: a day that only drained a backlog read nothing
+    # new, and still paid for every model it asked.
+    usage = llm_usage(models)
     if not data:
         blocks.append(InputRichBlockParagraph(text="Ни одного сообщения за период."))
+        if usage:
+            blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Модели: "), usage]))
         return blocks
 
     def total(kind: str) -> int:
@@ -547,7 +552,7 @@ def _overview(
     blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Итого: "), " · ".join(summary)]))
     if platforms := _by_platform(data):
         blocks.append(platforms)
-    if usage := llm_usage(models):
+    if usage:
         blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Модели: "), usage]))
 
     stacks = Counter(
@@ -591,7 +596,7 @@ def _overview(
 
 
 def _tokens(n: int) -> str:
-    if n >= 1_000_000:
+    if n >= 999_500:  # what would round to "1000k"
         return f"{n / 1_000_000:.1f}M"
     return f"{n / 1000:.0f}k" if n >= 1000 else str(n)
 
@@ -1391,7 +1396,7 @@ def llm_lines(days: int = 1) -> list[str]:
         lines.append("")
     lines.append("<b>Провайдеры</b>")
     lines += [
-        f"• {html.escape(p.name)} · {html.escape(p.base_url)} · {p.env}_API_KEY "
+        f"• {html.escape(p.name)} · {html.escape(p.shown_url)} · {p.env}_API_KEY "
         f"{_secret(p.api_key)} · таймаут {p.timeout:g} с"
         for p in _llm_providers()
     ]

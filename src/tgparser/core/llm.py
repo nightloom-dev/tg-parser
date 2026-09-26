@@ -330,36 +330,62 @@ async def _health(exc: BaseException | None, gate: "_Gate", spec: str | None = N
     nothing left to go to is.
     """
     now = asyncio.get_running_loop().time()
+    alarm = _alarm(gate, spec)
     if exc is None:
         if gate.fails:
             # Only on the way back up: this runs after every successful call.
             log.info("%s answering again after %d failure(s) in a row", gate.model, gate.fails)
-        gate.fails = 0
-        # The alert said the chain was out, whichever of its models it named:
-        # any of them answering is what ends it.
-        told = [g for g in dict.fromkeys([gate, *map(_gate, config.links(spec or ""))])
-                if g.alerted_at is not None]
-        if told:
-            for g in told:
-                g.alerted_at = None
+        gate.fails = alarm.fails = 0
+        if alarm.alerted_at is not None:
+            alarm.alerted_at = None
             await notify.alert(
                 f"✅ LLM снова отвечает · {html.escape(gate.model)}. "
                 f"Разбираю очередь: {store.pending_count()}."
             )
         return
     gate.fails += 1
-    if gate.fails < cfg.llm_alert_after:
+    if alarm is not gate:
+        alarm.fails += 1
+    if alarm.fails < cfg.llm_alert_after:
         return
-    if gate.alerted_at is not None and now - gate.alerted_at < cfg.llm_alert_every:
+    if alarm.alerted_at is not None and now - alarm.alerted_at < cfg.llm_alert_every:
         return
-    gate.alerted_at = now
+    if alarm is not gate and alarm.last is not None and now - alarm.last < cfg.llm_alert_every:
+        # Out again soon after it was back: a free model in front of a reserve
+        # that is down all day flaps, and each flap is not news.
+        return
+    alarm.alerted_at = now
+    if alarm is not gate:
+        alarm.last = now
     await notify.alert(
         f"🚨 <b>LLM не отвечает</b> · {html.escape(gate.model)}\n"
-        f"{gate.fails} ошибок подряд. {_what_waits(gate, spec)}\n\n"
+        f"{alarm.fails} ошибок подряд. {_what_waits(gate, spec)}\n\n"
         f"<code>{html.escape(f'{type(exc).__name__}: {exc}')[:600]}</code>\n\n"
         + _chain_note(spec)
-        + f"Проверь ключ, подписку и {html.escape(_provider(gate).base_url)}"
+        + f"Проверь ключ, подписку и {html.escape(_provider(gate).shown_url)}"
     )
+
+
+class _Alarm:
+    """What the admins were told about a chain of models being out. A lone
+    model is its own chain, and its gate keeps this; a chain of several keeps
+    it here, because the outage is the chain's — whichever model the last
+    failure came from — and so is the ✅ when any of them answers again."""
+
+    def __init__(self) -> None:
+        self.fails = 0
+        self.alerted_at: float | None = None
+        # The last 🚨 however it ended: a new one waits LLM_ALERT_EVERY after it.
+        self.last: float | None = None
+
+
+_alarms: dict[str, _Alarm] = {}
+
+
+def _alarm(gate: "_Gate", spec: str | None) -> "_Gate | _Alarm":
+    if spec is None or len(config.links(spec)) < 2:
+        return gate
+    return _alarms.setdefault(spec, _Alarm())
 
 
 def _what_waits(gate: "_Gate", spec: str | None = None) -> str:
@@ -427,7 +453,13 @@ async def _billed(spec: str, chain: tuple[config.Link, ...], one: config.Link) -
     if len(chain) < 2:
         return
     if one != chain[-1]:
-        if _on_reserve.pop(spec, None) is not None and not _on_reserve:
+        # This chain is off the reserve, and so is any other whose free models
+        # are not all down any more — a chain nobody calls would otherwise
+        # keep the stretch open for ever.
+        for each in [spec, *_on_reserve]:
+            if each == spec or any(_gate(o).down_until is None for o in config.links(each)[:-1]):
+                _on_reserve.pop(each, None)
+        if not _on_reserve:
             told, _reserve["told"], _reserve["answers"] = _reserve["told"], False, 0
             if told:
                 await notify.alert("✅ Бесплатные модели снова отвечают, резерв больше не нужен.")
@@ -533,23 +565,26 @@ class _Gate:
     keeps failing is failing on its own (see _request).
     """
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, link: "config.Link | None" = None) -> None:
         # The link as MODEL_* spells it; a bare name is one on LLM_BASE_URL.
         self.model = model
-        self.link = config.link(model)
+        self.link = link or config.link(model)
         # While it is down: when the next call may go out, on the monotonic
         # clock, and the wall-clock moment the provider named for its reset,
         # if it named one — that one is only ever shown to people.
         self.down_until: float | None = None
         self.resume_at: float | None = None
         self.backoff = 0.0
-        # Held by the one call that goes out to see whether the model is back.
-        # Everybody with nowhere else to go waits behind it rather than fails
-        # alongside it; `queued` counts them, so a call that does have
-        # somewhere else never lines up behind them.
-        self.probe = asyncio.Lock()
-        self.queued = 0
+        # Set while the one call that goes out to see whether the model is
+        # back is out. Everybody else goes to another model, or waits for this
+        # one to come back (see _pick) rather than fails alongside it.
+        self.probing = False
         self.answered = 0
+        # Requests in a row it refused or answered without JSON while up — a
+        # free model that cannot do what is asked, the system role say, is as
+        # good as down, and with a reserve behind it that would be billed for
+        # every call without anybody hearing (see _refused).
+        self.refusals = 0
         # Consecutive failures, and when the admins last heard about them.
         self.fails = 0
         self.alerted_at: float | None = None
@@ -563,8 +598,11 @@ class _Gate:
         self.json_mode = True
 
     def up(self) -> None:
+        was_down = self.down_until is not None
         self.down_until = self.resume_at = None
         self.backoff = 0.0
+        if was_down:
+            _changed()
 
 
 _gates: dict[str, _Gate] = {}
@@ -575,7 +613,7 @@ _answered: dict[str, int] = {}
 def _gate(model: "config.Link | str") -> _Gate:
     key = str(model)
     if (gate := _gates.get(key)) is None:
-        gate = _gates[key] = _Gate(key)
+        gate = _gates[key] = _Gate(key, model if isinstance(model, config.Link) else None)
     return gate
 
 
@@ -703,12 +741,48 @@ class Stalled(Exception):
 _STALL_AFTER = 3
 
 
+# Set whenever a model's standing changes in a way a waiting call cares about:
+# one came back, or its probe is over. A call with nowhere to go waits for this
+# or for the moment the first model is due, whichever comes first, and looks
+# again. Per event loop, and a fresh one after every wake-up.
+_changes: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+
+
+def _change() -> asyncio.Event:
+    global _changes
+    loop = asyncio.get_running_loop()
+    if _changes is None or _changes[0] is not loop:
+        _changes = (loop, asyncio.Event())
+    return _changes[1]
+
+
+def _changed() -> None:
+    """Wake every call waiting for a model, to look again."""
+    global _changes
+    if _changes is not None:
+        _changes[1].set()
+        _changes = None
+
+
 def _usable(gate: _Gate, now: float) -> bool:
-    """Up, or due for its probe with nobody at it or waiting for it: a call
-    can go to it right now."""
+    """Up, or due for its probe with nobody at it: a call can go to it now."""
     if gate.down_until is None:
         return True
-    return gate.down_until <= now and not gate.probe.locked() and not gate.queued
+    return gate.down_until <= now and not gate.probing
+
+
+def _refused(gate: _Gate, exc: BaseException, probe: bool) -> None:
+    """One more request a model in front of the reserve would not take while
+    up. The third in a row with nothing answered between sets it aside like a
+    model that is down: paused, shown in /status, counted towards the stretch
+    on the reserve the admins hear about, and probed at the usual pace."""
+    gate.refusals += 1
+    if gate.refusals < _STALL_AFTER or (gate.down_until is not None and not probe):
+        return
+    wait = _hold(gate, exc, probe)
+    gate.error = "не JSON" if isinstance(exc, json.JSONDecodeError) else _brief(exc)
+    log.warning("%s refused %d requests in a row, set aside for %.0fs like a model that is down",
+                gate.model, gate.refusals, wait)
 
 
 def _open(chain: tuple[config.Link, ...], refused: dict, free_until: float | None,
@@ -721,15 +795,21 @@ def _open(chain: tuple[config.Link, ...], refused: dict, free_until: float | Non
 
 async def _pick(
     chain: tuple[config.Link, ...], avoid: frozenset, refused: dict, free_until: float | None,
+    patience: list,
 ) -> tuple[config.Link | None, bool]:
     """The link a call goes to next, and whether it goes as the probe of a
-    model that is down — then holding its lock, which the caller lets go.
+    model that is down — then marked as probing, which the caller clears.
 
     The first one in the chain that can take a call now, any not in `avoid`
-    before those that are. None when this request was refused by one and no
-    other can take it now: waiting would only hold its post. With every link
-    down it waits the way a lone model always did, behind the probe of the one
-    due back first.
+    before those that are. With none, it waits — for the first to be due, or
+    for any to come back or finish its probe — and looks again: the way a lone
+    model always made its calls wait, one probe at a time, but never stuck
+    behind one model while another is back.
+
+    A request some model has already refused waits only as long as the
+    others were paused when it first had to, and LLM_RETRY_MIN on top — one
+    try of each, not their whole outage, which would hold its post. `patience`
+    keeps that moment across the calls of one request; None then.
     """
     while True:
         now = time.monotonic()
@@ -741,22 +821,23 @@ async def _pick(
             gate = _gate(one)
             if gate.down_until is None:
                 return one, False
-            # Free and nobody waiting for it: this does not wait either.
-            await gate.probe.acquire()
+            gate.probing = True
             return one, True
+        due = [g.down_until for g in map(_gate, candidates) if g.down_until > now]
+        until = min(due) if due else None  # none: all due, and being probed
         if refused:
-            return None, False
-        gate = min((_gate(one) for one in candidates), key=lambda gate: gate.down_until)
-        gate.queued += 1
-        try:
-            await gate.probe.acquire()
-        finally:
-            gate.queued -= 1
-        if gate.down_until is None:
-            # The probe ahead of this one found it back.
-            gate.probe.release()
-            continue
-        return gate.link, True
+            if patience[0] is None:
+                latest = max(_gate(one).down_until for one in candidates)
+                patience[0] = max(latest, now) + cfg.llm_retry_min
+            if now >= patience[0]:
+                return None, False
+            until = patience[0] if until is None else min(until, patience[0])
+        if free_until is not None and now < free_until and candidates[0] != chain[-1]:
+            # The free ones close then, and the reserve may be the one to wait for.
+            until = free_until if until is None else min(until, free_until)
+        changed = _change()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(changed.wait(), None if until is None else max(0.0, until - now))
 
 
 def _count(chain: tuple[config.Link, ...], one: config.Link, resp: object) -> None:
@@ -791,10 +872,10 @@ async def _request(
     The last one that could take the call — the reserve, or whichever is left
     when the others are down — is waited on the way a lone model always was:
     an account-wide outage, a rate limit, no credits, a dead key, however long
-    it takes, one call at a time going out to it at the pace _hold sets and
-    the rest queued behind that one. An outage that could be this request's
-    doing ends sooner: after _STALL_AFTER such failures with nothing answered,
-    Stalled.
+    it takes, one call at a time going out to see at the pace _hold sets and
+    the rest waiting for whichever model is back first (see _pick). An outage
+    that could be this request's doing ends sooner: after _STALL_AFTER such
+    failures with nothing answered, Stalled.
 
     Whatever is this request's own doing — a refusal, or an outage-like error
     from a model that has answered others since this call started — moves it
@@ -809,9 +890,10 @@ async def _request(
     chain = config.links(spec)
     started = {one: _gate(one).answered for one in chain}
     refused: dict[config.Link, BaseException] = {}
+    patience: list = [None]
     streak = 0
     while True:
-        one, probe = await _pick(chain, avoid, refused, free_until)
+        one, probe = await _pick(chain, avoid, refused, free_until, patience)
         if one is None:
             raise list(refused.values())[-1]
         gate = _gate(one)
@@ -821,8 +903,6 @@ async def _request(
             call.pop("response_format", None)
         capped = False
         try:
-            if probe:
-                await asyncio.sleep(max(0.0, gate.down_until - time.monotonic()))
             if free_until is not None and one != chain[-1]:
                 # The reserve keeps its half of the budget whatever this one does.
                 call["timeout"] = min(provider.timeout, max(1.0, free_until - time.monotonic()))
@@ -835,9 +915,13 @@ async def _request(
                     gate.up()
                 log.warning("%s refuses response_format, asking it without: %.200s", one, exc)
                 continue
+            impatient = capped and isinstance(exc, openai.APITimeoutError)
             if (not _outage(exc) or (not _certain(exc) and gate.answered > started[one])
-                    or (capped and isinstance(exc, openai.APITimeoutError))):
-                if probe and isinstance(exc, openai.APIStatusError):
+                    or impatient):
+                if one != chain[-1] and not impatient:
+                    # Too slow for one call's budget is not refusing it.
+                    _refused(gate, exc, probe)
+                if probe and isinstance(exc, openai.APIStatusError) and gate.refusals < _STALL_AFTER:
                     # The probe was answered, if only with a refusal. Not any
                     # call's refusal: one that went out before the pause says
                     # nothing about now.
@@ -850,8 +934,8 @@ async def _request(
                     log.info("%s refused this request, trying the next model: %s: %.200s",
                              one, type(exc).__name__, exc)
                 continue
-            # Before the lock is let go below, so the next in line already
-            # sleeps to the new time.
+            # Before the probe is over below, so the calls that wakes see the
+            # new time.
             failure, wait = exc, _hold(gate, exc, probe)
         else:
             gate.up()
@@ -860,7 +944,8 @@ async def _request(
             return resp, one
         finally:
             if probe:
-                gate.probe.release()
+                gate.probing = False
+                _changed()
         gate.error = _brief(failure)
         if _permanent(failure):
             gate.gone = failure.status_code
@@ -891,8 +976,6 @@ async def _request(
 # A model that answers in prose, or wraps the object in ```json, is still
 # answering — the object is in there and only needs digging out.
 _FENCE = re.compile(r"```(?:json)?\s*(.+?)\s*```", re.S)
-# A reasoning model thinks out loud before it answers, braces and all.
-_THINK = re.compile(r"<think>.*?</think>", re.S)
 
 
 def _loads(raw: str) -> dict:
@@ -929,10 +1012,14 @@ def _content(resp: object) -> str:
     choices = getattr(resp, "choices", None) or []
     message = getattr(choices[0], "message", None) if choices else None
     content = getattr(message, "content", None)
-    if isinstance(content, str) and "<think>" in content:
+    if isinstance(content, str) and "</think>" in content:
         # The braces of a thought would otherwise be dug out as the answer.
+        # Some templates open the <think> in the prompt, so only its end is
+        # sure to be here: the answer is what comes after the last one.
+        content = content.rsplit("</think>", 1)[1]
+    elif isinstance(content, str) and "<think>" in content:
         # Still open at the end: it ran out of tokens thinking, and said nothing.
-        content = _THINK.sub("", content).split("<think>", 1)[0]
+        content = content.split("<think>", 1)[0]
     if not isinstance(content, str) or not content.strip():
         raise json.JSONDecodeError("empty answer", str(content or ""), 0)
     return content
@@ -1005,6 +1092,7 @@ async def _json_call(
                 blame = one
                 if one != chain[-1]:
                     avoid.add(one)
+                    _refused(_gate(one), exc, probe=False)
             log.warning(
                 "%s (attempt %d/%d) returned no JSON: %s: %.200r",
                 served_by, attempt + 1, _JSON_ATTEMPTS, exc.msg, raw,
@@ -1026,6 +1114,7 @@ async def _json_call(
             raise
         gate = _gate(one)
         gate.answered += 1
+        gate.refusals = 0
         _answered[spec] = _answered.get(spec, 0) + 1
         await _health(None, gate, spec)
         await _billed(spec, chain, one)

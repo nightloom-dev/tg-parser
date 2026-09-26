@@ -571,8 +571,9 @@ different space-separated list, or to nothing, to change that.
 ## Models and providers
 
 A provider is any OpenAI-compatible endpoint: `<NAME>_BASE_URL`,
-`<NAME>_API_KEY` and `<NAME>_TIMEOUT`. Any name works once its base URL is set,
-and three need only the key:
+`<NAME>_API_KEY` and `<NAME>_TIMEOUT`. Any name works once both its base URL and
+its key are set — both, so a stray `ANTHROPIC_BASE_URL` another tool exported
+does not make `anthropic:` a provider — and three need only the key:
 
 | Name | Base URL | Key | Timeout |
 |---|---|---|---|
@@ -592,7 +593,12 @@ provider in front is a model on `LLM_BASE_URL`, so a single bare name is exactly
 what it always was, and a model's own colon (`qwen/qwen3.8-27b:free`) is never
 read as a provider. A key is required for every provider a running chain uses,
 and nothing else: a chain with no model, a model after `nim:` missing, or one
-model twice stops the start.
+model twice stops the start. So does a word that was surely meant for a
+provider that does not exist — `groq:…` with only one of `GROQ_BASE_URL` and
+`GROQ_API_KEY` set, or a typo like `nmi:org/model` — which would otherwise go to
+`LLM_BASE_URL` as a model name and fail there on every call. A local tag like
+`llama3:8b` is still a model, and `llm:nim:x` asks for one called `nim:x` on
+purpose.
 
 A call goes to the first model in the chain that can take it:
 
@@ -605,20 +611,28 @@ A call goes to the first model in the chain that can take it:
   goes to see whether it is back, and the others go on to the next model
   rather than line up behind that probe. When it answers, the traffic is its
   again.
+* **A free model that is up and refuses everything** — one that takes no
+  system role, or never answers in JSON — is set aside after three such
+  requests in a row, like a model that is down: paused, shown in `/status`,
+  probed at the same pace, and counted towards the stretch on the reserve
+  below. Otherwise the reserve would pay for every call and nobody would hear.
 * **Two free models in front of the reserve** share the load that way on their
   own: while the first rests after a 429, the second carries it, and the paid
   model is asked only when both are out.
 * **A refusal of one request** — a 400, a context too long, a moderation 403 —
-  sends that request to the next model and pauses nobody. **An answer with no
-  JSON** sends the retry to the next model too: at temperature 0 a model that
-  could not do it once will not the second time.
+  sends that request to the next model and pauses nobody; if the next is on a
+  short pause, the request waits for one try of it rather than give up. **An
+  answer with no JSON** sends the retry to the next model too: at temperature 0
+  a model that could not do it once will not the second time.
 * **A retired model** — NIM answers 410 for one, before it even looks at the
   key — is rested for `LLM_RETRY_MAX` at once, and the admins hear about it
   right away, as they do about a 401 or 404 on a model the chain went around:
   none of those pass by themselves.
 * **Every model down** — the free ones limited and the reserve out of credits —
-  and the chain behaves exactly as a lone model does below: the call waits, the
-  posts wait in the queue, and the admins hear that none of the models answers.
+  and the chain behaves as a lone model does below: the call waits, the posts
+  wait in the queue, and the admins hear that none of the models answers. A
+  waiting call goes to whichever model is back first: the reserve's credits
+  topped up while the free model is still limited is enough.
 
 Some NIM models refuse `response_format` with a 400; such a model is asked
 again without it, and from then on never with. A reasoning model's
@@ -700,7 +714,9 @@ posts wait, or the cards go out without a score and a draft — how many posts
 are queued and, when the provider said, when its limit resets. On a chain it
 comes only when no model of it is left to answer, and names each of them with
 its last error. It is repeated every `LLM_ALERT_EVERY` seconds (default 1800)
-while it lasts, and once more when a model of it answers again. Alerts never
+while it lasts, and once more when a model of it answers again. A chain that
+goes out again within `LLM_ALERT_EVERY` of its last alert — a free model
+flapping in front of a reserve that is down all day — is not a new one. Alerts never
 reach a bound topic, and a failed alert is logged rather than raised.
 
 ## Reposts and duplicates

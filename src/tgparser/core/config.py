@@ -6,9 +6,11 @@ it, so a deployment that runs one source never has to invent values for
 another. `req`, `ids` and `words` are shared with the adapters for that.
 """
 
+import contextlib
 import os
 import re
 from typing import NamedTuple
+from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -30,8 +32,10 @@ def ids(name: str) -> set[int]:
 
 # --- LLM providers ------------------------------------------------------------
 # A provider is an OpenAI-compatible endpoint: <NAME>_BASE_URL, <NAME>_API_KEY
-# and <NAME>_TIMEOUT. Any name works once its BASE_URL is set; these two have
-# theirs built in, so a key is all they need. `llm` is the provider this used
+# and <NAME>_TIMEOUT. Any name works once both its BASE_URL and its API_KEY are
+# set — both, so a stray ANTHROPIC_BASE_URL some other tool exported does not
+# turn `anthropic:` into a provider; these two have their URLs built in, so a
+# key is all they need. `llm` is the provider this used
 # to be the only one of — LLM_BASE_URL, LLM_API_KEY — and a model named
 # without a provider in front still goes there.
 DEFAULT_PROVIDER = "llm"
@@ -56,12 +60,25 @@ class Provider(NamedTuple):
         """The prefix of its variables, for messages that tell what to set."""
         return self.name.upper()
 
+    @property
+    def shown_url(self) -> str:
+        """base_url fit for a chat that outlives it: no password or token in
+        the userinfo or the query, which some gateways take their key in."""
+        parts = urlsplit(self.base_url)
+        if not parts.hostname:
+            return self.base_url
+        with contextlib.suppress(ValueError):  # a port that is not a number
+            if parts.port:
+                return urlunsplit((parts.scheme, f"{parts.hostname}:{parts.port}", parts.path, "", ""))
+        return urlunsplit((parts.scheme, parts.hostname, parts.path, "", ""))
+
 
 def _providers() -> dict[str, Provider]:
     names = {DEFAULT_PROVIDER, *PROVIDER_URLS}
     names |= {
-        key[: -len("_BASE_URL")].lower() for key in os.environ
-        if key.endswith("_BASE_URL") and _PROVIDER_NAME.fullmatch(key[: -len("_BASE_URL")].lower())
+        name for key in os.environ if key.endswith("_BASE_URL")
+        and _PROVIDER_NAME.fullmatch(name := key[: -len("_BASE_URL")].lower())
+        and os.environ[key] and os.environ.get(f"{name.upper()}_API_KEY")
     }
     default_timeout = float(os.environ.get("LLM_TIMEOUT", "120"))
     out = {}
@@ -71,7 +88,11 @@ def _providers() -> dict[str, Provider]:
         if name == DEFAULT_PROVIDER:
             url = url or "https://api.openai.com/v1"
         timeout = os.environ.get(f"{env}_TIMEOUT") or PROVIDER_TIMEOUTS.get(name, default_timeout)
-        out[name] = Provider(name, url, os.environ.get(f"{env}_API_KEY", ""), float(timeout))
+        try:
+            timeout = float(timeout)
+        except ValueError:
+            raise SystemExit(f"{env}_TIMEOUT is seconds, got {timeout!r}") from None
+        out[name] = Provider(name, url, os.environ.get(f"{env}_API_KEY", ""), timeout)
     return out
 
 
@@ -83,8 +104,13 @@ class Link(NamedTuple):
 
     def __str__(self) -> str:
         # Spelled the way MODEL_* spells it, so the log, the alerts and
-        # /status name a model exactly as the .env does.
-        return self.model if self.provider == DEFAULT_PROVIDER else f"{self.provider}:{self.model}"
+        # /status name a model exactly as the .env does — and read back as
+        # the same link: a bare model that starts like a provider keeps its
+        # `llm:` in front.
+        if self.provider != DEFAULT_PROVIDER:
+            return f"{self.provider}:{self.model}"
+        head, sep, _ = self.model.partition(":")
+        return f"{DEFAULT_PROVIDER}:{self.model}" if sep and head.lower() in cfg.providers else self.model
 
 
 def link(word: str) -> Link:
@@ -250,6 +276,23 @@ def chains() -> list[tuple[str, str]]:
     return out
 
 
+def _undeclared(one: Link) -> str | None:
+    """The provider a word on the default provider was surely meant for, if
+    it names one that does not exist: `groq:` with only half of GROQ_BASE_URL
+    and GROQ_API_KEY set, or a typo like `nmi:org/model`. Such a word would go
+    to LLM_BASE_URL as a model name and fail there on every call. A model's own
+    colon passes: `org/model:free` has a slash in front of it, a local tag like
+    `llama3:8b` has none after it, and `llm:nim:x` asked for this on purpose."""
+    prefix, sep, rest = one.model.partition(":")
+    if (one.provider != DEFAULT_PROVIDER or not sep or prefix.lower() in cfg.providers
+            or not _PROVIDER_NAME.fullmatch(prefix.lower())):
+        return None
+    env = prefix.upper()
+    if "/" in rest or any(f"{env}_{what}" in os.environ for what in ("BASE_URL", "API_KEY", "TIMEOUT")):
+        return prefix.lower()
+    return None
+
+
 def _check_chain(name: str, spec: str) -> None:
     chain = links(spec)
     if not chain:
@@ -259,11 +302,17 @@ def _check_chain(name: str, spec: str) -> None:
             raise SystemExit(f"{name}: no model after {one.provider}:")
         if one in chain[:i]:
             raise SystemExit(f"{name} names {one} twice")
+        if (meant := _undeclared(one)) is not None:
+            raise SystemExit(
+                f"{name}: {meant!r} in {one} is no provider — there are"
+                f" {', '.join(sorted(cfg.providers))}. A typo, or a new one that needs both"
+                f" {meant.upper()}_BASE_URL and {meant.upper()}_API_KEY"
+            )
         provider = cfg.providers[one.provider]
         if not provider.api_key:
             raise SystemExit(
                 f"{provider.env}_API_KEY is not set, and {name} sends {one} to"
-                f" {provider.base_url}"
+                f" {provider.shown_url}"
             )
 
 
