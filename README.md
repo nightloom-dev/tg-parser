@@ -332,7 +332,7 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 | `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
 | `/last [n]` | anywhere | admin | redraw the newest order cards |
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
-| `/add <@chat\|r/sub>` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit |
+| `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform with its feeds and ids (`📬` = a forum mailbox feed, `👽` = a subreddit, `🟧` = an HN thread), then topics and subscriber count; with a name, that platform alone |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
@@ -355,6 +355,10 @@ went through: "Привязано" means "checked", not "noted".
 `/r/…`, a reddit URL or a `reddit:` key is Reddit's, anything else is a
 Telegram chat. The mailbox has no commands — its forums are rules for reading
 their letters, which live in code, not names — and a bare `/add` says so.
+
+A pasted list goes to `/add` in one go: each reference is added in turn,
+`ADD_GAP` (5s) apart so a dozen lookups or joins do not land in the same second,
+and the answers come back as one report, a reference that failed included.
 
 A non-admin running an admin command gets told so. It used to be a bare
 `return`, which from the other side is indistinguishable from a typo.

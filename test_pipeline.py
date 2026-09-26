@@ -4867,6 +4867,8 @@ def test_router_sends_each_argument_to_its_own_source():
         name = "telegram"
 
         async def add(self, ref):
+            if ref == "@boom":
+                raise RuntimeError("boom")
             return f"tg:{ref}"
 
         async def drop(self, ref):
@@ -4887,7 +4889,7 @@ def test_router_sends_each_argument_to_its_own_source():
     assert "Не понимаю" in asyncio.run(registry.manage([subs], "add", "@chat"))
     assert asyncio.run(registry.manage(everything, "drop", "@chat")) == "tg-:@chat"
 
-    saved = bot.add_source
+    saved, gap = bot.add_source, bot.ADD_GAP
     bot.add_source = functools.partial(registry.manage, everything, "add")
     try:
         m = Msg()
@@ -4897,8 +4899,22 @@ def test_router_sends_each_argument_to_its_own_source():
         asyncio.run(bot.cmd_add(usage, args("")))
         assert "r/forhire" in usage.replies[0] and ".env" in usage.replies[0], \
             "the usage names both kinds, and says why forums are not one of them"
+        blank = Msg()
+        asyncio.run(bot.cmd_add(blank, args(" ,\n ")))
+        assert "Использование" in blank.replies[0], "separators alone are no reference"
+
+        # Fifteen chats used to be fifteen commands. A pasted list is one, and
+        # a reference that blows up does not lose the answers for the others.
+        bot.ADD_GAP = 0
+        batch = Msg()
+        asyncio.run(bot.cmd_add(batch, args("@a, @boom\n@a  t.me/b,\n")))
+        assert len(batch.replies) == 2, "one note that it started, one report"
+        report = batch.replies[1]
+        assert report.count("tg:@a") == 1, "a repeated reference is added once"
+        assert "ошибка: RuntimeError" in report and "tg:t.me/b" in report
+        assert report.index("tg:@a") < report.index("RuntimeError") < report.index("tg:t.me/b")
     finally:
-        bot.add_source = saved
+        bot.add_source, bot.ADD_GAP = saved, gap
 
 
 def test_reddit_skips_what_was_written_before_anyone_asked_for_it():

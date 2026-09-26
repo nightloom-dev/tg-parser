@@ -997,7 +997,7 @@ ADMIN_COMMANDS = (
     ("logs", "[сервис] — последние строки лога"),
     ("mail", "[n] — последние письма с форумов"),
     ("last", "[n] — перерисовать последние заказы"),
-    ("add", "@chat | r/sub — добавить источник"),
+    ("add", "@chat | r/sub … — добавить источники, можно списком"),
     ("remove", "@chat | id | r/sub — убрать источник"),
     ("bind", "привязать ветку (внутри ветки)"),
     ("unbind", "отвязать ветку"),
@@ -1154,22 +1154,51 @@ async def cmd_unbind(m: Message) -> None:
     await m.answer("Отвязано." if removed else "Эта ветка не была привязана.")
 
 
+# Between two sources of one /add: about the pace of typing them by hand. A
+# dozen username lookups or joins within a second is the burst Telegram floods
+# and bans for. Reddit spaces its checks further apart on its own.
+ADD_GAP = 5.0
+
+
 @dp.message(Command("add"))
 async def cmd_add(m: Message, command: CommandObject) -> None:
     if not await _admin_only(m):
         return
-    if not command.args:
+    # A pasted list is split on spaces, commas and newlines: no reference has
+    # them — @names, t.me links, ids and r/subs alike.
+    refs = list(dict.fromkeys(r for r in re.split(r"[\s,]+", command.args or "") if r))
+    if not refs:
         await m.answer(
             "Использование:\n"
             "/add @channel — Telegram: юзернейм, t.me-ссылка или приватный инвайт t.me/+hash\n"
-            "/add r/forhire — сабреддит\n\n"
+            "/add r/forhire — сабреддит\n"
+            "/add @a @b r/c — несколько сразу: через пробел, запятую или с новой строки\n\n"
             "Почтовые форумы командами не добавляются: как читать их письма, описано "
             "в коде, а ящик — в .env на сервере.\n"
             "Треды Hacker News тоже: они находятся сами каждый месяц, а какие читать — "
             "HN_THREADS в .env."
         )
         return
-    await m.answer(await add_source(command.args.strip()))
+    if len(refs) == 1:
+        await m.answer(await add_source(refs[0]))
+        return
+    await m.answer(
+        f"Добавляю {len(refs)} по одному, итог придёт одним сообщением. "
+        "Сабреддиты проверяются раз в полминуты — их пачка займёт минуты."
+    )
+    lines = []
+    for i, ref in enumerate(refs):
+        if i:
+            await asyncio.sleep(ADD_GAP)
+        try:
+            reply = await add_source(ref)
+        except Exception as exc:
+            # One reference that breaks must not cost the answers for the rest.
+            log.exception("/add %s failed", ref)
+            reply = f"ошибка: {html.escape(type(exc).__name__)}"
+        lines += [f"<code>{html.escape(ref)}</code>: {reply}", ""]
+    for page in _pages(lines):
+        await m.answer(page, link_preview_options=NO_PREVIEW)
 
 
 @dp.message(Command("remove"))
