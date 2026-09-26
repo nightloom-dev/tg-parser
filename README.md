@@ -13,9 +13,9 @@ one normalised post, one classifier, one strict gate, one dedup ledger, one feed
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
 shaped through. Stage 2 is the strict gate: a clean order goes to the group feed
-and to DMs, a doubtful one goes to DMs only, and anything it rejects as not-IT
-work for hire (self-promo, ads, digests, bait, non-dev roles) is counted in
-`/stats` but never delivered.
+and to DMs, a doubtful one goes to DMs only, and anything it rejects as not
+work we take (self-promo, ads, digests, bait, non-dev roles, in-house jobs) is
+counted in `/stats` but never delivered.
 
 Every order that survives all of that and turns out to be new also gets a
 drafted first message to the client, one button-tap away from the card, and a
@@ -566,11 +566,13 @@ the text the model was actually shown. That second half is the part a model
 cannot fake: an ad for WhatsApp-blasting work has no buildable deliverable to
 cite, so it lands in tier B however confidently it was written.
 
-Reasons in `DROP_REASONS` (default `not_dev ad self_promo digest no_task`) end
-delivery there — the counter still moves, no card is sent. `vacancy` is the one
-reject that stays deliverable, as a tier-B card in DMs with the reason on it: an
-in-house dev role is still IT and the operator decides. Set `DROP_REASONS` to a
-different space-separated list, or to nothing, to change that.
+Reasons in `DROP_REASONS` (default: all six) end delivery there — the counter
+still moves, no card is sent. `vacancy` used to stay deliverable as a tier-B card
+in DMs, on the grounds that an in-house dev role is still IT; every one of them
+scored 1/5, since the team takes orders and subcontracts, not jobs. Take it out
+of `DROP_REASONS` to get those cards back, or set the variable to nothing to
+deliver every reject as tier B. What is left in tier B by default is a card with
+no reject and no verbatim quote.
 
 ## Models and providers
 
@@ -950,7 +952,7 @@ title. It is shown to stage 2 as where the post was made and kept out of the
 `dev_evidence` check: every post from the board carries the same words
 ("n8n work"), and a quote of them would pass anything as tier A. From there it is the pipeline's: stage 1, the strict stage-2
 gate, dedup against every other feed, the score, the draft and the ordinary
-order card — tier B, a vacancy say, to private chats only. Both prompts name
+order card — tier B, one with no quote say, to private chats only. Both prompts name
 workflow automation and integrations (n8n, Make, Zapier) as development
 outright, or the whole board would read as `not_dev` and be dropped without a
 card. Nothing outside a watched section ever reaches a model: the rest of the

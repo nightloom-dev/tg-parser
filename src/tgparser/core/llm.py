@@ -286,9 +286,9 @@ STAGE2_FLAGS = {
     None: "no fragment of the text names the concrete thing to build",
 }
 
-# Reasons that mean "not IT work for hire at all": dropped outright, never
-# delivered. `vacancy` stays deliverable — an in-house dev role is still IT, and
-# the operator decides. Override with DROP_REASONS in the environment; the
+# Reasons that mean "not work we take": dropped outright, never delivered — by
+# default every one of them, `vacancy` included. Override with DROP_REASONS in
+# the environment; the
 # filtering happens here because this is where the reasons themselves are
 # defined, so a typo in the variable is ignored rather than silently disabling
 # a gate.

@@ -260,7 +260,7 @@ async def _handle(post: Post) -> None:
         # Per-reason, so /stats can show what the strict gate is actually catching.
         store.bump(post.source, f"rej:{reason}")
         if reason in llm.DROP_REASONS:
-            # Not IT work for hire: self-promo, ads, digests, bait, non-dev roles.
+            # Not work we take: self-promo, ads, digests, bait, non-dev roles, jobs.
             # Counted, not delivered — nobody wants these in either feed.
             log.info("%s: rejected as %s, not delivered", post.source, reason)
             return

@@ -18,6 +18,7 @@ os.environ.update(
 )
 # Whatever the shell says, so the default is what gets checked.
 os.environ.pop("SCORE_TIERS", None)
+os.environ.pop("DROP_REASONS", None)
 
 import asyncio  # noqa: E402
 import contextlib  # noqa: E402
@@ -150,7 +151,6 @@ BLAST = """Специалист по WhatsApp-рассылкам
 Ищется специалист в команду для долгосрочной WhatsApp-рассылки."""
 REAL = """Нужен телеграм-бот на python с оплатой через юкассу, бюджет 40к, срок 2 недели."""
 LANDING = """Нужно сверстать 5 страниц по макету из фигмы, адаптив обязателен."""
-VACANCY = """В штат ищем python-разработчика, оклад 200к, офис, испыт. срок месяц."""
 
 
 def _age(order_id: int, seconds: int) -> None:
@@ -361,7 +361,8 @@ def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
 
 
 def test_junk_is_never_delivered():
-    """Self-promo, ads and non-dev roles are counted but never sent anywhere."""
+    """Self-promo, ads, non-dev roles and in-house jobs are counted but never
+    sent anywhere. A doubtful card is left only for an order with no quote."""
     sent = []
     orig_parse, orig_publish = llm.parse, pipeline._publish
 
@@ -382,7 +383,7 @@ def test_junk_is_never_delivered():
     finally:
         llm.parse, pipeline._publish = orig_parse, orig_publish
 
-    assert sent == ["vacancy", None], f"only deliverable rejects pass through, got {sent}"
+    assert sent == [None], f"only an unquoted order passes through, got {sent}"
 
 
 def test_exact_repost_never_reaches_the_expensive_model():
@@ -515,7 +516,7 @@ def test_draft_is_only_drafted_for_the_configured_tiers():
     drafted = []
 
     async def fake_parse(context, candidate, about=""):
-        return dict(OTHER, tier="b", reject="vacancy", is_order=True, client="@hr")
+        return dict(OTHER, tier="b", reject=None, is_order=True, client="@hr")
 
     async def fake_draft(payload, text):
         drafted.append(text)
@@ -530,7 +531,8 @@ def test_draft_is_only_drafted_for_the_configured_tiers():
     notify.deliver = fake_deliver
     try:
         asyncio.run(pipeline._handle(
-            post(reader.source_key(-1014), "1", VACANCY, "https://t.me/c/3/1", "@hr")
+            post(reader.source_key(-1014), "1", "Нужен редизайн, детали в личку.",
+                 "https://t.me/c/3/1", "@hr")
         ))
     finally:
         llm.parse, llm.draft_reply, notify.deliver = saved
@@ -813,7 +815,7 @@ def test_score_is_only_for_the_configured_tiers():
     scored = []
 
     async def fake_parse(context, candidate, about=""):
-        return dict(RUST_JOB, tier="b", reject="vacancy", is_order=True, client="@hr2")
+        return dict(RUST_JOB, tier="b", reject=None, is_order=True, client="@hr2")
 
     async def fake_score(payload, text, posted_at=0):
         scored.append(text)
@@ -827,7 +829,7 @@ def test_score_is_only_for_the_configured_tiers():
     cfg.score_tiers = frozenset({"a"})
     try:
         asyncio.run(pipeline._handle(post(
-            reader.source_key(-1016), "1", "Ищем в штат Rust-разработчика, офис в Казани.",
+            reader.source_key(-1016), "1", "Нужен Rust-разработчик, детали в личку.",
             "https://t.me/c/6/1", "@hr2",
         )))
     finally:

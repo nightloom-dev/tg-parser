@@ -207,11 +207,12 @@ class Config:
     dedup_scan = int(os.environ.get("DEDUP_SCAN", "600"))
 
     # --- what stage 2's verdicts mean ---
-    # Reasons that mean "not IT work for hire at all": dropped outright, never
-    # delivered. `vacancy` stays deliverable — an in-house dev role is still IT,
-    # and the operator decides. Validated against llm.REJECT_REASONS at import
-    # of that module, which is where the list itself lives.
-    drop_reasons = frozenset(words("DROP_REASONS", "not_dev ad self_promo digest no_task"))
+    # Reasons that mean "not work we take": dropped outright, never delivered.
+    # `vacancy` included — the team takes orders and subcontracts, not jobs, and
+    # every in-house role that reached a private chat scored 1/5. Validated
+    # against llm.REJECT_REASONS at import of that module, which is where the
+    # list itself lives.
+    drop_reasons = frozenset(words("DROP_REASONS", "not_dev vacancy ad self_promo digest no_task"))
 
     # --- auto-drafted replies ---
     # Which tiers get a ready-to-send first message to the client. Empty turns

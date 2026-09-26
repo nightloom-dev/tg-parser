@@ -143,8 +143,8 @@ async def _admin_only(m: Message) -> bool:
 
 # --- rendering ---------------------------------------------------------------
 
-# Why stage 2 refused to call something an order. Shown on the card rather than
-# used to silently drop it — the operator is the one who decides.
+# Why stage 2 refused to call something an order. Shown on a tier-B card when
+# the reason is outside DROP_REASONS, and in /stats for every reason.
 REJECT_LABELS = {
     "not_dev": "не разработка",
     "vacancy": "вакансия в штат, не заказ",
