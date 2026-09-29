@@ -261,34 +261,38 @@ def _text_url(order_id: int | None) -> str:
 def render(payload: dict, links: list[str]) -> str:
     """The card. The post, its text and the draft are buttons: _keyboard."""
     e = lambda v: html.escape(str(v))  # noqa: E731
-    lines = [_head(payload)]
+    head = [_head(payload)]
     if payload.get("tier") == "b":
         reason = REJECT_LABELS.get(payload.get("reject"), NO_QUOTE)
-        lines.append(f"🤔 <i>Спорное: {e(reason)}</i>")
+        head.append(f"🤔 <i>Спорное: {e(reason)}</i>")
     score = payload.get("score") or {}
     why = _why(score)
-    if _quiet(payload):
-        # A low score is a card to glance at, not to read: why, and who.
-        lines.append(why)
-    else:
+    # A low score is a card to glance at, not to read: why, and who.
+    body, quote = [why], []
+    if not _quiet(payload):
         facts = [f"💰 {e(payload.get('budget') or 'не указан')}"]
         if stack := payload.get("stack"):
             more = f" +{len(stack) - STACK_SHOWN}" if len(stack) > STACK_SHOWN else ""
             facts.append(f"🧩 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
-        lines += [" · ".join(facts), why]
+        body = [" · ".join(facts), why]
         if cases := score.get("cases"):
             label = "Похожий кейс" if len(cases) == 1 else "Похожие кейсы"
-            lines.append(f"📁 {label}: {e('; '.join(cases))}")
+            body.append(f"📁 {label}: {e('; '.join(cases))}")
         if flags := payload.get("red_flags"):
-            lines.append("⚠️ " + e(" · ".join(map(str, flags))))
+            body.append("⚠️ " + e(" · ".join(map(str, flags))))
         if desc := payload.get("description"):
-            quote = e(_cut_units(str(desc), DESC_UNITS))
-            lines.append(f"<blockquote expandable>{quote}</blockquote>")
-    lines.append(_footer(payload))
+            quote = [f"<blockquote expandable>{e(_cut_units(str(desc), DESC_UNITS))}</blockquote>"]
+    foot = [_footer(payload)]
     if len(links) > 1:
         joined = " · ".join(f'<a href="{e(u)}">{i + 1}</a>' for i, u in enumerate(links))
-        lines.append(f"🔁 Найдено в {len(links)} чатах: {joined}")
-    return _clip([line for line in lines if line])
+        foot.append(f"🔁 Найдено в {len(links)} чатах: {joined}")
+    # A blank line between the blocks, carried by the block's first line rather
+    # than a line of its own: _clip drops whole lines, and a gap must go with them.
+    lines: list[str] = []
+    for block in (head, body, quote, foot):
+        if block := [line for line in block if line]:
+            lines += [("\n" if lines else "") + block[0], *block[1:]]
+    return _clip(lines)
 
 
 def _clip(lines: list[str]) -> str:

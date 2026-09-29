@@ -2542,6 +2542,7 @@ def test_tier_b_stays_out_of_group_feeds():
 def test_render():
     one = bot.render(ORDER, ["https://t.me/chat1/10"])
     assert "💰 1500$ · 🧩 Python, FastAPI, PostgreSQL" in one
+    assert "</b>\n\n💰" in one and "</blockquote>\n\n👤" in one, "a blank line between blocks"
     assert "⚠️ сроки не названы" in one
     assert "<blockquote expandable>Нужно допилить" in one, "the retelling folds away"
     assert "Найдено в" not in one, "one link is the button"
