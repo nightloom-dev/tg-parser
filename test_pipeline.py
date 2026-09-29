@@ -3435,6 +3435,7 @@ def test_add_answers_when_the_reader_is_not_connected():
     idle = reader.TelegramSource()
     answer = asyncio.run(idle.add("@some_channel"))
     assert "не подключён" in answer, answer
+    assert isinstance(answer, registry.Later), "a reconnect clears by itself: /add asks again"
     # /remove still works offline for a chat that is already on the list —
     # that is the case it exists for.
     tg_store.add_source(-1006666666666, "Отключённый чат", None, "live")
@@ -4613,7 +4614,8 @@ def test_the_log_answers_why_a_source_produced_nothing():
 # --- subreddits from the bot, and the numbers behind reddit and mail ---------
 
 class Probe:
-    """rss.Reddit as the /add check sees it: one listing, or one refusal."""
+    """rss.Reddit as the /add check sees it: one listing, or one refusal — or,
+    as a tuple, one of those per check in turn."""
 
     outcome: object = []
     made: list = []
@@ -4630,10 +4632,13 @@ class Probe:
 
     async def entries(self):
         Probe.made[-1] = Probe.made[-1] + (asyncio.get_running_loop().time(),)
-        if isinstance(Probe.outcome, Exception):
-            self.errors[Probe.outcome.kind] += 1
-            raise Probe.outcome
-        return Probe.outcome
+        outcome = Probe.outcome
+        if isinstance(outcome, tuple):
+            outcome, Probe.outcome = outcome[0], outcome[1:]
+        if isinstance(outcome, Exception):
+            self.errors[outcome.kind] += 1
+            raise outcome
+        return outcome
 
 
 def requested(made: list) -> list:
@@ -4726,6 +4731,8 @@ def test_reddit_add_refuses_what_it_cannot_read():
                 answer = asyncio.run(source.add("r/somesub"))
             assert expected in answer, (expected, answer)
             assert reddit_store.subreddits() == {}, f"nothing is added on {answer!r}"
+            assert isinstance(answer, registry.Later) == (not isinstance(outcome, rss.RedditFatal)), \
+                f"only a refusal waiting cannot fix is final: {answer!r}"
     after = store.platform_stats(today, today)["reddit"]
     assert after.get("err:429", 0) - before.get("err:429", 0) == 1, \
         "a check spends the same budget a poll does, and is counted with them"
@@ -4820,6 +4827,7 @@ def test_reddit_check_neither_knocks_inside_a_named_wait_nor_waits_for_ever():
     finally:
         reddit.PROBE_PATIENCE = saved
     assert not requested(made) and "идёт опрос" in busy, busy
+    assert isinstance(busy, registry.Later) and isinstance(named, registry.Later)
 
     gave_up = []
 
@@ -4868,9 +4876,15 @@ def test_router_sends_each_argument_to_its_own_source():
     class Chats:
         name = "telegram"
 
+        def __init__(self):
+            self.tried = Counter()
+
         async def add(self, ref):
+            self.tried[ref] += 1
             if ref == "@boom":
                 raise RuntimeError("boom")
+            if ref.startswith("@down") or ref == "@flaky" and self.tried[ref] < 3:
+                return registry.Later(f"later:{ref}")
             return f"tg:{ref}"
 
         async def drop(self, ref):
@@ -4891,8 +4905,9 @@ def test_router_sends_each_argument_to_its_own_source():
     assert "Не понимаю" in asyncio.run(registry.manage([subs], "add", "@chat"))
     assert asyncio.run(registry.manage(everything, "drop", "@chat")) == "tg-:@chat"
 
-    saved, gap = bot.add_source, bot.ADD_GAP
+    saved, gap, retry_gap = bot.add_source, bot.ADD_GAP, bot.ADD_RETRY_GAP
     bot.add_source = functools.partial(registry.manage, everything, "add")
+    bot.ADD_RETRY_GAP = 0
     try:
         m = Msg()
         asyncio.run(bot.cmd_add(m, args("@some_chat")))
@@ -4915,8 +4930,69 @@ def test_router_sends_each_argument_to_its_own_source():
         assert report.count("tg:@a") == 1, "a repeated reference is added once"
         assert "ошибка: RuntimeError" in report and "tg:t.me/b" in report
         assert report.index("tg:@a") < report.index("RuntimeError") < report.index("tg:t.me/b")
+        assert chats.tried["@boom"] == 1, "a crash is not a «not now»: it is not asked again"
+
+        # Half of a pasted list of subreddits used to come back as a 429 to be
+        # re-typed by hand. "Not now" is asked again; the error is what is left.
+        retried = Msg()
+        asyncio.run(bot.cmd_add(retried, args("@flaky @down @down2 @b @down3")))
+        report = retried.replies[1]
+        assert "tg:@flaky" in report and chats.tried["@flaky"] == 3, report
+        assert f"later:@down Попыток: {bot.ADD_TRIES} за" in report, report
+        assert chats.tried["@down"] == chats.tried["@down3"] == bot.ADD_TRIES
+        assert chats.tried["@down2"] == 1 and "later:@down2\n" in report, \
+            "after a reference used up its tries the next gets one, until one goes through"
+        single = Msg()
+        asyncio.run(bot.cmd_add(single, args("@down4")))
+        assert len(single.replies) == 2 and "повторю сам" in single.replies[0], \
+            "a single /add that has to wait says so rather than going quiet for minutes"
+        assert single.replies[1].startswith(f"later:@down4 Попыток: {bot.ADD_TRIES}")
     finally:
-        bot.add_source, bot.ADD_GAP = saved, gap
+        bot.add_source, bot.ADD_GAP, bot.ADD_RETRY_GAP = saved, gap, retry_gap
+
+
+def test_add_asks_reddit_again_but_never_inside_a_wait_it_named():
+    """Reddit's throttle refused every other check of a pasted list, and each
+    refusal was an /add to type again. A 429 is asked about again after a
+    pause; a wait Reddit named that no retry can sit out is not knocked on."""
+    import types as _types
+    source = reddit.RedditSource()
+    throttled = rss.RedditError("HTTP 429: slow down", kind="429", status=429)
+    newest = dict(rss.parse(FEED)[0], created_utc=iso(time.time() - 60))
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    saved = bot.add_source, bot.asyncio
+    bot.add_source, bot.asyncio = source.add, _types.SimpleNamespace(sleep=sleep)
+    try:
+        with subreddits(), probing((throttled, [newest])) as made:
+            answer = asyncio.run(bot._add_patiently("r/retrysub", bot.ADD_TRIES))
+        assert answer.startswith("Добавлен r/retrysub"), answer
+        assert len(requested(made)) == 2 and slept == [bot.ADD_RETRY_GAP]
+
+        slept.clear()
+        with subreddits(), probing(throttled) as made:
+            answer = asyncio.run(bot._add_patiently("r/retrysub", bot.ADD_TRIES))
+        assert isinstance(answer, registry.Later) and f"Попыток: {bot.ADD_TRIES}" in answer
+        assert len(requested(made)) == bot.ADD_TRIES, answer
+        assert slept == [bot.ADD_RETRY_GAP * n for n in range(1, bot.ADD_TRIES)], \
+            "the pause grows, and nothing is slept after the last try"
+
+        slept.clear()
+        banned = rss.RedditError("giving up after 1 attempts: HTTP 429", kind="429")
+        banned.retry_after = 600.0
+        bot.add_source = reddit.RedditSource().add
+        with subreddits(), probing(banned) as made:
+            answer = asyncio.run(bot._add_patiently("r/retrysub", bot.ADD_TRIES))
+        assert answer.wait == 600.0, "the wait Reddit named travels with the answer"
+        assert len(requested(made)) == 1 and slept == [], \
+            "ten minutes outlast every retry: one request, and the answer at once"
+        assert "Попыток" not in answer, "nor does it claim tries it did not make"
+        assert reddit_store.subreddits() == {}
+    finally:
+        bot.add_source, bot.asyncio = saved
 
 
 def test_reddit_skips_what_was_written_before_anyone_asked_for_it():

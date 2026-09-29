@@ -154,17 +154,21 @@ fresh deployment reads nothing until the first `/add`, and says so at startup.
 `/add` checks before it writes anything down: one request for
 `/r/<name>/new.rss?limit=1`, with no retries and no redirects followed, since
 Reddit sends a name nobody registered to its search page. A subreddit that does
-not exist, is private, banned or quarantined is refused with the reason. So is
-one Reddit would not answer about right then (a 429, the anti-bot wall, a
-timeout): the list is meant to be checked, not hopeful, and the admin is asked
-to try again in a couple of minutes. The check and the poll take turns on one
-slot and are never less than 30s apart — production's anonymous budget is about
-one request per 22–40s window. A `Retry-After` too long for the poll's own
-retries is remembered and sat out by whoever asks next. The next poll waits,
-and an `/add` inside that window is refused without a request, naming how long
-Reddit asked for. A check waits at most a minute for its turn behind a poll
-that is working through its backoff, then says so rather than leaving the admin
-without an answer. The name has to be Reddit-shaped (letters, digits
+not exist, is private, banned or quarantined is refused with the reason. One
+Reddit would not answer about right then (a 429, the anti-bot wall, a timeout)
+is not added either — the list is meant to be checked, not hopeful — but that
+answer is "not now" (`registry.Later`), and `/add` asks again by itself: up to
+three tries, 30s and then 60s apart, and only the last answer reaches the admin.
+A single `/add` that has to wait says so first. The check and the poll take
+turns on one slot and are never less than 30s apart — production's anonymous
+budget is about one request per 22–40s window, and at 30s every other check of
+a pasted list came back a 429. A `Retry-After` too long for the poll's own
+retries is remembered and sat out by whoever asks next. The next poll waits;
+an `/add` retry waits it out too when it fits into the retries left, and when
+it does not, gives up at once without a request, naming how long Reddit asked
+for. A check waits at most a minute for its turn behind a poll that is working
+through its backoff, then counts as "not now" and is tried again after a pause
+that leaves the slot to the poll. The name has to be Reddit-shaped (letters, digits
 and `_`, 2–21 characters), and the list stops at 75: every subreddit takes a
 share of the same hundred entries.
 
@@ -358,7 +362,13 @@ their letters, which live in code, not names — and a bare `/add` says so.
 
 A pasted list goes to `/add` in one go: each reference is added in turn,
 `ADD_GAP` (5s) apart so a dozen lookups or joins do not land in the same second,
-and the answers come back as one report, a reference that failed included.
+and the answers come back as one report, a reference that failed included. A
+reference whose source answered "not now" — Reddit throttling the check, the
+Telegram reader reconnecting — is tried again before the list moves on
+(`ADD_TRIES`, pauses of `ADD_RETRY_GAP` 30s and then 60s), so a report comes
+back minutes later but with nothing left to re-type by hand. Once one reference
+used up its tries the trouble is lasting, and the ones after it get a single try
+each until one of them goes through.
 
 A non-admin running an admin command gets told so. It used to be a bare
 `return`, which from the other side is indistinguishable from a typo.

@@ -12,7 +12,7 @@ import importlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from typing import Protocol
+from typing import Protocol, Self
 
 from . import notify
 from .models import Post
@@ -60,8 +60,28 @@ class Source(Protocol):
     #   add(ref) / drop(ref) -> str   runtime source management, wired to
     #       /add and /remove. Only a platform whose feeds are managed from the
     #       bot needs these; one configured from the environment does not.
+    #       An add() that could not check the reference for a reason that
+    #       clears by itself answers with a Later, and the bot asks again.
     #   owns(ref) -> bool   whether an /add or /remove argument is this
     #       source's — `r/forhire` is Reddit's. See owner().
+
+
+class Later(str):
+    """An /add answer that means "not now" rather than "no".
+
+    A throttled check or a reader that is still reconnecting says nothing about
+    the reference itself, so /add tries it again before passing this on. Still
+    a str: everything that only prints the answer needs to know nothing — which
+    is all /remove does with the one a disconnected Telegram reader gives it.
+    """
+
+    #: How long the other side asked to be left alone, when it said.
+    wait: float | None
+
+    def __new__(cls, text: str, wait: float | None = None) -> Self:
+        later = super().__new__(cls, text)
+        later.wait = wait
+        return later
 
 
 def load(names: list[str]) -> list[Source]:

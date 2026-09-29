@@ -388,7 +388,7 @@ class TelegramSource:
         the admin gets no answer at all.
         """
         if self._client is None or not self._client.is_connected():
-            return (
+            return registry.Later(
                 "Аккаунт-читатель сейчас не подключён — идёт запуск или "
                 "переподключение. Попробуй через минуту."
             )

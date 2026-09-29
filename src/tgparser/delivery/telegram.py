@@ -1158,6 +1158,42 @@ async def cmd_unbind(m: Message) -> None:
 # dozen username lookups or joins within a second is the burst Telegram floods
 # and bans for. Reddit spaces its checks further apart on its own.
 ADD_GAP = 5.0
+# How many times one reference is tried while its source answers "not now"
+# (registry.Later), and the pause before the n-th retry is n times the gap.
+# Retried right away rather than after the rest of the list: Reddit's throttle
+# refused every other check of a pasted list, and the turn right after a
+# refusal is the one it answers. The pause is Reddit's spacing too — its
+# REQUEST_GAP counts from the refused request — and a wait Reddit named
+# replaces the pause when it is the longer one.
+ADD_TRIES = 3
+ADD_RETRY_GAP = 30.0
+
+
+async def _add_patiently(ref: str, tries: int, m: Message | None = None) -> str:
+    """add_source, asked up to `tries` times while the answer is "not now".
+
+    A Later comes back only when every try was one. `m`, when given, hears
+    once that the answer will take a while: a single /add has no other note.
+    """
+    started = time.monotonic()
+    attempt = 1
+    reply = await add_source(ref)
+    while isinstance(reply, registry.Later) and attempt < tries:
+        # A wait the other side named that outlasts every pause still ahead
+        # would only come back as the same "not now", without a request.
+        wait = reply.wait or 0.0
+        if wait > ADD_RETRY_GAP * sum(range(attempt, tries)):
+            break
+        if m is not None and attempt == 1:
+            await m.answer("Пока не вышло — повторю сам, ответ придёт в течение пары минут.")
+        log.info("/add %s: not now, try %d of %d", ref, attempt, tries)
+        await asyncio.sleep(max(ADD_RETRY_GAP * attempt, wait))
+        attempt += 1
+        reply = await add_source(ref)
+    if isinstance(reply, registry.Later) and attempt > 1:
+        spent = registry.span(time.monotonic() - started)
+        return registry.Later(f"{reply} Попыток: {attempt} за {spent}.")
+    return reply
 
 
 @dp.message(Command("add"))
@@ -1180,22 +1216,31 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
         )
         return
     if len(refs) == 1:
-        await m.answer(await add_source(refs[0]))
+        await m.answer(await _add_patiently(refs[0], ADD_TRIES, m))
         return
     await m.answer(
         f"Добавляю {len(refs)} по одному, итог придёт одним сообщением. "
-        "Сабреддиты проверяются раз в полминуты — их пачка займёт минуты."
+        "Сабреддиты проверяются раз в полминуты — их пачка займёт минуты. "
+        "Что не проверилось сразу (Reddit притормаживает, читатель переподключается), "
+        "повторю сам."
     )
     lines = []
+    # Once a reference used up its tries, whatever is wrong is lasting: the
+    # rest get one try each until one goes through, rather than every one of
+    # them sitting out the whole schedule for the same "not now".
+    # ponytail: batch-wide, not per source — a Reddit ban costs the Telegram
+    # refs behind it their retries too; key it by registry.owner if that bites.
+    patient = True
     for i, ref in enumerate(refs):
         if i:
             await asyncio.sleep(ADD_GAP)
         try:
-            reply = await add_source(ref)
+            reply = await _add_patiently(ref, ADD_TRIES if patient else 1)
         except Exception as exc:
             # One reference that breaks must not cost the answers for the rest.
             log.exception("/add %s failed", ref)
             reply = f"ошибка: {html.escape(type(exc).__name__)}"
+        patient = not isinstance(reply, registry.Later)
         lines += [f"<code>{html.escape(ref)}</code>: {reply}", ""]
     for page in _pages(lines):
         await m.answer(page, link_preview_options=NO_PREVIEW)

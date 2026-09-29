@@ -80,9 +80,9 @@ MAX_SUBS = 75
 # window, and a check that lands inside a poll's window is a 429 and a refusal
 # the admin did nothing to earn.
 REQUEST_GAP = 30.0
-# How long an /add check waits for its turn before it gives up and says so. A
-# poll sitting out Reddit's backoff holds the slot for minutes, and an admin
-# waiting on an answer is better told to come back than left without one.
+# How long an /add check waits for its turn before it gives up and says "not
+# now". A poll sitting out Reddit's backoff holds the slot for minutes; /add
+# asks again after a pause that holds nothing, so the poll gets its turn.
 PROBE_PATIENCE = 60.0
 # A full listing that reaches back less than this many intervals is turning
 # over faster than it is read: whatever fell off the end between two polls was
@@ -445,19 +445,19 @@ class RedditSource:
                 why = f"Reddit просил не беспокоить его ещё {registry.span(busy.wait)}"
             else:
                 why = "идёт опрос Reddit, и он пережидает его ограничения"
-            return (f"Не удалось проверить r/{html.escape(sub)}: {why}. Не добавлен —"
-                    " попробуй позже.", None)
+            return registry.Later(f"Не удалось проверить r/{html.escape(sub)}: {why}."
+                                  " Не добавлен — попробуй позже.", busy.wait), None
         except RedditFatal as exc:
             log.info("subreddit r/%s refused: %s", sub, exc)
             return _refusal(sub, exc), None
         except RedditError as exc:
             self._owe(exc)
             log.warning("could not check r/%s: %s", sub, exc)
-            return (
+            return registry.Later(
                 f"Не удалось проверить r/{html.escape(sub)}: Reddit сейчас не отдаёт"
                 f" ленту ({html.escape(exc.kind)}). Не добавлен — попробуй через пару минут.",
-                None,
-            )
+                getattr(exc, "retry_after", None),
+            ), None
         finally:
             self._count_errors(api)
         return None, (items[0] if items else None)
