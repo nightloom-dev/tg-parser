@@ -165,7 +165,7 @@ async def _collapse(post: Post, text_hash: str) -> bool:
 async def _publish(payload: dict, post: Post, text_hash: str) -> None:
     norm = dedup.normalize(payload)
     if not norm:
-        # Stage 2 called this an order and filled in no role, stack or
+        # Stage 2 called this an order and filled in no title, stack or
         # description, so dedup has nothing to fingerprint and the card would be
         # empty. Dropped — silently until now, which is how a prompt that quietly
         # stopped filling those fields would read as a feed gone quiet.
@@ -187,7 +187,7 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         await _show_links(existing, links)
         return
     log.info("order %s from %s · tier %s · %s", order_id, post.source,
-             payload.get("tier", "a"), str(payload.get("role") or "?")[:60])
+             payload.get("tier", "a"), str(payload.get("title") or payload.get("role") or "?")[:60])
     await _complete(order_id, payload, post)
 
 
@@ -266,6 +266,10 @@ async def _handle(post: Post) -> None:
             return
     payload.setdefault("client", None)
     payload["client"] = payload.get("client") or post.author
+    # For the card's footer: which feed, and when the client posted — which is
+    # not when the card arrives, for a feed read late or with a lag.
+    payload["source"] = post.source
+    payload["posted_at"] = post.created_at
     await _publish(payload, post, text_hash)
 
 

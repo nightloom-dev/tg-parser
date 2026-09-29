@@ -124,17 +124,20 @@ Return JSON only, with exactly these keys:
   "is_order":     true | false,
   "reject":       null | "not_dev" | "vacancy" | "ad" | "self_promo" | "digest" | "no_task",
   "dev_evidence": "verbatim fragment, or null",
-  "role":         "short role title, e.g. Backend-разработчик",
+  "title":        "what the client wants built, 3-8 words, e.g. Лендинг для тренера с формой заявок",
   "stack":        ["technology", ...],
-  "budget":       "verbatim as stated, or null",
-  "description":  "2-4 sentence summary of the task",
-  "red_flags":    ["concerns: no budget, unrealistic deadline, unpaid test task, vague scope"],
+  "budget":       "the stated amount cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс; null when no amount is stated",
+  "description":  "2-3 sentences: what to build and what to hand over",
+  "red_flags":    ["concerns: unrealistic deadline, unpaid test task, vague scope"],
   "client":       "@username or null"
 }
 Set is_order false only when the message is nobody trying to get work done at all: \
 chatter, memes, news, questions, a job seeker's CV. Anything that IS an offer of \
 work but fails the criteria keeps is_order true and carries a "reject" instead.
-Write role/description in the language of the original message."""
+Write title, description and red_flags in Russian whatever the language of the \
+original: a Russian-speaking team reads them. Never invent a budget figure; when \
+the currency is neither rubles nor dollars, add the rough amount in dollars, e.g. \
+"₹10 000 (≈ $115)". A missing budget is not a red flag — the card shows it anyway."""
 
 # What a draft may claim about "us", and how it talks. Operators own this
 # block: every fact about the team in a draft comes from here and nowhere else,
@@ -201,7 +204,8 @@ past clients, never claim a technology or an area this order does not call for, 
 no links, no emoji, no markdown. Plain text. Under {max_chars} characters at the \
 very most — that ceiling is for the largest orders; a small task should land well \
 under half of it. Write in the language of the client's message — if the order \
-is in English, the whole reply is in English.
+is in English, the whole reply is in English. The parsed fields are in Russian for \
+the team; they never decide the language of the reply.
 
 Return JSON only:
 {{"size": "small" | "medium" | "large", "reply": "<the message, newlines included>"}}
@@ -259,18 +263,24 @@ higher level, near the bottom the lower one. The rank never moves an order furth
 
 Return JSON only, keys in this order — the reasons first, the number last:
 {{
-  "fit":     ["what matches: direction, stack, domain; a few words each"],
-  "gaps":    ["what does not match, or a risk; a few words each"],
+  "fit":     ["what matches: direction, stack, domain"],
+  "gaps":    ["what does not match TEAM: direction, stack, no close case, a budget under its minimum"],
   "cases":   ["the exact '##' title of each close PORTFOLIO case, at most 2"],
   "stale":   true | false,
-  "summary": "one sentence in Russian for the person reading the card: why this score",
   "score":   1 | 2 | 3 | 4 | 5
-}}"""
+}}
+"fit" and "gaps" are what the person reading the card sees as the reason for the \
+score: in Russian, two to four words each, at most three of each. "gaps" leaves out \
+the order's own red_flags — the card shows those already."""
 
 SCORE_LEVELS = range(1, 6)
 # Whatever the model put in "score", a stale order is never read as worth answering.
 STALE_CAP = 2
-SCORE_SUMMARY_CHARS = 300
+# fit and gaps go on the card whole: a model that writes paragraphs gets cut.
+SCORE_REASONS = 3
+SCORE_REASON_CHARS = 60
+# What stage 3 and the draft are shown of stage 2's parse.
+ORDER_FIELDS = ("title", "stack", "budget", "description", "red_flags")
 
 REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
 
@@ -294,11 +304,14 @@ STAGE2_FLAGS = {
 # a gate.
 DROP_REASONS = frozenset(x for x in cfg.drop_reasons if x in REJECT_REASONS)
 
-_WS = re.compile(r"\s+")
+_WORD = re.compile(r"\w+")
 
 
 def _flat(text: str) -> str:
-    return _WS.sub(" ", text).strip().lower()
+    """Words only: a model that copies "n8n/Make" as "n8n / Make", swaps a
+    non-breaking hyphen for a plain one or drops the **markdown** around a
+    phrase has still quoted it."""
+    return " ".join(_WORD.findall(text.lower()))
 
 
 def tier(data: dict, haystack: str) -> str:
@@ -1188,6 +1201,11 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
         return None
     if data.get("reject") not in REJECT_REASONS:
         data["reject"] = None
+    # Lists of strings from here on, whatever came back: a stack sent as a dict
+    # of areas once made the card raise on every retry, for the order's week.
+    for key in ("stack", "red_flags"):
+        raw = data.get(key)
+        data[key] = [str(x) for x in raw] if isinstance(raw, list) else [str(raw)] if raw else []
     # Checked against the messages as the model was shown them, so a quote it
     # "found" outside the truncated window counts as not found — and without
     # the POSTED IN line, which is the same words on every post from a board.
@@ -1206,7 +1224,7 @@ async def draft_reply(payload: dict, text: str) -> str | None:
     """
     if not cfg.reply_tiers:
         return None
-    order = {k: payload.get(k) for k in ("role", "stack", "budget", "description", "red_flags")}
+    order = {k: payload.get(k) for k in ORDER_FIELDS}
     # Same window stage 2 reads. A long brief is exactly the order whose reply
     # has to be sized up, and it cannot be sized to what was cut off.
     user = (
@@ -1270,9 +1288,15 @@ def _cited(raw: object) -> list[str]:
     return found[:2]
 
 
+def _reasons(raw: object) -> list[str]:
+    """fit or gaps as the card shows them: short strings, a few of them."""
+    items = (str(x).strip()[:SCORE_REASON_CHARS] for x in raw) if isinstance(raw, list) else ()
+    return [x for x in items if x][:SCORE_REASONS]
+
+
 async def score_order(payload: dict, text: str, posted_at: int = 0) -> dict | None:
     """Stage 3: how well a new order fits the team, as
-    {"n": 1..5, "summary": str, "cases": [str], "stale": bool}. None when it
+    {"n": 1..5, "fit": [str], "gaps": [str], "cases": [str], "stale": bool}. None when it
     could not be scored — and then the card goes out as it always did.
 
     Called once per *new* order, next to draft_reply and with the same contract:
@@ -1297,7 +1321,7 @@ async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
     head = [f"TODAY: {now:%Y-%m-%d %H:%M}", f"POSTED: {_posted(posted_at, now)}"]
     if payload.get("tier") == "b":
         head.append(f"STAGE 2 FLAG: {STAGE2_FLAGS.get(payload.get('reject'), STAGE2_FLAGS[None])}")
-    order = {k: payload.get(k) for k in ("role", "stack", "budget", "description", "red_flags")}
+    order = {k: payload.get(k) for k in ORDER_FIELDS}
     # Same window stage 2 and the draft read.
     user = (
         "\n".join(head)
@@ -1319,6 +1343,6 @@ async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
     if stale:
         n = min(n, STALE_CAP)
     cases = _cited(data.get("cases"))
-    summary = str(data.get("summary") or "").strip()[:SCORE_SUMMARY_CHARS]
     log.info("score %d/5%s, %d case(s)", n, " (stale)" if stale else "", len(cases))
-    return {"n": n, "summary": summary, "cases": cases, "stale": stale}
+    return {"n": n, "fit": _reasons(data.get("fit")), "gaps": _reasons(data.get("gaps")),
+            "cases": cases, "stale": stale}

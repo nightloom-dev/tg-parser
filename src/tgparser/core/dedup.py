@@ -25,7 +25,8 @@ def normalize(payload: dict) -> str:
     """Fingerprint text for fuzzy matching. Built from parsed fields rather than
     raw message text: reposts are reworded, but their extracted fields are not."""
     parts = [
-        str(payload.get("role") or ""),
+        # `role` is what stage 2 called it before it named the task instead.
+        str(payload.get("title") or payload.get("role") or ""),
         " ".join(payload.get("stack") or []),
         str(payload.get("description") or ""),
     ]

@@ -325,6 +325,9 @@ def test_tier_needs_a_quote_from_the_text():
 
     # Whitespace and case differ between the message and the quote all the time.
     assert llm.tier({"reject": None, "dev_evidence": "Телеграм-бот   НА Python"}, REAL) == "a"
+    # So does punctuation: a model copies "телеграм-бот" with a non-breaking
+    # hyphen, or drops the markdown around a phrase. The words are still there.
+    assert llm.tier({"reject": None, "dev_evidence": "**телеграм‑бот на python**"}, REAL) == "a"
 
     # A stated reason outranks any quote — that is the digest and vacancy case.
     assert llm.tier({"reject": "digest", "dev_evidence": "веб-дизайнер"}, REAL) == "b"
@@ -341,7 +344,8 @@ def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
 
     async def fake_json_call(model, system, user, check=None):
         sent.append(user)
-        return {"is_order": True, "reject": None, "dev_evidence": "hire for n8n work"}
+        return {"is_order": True, "reject": None, "dev_evidence": "hire for n8n work",
+                "stack": {"backend": ["Django"]}, "red_flags": "срок вчера"}
 
     saved = llm._json_call, cfg.context_size
     llm._json_call = fake_json_call
@@ -351,6 +355,9 @@ def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
         data = asyncio.run(llm.parse((), "Need help with my business, DM me", about))
         assert sent[0].startswith(f"POSTED IN: {about}\n\n"), "the model is told where"
         assert data["tier"] == "b", "and a quote of it is not a quote of the order"
+        assert data["red_flags"] == ["срок вчера"] and len(data["stack"]) == 1, \
+            "lists of strings from here on, or the card raises on every retry"
+        bot.render(data, [])
 
         cfg.context_size = 0
         asyncio.run(llm.parse(("earlier message",), "Нужен бот на aiogram"))
@@ -465,8 +472,11 @@ def test_a_repost_whose_card_cannot_be_edited_is_still_a_repost():
 
     assert len(delivered) == 1 and len(parsed) == 1, "one card, one stage-2 bill"
     assert edits == [["https://t.me/c/71/1", "https://t.me/c/71/2"]], "the edit was tried"
-    links = json.loads(store.get_order(delivered[0])["links"])
+    row = store.get_order(delivered[0])
+    links = json.loads(row["links"])
     assert links == ["https://t.me/c/71/1", "https://t.me/c/71/2"], "and /last has both links"
+    stored = json.loads(row["payload"])
+    assert stored["source"] == chat and "posted_at" in stored, "the card's footer has its where"
 
 
 def test_draft_reply_rides_along_with_the_order():
@@ -503,9 +513,9 @@ def test_draft_reply_rides_along_with_the_order():
 
     # The card carries a button, not the draft: a bound topic is read by a whole
     # team and only one of them writes to the client.
-    keyboard = bot._keyboard(order_id, payload)
-    assert keyboard.inline_keyboard[0][0].callback_data == f"reply:{order_id}"
-    assert bot._keyboard(order_id, dict(payload, reply=None)) is None, "no draft, no button"
+    keyboard = bot._keyboard(order_id, payload, [])
+    assert keyboard.inline_keyboard[0][-1].callback_data == f"reply:{order_id}"
+    assert bot._keyboard(order_id, dict(payload, reply=None), []) is None, "no draft, no button"
     assert "Привет" not in bot.render(payload, ["https://t.me/c/2/1"])
 
 
@@ -761,7 +771,7 @@ def test_score_rides_along_with_the_order():
     assert stored["score"] == payload["score"] and stored["reply"] == payload["reply"], \
         "a restart loses neither"
     assert row["text"] == STAKING, "the message is kept whole, not only stage 2's retelling"
-    assert "4/5" in bot.render(stored, json.loads(row["links"]), order_id)
+    assert "4/5" in bot.render(stored, json.loads(row["links"]))
 
 
 def test_a_score_that_breaks_never_costs_the_card():
@@ -876,7 +886,7 @@ def test_score_reads_the_profile_and_distrusts_the_model():
             assert profile.cases() == {"Стейкинг на EVM", "Бот записи"}, \
                 "a heading inside a comment is not a case"
             assert score(posted_at=int(time.time()) - 3 * 86400) == {
-                "n": 5, "summary": "Ядро: <контракты>", "cases": ["Стейкинг на EVM"],
+                "n": 5, "fit": ["Solidity"], "gaps": [], "cases": ["Стейкинг на EVM"],
                 "stale": False,
             }, "a case the portfolio does not have is dropped"
             assert seen["model"] == cfg.model_score
@@ -967,36 +977,57 @@ def test_scoring_will_not_start_without_a_profile():
 
 
 def test_card_leads_with_the_score():
-    score = {"n": 2, "summary": "Unity — <не наше>", "cases": ["Бот записи"], "stale": True}
+    score = {"n": 4, "fit": ["наш <стек>"], "gaps": ["нет кейса"], "cases": ["Бот записи"],
+             "stale": True}
     card = bot.render(dict(ORDER, score=score), ["https://t.me/chat1/10"])
     first = card.split("\n")[0]
-    assert "2/5" in first and "&lt;не наше&gt;" in first and "⏳" in first, \
-        "the verdict is the first thing read, escaped like everything else"
-    assert "📁 Бот записи" in card
-    assert "/5" not in bot.render(ORDER, ["https://t.me/chat1/10"]), \
-        "no score, no line: the card is what it always was"
+    assert "4/5" in first and "Backend-разработчик" in first and "⏳" in first, \
+        "the verdict and what the order is: the line a notification shows"
+    assert "✅ наш &lt;стек&gt; · ❌ нет кейса" in card, "the reasons, escaped like the rest"
+    assert "📁 Похожий кейс: Бот записи" in card, "a case of ours, not the order's name"
+    assert "/5" not in bot.render(ORDER, ["https://t.me/chat1/10"]), "no score, no number"
+    old = dict(score, fit=[], gaps=[], summary="Unity — не наше")
+    assert "<i>Unity — не наше</i>" in bot.render(dict(ORDER, score=old), []), \
+        "a card scored before fit and gaps still says why"
     fresh = dict(score, stale=False)
     doubtful = bot.render(dict(ORDER, tier="b", reject="vacancy", score=fresh), [])
-    assert doubtful.index("2/5") < doubtful.index("Спорное")
+    assert doubtful.index("4/5") < doubtful.index("Спорное")
     assert "⏳" not in doubtful
 
+    saved = cfg.score_tiers
+    try:
+        cfg.score_tiers = frozenset({"a"})
+        assert bot.render(ORDER, []).startswith("⚪ <b>без оценки"), \
+            "a scored tier with no score says so"
+        cfg.score_tiers = frozenset()
+        assert bot.render(ORDER, []).startswith("<b>Backend-разработчик</b>"), \
+            "scoring off, nothing to explain"
+    finally:
+        cfg.score_tiers = saved
 
-def test_card_links_to_the_message_it_was_read_from():
+    low = bot.render(dict(ORDER, score=dict(score, n=2, stale=False)), ["https://t.me/chat1/10"])
+    assert "❌ нет кейса" in low and "@someclient" in low, "a low score still says why, and who"
+    assert "FastAPI" not in low and "REST API" not in low, "and nothing else"
+    assert bot._quiet(dict(ORDER, score={"n": 2})) and not bot._quiet(dict(ORDER, score={"n": 3}))
+    assert not bot._quiet(ORDER), "no score is not a low score"
+
+
+def test_card_buttons():
     saved = bot.BOT_USERNAME
     try:
         bot.BOT_USERNAME = "orders_bot"
-        card = bot.render(ORDER, ["https://t.me/chat1/10"], 42)
-        client = next(line for line in card.split("\n") if "👤" in line)
+        buttons = bot._keyboard(42, dict(ORDER, reply="Привет!"), ["https://t.me/chat1/10"])
+        post, text, draft = buttons.inline_keyboard[0]
         ref = bot.text_ref(42)
-        assert "@someclient" in client and \
-            f'href="https://t.me/orders_bot?start={ref}"' in client, "right next to the client"
+        assert post.url == "https://t.me/chat1/10"
+        assert text.url == f"https://t.me/orders_bot?start={ref}"
+        assert draft.callback_data == "reply:42"
         assert re.fullmatch(r"text_42_[0-9a-f]{12}", ref), "signed, within Telegram's alphabet"
         assert bot.text_ref(43) != f"text_43_{ref.rsplit('_', 1)[1]}", "per order"
-        assert f"start={ref}" in bot.render(dict(ORDER, client=None), [], 42), \
-            "a card with no client still has it"
-        assert "start=text_" not in bot.render(ORDER, []), "no order id, no link"
+        only = bot._keyboard(42, ORDER, ["l"]).inline_keyboard[0]
+        assert [b.text for b in only] == ["📄 Текст"], "a link Telegram would refuse is left out"
         bot.BOT_USERNAME = ""
-        assert "start=text_" not in bot.render(ORDER, [], 42), "nor before the bot knows its name"
+        assert bot._keyboard(42, ORDER, []) is None, "nor before the bot knows its name"
     finally:
         bot.BOT_USERNAME = saved
 
@@ -2461,7 +2492,7 @@ def test_a_resumed_card_skips_whoever_already_has_it():
     store.record_delivery(order_id, -100301, 0, 11)
     sent = []
 
-    async def fake_send(chat_id, thread_id, text, markup=None):
+    async def fake_send(chat_id, thread_id, text, markup=None, silent=False):
         sent.append(chat_id)
         return type("M", (), {"message_id": 12})()
 
@@ -2510,13 +2541,35 @@ def test_tier_b_stays_out_of_group_feeds():
 
 def test_render():
     one = bot.render(ORDER, ["https://t.me/chat1/10"])
-    assert "1500$" in one and "FastAPI" in one and "Источник" in one
-    assert "Найдено в" not in one
+    assert "💰 1500$ · 🧩 Python, FastAPI, PostgreSQL" in one
+    assert "⚠️ сроки не названы" in one
+    assert "<blockquote expandable>Нужно допилить" in one, "the retelling folds away"
+    assert "Найдено в" not in one, "one link is the button"
+    assert "💰 не указан" in bot.render(dict(ORDER, budget=None), []), "no budget is news too"
+    wide = bot.render(dict(ORDER, stack=list("abcdefg"), red_flags=["x", "y"]), [])
+    assert "🧩 a, b, c, d, e +2" in wide and "⚠️ x · y" in wide
 
     many = bot.render(ORDER, ["https://t.me/a/1", "https://t.me/b/2"])
     assert "Найдено в 2 чатах" in many
 
-    assert len(bot.render(dict(ORDER, description="д" * 9000), [])) <= 4096
+    long = bot.render(dict(ORDER, description="д" * 9000), [])
+    assert len(long) <= 4096 and long.count("<blockquote") == long.count("</blockquote>"), \
+        "cut before the quote, not through it"
+
+    saved = bot.source_titles
+    bot.source_titles = lambda: {"reddit:forhire": "r/forhire"}
+    try:
+        at = int(datetime(2026, 9, 29, 20, 28, tzinfo=config.tz()).timestamp())
+        footer = bot.render(dict(ORDER, source="reddit:forhire", posted_at=at), []).split("\n")[-1]
+        assert footer == "👤 @someclient · r/forhire · 🕐 29.09 20:28", footer
+    finally:
+        bot.source_titles = saved
+    assert bot.render(dict(ORDER, title="Бот записи", role="x"), []).startswith("<b>Бот записи"), \
+        "the task, and the role only on a card from before there was one"
+    looped = bot.render(dict(ORDER, title="бот " * 2000, score={"n": 4}), [])
+    assert looped.count("<b>") == looped.count("</b>"), "a runaway title never leaves <b> open"
+    for odd in (1790700000000, "вчера", -5):
+        assert "🕐" not in bot.render(dict(ORDER, posted_at=odd), []), odd
 
     escaped = bot.render(dict(ORDER, role="<b>inject</b>"), [])
     assert "&lt;b&gt;inject" in escaped, "user text must be HTML-escaped"

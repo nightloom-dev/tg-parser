@@ -16,7 +16,7 @@ anything being thrown away.
 A card carrying a drafted reply gets a button instead of the draft itself: the
 text is long, and whoever taps it gets it in their own DM, so a shared feed does
 not turn into two messages per order for everyone. The message an order was read
-from is pulled the same way, through a link next to the client.
+from is pulled the same way, through a button of its own.
 """
 
 import asyncio
@@ -165,20 +165,77 @@ REJECT_LABELS = {
 # Stage 3's verdict, first thing on the card: it is what decides whether the
 # rest is worth reading.
 SCORE_MARKS = {5: "🟢", 4: "🟢", 3: "🟡", 2: "🟠", 1: "🔴"}
+# At or under this a card is a couple of lines and arrives without a sound:
+# still there to check the model against, not worth a buzz on arrival.
+QUIET_SCORE = 2
+# Past this many the stack line says how many more: the card is for deciding,
+# the whole list is in the text.
+STACK_SHOWN = 5
+# The description is cut before it goes into its <blockquote>: _clip cutting
+# through one leaves the tag open, and then Telegram takes nothing at all. The
+# whole message is a tap away, under «Текст».
+DESC_UNITS = 1000
+# Tier b with no reject reason: stage 2 found nothing to quote as the task.
+NO_QUOTE = "в тексте не нашлось конкретной задачи"
 
 
-def _score_lines(score: dict) -> list[str]:
+def _title(payload: dict) -> str:
+    """What the order is. `role` is what stage 2 wrote before it named the task.
+
+    Capped: it opens the card inside a <b>, and a title long enough for _clip to
+    cut would leave that tag open — Telegram then takes nothing at all."""
+    return str(payload.get("title") or payload.get("role") or "Заказ")[:200]
+
+
+def _quiet(payload: dict) -> bool:
+    n = (payload.get("score") or {}).get("n")
+    return isinstance(n, int) and n <= QUIET_SCORE
+
+
+def _head(payload: dict) -> str:
+    """The score and what the order is: the line a notification shows."""
+    title = html.escape(_title(payload))
+    if score := payload.get("score"):
+        n = score.get("n")
+        head = f"{SCORE_MARKS.get(n, '⚪')} <b>{html.escape(str(n))}/5 · {title}</b>"
+        return head + (" ⏳" if score.get("stale") else "")
+    if payload.get("tier", "a") in cfg.score_tiers:
+        # Scored tiers always lead with a verdict; without one this card would
+        # read like it came from some other bot.
+        return f"⚪ <b>без оценки · {title}</b>"
+    return f"<b>{title}</b>"
+
+
+def _why(score: dict) -> str:
+    """Stage 3's reasons in a line. `summary` is what it wrote before fit and gaps."""
     e = lambda v: html.escape(str(v))  # noqa: E731
-    n = score.get("n")
-    line = f"{SCORE_MARKS.get(n, '⚪')} <b>{e(n)}/5</b>"
-    if summary := score.get("summary"):
-        line += f" · {e(summary)}"
-    if score.get("stale"):
-        line += " ⏳"
-    lines = [line]
-    if cases := score.get("cases"):
-        lines.append(f"📁 {e('; '.join(cases))}")
-    return lines
+    parts = []
+    if fit := score.get("fit"):
+        parts.append("✅ " + e(", ".join(map(str, fit))))
+    if gaps := score.get("gaps"):
+        parts.append("❌ " + e(", ".join(map(str, gaps))))
+    if not parts and (summary := score.get("summary")):
+        parts.append(f"<i>{e(summary)}</i>")
+    return " · ".join(parts)
+
+
+def _footer(payload: dict) -> str:
+    """Who, where, when."""
+    parts = []
+    if client := payload.get("client"):
+        parts.append(f"👤 {html.escape(str(client))}")
+    if where := source_titles().get(payload.get("source") or ""):
+        parts.append(html.escape(where))
+    at = payload.get("posted_at")
+    if isinstance(at, int | float) and at > 0:
+        # A moment rather than "40 min ago": the card is read, edited and
+        # redrawn long after it was sent, and a moment stays true. Guarded: a
+        # feed that hands over milliseconds must cost the time, not the card.
+        try:
+            parts.append(f"🕐 {datetime.fromtimestamp(at, config.tz()):%d.%m %H:%M}")
+        except (ValueError, OverflowError, OSError):
+            pass
+    return " · ".join(parts)
 
 
 def _text_sig(order_id: int) -> str:
@@ -191,48 +248,47 @@ def text_ref(order_id: int) -> str:
     return f"{TEXT_START}{order_id}_{_text_sig(order_id)}"
 
 
-def _text_link(order_id: int | None) -> str:
+def _text_url(order_id: int | None) -> str:
     """Link to the message this order was read from, sent by the bot in DM.
 
-    The source link on the card goes to the chat, which is no help once the
+    The post link on the card goes to the chat, which is no help once the
     client has deleted the post or when the reader is not a member there."""
     if not (BOT_USERNAME and order_id):
         return ""
-    url = f"https://t.me/{BOT_USERNAME}?start={text_ref(order_id)}"
-    return f'📄 <a href="{url}">исходный текст</a>'
+    return f"https://t.me/{BOT_USERNAME}?start={text_ref(order_id)}"
 
 
-def render(payload: dict, links: list[str], order_id: int | None = None) -> str:
+def render(payload: dict, links: list[str]) -> str:
+    """The card. The post, its text and the draft are buttons: _keyboard."""
     e = lambda v: html.escape(str(v))  # noqa: E731
-    lines = []
-    if score := payload.get("score"):
-        lines += _score_lines(score)
+    lines = [_head(payload)]
     if payload.get("tier") == "b":
-        reason = REJECT_LABELS.get(payload.get("reject"), "не подтверждено цитатой")
-        lines.append(f"<i>Спорное · {e(reason)}</i>")
-    lines.append(f"<b>{e(payload.get('role') or 'Заказ')}</b>")
-
-    if stack := payload.get("stack"):
-        lines.append(f"🧩 {e(', '.join(stack))}")
-    if budget := payload.get("budget"):
-        lines.append(f"💰 {e(budget)}")
-    if desc := payload.get("description"):
-        lines.append(f"\n{e(desc)}")
-    if flags := payload.get("red_flags"):
-        lines.append("\n⚠️ " + "\n⚠️ ".join(e(f) for f in flags))
-    original = _text_link(order_id)
-    if client := payload.get("client"):
-        lines.append(f"\n👤 {e(client)}" + (f" · {original}" if original else ""))
-    elif original:
-        lines.append(f"\n{original}")
-
-    if len(links) == 1:
-        lines.append(f'\n<a href="{e(links[0])}">Источник</a>')
-    elif links:
+        reason = REJECT_LABELS.get(payload.get("reject"), NO_QUOTE)
+        lines.append(f"🤔 <i>Спорное: {e(reason)}</i>")
+    score = payload.get("score") or {}
+    why = _why(score)
+    if _quiet(payload):
+        # A low score is a card to glance at, not to read: why, and who.
+        lines.append(why)
+    else:
+        facts = [f"💰 {e(payload.get('budget') or 'не указан')}"]
+        if stack := payload.get("stack"):
+            more = f" +{len(stack) - STACK_SHOWN}" if len(stack) > STACK_SHOWN else ""
+            facts.append(f"🧩 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
+        lines += [" · ".join(facts), why]
+        if cases := score.get("cases"):
+            label = "Похожий кейс" if len(cases) == 1 else "Похожие кейсы"
+            lines.append(f"📁 {label}: {e('; '.join(cases))}")
+        if flags := payload.get("red_flags"):
+            lines.append("⚠️ " + e(" · ".join(map(str, flags))))
+        if desc := payload.get("description"):
+            quote = e(_cut_units(str(desc), DESC_UNITS))
+            lines.append(f"<blockquote expandable>{quote}</blockquote>")
+    lines.append(_footer(payload))
+    if len(links) > 1:
         joined = " · ".join(f'<a href="{e(u)}">{i + 1}</a>' for i, u in enumerate(links))
-        lines.append(f"\n🔁 Найдено в {len(links)} чатах: {joined}")
-
-    return _clip(lines)
+        lines.append(f"🔁 Найдено в {len(links)} чатах: {joined}")
+    return _clip([line for line in lines if line])
 
 
 def _clip(lines: list[str]) -> str:
@@ -277,22 +333,27 @@ def _pages(lines: list[str]) -> list[str]:
     return ["\n".join(page).strip("\n") or "…" for page in pages if page]
 
 
-def _keyboard(order_id: int, payload: dict) -> InlineKeyboardMarkup | None:
-    """The draft button, when there is a draft. Callback data is just the order
-    id — the text itself lives in the payload and outlives a restart."""
-    if not payload.get("reply"):
-        return None
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="✍️ Черновик ответа", callback_data=f"reply:{order_id}")]
-        ]
-    )
+def _keyboard(order_id: int, payload: dict, links: list[str]) -> InlineKeyboardMarkup | None:
+    """The post, its text and the draft: what a card is opened for, as buttons —
+    a thumb finds a button where it misses a link inside a line of text.
+
+    The draft's callback data is just the order id: the text itself lives in the
+    payload and outlives a restart. Telegram refuses a whole message over one
+    button URL it does not like, so only a web link becomes one."""
+    row = []
+    if links and links[0].startswith(("https://", "http://")):
+        row.append(InlineKeyboardButton(text="🔗 Пост", url=links[0]))
+    if url := _text_url(order_id):
+        row.append(InlineKeyboardButton(text="📄 Текст", url=url))
+    if payload.get("reply"):
+        row.append(InlineKeyboardButton(text="✍️ Черновик", callback_data=f"reply:{order_id}"))
+    return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
 
 
 def render_draft(payload: dict) -> str:
     """The draft as a code block: Telegram gives those a one-tap copy."""
     return (
-        f"✍️ <b>Черновик ответа</b> — {html.escape(payload.get('role') or 'заказ')}\n"
+        f"✍️ <b>Черновик ответа</b> — {html.escape(_title(payload))}\n"
         f"<i>Сгенерирован по шаблону, перечитай перед отправкой.</i>\n\n"
         f"<pre>{html.escape(str(payload.get('reply') or ''))}</pre>"
     )
@@ -323,8 +384,7 @@ def render_source(arg: str) -> str:
         return ("Исходный текст этого заказа не сохранён: он пришёл раньше, "
                 "чем бот начал их хранить.")
     payload, links = json.loads(row["payload"]), json.loads(row["links"])
-    role = str(payload.get("role") or "Заказ")[:100]
-    head = f"📄 <b>{html.escape(role)}</b> · исходный текст"
+    head = f"📄 <b>{html.escape(_title(payload)[:100])}</b> · исходный текст"
     if links:
         head += f' · <a href="{html.escape(links[0])}">источник</a>'
     # One element on purpose: _clip drops whole lines first, and the text is the
@@ -781,7 +841,8 @@ def _destinations(tier: str = "a") -> list[tuple[int, int]]:
 
 
 async def _send(
-    chat_id: int, thread_id: int, text: str, markup: InlineKeyboardMarkup | None = None
+    chat_id: int, thread_id: int, text: str, markup: InlineKeyboardMarkup | None = None,
+    silent: bool = False,
 ) -> Message | None:
     try:
         return await bot.send_message(
@@ -789,6 +850,7 @@ async def _send(
             message_thread_id=thread_id or None,
             link_preview_options=NO_PREVIEW,
             reply_markup=markup,
+            disable_notification=silent,
         )
     except TelegramRetryAfter as exc:
         # Bursty by nature, and worth a line each: a feed running ten minutes
@@ -796,7 +858,7 @@ async def _send(
         log.warning("throttled by Telegram on %s/%s, waiting %ss",
                     chat_id, thread_id, exc.retry_after)
         await asyncio.sleep(exc.retry_after + 1)
-        return await _send(chat_id, thread_id, text, markup)
+        return await _send(chat_id, thread_id, text, markup, silent)
     except TelegramForbiddenError:
         # Blocked, kicked, or the topic was deleted: stop trying forever.
         log.warning("dropping unreachable destination %s/%s", chat_id, thread_id)
@@ -854,9 +916,9 @@ async def alert(text: str) -> None:
 
 
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
-    text = render(payload, links, order_id)
+    text = render(payload, links)
     tier = payload.get("tier", "a")
-    markup = _keyboard(order_id, payload)
+    markup = _keyboard(order_id, payload, links)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
         if payload.get("reply"):
@@ -869,7 +931,7 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     for chat_id, thread_id in _destinations(tier):
         if (chat_id, thread_id) in already:
             continue
-        msg = await _send(chat_id, thread_id, text, markup)
+        msg = await _send(chat_id, thread_id, text, markup, _quiet(payload))
         if msg:
             store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
             sent += 1
@@ -887,11 +949,11 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
 
 async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
     """A repost showed up: rewrite the already-sent notification in place."""
-    text = render(payload, links, order_id)
+    text = render(payload, links)
     if cfg.dry_run:
         log.info("[dry-run] would edit order %s to %d links:\n%s\n", order_id, len(links), text)
         return
-    markup = _keyboard(order_id, payload)
+    markup = _keyboard(order_id, payload, links)
     for d in store.list_deliveries(order_id):
         try:
             await bot.edit_message_text(
@@ -1015,14 +1077,16 @@ def help_text(admin: bool) -> str:
     ]
     if cfg.score_tiers:
         lines += [
-            "Первая строка карточки — оценка от 1 до 5: насколько заказ подходит "
-            "команде и актуален ли он ещё. ⏳ — похоже, уже неактуален.",
+            "Первая строка карточки — оценка от 1 до 5 и суть заказа. Оценка — "
+            "насколько заказ подходит команде и актуален ли он ещё: ✅ — что "
+            "совпало, ❌ — что нет. ⏳ — похоже, уже неактуален, ⚪ — оценить не "
+            "вышло. Заказы на 1–2 приходят короткой карточкой и без звука.",
             "",
         ]
     lines += [
-        "Под карточкой заказа есть кнопка «Черновик ответа» — нажми, и готовое "
-        "первое сообщение клиенту придёт в личку. Ссылка «исходный текст» рядом "
-        "с автором присылает туда же сообщение заказа целиком.",
+        "Кнопки под карточкой: «Пост» открывает заказ там, где его нашли, "
+        "«Текст» присылает в личку сообщение заказа целиком, «Черновик» — "
+        "готовое первое сообщение клиенту.",
         "",
         f"Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.",
         "",
@@ -1552,10 +1616,10 @@ async def cmd_last(m: Message, command: CommandObject) -> None:
         await m.answer(f"Заказов нет — в базе они живут {ORDER_DAYS} дн.")
         return
     for row in reversed(rows):  # oldest first, so the newest ends up at the bottom
-        payload = json.loads(row["payload"])
+        payload, links = json.loads(row["payload"]), json.loads(row["links"])
         await _send(
             m.chat.id, m.message_thread_id or 0,
-            render(payload, json.loads(row["links"]), row["id"]), _keyboard(row["id"], payload),
+            render(payload, links), _keyboard(row["id"], payload, links),
         )
 
 
