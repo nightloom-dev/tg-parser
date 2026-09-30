@@ -1,5 +1,7 @@
 """Who we are and what we have built: the half of the scoring prompt that is ours.
 
+The portfolio is also the one source of projects a drafted reply may mention.
+
 Two markdown files under PROFILE_DIR, kept in the repo so that a change of
 positioning is a reviewed commit that deploys itself:
 

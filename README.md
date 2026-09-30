@@ -772,36 +772,39 @@ first message was deleted, since that link is now dead.
 
 ## Drafted replies
 
-A new order also gets a first message to the client. There is no template behind
-it, on purpose: a template fixes the shape — one paragraph on us, two or three
-questions — and the shape is exactly what should differ between "сверстать
-лендинг" and a year of app development. Three questions on a five-page landing
-read as a form letter; two sentences on a long-term product read as not having
-read the brief.
+A new order also gets a first message to the client, written to one template,
+`llm.REPLY_TEMPLATE`:
 
-So `llm.REPLY_PROMPT` describes a range instead, and makes the model place the
-order on it before writing:
+```
+Hi <name>! I'm Artem from Nightloom Development, a team of four developers. <a detail from their post: where that usually breaks or how we would build it, 1–2 sentences>
+<optional: one real project on the topic, in a sentence> <a figure if the post asks for a price; otherwise: The first piece is fixed-price, so you can judge the work before the rest.>
+<one question answered in one line>
 
-| The order reads as | The reply gets |
+Artem · nightloom-dev.com
+```
+
+Text outside the angle brackets goes out word for word; `llm.REPLY_PROMPT` says
+how each slot is filled from the order:
+
+| Slot | Filled with |
 |---|---|
-| a small, well-specified task — a landing, a fix, a script, a simple bot | two to four sentences, at most one question, the next step |
-| a medium project — a bot with integrations, a shop with a backend, an MVP | a short paragraph on the task and the fit, one to three pointed questions |
-| a large or long-term engagement — an app from scratch, ongoing development, a team | the scope in the client's terms, how we would approach it, the three to five questions that shape an estimate, an offer of a call |
+| name | the client's first name from the post or its author; `Hi there!` when there is none |
+| detail | one concrete thing from the post, in the client's words, and where that kind of thing breaks or how we would build it |
+| real project | a `portfolio.md` case close to the order, in one sentence — or nothing, rather than a stretch |
+| figure | a fixed-price ballpark in the post's currency, only when the post asks for a price or a rate |
+| question | the one thing the post leaves open that most changes the estimate, never one it already answers |
 
-Those are anchors, not boxes: a big order with an exhaustive brief gets fewer
-questions than a two-line "нужно приложение". The model also answers what the
-post itself asks for — a portfolio, a rate, a form to fill — and acknowledges
-stated conditions like "только ИП". It is told to ask only what the message
-leaves open and what changes the estimate, never what the post already answers,
-and never to invent prices, deadlines or a track record.
+The template is the operators' block: a change of wording, of who signs or of
+the team's size is a change there, not in the prompt. The only project a draft
+may mention is one in `profile/portfolio.md`, the file stage 3 cites cases from,
+so a draft never claims work the team has not done; an empty portfolio leaves
+the optional line out. The reply is written in the language of the post: an
+English one gets the template as it stands, any other gets it translated, with
+the company name and the signature left as they are. `REPLY_MAX_CHARS` (1200)
+is a hard cap, well above what the template fills.
 
-The one fixed part is `llm.REPLY_ABOUT_US`: who we are, what we do and how we
-talk. Every fact a draft states about the team comes from there, so a change of
-positioning is a change in that block, not in the prompt. The model returns its
-read of the order's size next to the draft; it is logged, not stored, so a
-replay run shows whether small orders are actually getting short replies.
-`REPLY_MAX_CHARS` (1200) is a ceiling for the largest orders, not a target — a
-small task is expected to land well under half of it.
+The figure is the model's estimate from the post alone — `team.md` names no
+rate — so it is the first thing to check before sending a draft that has one.
 
 The draft does not go on the card. A bound topic is read by the whole team and
 only one of them writes to that client, so the card carries a **✍️ Черновик
@@ -865,7 +868,7 @@ number, for the same reason. When `team.md` lists what the team takes in order
 of priority, the rank breaks the tie for an order that sits between two levels,
 and moves it no further. What the team takes or refuses lives in the
 profile and not in the prompt: a change of positioning is a change to
-`team.md`, the way the reply's facts live in `REPLY_ABOUT_US`. The profile goes
+`team.md`, the way the reply's wording lives in `REPLY_TEMPLATE`. The profile goes
 first in the request and is the same string every time, so a provider that
 caches prompt prefixes bills it once.
 

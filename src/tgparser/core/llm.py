@@ -8,9 +8,8 @@ extracts fields. Whatever fails those criteria is tiered down, never dropped.
 Two more calls run only for orders that survived all of that and turned out to
 be new, side by side. `score_order` is stage 3: how well the order fits this
 team, 1 to 5, read against the profile in `core.profile`. `draft_reply` is the
-first message to send the client. There is no template behind it — the model
-sizes and shapes the reply to the order itself, so a five-page landing gets a
-couple of sentences and a year of app development gets a real proposal.
+first message to send the client: the fixed template in REPLY_TEMPLATE, every
+slot filled from this particular order.
 
 Every call runs on a chain of models (MODEL_* and config.links): free ones
 first, a stable paid one last. One that is rate-limited or down is skipped
@@ -139,82 +138,63 @@ original: a Russian-speaking team reads them. Never invent a budget figure; when
 the currency is neither rubles nor dollars, add the rough amount in dollars, e.g. \
 "₹10 000 (≈ $115)". A missing budget is not a red flag — the card shows it anyway."""
 
-# What a draft may claim about "us", and how it talks. Operators own this
-# block: every fact about the team in a draft comes from here and nowhere else,
-# so a change of positioning is a change here, not in the prompt below.
-REPLY_ABOUT_US = """\
-Мы — команда профильных Web3/Web2 инженеров. Направления: сайты и веб-приложения, \
-Telegram-боты, смарт-контракты, инфраструктура и devops, интеграции, мобильные \
-приложения, дата-пайплайны. Подобные проекты уже реализовывали.
-Тон: живой и по делу, на «вы», без канцелярита и без продажного напора. \
-Начинаем с «Привет!» и с задачи клиента, названной его же словами."""
+# The first message to the client, line for line. Operators own this block:
+# text outside <angle brackets> goes out word for word, each <slot> is filled
+# from the order, and its note says what goes there. A change of wording or of
+# who signs is a change here, not in the prompt below. No line continuations:
+# every line here is a line of the message.
+REPLY_TEMPLATE = """\
+Hi <name>! I'm Artem from Nightloom Development, a team of four developers. <Деталь из их поста и где такое обычно ломается или как бы сделали: 1–2 живые фразы.>
+<Необязательно: одна настоящая вещь по теме, одной фразой.> <Цифра, если пост просит цену; иначе: The first piece is fixed-price, so you can judge the work before the rest.>
+<Один вопрос, на который отвечают одной строкой.>
 
-# Deliberately not a template. A template fixes the shape — "two or three
-# questions", "one paragraph on us" — and the shape is exactly what has to
-# change between a landing page and a long-term product. The prompt describes
-# the range and makes the model pick a point on it before it writes.
+Artem · nightloom-dev.com"""
+
+# The template fixes the shape; this says how to fill it. The one fact a slot
+# may add about the team comes from portfolio.md, the file stage 3 cites cases
+# from, so a draft never mentions a project the team has not done.
 REPLY_PROMPT = """\
 You write the first message an outsourcing team sends a client who just posted \
-the order below. There is no template. The message takes its shape from the \
-order: what it is, how big it is, how much the client has already said, and \
-what they asked for. The client should feel it was written for this post by \
-someone who read it — not pasted.
+the order below. It follows this template, line for line:
 
-WHO IS WRITING — the only facts you may state about the team:
-{about}
+{template}
 
-SIZE THE REPLY TO THE ORDER. Judge the scope from the message and the parsed \
-fields, then let the length, the depth and the number of questions follow it:
-* A small, well-specified task — a landing, a bug fix, a one-off script, a \
-simple bot, a few pages of layout: two to four short sentences. At most one \
-question, and only if an estimate is impossible without it. Mostly: we do \
-this, and here is the next step.
-* A medium project — a bot with integrations, a shop with a backend, an MVP \
-with a clear brief: a short paragraph on the task and why it fits us, then one \
-to three pointed questions, then the next step.
-* A large or long-term engagement — an app from scratch, ongoing development, \
-a team extension, a platform: show in a few concrete words that you understood \
-the scope, name the areas of ours it touches, say in a sentence or two how we \
-would approach it (discovery, MVP first, phases, support after release), ask \
-the three to five questions that actually shape an estimate (what already \
-exists, design, stack preferences, integrations, timeline, working format), \
-and offer a short call.
-These are anchors, not boxes. A big order with an exhaustive brief needs fewer \
-questions than a two-line "нужно приложение"; a tiny task with an odd \
-constraint may deserve one.
+Text outside <angle brackets> is fixed: keep it word for word, and keep the \
+line breaks and the blank line before the signature where they are. Fill each \
+<slot> from THIS order; the client should feel it was written by someone who \
+read their post, not pasted.
+* <name> — the client's first name, when the post or the order's "client" \
+gives one: "Ivan Petrov", a sign-off "— Mike", "I'm Sarah". A handle only when \
+it plainly is a first name, and never with its "@" or "u/". No name: "Hi there!".
+* The detail, line 1 after the intro — one concrete thing from their post, in their own terms, and \
+where that kind of thing usually breaks or how we would build it. One or two \
+sentences, spoken rather than brochure: something only a person who read this \
+post could have written.
+* The real thing, line 2 first — optional. One sentence about a PORTFOLIO project that is \
+genuinely close to this order: what it does and its scale, in plain words. \
+Nothing close — leave the slot out rather than stretch one. A project whose own \
+note keeps it off the list for clients is never mentioned.
+* The figure, line 2 last — only when the post asks for a price, a rate or a quote: our \
+ballpark for the job as described, fixed-price, in the post's currency, one \
+number or a narrow range. Any other post gets the fixed sentence about the \
+first piece, word for word.
+* The question, line 3 — exactly one, answerable in one line: the thing the post leaves \
+open that most changes the estimate. Never ask what the post already answers \
+— that is the tell of a mass-sent reply.
 
-ANSWER WHAT THE CLIENT ASKED FOR. A post that asks for a portfolio, a rate, \
-experience, a CV, a filled form or a message to a specific place gets that \
-addressed (offer relevant cases in DM, say you will send what they asked for) \
-rather than ignored. A stated condition — "только ИП/ООО", "нужен договор", \
-"оплата по этапам" — gets a brief acknowledgement.
+PORTFOLIO — the only projects the message may mention, one per "##" heading:
+{portfolio}
 
-QUESTIONS. Only what the message actually leaves open and what changes the \
-estimate: missing scope, integrations, who provides design or infrastructure, \
-what already exists, deadline, budget range, access and rights. Never ask what \
-the post already answers — that is the tell of a mass-sent reply. Numbered when \
-there are several, inline when there is one.
+Hard rules: no promised deadlines, no invented track record, no named past \
+clients, never claim a technology this order does not call for, no links other \
+than the signature, no emoji, no markdown. Plain text, under {max_chars} \
+characters. Write in the language of the client's message: in English the fixed \
+text is exactly the template's; in any other language it is translated \
+faithfully, with "Nightloom Development" and the signature line left as they \
+are. The parsed fields are in Russian for the team; they never decide the \
+language of the reply.
 
-NEXT STEP. End with what happens next, sized the same way: an estimate of cost \
-and timeline once they answer, a short call for a large project, or an estimate \
-right away for a task that needs no answers. No pressure, no deadline on them.
-
-Hard rules: no prices, no promised deadlines, no invented track record, no named \
-past clients, never claim a technology or an area this order does not call for, \
-no links, no emoji, no markdown. Plain text. Under {max_chars} characters at the \
-very most — that ceiling is for the largest orders; a small task should land well \
-under half of it. Write in the language of the client's message — if the order \
-is in English, the whole reply is in English. The parsed fields are in Russian for \
-the team; they never decide the language of the reply.
-
-Return JSON only:
-{{"size": "small" | "medium" | "large", "reply": "<the message, newlines included>"}}
-"size" is your read of the order. Decide it first, then write to it."""
-
-# The model's own read of the order, returned next to the draft. Logged, not
-# stored: it is there so a replay run shows whether small orders are actually
-# getting short replies, not for anything downstream.
-REPLY_SIZES = ("small", "medium", "large")
+Return JSON only: {{"reply": "<the message, newlines included>"}}"""
 
 # Stage 3. Stages 1 and 2 decide whether a post is an IT order at all; neither
 # knows who we are. This one does, and nothing else: the scale is anchored to
@@ -1218,20 +1198,26 @@ async def draft_reply(payload: dict, text: str) -> str | None:
 
     Called once per *new* order, after dedup — a repost costs nothing here. The
     model is given both the parsed fields and the original message: the fields
-    say what the task is, the raw text is where the client's own wording, the
-    real size of the job and the holes worth asking about actually live. The
-    shape of the reply is the model's call as well — see REPLY_PROMPT.
+    say what the task is, the raw text is where the client's own wording, their
+    name and the one question worth asking actually live. The shape is fixed by
+    REPLY_TEMPLATE; what goes into each slot is the model's call.
     """
     if not cfg.reply_tiers:
         return None
-    order = {k: payload.get(k) for k in ORDER_FIELDS}
-    # Same window stage 2 reads. A long brief is exactly the order whose reply
-    # has to be sized up, and it cannot be sized to what was cut off.
+    # "client" too: the post's author when the text names nobody, and the
+    # template opens with the client's name.
+    order = {k: payload.get(k) for k in (*ORDER_FIELDS, "client")}
+    # Same window stage 2 reads: the detail the reply picks up and the question
+    # it must not ask can sit anywhere in a long brief.
     user = (
         f"ORDER (parsed):\n{json.dumps(order, ensure_ascii=False, indent=1)}\n\n"
         f"ORIGINAL MESSAGE:\n{text[:4000]}"
     )
-    prompt = REPLY_PROMPT.format(about=REPLY_ABOUT_US, max_chars=cfg.reply_max_chars)
+    prompt = REPLY_PROMPT.format(
+        template=REPLY_TEMPLATE,
+        portfolio=profile.portfolio() or "(empty: leave the optional line out)",
+        max_chars=cfg.reply_max_chars,
+    )
     try:
         data = await asyncio.wait_for(
             _json_call(cfg.model_reply, prompt, user, budget=cfg.reply_timeout), cfg.reply_timeout
@@ -1246,8 +1232,7 @@ async def draft_reply(payload: dict, text: str) -> str | None:
     draft = str(data.get("reply") or "").strip()
     if not draft:
         return None
-    size = data.get("size") if data.get("size") in REPLY_SIZES else "?"
-    log.info("reply draft: size=%s, %d chars", size, len(draft))
+    log.info("reply draft: %d chars", len(draft))
     return draft[:cfg.reply_max_chars]
 
 

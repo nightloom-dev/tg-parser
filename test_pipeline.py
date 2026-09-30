@@ -549,13 +549,13 @@ def test_draft_is_only_drafted_for_the_configured_tiers():
     assert drafted == [], "tier b is outside REPLY_TIERS by default"
 
 
-def test_draft_reply_is_shaped_by_the_order_not_by_a_template():
-    """A landing page and a year of app development must not get the same
-    reply, so the prompt carries no template: only who we are, the range a
-    reply can take, and the order itself. What goes over the wire is the
-    product here, so it is worth pinning down."""
+def test_draft_reply_fills_the_template_from_the_order():
+    """Every draft keeps the operators' template and fills its slots from this
+    order: the client's name, a detail from the post, a portfolio project when
+    one is close. What goes over the wire is the product here, so it is worth
+    pinning down."""
     seen = {}
-    body = {"size": "medium", "reply": "Привет! Увидел задачу на бота. " + "и так далее. " * 300}
+    body = {"reply": "Hi there! I'm Artem from Nightloom Development. " + "и так далее. " * 300}
 
     def responder(*_):
         class Fake:
@@ -573,32 +573,37 @@ def test_draft_reply_is_shaped_by_the_order_not_by_a_template():
     orig = llm.client
     llm.client = responder
     try:
-        draft = asyncio.run(llm.draft_reply(ORDER, REAL))
+        with profile_dir("# Кто мы\nБоты.", "## Бот записи\nЧто: запись и оплата\n"
+                         "<!-- заметка для себя -->"):
+            draft = asyncio.run(llm.draft_reply(ORDER, REAL))
         assert len(draft) == cfg.reply_max_chars, "a draft nobody will read is trimmed"
         assert seen["model"] == cfg.model_reply
         system = seen["system"]
-        assert "Пишу по задаче на" not in system, "no template: the shape is the model's call"
-        assert "Web3/Web2" in system, "who we are is the one fixed part, and it reaches the model"
-        assert llm.REPLY_ABOUT_US in system
-        for anchor in ("small", "medium", "large"):
-            assert anchor in system, f"the range of replies is spelled out ({anchor})"
+        assert llm.REPLY_TEMPLATE in system, "the operators' template reaches the model whole"
+        for fixed in ("I'm Artem from Nightloom Development, a team of four developers",
+                      "The first piece is fixed-price, so you can judge the work before the rest.",
+                      "Artem · nightloom-dev.com"):
+            assert fixed in system, f"the fixed text is in the template ({fixed})"
+        assert "word for word" in system, "and the model is told to keep it"
+        assert "## Бот записи" in system, "a project it may mention comes from portfolio.md"
+        assert "заметка для себя" not in system, "and the file's notes stay out"
         assert "Never ask what" in system, "no asking what the post already answers"
         assert str(cfg.reply_max_chars) in system
-        assert '"size"' in system, "the model commits to a size before it writes"
-        assert REAL in seen["user"], "the client's own wording, where the gaps are"
+        assert REAL in seen["user"], "the client's own wording, where the detail is"
         assert "FastAPI" in seen["user"], "and the parsed fields"
+        assert "@someclient" in seen["user"], "and who to greet"
 
-        # A long brief is the order whose reply has to be sized up, so the model
-        # must see the same window stage 2 reads — not a 2000-character cut.
+        with profile_dir("# Кто мы\nБоты."):
+            asyncio.run(llm.draft_reply(ORDER, REAL))
+        assert "leave the optional line out" in seen["system"], \
+            "no portfolio, no project to mention: the draft is still written"
+
+        # The detail the reply picks up can sit anywhere in a long brief, so
+        # the model sees the same window stage 2 reads, not a 2000-character cut.
         brief = "Нужно мобильное приложение доставки. " + "Подробности требований. " * 130
         assert len(brief) > 3000
         asyncio.run(llm.draft_reply(ORDER, brief))
         assert brief in seen["user"], "a long brief reaches the model whole"
-
-        del body["size"]
-        assert asyncio.run(llm.draft_reply(ORDER, REAL)), "size is a hint for the log, not a gate"
-        body["size"] = "huge"
-        assert asyncio.run(llm.draft_reply(ORDER, REAL)), "and an unknown size is not fatal"
 
         body["reply"] = "   "
         assert asyncio.run(llm.draft_reply(ORDER, REAL)) is None, "an empty draft is no draft"
