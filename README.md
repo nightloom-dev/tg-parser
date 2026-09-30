@@ -55,6 +55,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `__main__.py` | validation, wiring, one supervised task per source |
 | `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter; `-o` writes them as `replay.py` input |
 | `scripts/hnprobe.py` | dump real HN threads, read-only, as `replay.py` input |
+| `scripts/dump_all.py` | on the VPS: every chat's last days, each message with what the pipeline did with it, plus `orders` and the counters — for testing the prompts; read-only on the database |
 | `scripts/llmprobe.py` | try every model the chains name: listed, JSON mode, latency, rate-limit headers, `--burst` for the real limit |
 | `profile/` | `team.md` and `portfolio.md`: who we are, for the score (repo root) |
 | `test_pipeline.py` | self-check, no framework (repo root) |

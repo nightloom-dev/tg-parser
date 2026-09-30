@@ -3,3 +3,4 @@ tgparser.db*
 __pycache__/
 .venv/
 .env.bak-*
+dump-*
