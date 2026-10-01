@@ -32,6 +32,7 @@ import logging
 import os
 import re
 import time
+import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
@@ -99,8 +100,11 @@ BOT_USERNAME = ""
 # so rotating it retires the links on old cards — which only live a week.
 # Telegram allows [A-Za-z0-9_-] and 64 characters; this is at most 36.
 TEXT_START = "text_"
-# Callback data of the «Отписал» button, followed by the order id.
+# Callback data of the «Отписал» button: `pitch:<order id>:<1 to mark, 0 to
+# take back>`. What the tapped copy offered, not a toggle: a copy drawn before
+# the last change — one /last drew, one an edit missed — must not undo it.
 PITCH = "pitch:"
+_PITCH_REF = re.compile(r"([0-9]{1,18}):([01])")
 _TEXT_REF = re.compile(r"([0-9]{1,18})_([0-9a-f]{12})")
 # Telegram's ceiling on a message, counted in UTF-16 units — the stricter of the
 # ways it may be counted, so an emoji-heavy post cannot slip over it. Leaves
@@ -305,11 +309,12 @@ def render(payload: dict, links: list[str], mark: dict | None = None) -> str:
             body.append("⚠️ " + e(" · ".join(map(str, flags))))
         if desc := payload.get("description"):
             quote = [f"<blockquote expandable>{e(_cut_units(str(desc), DESC_UNITS))}</blockquote>"]
-    foot = [_footer(payload)]
+    # The mark before the links: _clip drops lines from the end, and a card
+    # with a long run of reposts must lose links before it loses who wrote.
+    foot = [_footer(payload), _pitched(mark)]
     if len(links) > 1:
         joined = " · ".join(f'<a href="{e(u)}">{i + 1}</a>' for i, u in enumerate(links))
         foot.append(f"🔁 Найдено в {len(links)} чатах: {joined}")
-    foot.append(_pitched(mark))
     # A blank line between the blocks, carried by the block's first line rather
     # than a line of its own: _clip drops whole lines, and a gap must go with them.
     lines: list[str] = []
@@ -381,7 +386,8 @@ def _keyboard(
     rows = [row] if row else []
     if order_id:
         rows.append([InlineKeyboardButton(
-            text="✅ Отписано" if mark else "📨 Отписал", callback_data=f"{PITCH}{order_id}",
+            text="✅ Отписано" if mark else "📨 Отписал",
+            callback_data=f"{PITCH}{order_id}:{0 if mark else 1}",
         )])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
@@ -587,7 +593,8 @@ def _by_platform(data: dict[str, dict[str, int]]) -> InputRichBlockTable | None:
     columns = (("Платформа", None), ("Фидов", "feeds"), ("Прочитано", "seen"),
                ("Заказы", "orders"), ("Спорные", "maybe"), ("Отписали", "pitched"),
                ("Дубли", "dupes"))
-    ranked = sorted(lanes.items(), key=lambda kv: (-kv[1]["orders"], -kv[1]["seen"]))
+    ranked = sorted(lanes.items(),
+                    key=lambda kv: (-kv[1]["pitched"], -kv[1]["orders"], -kv[1]["seen"]))
     return _table(columns, [
         (PLATFORM_NAMES.get(name, name), {**counters, "feeds": feeds[name]})
         for name, counters in ranked
@@ -986,6 +993,11 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         if msg:
             store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
             sent += 1
+    if sent and store.pitched(order_id) != mark:
+        # Marked, or taken back, on a copy that went out while the rest were
+        # still on their way: those went out as they were, and the redraw the
+        # tap made did not know about them yet.
+        await refresh(order_id, payload, links)
     if sent:
         log.info("order %s (tier %s) sent to %d destination(s)", order_id, tier, sent)
     elif not already:
@@ -998,33 +1010,55 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         )
 
 
+# One redraw of an order's cards at a time. Two at once — a tap and the tap
+# that takes it back, a tap and a repost — would each draw what it read before
+# the other's edits, and whichever finished last would win on each copy.
+_redrawing: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
 async def refresh(
     order_id: int, payload: dict, links: list[str], also: Iterable[tuple[int, int]] = (),
+    *, sent: bool = True,
 ) -> None:
     """Rewrite the already-sent cards in place: a repost showed up, or somebody
     pressed «Отписал». `also` is (chat_id, message_id) of copies no delivery
-    row knows about — the one /last drew and somebody tapped."""
-    mark = store.pitched(order_id)
-    text = render(payload, links, mark)
-    if cfg.dry_run:
-        log.info("[dry-run] would edit order %s to %d links:\n%s\n", order_id, len(links), text)
-        return
-    markup = _keyboard(order_id, payload, links, mark)
-    cards = dict.fromkeys(
-        [(d["chat_id"], d["message_id"]) for d in store.list_deliveries(order_id)] + list(also)
-    )
-    for chat_id, message_id in cards:
-        try:
-            await bot.edit_message_text(
-                text, chat_id=chat_id, message_id=message_id,
-                link_preview_options=NO_PREVIEW, reply_markup=markup,
-            )
-        except TelegramRetryAfter as exc:
-            # ponytail: edits are rate-limited harder than sends; if reposts ever
-            # get bursty, batch link updates behind a short debounce instead.
-            await asyncio.sleep(exc.retry_after + 1)
-        except (TelegramBadRequest, TelegramForbiddenError):
-            log.debug("edit skipped for order %s", order_id)
+    row knows about — the one /last drew and somebody tapped; with `sent`
+    False, those alone.
+
+    Drawn from what the store holds once it is this redraw's turn, so the last
+    one always draws the latest links and mark; `payload` and `links` only
+    stand in for an order that is gone."""
+    lock = _redrawing.setdefault(order_id, asyncio.Lock())
+    async with lock:
+        mark = None
+        if row := store.get_order(order_id):
+            payload, links = json.loads(row["payload"]), json.loads(row["links"])
+            mark = json.loads(row["pitched"]) if row["pitched"] else None
+        text = render(payload, links, mark)
+        if cfg.dry_run:
+            log.info("[dry-run] would redraw order %s, %d link(s):\n%s\n",
+                     order_id, len(links), text)
+            return
+        markup = _keyboard(order_id, payload, links, mark)
+        cards = [(d["chat_id"], d["message_id"]) for d in store.list_deliveries(order_id)
+                 ] if sent else []
+        for chat_id, message_id in dict.fromkeys(cards + list(also)):
+            for _ in range(2):
+                try:
+                    await bot.edit_message_text(
+                        text, chat_id=chat_id, message_id=message_id,
+                        link_preview_options=NO_PREVIEW, reply_markup=markup,
+                    )
+                except TelegramRetryAfter as exc:
+                    # Waited out and tried once more: a copy skipped here keeps
+                    # a mark that is no longer true. ponytail: edits are
+                    # rate-limited harder than sends; if reposts ever get
+                    # bursty, batch link updates behind a short debounce instead.
+                    await asyncio.sleep(exc.retry_after + 1)
+                    continue
+                except (TelegramBadRequest, TelegramForbiddenError):
+                    log.debug("edit skipped for order %s", order_id)
+                break
 
 
 # --- daily recap -------------------------------------------------------------
@@ -1112,37 +1146,49 @@ async def cb_pitch(q: CallbackQuery) -> None:
     Marked on every copy of the card, so the rest of the team leaves the client
     be, and counted under the feed the order came from (store.pitch) — which is
     what lets /stats say where the orders we actually went for were found, not
-    only where orders were. A second tap takes the mark back, because a thumb
-    slips; only from whoever set it, or an admin — a mark is somebody's word
-    that they wrote, and a teammate tapping a card already taken is told whose.
+    only where orders were. The button then takes the mark back, because a
+    thumb slips; only from whoever set it, or an admin — a mark is somebody's
+    word that they wrote, and a teammate tapping a card already taken is told
+    whose. A tap on a copy that offers what is already so changes nothing and
+    redraws that copy.
     """
-    ref = q.data.removeprefix(PITCH)
-    row = store.get_order(int(ref)) if ref.isdigit() else None
+    ref = _PITCH_REF.fullmatch(q.data.removeprefix(PITCH))
+    row = store.get_order(int(ref[1])) if ref else None
     if row is None:
         await q.answer(f"Заказ не найден — в базе они живут {ORDER_DAYS} дн.", show_alert=True)
         return
-    order_id, who = int(ref), q.from_user
+    order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user
     mark = json.loads(row["pitched"]) if row["pitched"] else None
-    if mark is None:
+    # Cut for the alert: Telegram takes 200 characters in a callback answer.
+    whose = str((mark or {}).get("name") or "кто-то")[:32]
+    if at := _moment((mark or {}).get("at")):
+        whose += f", {at}"
+    mine = mark is not None and mark.get("by") == who.id
+    changed, alert = True, False
+    if wanted and mark is None:
         store.pitch(order_id, {"by": who.id, "name": who.full_name[:64], "at": store.now()})
         answer = "Отмечено: клиенту написали. Нажал(а) по ошибке — нажми ещё раз."
-    elif mark.get("by") == who.id or who.id in ADMINS:
+    elif not wanted and mark is not None and (mine or who.id in ADMINS):
         store.pitch(order_id, None)
-        answer = "Отметка снята."
+        # An admin taking back a teammate's mark is told whose it was.
+        answer, alert = ("Отметка снята.", False) if mine else (f"Снята отметка: {whose}.", True)
+    elif mark is None:
+        changed, answer = False, "Отметки уже нет — карточка обновлена."
+    elif mine:
+        changed, answer = False, "Уже отмечено тобой — карточка обновлена."
     else:
-        at = _moment(mark.get("at"))
-        await q.answer(
-            f"Уже отписал(а) {mark.get('name') or 'кто-то'}{f', {at}' if at else ''}. "
-            "Снять отметку может тот, кто её поставил, или админ.",
-            show_alert=True,
-        )
-        return
+        changed, alert = False, True
+        answer = (f"Уже отписал(а) {whose}. "
+                  "Снять отметку может тот, кто её поставил, или админ.")
     # The answer first: Telegram waits a few seconds for it, and every copy of
     # the card is an edit of its own.
-    await q.answer(answer)
+    await q.answer(answer, show_alert=alert)
     tapped = [(q.message.chat.id, q.message.message_id)] if q.message else []
     try:
-        await refresh(order_id, json.loads(row["payload"]), json.loads(row["links"]), tapped)
+        # Every copy when the mark changed; when it did not, only the tapped one,
+        # which may have been out of date.
+        await refresh(order_id, json.loads(row["payload"]), json.loads(row["links"]), tapped,
+                      sent=changed)
     except Exception:
         # The mark and its count are stored: a card left as it was is the
         # whole cost, and the next refresh or /last draws it right.

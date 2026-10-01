@@ -845,13 +845,21 @@ presses it.
   `maybe`. So for any range, per feed, it reads as "of this range's orders, this
   many were written to", and a feed full of orders nobody takes stands out from
   one that brings work.
-* A second tap from the one who marked it takes the mark back, and the count
-  with it — a thumb slips. Anyone else is told who already wrote; an admin may
-  take back anybody's mark.
+* **✅ Отписано** takes the mark back, and the count with it — a thumb slips.
+  Only from the one who marked it: anyone else is told who already wrote, and
+  an admin may take back anybody's mark and is told whose it was.
+* The button carries what it offers (`pitch:<id>:1` to mark, `:0` to take
+  back), not a toggle: a tap on a copy drawn before the last change — one
+  `/last` drew, say — changes nothing and brings that copy up to date.
 
 The mark lives in `orders.pitched`, apart from the payload the pipeline
 rewrites when a score or a draft lands, and the mark and its count are written
-in one transaction. A card older than the order retention window can no longer
+in one transaction. The mark keeps the feed and the day it was counted under,
+so taking it back takes the count off that same row. The cards of one order
+are redrawn one pass at a time, each from what the store holds when its turn
+comes, so a tap, the tap that takes it back and a repost cannot leave copies
+showing a mark that is no longer there; a copy that went out while the order
+was being marked is redrawn once the rest are sent. A card older than the order retention window can no longer
 be marked; the counts it already added stay, like every other counter.
 
 ## Order scoring

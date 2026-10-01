@@ -656,9 +656,18 @@ def pitch(order_id: int, mark: dict | None) -> bool | None:
     ).fetchone()
     if row is None:
         return None
-    if (row["pitched"] is not None) == (mark is not None):
+    then = json.loads(row["pitched"]) if row["pitched"] is not None else None
+    if (then is not None) == (mark is not None):
         return False
-    source = str(json.loads(row["payload"]).get("source") or "")
+    # Where the count goes is written down with the mark and read back off it
+    # when the mark is taken back: the very row it went into, whatever
+    # RECAP_TZ says by then.
+    filed = then if then is not None else {
+        "source": str(json.loads(row["payload"]).get("source") or ""),
+        "day": day_at(row["created_at"]),
+    }
+    if mark is not None:
+        mark = {**mark, "source": filed["source"], "day": filed["day"]}
     with _db:
         _db.execute(
             "UPDATE orders SET pitched=? WHERE id=?",
@@ -666,11 +675,11 @@ def pitch(order_id: int, mark: dict | None) -> bool | None:
         )
         # Orders from before the payload named its feed have nowhere to be
         # counted: the card still takes the mark.
-        if ":" in source:
+        if ":" in str(filed.get("source") or "") and filed.get("day"):
             _db.execute(
                 "INSERT INTO stats (day, source, kind, n) VALUES (?,?,'pitched',?)"
                 " ON CONFLICT(day, source, kind) DO UPDATE SET n = n + excluded.n",
-                (day_at(row["created_at"]), source, 1 if mark is not None else -1),
+                (filed["day"], filed["source"], 1 if mark is not None else -1),
             )
     return True
 

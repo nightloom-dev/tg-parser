@@ -319,6 +319,9 @@ def _orders(db: sqlite3.Connection, out: Path) -> int:
                 "links": json.loads(row["links"]),
                 "text": row["text"],
                 "payload": json.loads(row["payload"]),
+                # «Отписал»: who wrote to the client. Absent before the column was.
+                "pitched": json.loads(row["pitched"])
+                if "pitched" in row.keys() and row["pitched"] else None,
             }, ensure_ascii=False) + "\n")
             n += 1
     return n
