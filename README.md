@@ -1026,7 +1026,8 @@ every header, which is how to spot one the filter does not know about yet.
 
 To see what the models make of real topics before a prompt change is deployed,
 write them out and replay them — nothing is claimed and nothing is sent, and
-the last lines of the replay are one per topic, the order it became or a dash:
+the last lines of the replay are one per topic: the order it became, or the
+stage that stopped it and why (`stage1`, `rejected:self_promo`, …):
 
 ```bash
 uv run python scripts/mailprobe.py 300 --brief -o mail.jsonl
@@ -1218,10 +1219,12 @@ is the funnel with names on it.
 ## Testing the gates
 
 `scripts/eval.py` measures what the journal can only show after the fact: how
-many real orders the gates let through. It reads a labelled set — capture rows
-with a `label`: `order`, `not_order`, or the stage-2 reason a post should be
-turned away with — and asks each stage about every row, so a stage-1 miss does
-not hide what stage 2 would have said:
+many real orders the gates let through. It reads a labelled set — capture rows,
+or rows of `journal.jsonl`, with a `label`: `order`, `not_order`, or the
+stage-2 reason a post should be turned away with — and asks each stage about
+every labelled row, so a stage-1 miss does not hide what stage 2 would have
+said. A row without a label is context: a chat capture can be labelled here
+and there and keep its conversation.
 
 ```bash
 uv run python scripts/eval.py evals/hard_cases.jsonl
@@ -1229,13 +1232,18 @@ uv run python scripts/eval.py evals/*.jsonl --each-model --runs 3 -o report.json
 ```
 
 It prints, per configuration, the orders through stage 1, through stage 2 and
-end to end, the non-orders delivered, the reject reasons that matched, and
-every lost order with the stage and model that lost it. `--each-model` asks
-each link of the chains on its own, since in production whichever is up
+end to end, the non-orders let through, the reject reasons that matched, and
+every lost order with the stage and model that lost it. A call that errs or
+times out (`--deadline`), and a stage-1 batch the model never answered, are no
+verdict and counted apart — they say nothing about the prompt. `--each-model`
+asks each link of the chains on its own, since in production whichever is up
 answers; `--runs` repeats it and flags the posts whose verdict moves;
-`--shuffle SEED` reorders the batches; `--min-recall 0.95` exits 1 below that,
-for holding a prompt edit to a number. What an answer means for delivery is
-read through `pipeline.stage_2_outcome`, the same function the pipeline uses.
+`--shuffle SEED` reorders the stage-1 batches, each post keeping its context;
+`--min-recall 0.95` exits 1 below that, or when nothing could be measured, for
+holding a prompt edit to a number. A reason label the configuration does not
+drop (`vacancy` taken out of `DROP_REASONS`) is expected as a tier-B card.
+What an answer means for delivery is read through `pipeline.stage_2_outcome`,
+the same function the pipeline uses.
 
 `evals/hard_cases.jsonl` is a seed: the edge cases the gates are most likely
 to get wrong — an order at the end of a long post, past stage 1's 1500

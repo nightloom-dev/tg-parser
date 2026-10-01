@@ -25,8 +25,8 @@ one file to copy off the box.
 
   order     it became an order, or was folded into one (`order_id`, `tier`)
   queued    still in `pending`, waiting for a verdict
-  rejected  read, and dropped by stage 1 or stage 2 — the database keeps no
-            trace of which, so these are the ones to check for lost orders
+  rejected  read, and dropped by stage 1 or stage 2 — `outcome` says which
+            when the journal has it; these are the ones to check for lost orders
   unread    above the chat's cursor: posted after the bot last read the chat,
             e.g. while it was stopped for this dump
   missed    below the cursor and never read — the reader lost it
@@ -354,7 +354,7 @@ def main() -> None:
     ap.add_argument("--service", default=os.environ.get("SERVICE", "tgparser"),
                     help="the systemd unit to check is stopped (default tgparser)")
     ap.add_argument("--no-telegram", action="store_true",
-                    help="only orders and stats out of the database")
+                    help="only the journal, orders and stats out of the database")
     args = ap.parse_args()
 
     # Other people's messages: nobody else on the box reads them.

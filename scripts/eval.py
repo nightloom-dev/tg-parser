@@ -3,31 +3,45 @@
     uv run python scripts/eval.py evals/hard_cases.jsonl
     uv run python scripts/eval.py set.jsonl --each-model --runs 3 -o report.json
 
-Rows are scripts/capture.py's (a chat capture row, or a normalised post), plus:
+Rows are scripts/capture.py's — a chat capture row, a normalised post, or a
+row of dump_all.py's journal.jsonl — plus:
 
   label   "order"      a post the bot must deliver, as a card of either tier
           "not_order"  nobody trying to get work done: chatter, news, a question
           a reason     one of stage 2's rejects ("vacancy", "digest", ...): work,
-                       but not work the team takes. Not delivering it is what
-                       counts; the reason given is reported beside it
+                       but not work the team takes. Turned away when the reason
+                       is in DROP_REASONS, delivered as tier B when it is not —
+                       the run expects whichever this configuration does
+  accept  optional: other reasons that count as right for a reason label, where
+          the prompt's own order of reasons makes either defensible
   note    optional: why it is labelled so
 
-Each stage is asked on its own, about every row, so a stage-1 miss does not
-hide what stage 2 would have said: stage 1 in batches the size the bot sends
-them, stage 2 one post at a time with its context, the way the pipeline does.
-A post reaches a card only when both let it through, and that end-to-end
-number is the one that counts. What stage 2's answer means — dropped,
-delivered, empty — is read through pipeline.stage_2_outcome, so it is what the
-bot itself would do with it.
+A row without a label is context only: a chat capture labelled here and there
+keeps the conversation around the labelled messages, the way stage 2 reads it.
+
+Each stage is asked on its own, about every labelled row, so a stage-1 miss
+does not hide what stage 2 would have said: stage 1 in batches the size the
+bot sends them, stage 2 one post at a time with its context, the way the
+pipeline does. A post reaches a card only when both let it through, and that
+end-to-end number is the one that counts. What stage 2's answer means —
+dropped, delivered, empty — is read through pipeline.stage_2_outcome, so it is
+what the bot itself would do with it.
+
+No verdict is kept apart from a "no": a call that errs, times out (--deadline)
+or finds the model down, and a stage-1 batch the model never answered and the
+bot would have passed through whole. Neither says anything about the prompt,
+and both are counted and shown.
 
 Every model of a chain answers differently, and in production the chain picks
 whichever is up. --each-model asks each link of MODEL_CHEAP and MODEL_SMART on
 its own; --cheap and --smart point a run at another chain. --runs repeats the
 run: a post that comes out differently between runs is flagged as flaky.
+--shuffle reorders the stage-1 batches, each post keeping its own context.
 
 Nothing is written but the report: a scratch database in memory (EVAL_DB to
-keep one), DRY_RUN on. Exit status 1 when end-to-end recall on the orders is
-under --min-recall, so a prompt edit can be held to it.
+keep one), DRY_RUN on. With --min-recall, exit status 1 when the recall on the
+orders — end to end, or of the one stage run — is under it, or could not be
+measured at all.
 """
 
 import argparse
@@ -62,34 +76,56 @@ async def _alert(text: str) -> None:
     log.warning("alert: %s", text)
 
 
-def _check(rows: list[dict]) -> None:
-    bad = [i for i, row in enumerate(rows, 1) if row.get("label") not in LABELS]
+def _labelled(rows: list[dict]) -> list[int]:
+    """The rows to measure. A row without a label is context only."""
+    bad = [i for i, row in enumerate(rows, 1) if "label" in row and row["label"] not in LABELS]
     if bad:
-        raise SystemExit(f"rows {bad[:10]} carry no label, or one not in {', '.join(LABELS)}")
+        raise SystemExit(f"rows {bad[:10]} carry a label not in {', '.join(LABELS)}")
+    measured = [i for i, row in enumerate(rows) if "label" in row]
+    if not measured:
+        raise SystemExit("no row carries a label: nothing to measure")
+    return measured
 
 
-async def _stage_1(posts, batch: int) -> list[dict]:
-    """Stage 1's verdict on every post: passed, and the model that said so."""
+def _wanted(label: str) -> bool:
+    """Whether the bot, as configured, should deliver a post labelled so."""
+    return label == "order" or (label in llm.REJECT_REASONS and label not in llm.DROP_REASONS)
+
+
+async def _stage_1(posts, batch: int, deadline: float) -> list[dict]:
+    """Stage 1's verdict on every post: passed (None for no verdict), and the
+    model that said so."""
     out = []
     for start in range(0, len(posts), batch):
         chunk = posts[start:start + batch]
         llm.last_answer.set(None)
-        mask = await llm.classify([p.text for p in chunk])
+        try:
+            mask = await asyncio.wait_for(llm.classify([p.text for p in chunk]), deadline)
+        except Exception as exc:
+            # The model down (Stalled) or too slow: no verdict on the batch.
+            out += [{"passed": None, "error": f"{type(exc).__name__}: {exc}"[:300]}
+                    for _ in chunk]
+            continue
         said = llm.last_answer.get() or {}
-        for pos, keep in enumerate(mask):
-            out.append({"passed": keep, "model": said.get("model"), "pos": pos,
-                        "fallback": said.get("fallback")})
+        if said.get("fallback"):
+            # The bot would pass this batch through whole; the model said nothing.
+            out += [{"passed": None, "fallback": True, "error": said["fallback"]}
+                    for _ in chunk]
+            continue
+        out += [{"passed": keep, "model": said.get("model"), "pos": pos}
+                for pos, keep in enumerate(mask)]
     return out
 
 
-async def _stage_2(posts) -> list[dict]:
+async def _stage_2(posts, deadline: float) -> list[dict]:
     slots = asyncio.Semaphore(PARALLEL)
 
     async def one(post) -> dict:
         async with slots:
             llm.last_answer.set(None)
             try:
-                payload = await llm.parse(post.context, post.text, post.about)
+                payload = await asyncio.wait_for(
+                    llm.parse(post.context, post.text, post.about), deadline)
             except Exception as exc:
                 # Not a verdict, and not a "no" either: the pipeline would have
                 # set it aside and asked again. Reported apart from the misses.
@@ -106,56 +142,68 @@ async def _stage_2(posts) -> list[dict]:
     return await asyncio.gather(*(one(p) for p in posts))
 
 
-async def _run(posts, stages: set[int], batch: int) -> list[dict]:
-    first = await _stage_1(posts, batch) if 1 in stages else [None] * len(posts)
-    second = await _stage_2(posts) if 2 in stages else [None] * len(posts)
+async def _run(posts, stages: set[int], args) -> list[dict]:
+    first = await _stage_1(posts, args.batch, args.deadline) if 1 in stages else [None] * len(posts)
+    second = await _stage_2(posts, args.deadline) if 2 in stages else [None] * len(posts)
     return [{"stage1": a, "stage2": b} for a, b in zip(first, second, strict=True)]
 
 
 def _delivered(result: dict) -> bool | None:
-    """Whether the bot would have sent a card: None when a stage gave no verdict."""
+    """Whether the bot would have sent a card: None when a stage it needed
+    gave no verdict. A stage-1 "no" settles it whatever stage 2 did: the bot
+    never asks stage 2 about that post."""
     a, b = result["stage1"], result["stage2"]
-    if b is not None and b["outcome"] == "error":
-        return None
-    if a is not None and not a["passed"]:
-        return False
-    return b is None or b["outcome"] == "order"
+    if a is not None:
+        if a["passed"] is False:
+            return False
+        if a["passed"] is None:
+            return None
+    if b is not None:
+        if b["outcome"] == "error":
+            return None
+        return b["outcome"] == "order"
+    return True
 
 
-def _summary(name: str, rows: list[dict], runs: list[list[dict]]) -> dict:
+def _summary(name: str, rows: list[dict], runs: list[list[dict]], stages: set[int]) -> dict:
     """Recall and the rest over every run of one configuration."""
     stats = Counter()
     misses, flaky, wrong = [], [], []
     for i, row in enumerate(rows):
         results = [run[i] for run in runs]
-        positive = row["label"] == "order"
+        positive = _wanted(row["label"])
         seen = [_delivered(r) for r in results]
         answered = [d for d in seen if d is not None]
         kind = "pos" if positive else "neg"
-        stats[f"{kind}"] += len(results)
-        stats[f"{kind}_errors"] += len(results) - len(answered)
+        stats[kind] += len(results)
         stats[f"{kind}_answered"] += len(answered)
         stats[f"{kind}_delivered"] += sum(answered)
         for r in results:
-            if r["stage1"] is not None:
-                stats[f"{kind}_s1"] += 1
-                stats[f"{kind}_s1_passed"] += r["stage1"]["passed"]
-            if r["stage2"] is not None and r["stage2"]["outcome"] != "error":
-                stats[f"{kind}_s2"] += 1
-                stats[f"{kind}_s2_passed"] += r["stage2"]["outcome"] == "order"
-                if positive:
-                    stats[f"tier_{r['stage2']['tier']}"] += r["stage2"]["outcome"] == "order"
+            a, b = r["stage1"], r["stage2"]
+            if a is not None:
+                if a["passed"] is None:
+                    stats["s1_fallback" if a.get("fallback") else "s1_error"] += 1
+                else:
+                    stats[f"{kind}_s1"] += 1
+                    stats[f"{kind}_s1_passed"] += a["passed"]
+            if b is not None:
+                if b["outcome"] == "error":
+                    stats["s2_error"] += 1
+                else:
+                    stats[f"{kind}_s2"] += 1
+                    stats[f"{kind}_s2_passed"] += b["outcome"] == "order"
+                    if positive and b["outcome"] == "order":
+                        stats[f"tier_{b['tier']}"] += 1
+                    if row["label"] in llm.REJECT_REASONS:
+                        stats["reason_asked"] += 1
+                        stats["reason_right"] += b.get("reason") in (
+                            row["label"], *row.get("accept", ()))
         if len(set(answered)) > 1:
             flaky.append(i)
         if positive and answered and not all(answered):
             misses.append(i)
         if not positive and any(answered):
             wrong.append(i)
-        if row["label"] in llm.REJECT_REASONS:
-            for r in results:
-                if r["stage2"] is not None and r["stage2"]["outcome"] != "error":
-                    stats["reason_asked"] += 1
-                    stats["reason_right"] += r["stage2"].get("reason") == row["label"]
 
     def pct(part: str, whole: str) -> str:
         return f"{stats[part]}/{stats[whole]}" + (
@@ -164,19 +212,22 @@ def _summary(name: str, rows: list[dict], runs: list[list[dict]]) -> dict:
     print(f"\n=== {name} ===")
     if stats["pos"]:
         if stats["pos_s1"]:
-            print(f"  orders through stage 1      {pct('pos_s1_passed', 'pos_s1')}")
+            print(f"  orders through stage 1       {pct('pos_s1_passed', 'pos_s1')}")
         if stats["pos_s2"]:
-            print(f"  orders through stage 2      {pct('pos_s2_passed', 'pos_s2')}"
+            print(f"  orders through stage 2       {pct('pos_s2_passed', 'pos_s2')}"
                   f"   (tier a {stats['tier_a']}, b {stats['tier_b']})")
-        print(f"  orders delivered, end to end {pct('pos_delivered', 'pos_answered')}")
+        if stages == {1, 2}:
+            print(f"  orders delivered, end to end {pct('pos_delivered', 'pos_answered')}")
     if stats["neg"]:
-        print(f"  non-orders delivered        {pct('neg_delivered', 'neg_answered')}")
+        print(f"  non-orders let through       {pct('neg_delivered', 'neg_answered')}")
     if stats["reason_asked"]:
-        print(f"  reject reason as labelled   {pct('reason_right', 'reason_asked')}")
-    errors = stats["pos_errors"] + stats["neg_errors"]
-    if errors:
-        print(f"  no verdict (errors)         {errors}")
-    for title, which in (("lost orders", misses), ("delivered non-orders", wrong),
+        print(f"  reject reason as labelled    {pct('reason_right', 'reason_asked')}")
+    for key, what in (("s1_fallback", "stage 1 never answered, the bot would pass it through"),
+                      ("s1_error", "stage 1 down or too slow"),
+                      ("s2_error", "stage 2 gave no verdict")):
+        if stats[key]:
+            print(f"  no verdict: {what}: {stats[key]}")
+    for title, which in (("lost orders", misses), ("non-orders let through", wrong),
                          ("flaky between runs", flaky)):
         if not which:
             continue
@@ -193,11 +244,12 @@ def _line(row: dict, results: list[dict]) -> str:
     why = []
     for r in results:
         a, b = r["stage1"], r["stage2"]
-        if a is not None and not a["passed"]:
-            why.append(f"s1 no ({a['model']}, #{a['pos']})")
+        if a is not None and a["passed"] is not True:
+            why.append(f"s1 no ({a['model']}, #{a['pos']})" if a["passed"] is False
+                       else f"s1 no verdict ({a['error'][:60]})")
         elif b is not None:
             mark = b["outcome"] + (f":{b['reason']}" if b.get("reason") else "")
-            why.append(f"s2 {mark} ({b.get('model') or b.get('error', '')})")
+            why.append(f"s2 {mark} ({b.get('model') or b.get('error', '')[:60]})")
     return f"[{row['label']}] {first} — {'; '.join(why)}"
 
 
@@ -209,20 +261,27 @@ async def _evaluate(configs, posts, stages: set[int], args) -> list[list[list[di
         runs = []
         for n in range(args.runs):
             started = time.monotonic()
-            runs.append(await _run(posts, stages, args.batch))
+            runs.append(await _run(posts, stages, args))
             log.warning("%s: run %d/%d in %.0fs", name, n + 1, args.runs,
                         time.monotonic() - started)
         out.append(runs)
     return out
 
 
-def _configs(args) -> list[tuple[str, str, str]]:
-    """(name, cheap chain, smart chain) for every configuration to run."""
+def _configs(args, stages: set[int]) -> list[tuple[str, str, str]]:
+    """(name, cheap chain, smart chain) for every configuration to run. A
+    stage that is not run is not named, and --each-model walks only the
+    chains of the stages that are."""
     cheap, smart = args.cheap or cfg.model_cheap, args.smart or cfg.model_smart
-    if not args.each_model:
-        return [(f"stage 1 {cheap} · stage 2 {smart}", cheap, smart)]
-    out = []
     first, second = config.links(cheap), config.links(smart)
+    if not args.each_model:
+        named = [f"stage 1 {cheap}"] * (1 in stages) + [f"stage 2 {smart}"] * (2 in stages)
+        return [(" · ".join(named), cheap, smart)]
+    if stages == {1}:
+        return [(f"stage 1 {a}", str(a), smart) for a in first]
+    if stages == {2}:
+        return [(f"stage 2 {b}", cheap, str(b)) for b in second]
+    out = []
     for i in range(max(len(first), len(second))):
         a, b = first[min(i, len(first) - 1)], second[min(i, len(second) - 1)]
         out.append((f"stage 1 {a} · stage 2 {b}", str(a), str(b)))
@@ -238,28 +297,35 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=cfg.classify_batch,
                     help=f"stage-1 batch size (default {cfg.classify_batch}, as the bot sends)")
     ap.add_argument("--shuffle", type=int, metavar="SEED",
-                    help="shuffle the rows before batching, to see whether position moves a verdict")
+                    help="shuffle the posts before batching, to see whether position moves a verdict")
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--cheap", help="stage-1 chain instead of MODEL_CHEAP")
     ap.add_argument("--smart", help="stage-2 chain instead of MODEL_SMART")
     ap.add_argument("--each-model", action="store_true",
                     help="every link of each chain on its own: the n-th of stage 1 with the"
                          " n-th of stage 2, the last one carrying a shorter chain")
+    ap.add_argument("--deadline", type=float, default=300,
+                    help="seconds one call may take before it counts as no verdict (default"
+                         " 300); the bot waits out an outage, a run should not")
     ap.add_argument("--min-recall", type=float, default=0.0,
-                    help="exit 1 when end-to-end recall on the orders is under this, 0..1")
+                    help="exit 1 when recall on the orders is under this, 0..1")
     ap.add_argument("-o", "--out", type=Path, help="write the full report as JSON")
     args = ap.parse_args()
+    if args.batch < 1 or args.runs < 1 or args.deadline <= 0:
+        ap.error("--batch and --runs take 1 or more, --deadline a positive number of seconds")
 
-    rows = [row for path in args.path for row in capture.read(path)]
-    _check(rows)
+    every = [row for path in args.path for row in capture.read(path)]
+    # Context first, over every row in file order: a labelled message is read
+    # with the conversation around it, labelled or not, and keeps it whatever
+    # --shuffle does to the batches.
+    every_post = capture.posts(every)
+    pairs = [(every[i], every_post[i]) for i in _labelled(every)]
     if args.shuffle is not None:
-        random.Random(args.shuffle).shuffle(rows)
-    # Rebuilt after the shuffle on purpose: a chat row's context is the rows
-    # before it in the order they are read, and a shuffled capture is no chat.
-    posts = capture.posts(rows)
+        random.Random(args.shuffle).shuffle(pairs)
+    rows, posts = [row for row, _ in pairs], [post for _, post in pairs]
     stages = {1, 2} if args.stage == "both" else {int(args.stage)}
-    configs = _configs(args)
-    for name, cheap, smart in configs:
+    configs = _configs(args, stages)
+    for _, cheap, smart in configs:
         for var, spec, stage in (("MODEL_CHEAP", cheap, 1), ("MODEL_SMART", smart, 2)):
             if stage in stages:
                 config._check_chain(var, spec)
@@ -272,24 +338,29 @@ def main() -> None:
 
     report = {"made_at": int(time.time()), "prompts": llm.PROMPTS, "rows": rows,
               "configs": []}
-    worst = None
+    worst, unmeasured = None, False
     # One event loop for all of it: the SDK's clients are cached per provider
     # and hold connections that belong to the loop they were opened in.
-    every = asyncio.run(_evaluate(configs, posts, stages, args))
-    for (name, _, _), runs in zip(configs, every, strict=True):
-        summary = _summary(name, rows, runs)
+    every_run = asyncio.run(_evaluate(configs, posts, stages, args))
+    for (name, _, _), runs in zip(configs, every_run, strict=True):
+        summary = _summary(name, rows, runs, stages)
         summary["runs"] = runs
         report["configs"].append(summary)
-        if summary["recall"] is not None:
+        if summary["recall"] is None:
+            unmeasured = True
+        else:
             worst = summary["recall"] if worst is None else min(worst, summary["recall"])
     if args.out:
         args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"\nreport written to {args.out}")
-    if worst is not None and worst < args.min_recall:
-        print(f"\nrecall {worst:.3f} is under --min-recall {args.min_recall}")
-        sys.exit(1)
+    if args.min_recall:
+        if unmeasured:
+            print("\nrecall could not be measured: no order got a verdict in some configuration")
+            sys.exit(1)
+        if worst < args.min_recall:
+            print(f"\nrecall {worst:.3f} is under --min-recall {args.min_recall}")
+            sys.exit(1)
 
 
 if __name__ == "__main__":
     main()
-

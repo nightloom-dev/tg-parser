@@ -6,7 +6,9 @@ Two shapes of row. A chat capture row — what `replay.py dump` and
 `sender`, `date` and `text`; its context is rebuilt from the rows before it in
 the same chat, the way the reader builds it live. A row that carries `source`,
 `external_id` and `url` is already a normalised post, context and all, from
-any platform (hnprobe.py, mailprobe.py -o, the eval sets).
+any platform (hnprobe.py, mailprobe.py -o, the eval sets). A row of
+dump_all.py's journal.jsonl is one too: its post is under `post`, and is read
+from there.
 
 Any other key a row carries — `label`, `note`, `prod` — rides along in
 `Post.raw`, which is the row itself.
@@ -29,8 +31,16 @@ _POST_FIELDS = frozenset(f.name for f in dataclasses.fields(Post)) - {"raw"}
 
 
 def read(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+    return [flat(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip()]
+
+
+def flat(row: dict) -> dict:
+    """A journal row with its post's fields lifted to the top, like any other
+    normalised row; what became of it rides along beside them."""
+    if isinstance(row.get("post"), dict):
+        return {**row, **row["post"]}
+    return row
 
 
 def posts(rows: list[dict]) -> list[Post]:
@@ -38,6 +48,7 @@ def posts(rows: list[dict]) -> list[Post]:
     context: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=cfg.context_size + 1))
     out = []
     for row in rows:
+        row = flat(row)
         if "source" in row:
             # Every field the row has, so a field the probes start writing is
             # read without a line here.

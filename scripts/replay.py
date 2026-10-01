@@ -17,9 +17,10 @@ run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env say
 
 Replay drives the actual pipeline module — batching, both LLM stages, dedup, the
 score and the drafted reply — so what it prints is what the bot would have
-posted. Nothing is sent. At the end it reads the journal back: what became of
-each post, and the stage and model that decided it. To measure the gates
-against a labelled set instead, see scripts/eval.py.
+posted. Nothing is sent. At the end it reads the journal back: how many posts
+ended where, and for a capture of normalised posts, what became of each one.
+The journal in the scratch database has the rest — which model said what. To
+measure the gates against a labelled set instead, see scripts/eval.py.
 """
 
 import argparse
@@ -37,6 +38,9 @@ from pathlib import Path
 # reposts into cards nobody was ever sent. REPLAY_DB picks another scratch file.
 os.environ["DRY_RUN"] = "1"
 os.environ["DB_PATH"] = os.environ.get("REPLAY_DB") or "replay.db"
+# The per-post table at the end is read out of the journal, so it is kept here
+# whatever the production .env says about keeping one.
+os.environ["JOURNAL_DAYS"] = "14"
 # Placeholder token: the delivery module builds its Bot at import time and
 # never connects here.
 os.environ.setdefault("BOT_TOKEN", "123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")
