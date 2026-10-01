@@ -1047,6 +1047,11 @@ covering disconnects. Private invite links are always `🔴` and count against
 `MAX_JOINS_PER_DAY`; if the account is already a member, no join happens and
 the quota is untouched.
 
+The cursor of a chat moves past every message read, text or not. It used to
+move only on a new message with text, so a hundred pictures or join notices in
+a row — one poll's worth — held it in place for good: every poll read the same
+hundred, and nothing after them was ever read.
+
 `/remove` matches the stored list first — by id, `@username`, or title — so a
 chat that was deleted or that kicked the account can still be removed. Only if
 nothing matches does it resolve the reference over the network. `/list` prints
@@ -1185,15 +1190,15 @@ The `journal` table keeps one row per post, whatever became of it:
 |---|---|
 | `outcome` | where it ended: see below |
 | `reason` | stage 2's reject, or why a source skipped it |
-| `post` | the post as the models read it — text, context, `about` — without the platform's raw payload |
+| `post` | the post: text, link, author, time, `about` — without the platform's raw payload, and without its context, which is other posts' rows |
 | `stage1` | the model that answered, the prompt's version, which batch, its size and the post's place in it; `fallback` when stage 1 could not answer and passed the batch through, `struck_out` when it kept failing on this post alone |
-| `stage2` | the model, the prompt's version, and the answer as parsed: `is_order`, `reject`, the verbatim `dev_evidence`, the tier and the fields |
+| `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `reject`, the verbatim `dev_evidence`, the tier and the fields |
 | `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
 | `tries`, `note` | attempts without a verdict, and the last error |
 
 | Outcome | Meaning |
 |---|---|
-| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`, the media type in `note`), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post too old to be new (`too_old`, `before_added`) |
+| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`; the media type in `note`, and `album:<id>` for a picture whose caption may sit on another message of its album), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post too old to be new (`too_old`, `before_added`). Once per post, and never for one the claim ledger shows was read |
 | `queued`, `passed` | waiting for stage 1, or through it and waiting for stage 2 |
 | `stage1` | stage 1 said no |
 | `not_order` | stage 2: nobody offering work at all |
@@ -1209,8 +1214,9 @@ still in `pending`; the self-check holds the pipeline to that through a
 provider that fails at random and three restarts. The prompt's version is a
 hash of its text, so the same post read before and after an edit says what
 the edit did. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
-claim is kept 7 — and `0` keeps none. A write the database will not take is
-logged and costs the post nothing.
+claim is kept 7 — and `0` keeps none; a row is never swept while its post is
+still queued. A write the database will not take is logged and costs the post
+nothing.
 
 `scripts/dump_all.py` writes the whole of it to `journal.jsonl`; on the box,
 `sqlite3 tgparser.db "SELECT outcome, reason, COUNT(*) FROM journal GROUP BY 1, 2"`

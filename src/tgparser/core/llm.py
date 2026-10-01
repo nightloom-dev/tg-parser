@@ -1202,6 +1202,13 @@ def _verdict(data: dict) -> bool:
     return data.get("is_order") in (True, False, "true", "false")
 
 
+def shown(context: Sequence[str]) -> Sequence[str]:
+    """The preceding messages stage 2 is shown: the last CONTEXT_SIZE. A slice
+    from -0 is the whole tuple, so CONTEXT_SIZE=0 has to be spelled out: it
+    means none, not all."""
+    return context[-cfg.context_size:] if cfg.context_size > 0 else ()
+
+
 async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict | None:
     """Stage 2. The strict gate: same criteria stage 1 lists, applied for real,
     plus a tier. None only when the message is not an offer of work at all.
@@ -1210,10 +1217,7 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     as "not an order" — that is how a night of rate limits once went into
     "мимо" as a column of non-orders: the post is set aside and tried again.
     """
-    # A slice from -0 is the whole tuple, so CONTEXT_SIZE=0 has to be spelled
-    # out: it means none, not all.
-    shown = context[-cfg.context_size:] if cfg.context_size > 0 else ()
-    ctx = "\n---\n".join(shown) or "(none)"
+    ctx = "\n---\n".join(shown(context)) or "(none)"
     message = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
     user = f"POSTED IN: {about}\n\n{message}" if about else message
     data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=_verdict)

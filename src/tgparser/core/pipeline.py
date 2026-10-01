@@ -88,11 +88,14 @@ def _load(raw: str) -> Post:
 
 
 def _lean(post: Post) -> str:
-    """The post as the journal keeps it: what the models read, without `raw`,
-    which is the platform's whole payload again — a Hacker News hit carries
-    the comment twice over, in HTML."""
+    """The post as the journal keeps it: without `raw`, which is the platform's
+    whole payload again — a Hacker News hit carries the comment twice over —
+    and without the context, which is up to seven more messages, each a row
+    of its own already. Stage 1 never reads it; the context stage 2 was shown
+    goes into its half of the row (see _handle)."""
     data = dataclasses.asdict(post)
     data.pop("raw", None)
+    data.pop("context", None)
     return json.dumps(data, ensure_ascii=False, default=str)
 
 
@@ -325,6 +328,7 @@ async def _handle(post: Post) -> None:
     # not come through" is answered here or nowhere.
     _journal(post, outcome if outcome != "order" else None, reason=reason,
              stage2={"model": answer.get("model"), "prompt": llm.PROMPTS["parse"],
+                     "context": list(llm.shown(post.context)),
                      "answer": answer.get("data", payload)})
     if payload is None:
         # Not an offer of work at all. Counted, because a source that produces
@@ -440,7 +444,12 @@ async def _resume(order_id: int, post: Post) -> None:
     row = store.get_order(order_id)
     if row is None:
         log.warning("order %s is gone, its card cannot be finished", order_id)
+        _journal(post, "gave_up", order_id=order_id,
+                 note=f"order {order_id} was gone before its card went out")
         return
+    # Said again here: the post may have been queued before the journal, or
+    # stopped between its order and the line that records it.
+    _journal(post, "order", order_id=order_id)
     payload = json.loads(row["payload"])
     if store.list_deliveries(order_id):
         # Some chats have the card already, as it was: the rest get the same

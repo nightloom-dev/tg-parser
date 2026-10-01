@@ -6175,6 +6175,20 @@ def test_no_post_is_lost_to_a_flaky_provider_and_restarts():
                       else f"болтовня {gibberish(2000 + i, 3)}")
              + (" яд" if str(i) in poison else "") for i in range(count)}
     sent = []
+    cards = Counter()
+
+    async def deliver(order_id, payload, links):
+        # As the bot does: a chat that has the card is skipped, and one that
+        # failed is tried again with the post — so a card goes out once.
+        if store.list_deliveries(order_id):
+            return
+        if state["flaky"] and rng.random() < 0.8:
+            # Mostly down while the provider is: orders pile up with no card,
+            # and the restarts land on them.
+            raise RuntimeError("TelegramNetworkError: request timeout")
+        cards[order_id] += 1
+        store.record_delivery(order_id, 7, 0, order_id)
+        sent.append(order_id)
 
     async def create(**kw):
         if state["flaky"]:
@@ -6200,10 +6214,12 @@ def test_no_post_is_lost_to_a_flaky_provider_and_restarts():
         for i in range(count):
             assert await pipeline.sink(post(feed, str(i), texts[str(i)], f"https://t.me/c/43/{i}"))
         worker = asyncio.create_task(pipeline.run())
-        for pause in (0.15, 0.3, 0.45):
-            await asyncio.sleep(pause)
+        # Restarts spread over the whole flaky stretch, so some land on posts
+        # at stage 2 and some on orders whose card has not gone out.
+        for _ in range(8):
+            await asyncio.sleep(rng.uniform(0.05, 0.15))
             worker = await _restart(worker)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.2)
         state["flaky"] = False
         await _settle(lambda: not queued(feed), seconds=30)
         await _restart(worker)
@@ -6217,11 +6233,13 @@ def test_no_post_is_lost_to_a_flaky_provider_and_restarts():
         q.setLevel(logging.CRITICAL)
     try:
         with provider(create, retry_min=0.01, retry_max=0.03), quick_pipeline(), wired(sent):
+            notify.deliver = deliver
             asyncio.run(go())
     finally:
         pipeline.STRUCK_OUT_EVERY = saved
         for q, level in zip(quiet, levels, strict=True):
             q.setLevel(level)
+    assert all(n == 1 for n in cards.values()), f"a card went out twice: {cards}"
 
     for i in range(count):
         row = journalled(feed, str(i))
@@ -6279,6 +6297,15 @@ def test_what_a_source_turns_away_is_journalled_once_and_never_over_a_verdict():
     store.journal("reddit:journalsub", "jr2", "order", order_id=1)
     pipeline.skipped(post("reddit:journalsub", "jr2", "x", "u"), "too_old")
     assert journalled("reddit:journalsub", "jr2")["outcome"] == "order"
+    # And one whose row is gone — swept, or never written before the journal —
+    # is still no post nobody read, as long as its claim says it was.
+    store.conn().execute("DELETE FROM journal WHERE external_id = 'jr2'")
+    store.conn().commit()
+    pipeline.skipped(post("reddit:journalsub", "jr2", "x", "u"), "too_old")
+    assert store.journal_row("reddit:journalsub", "jr2") is None
+    # Written once: the reason a source first gave stands.
+    pipeline.skipped(post("reddit:journalsub", "jr1", "x", "u"), "before_added")
+    assert journalled("reddit:journalsub", "jr1")["reason"] == "too_old"
 
 
 def test_the_journal_outlives_a_claim_and_names_what_was_given_up():
@@ -6287,12 +6314,14 @@ def test_the_journal_outlives_a_claim_and_names_what_was_given_up():
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp, other_database(f"{tmp}/journal.db"):
-        assert asyncio.run(pipeline.sink(post("keep:feed", "1", "нужен бот", "u1")))
-        assert asyncio.run(pipeline.sink(post("keep:feed", "2", "нужен сайт", "u2")))
+        for i in ("1", "2", "4"):
+            assert asyncio.run(pipeline.sink(post("keep:feed", i, f"нужен бот {i}", f"u{i}")))
         conn = store.conn()
         conn.execute("UPDATE pending SET at = at - ? WHERE external_id = '1'",
                      (store.CLAIM_KEEP + 60,))
-        conn.execute("UPDATE journal SET updated = updated - ? WHERE external_id = '2'",
+        # 2 is done with, 4 still waits: an old row goes only with its post.
+        conn.execute("DELETE FROM pending WHERE external_id = '2'")
+        conn.execute("UPDATE journal SET updated = updated - ? WHERE external_id IN ('2', '4')",
                      (cfg.journal_days * 86400 + 60,))
         conn.commit()
         quiet = logging.getLogger("src.tgparser.core.store")
@@ -6304,6 +6333,8 @@ def test_the_journal_outlives_a_claim_and_names_what_was_given_up():
             quiet.setLevel(level)
         assert store.journal_row("keep:feed", "1")["outcome"] == "gave_up"
         assert store.journal_row("keep:feed", "2") is None, "past JOURNAL_DAYS, gone"
+        assert store.journal_row("keep:feed", "4") is not None, \
+            "but not while its post is queued: the give-up has to have a row to write to"
 
         saved = cfg.journal_days
         cfg.journal_days = 0
@@ -6345,6 +6376,173 @@ def test_a_journal_that_will_not_write_costs_no_post():
         store.journal, store.journal_open = saved
         quiet.setLevel(level)
     assert len(sent) == 1, "the card went out all the same"
+
+
+def test_the_journal_keeps_the_ways_a_post_gets_stuck():
+    """The paths a happy run never takes: stage 2 striking out, stage 1 giving
+    up on one post or on a whole batch, a queued row nobody can read, a card
+    that failed after its order — each says so in its row."""
+    model = cfg.model_smart
+
+    def queued_post(feed: str, stage: int) -> tuple[int, Post]:
+        item = post(feed, "1", "нужен бот, который застрянет", f"https://t.me/c/45/{feed}")
+        assert asyncio.run(pipeline.sink(item))
+        pid = queued(feed)[0]["id"]
+        if stage:
+            store.screened([pid], [])
+        return pid, item
+
+    def strike_out(pid: int, item: Post, stage: int, spec: str) -> None:
+        pipeline._marks[pid] = llm.answered(spec)
+        for _ in range(pipeline.STRIKES):
+            llm._answered[spec] = llm.answered(spec) + 1  # others were answered meanwhile
+            pipeline._setback(pid, item, spec, stage=stage, error="BadRequestError: refused")
+
+    quiet = logging.getLogger("src.tgparser.core.pipeline")
+    level = quiet.level
+    quiet.setLevel(logging.CRITICAL)
+    try:
+        pid, item = queued_post("stuck2:feed", 1)
+        strike_out(pid, item, 1, model)
+        row = journalled("stuck2:feed", "1")
+        assert (row["outcome"], row["tries"], row["note"]) == (
+            "unparsed", pipeline.STRIKES, "BadRequestError: refused"), row
+
+        pid, item = queued_post("stuck1:feed", 0)
+        strike_out(pid, item, 0, cfg.model_cheap)
+        row = journalled("stuck1:feed", "1")
+        assert row["outcome"] == "passed" and row["stage1"]["struck_out"] is True, row
+
+        # A card that failed after its order: still the order it is.
+        pid, item = queued_post("stuckcard:feed", 1)
+        store.journal(item.source, item.external_id, "order", order_id=99)
+        pipeline._marks[pid] = llm.answered(model)
+        for _ in range(pipeline.STRIKES + 1):
+            pipeline._setback(pid, item, None, stage=1, error="TelegramNetworkError")
+        row = journalled("stuckcard:feed", "1")
+        assert (row["outcome"], row["order_id"]) == ("order", 99), row
+    finally:
+        quiet.setLevel(level)
+        pipeline._marks.clear()
+        for feed in ("stuck2:feed", "stuck1:feed", "stuckcard:feed"):
+            store.done(r["id"] for r in queued(feed))
+
+    async def garbage(**kw):
+        return answered("сейчас не могу")
+
+    pid, item = queued_post("fallback:feed", 0)
+    quiet = logging.getLogger("src.tgparser.core.llm")
+    level = quiet.level
+    quiet.setLevel(logging.CRITICAL)
+    try:
+        with provider(garbage):
+            asyncio.run(pipeline._screen([(pid, item)]))
+    finally:
+        quiet.setLevel(level)
+    row = journalled("fallback:feed", "1")
+    assert row["outcome"] == "passed" and row["stage1"]["fallback"], \
+        "a batch stage 1 never read is passed through, and says so"
+    store.done(r["id"] for r in queued("fallback:feed"))
+
+    store.enqueue("broken:feed", "1", "{not json")
+    store.conn().execute("UPDATE pending SET stage = 1 WHERE source = 'broken:feed'")
+    store.conn().commit()
+    quiet = logging.getLogger("src.tgparser.core.pipeline")
+    quiet.setLevel(logging.CRITICAL)
+    try:
+        pipeline._dispatch()
+    finally:
+        quiet.setLevel(level)
+        pipeline._running.clear()
+    assert journalled("broken:feed", "1")["outcome"] == "unreadable"
+    assert not queued("broken:feed")
+
+
+def test_a_fold_and_a_resumed_card_are_journalled_by_the_pipeline():
+    """A reworded repost folded after stage 2 says which order and how close,
+    and a post whose card a restart finishes says `order` — or, its order gone,
+    that the card was given up on."""
+    first = dict(ORDER, role="Журнальный фаззи", stack=["fuzzyjournal", "Postgres"],
+                 description="Нужно допилить REST API склада журнального теста и покрыть тестами.",
+                 client="@fuzzyjournal")
+    again = dict(first, description="Требуется доработать REST API склада журнального теста и тесты.")
+    answers = iter([first, again])
+    sent = []
+
+    async def fake_parse(context, candidate, about=""):
+        return dict(next(answers), tier="a", reject=None, is_order=True)
+
+    saved = llm.parse
+    llm.parse = fake_parse
+    try:
+        with wired(sent):
+            asyncio.run(pipeline._handle(post("fold:feed", "1", "склад журнального теста",
+                                              "https://t.me/c/46/1", "@fuzzyjournal")))
+            asyncio.run(pipeline._handle(post("fold:feed", "2", "склад журнального теста, повтор",
+                                              "https://t.me/c/46/2", "@fuzzyjournal")))
+    finally:
+        llm.parse = saved
+    original = journalled("fold:feed", "1")
+    folded = journalled("fold:feed", "2")
+    assert original["outcome"] == "order" and folded["outcome"] == "dup", (original, folded)
+    assert folded["dup"]["order"] == original["order_id"] and folded["dup"]["how"] == "fuzzy"
+    assert cfg.dedup_ratio_client <= folded["dup"]["ratio"] < 1, folded["dup"]
+    assert folded["stage2"]["answer"]["description"] == again["description"]
+
+    # A post queued before the journal, its order stored and its card not sent.
+    item = post("resume:feed", "1", "нужен бот после рестарта", "https://t.me/c/47/1")
+    oid = store.insert_order("resume journal", {"title": "x", "tier": "a"}, [item.url])
+    with wired(sent):
+        asyncio.run(pipeline._resume(oid, item))
+        asyncio.run(pipeline._resume(10**9, post("resume:feed", "2", "x", "u")))
+    assert (journalled("resume:feed", "1")["outcome"], sent[-1]) == ("order", oid)
+    gone = journalled("resume:feed", "2")
+    assert gone["outcome"] == "gave_up" and "gone" in gone["note"], gone
+
+
+def test_a_run_of_messages_with_nothing_to_read_does_not_stall_a_chat():
+    """The cursor used to move only on a new message with text. A hundred
+    pictures or join notices in a row — one poll's worth — held it where it
+    was, every poll read the same hundred, and the chat went unread for good."""
+    tg_id = -1004567890123
+    tg_store.add_source(tg_id, "Stall chat", "stallchat", "poll", 4242)
+    source = next(s for s in tg_store.list_sources() if s["tg_id"] == tg_id)
+
+    class Note:
+        def __init__(self, i, text=""):
+            self.id, self.raw_text, self.sender = i, text, None
+            self.media = object() if i % 2 and not text else None
+            self.date = datetime.now(UTC)
+
+    history = [Note(i) for i in range(1, 151)] + [Note(151, "нужен бот, после ста картинок")]
+
+    class Client:
+        def iter_messages(self, peer, min_id, reverse, limit):
+            async def gen():
+                for msg in [m for m in history if m.id > min_id][:limit]:
+                    yield msg
+            return gen()
+
+    got = []
+
+    async def sink(item):
+        got.append(item.external_id)
+        return True
+
+    saved = tg._client, tg._sink
+    tg._client, tg._sink = Client(), sink
+    try:
+        for _ in range(3):
+            source = next(s for s in tg_store.list_sources() if s["tg_id"] == tg_id)
+            asyncio.run(tg._catch_up(source))
+    finally:
+        tg._client, tg._sink = saved
+        tg_store.remove_source(tg_id)
+    assert got == ["151"], f"the message after the run was never read: {got}"
+    skipped = store.conn().execute(
+        "SELECT COUNT(*) n, MAX(updated) - MIN(at) span FROM journal WHERE source = ?",
+        (reader.source_key(tg_id),)).fetchone()
+    assert skipped["n"] == 75, "each picture journalled, the join notices not"
 
 
 def test_journal_refuses_what_it_has_no_column_for():

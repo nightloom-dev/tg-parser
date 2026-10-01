@@ -587,10 +587,12 @@ class RedditSource:
                 if post.created_at < max(subs.get(sub, 0), oldest_allowed):
                     key = f"{post.source}/{post.external_id}"
                     skipped.add(key)
-                    if key not in self._skipped:
-                        # Once, not every poll it stays in the listing. Before the
-                        # subreddit was added is by design; merely old is a reader
-                        # that was down or behind, and a post nobody read.
+                    if key not in self._skipped and now - post.created_at < store.CLAIM_KEEP:
+                        # Once, not every poll it stays in the listing, and only
+                        # while a claim could still say it was read after all
+                        # (the journal checks). Before the subreddit was added
+                        # is by design; merely old is a reader that was down or
+                        # behind, and a post nobody read.
                         pipeline.skipped(
                             post, "before_added" if post.created_at < subs.get(sub, 0)
                             else "too_old",

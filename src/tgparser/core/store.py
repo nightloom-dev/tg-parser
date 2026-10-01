@@ -491,19 +491,26 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     for row in stale:
         log.error("gave up on %s/%s: queued for a week, %d tries without a verdict",
                   row["source"], row["external_id"], row["fails"])
-        if _journal_on():
-            _db.execute(
-                "UPDATE journal SET outcome = 'gave_up', updated = ?"
-                " WHERE source = ? AND external_id = ?",
-                (now(), row["source"], row["external_id"]),
-            )
     _db.execute("DELETE FROM pending WHERE at < ?", (now() - max_age,))
-    # By its last word, not its first: a post still being retried is not old.
-    # Swept whatever JOURNAL_DAYS says now, so turning it to 0 empties it too.
-    journal = _db.execute(
-        "DELETE FROM journal WHERE updated < ?", (now() - cfg.journal_days * 86400,)
-    ).rowcount
     _db.commit()
+    # The journal after the queue, each write on its own: bookkeeping that
+    # fails must not hold back a sweep the queue depends on.
+    journal = 0
+    try:
+        for row in stale:
+            journal_given_up(row["source"], row["external_id"], row["fails"])
+        # By its last word, not its first, and never under a post still queued:
+        # its row is all the give-up a week later has to write to. Swept
+        # whatever JOURNAL_DAYS says now, so turning it to 0 empties it too.
+        journal = _db.execute(
+            "DELETE FROM journal WHERE updated < ? AND NOT EXISTS (SELECT 1 FROM pending p"
+            " WHERE p.source = journal.source AND p.external_id = journal.external_id)",
+            (now() - cfg.journal_days * 86400,),
+        ).rowcount
+        _db.commit()
+    except Exception:
+        _db.rollback()
+        log.warning("retention: the journal could not be swept", exc_info=True)
     # Only when it removed something: the sweep runs hourly, and twenty-four
     # lines a day of "nothing to do" is a tenth of the buffer /logs reads from.
     if claims or orders or sent or journal:
@@ -822,21 +829,26 @@ def journal(source: str, external_id: str, outcome: str | None = None, *,
 
 def journal_skip(source: str, external_id: str, post: str, reason: str,
                  note: str | None = None) -> None:
-    """A post a source turned away before the queue. Never over a row that
-    says more: a post read when it was new and skipped as old a poll later
-    keeps what the pipeline made of it."""
+    """A post a source turned away before the queue. Written once, and never
+    over a row that says more, nor for a post the claim ledger shows was read:
+    one read when it was new and seen as old a poll later — its row swept, or
+    never written by a version before the journal — is no post nobody read."""
     if not _journal_on():
         return
     t = now()
     _db.execute(
         "INSERT INTO journal (source, external_id, at, updated, outcome, reason, note, post)"
-        " VALUES (?,?,?,?, 'skipped', ?,?,?)"
-        " ON CONFLICT(source, external_id) DO UPDATE SET updated = excluded.updated,"
-        " reason = excluded.reason, note = excluded.note, post = excluded.post"
-        " WHERE journal.outcome = 'skipped'",
-        (source, external_id, t, t, reason, note, post),
+        " SELECT ?,?,?,?, 'skipped', ?,?,?"
+        " WHERE NOT EXISTS (SELECT 1 FROM seen WHERE source = ? AND external_id = ?)"
+        " ON CONFLICT(source, external_id) DO NOTHING",
+        (source, external_id, t, t, reason, note, post, source, external_id),
     )
     _db.commit()
+
+
+def journal_given_up(source: str, external_id: str, fails: int) -> None:
+    journal(source, external_id, "gave_up", note=f"a week in the queue, {fails} tries"
+            " without a verdict")
 
 
 def journal_row(source: str, external_id: str) -> sqlite3.Row | None:

@@ -37,9 +37,11 @@ def read(path: Path) -> list[dict]:
 
 def flat(row: dict) -> dict:
     """A journal row with its post's fields lifted to the top, like any other
-    normalised row; what became of it rides along beside them."""
+    normalised row, and the context stage 2 was shown, when it got that far;
+    what became of it rides along beside them."""
     if isinstance(row.get("post"), dict):
-        return {**row, **row["post"]}
+        context = (row.get("stage2") or {}).get("context") or ()
+        return {**row, **row["post"], "context": list(context)}
     return row
 
 
