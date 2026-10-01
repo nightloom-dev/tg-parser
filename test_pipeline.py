@@ -516,7 +516,9 @@ def test_draft_reply_rides_along_with_the_order():
     # team and only one of them writes to the client.
     keyboard = bot._keyboard(order_id, payload, [])
     assert keyboard.inline_keyboard[0][-1].callback_data == f"reply:{order_id}"
-    assert bot._keyboard(order_id, dict(payload, reply=None), []) is None, "no draft, no button"
+    bare = bot._keyboard(order_id, dict(payload, reply=None), []).inline_keyboard
+    assert [[b.callback_data for b in row] for row in bare] == [[f"pitch:{order_id}:1"]], \
+        "no draft, no button — «Отписал» is all that is left"
     assert "Привет" not in bot.render(payload, ["https://t.me/c/2/1"])
 
 
@@ -687,6 +689,212 @@ def test_draft_button_delivers_to_whoever_taps_it():
     assert answers[0] == "Черновик в личке."
     assert "/start" in answers[1], "a team member who never started the bot is told why"
     assert "не найден" in answers[2], "a pruned order fails politely, not with a traceback"
+
+
+def test_a_pitch_is_counted_once_under_the_order_s_feed_and_day():
+    """«Отписал» is what /stats reads to say where the orders we went for came
+    from: one per order, on the day the order did, and taken back whole."""
+    feed, today = "telegram:-1009090", store.day()
+    order_id = store.insert_order("pitch fixture", dict(ORDER, source=feed), ["l"])
+    mark = {"by": 5, "name": "Ops", "at": store.now()}
+
+    def count(on: str = today) -> int:
+        return store.stats_between(on, on).get(feed, {}).get("pitched", 0)
+
+    assert store.pitch(order_id, mark) is True and count() == 1
+    assert store.pitched(order_id) == dict(mark, source=feed, day=today), \
+        "the mark keeps where it was counted"
+    assert store.pitch(order_id, dict(mark, by=6)) is False and count() == 1, \
+        "a second mark is not a second order written to"
+    assert store.pitched(order_id)["by"] == 5, "and does not take the first one's place"
+    store.update_payload(order_id, dict(ORDER, source=feed, score={"n": 4}))
+    assert store.pitched(order_id)["by"] == 5, "a score landing does not wipe a person's mark"
+    # What the day would be worked out as now no longer matters: a mark is
+    # taken back off the row it went into.
+    store.conn().execute("UPDATE orders SET created_at = ? WHERE id = ?",
+                         (store.now() - 5 * 86400, order_id))
+    store.conn().commit()
+    assert store.pitch(order_id, None) is True and count() == 0 and store.pitched(order_id) is None
+    assert feed not in store.stats_between(store.day(-5), store.day(-5)), "no -1 anywhere else"
+    assert store.pitch(order_id, None) is False and count() == 0, "nothing to take back twice"
+    assert store.pitch(10**9, mark) is None, "a pruned order is said to be gone"
+
+    # Filed on the order's day, not the tap's: an order from the 1st written to
+    # on the 2nd is still one of the 1st's — and taking it back finds it there.
+    old = store.insert_order("pitch fixture old", dict(OTHER, source=feed), ["l"])
+    store.conn().execute("UPDATE orders SET created_at = ? WHERE id = ?",
+                         (store.now() - 3 * 86400, old))
+    store.conn().commit()
+    assert store.pitch(old, mark) is True
+    assert count(store.day(-3)) == 1 and count() == 0, "counted where the order is"
+    assert store.pitch(old, None) is True and count(store.day(-3)) == 0
+
+    nowhere = store.insert_order("pitch fixture no feed", dict(BOT_ORDER), ["l"])
+    assert store.pitch(nowhere, mark) is True and store.pitched(nowhere)["by"] == 5, \
+        "an order from before the payload named its feed still takes the mark"
+    assert store.pitch(nowhere, None) is True, "and gives it back"
+    store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
+    store.conn().commit()
+
+
+def test_pitch_button_marks_every_copy_and_answers_whoever_taps_it():
+    """Routed through the real dispatcher, like the draft: the filter, the
+    callback data, the answers and the edits of every copy of the card."""
+    from datetime import datetime
+
+    from aiogram import Bot
+    from aiogram.types import CallbackQuery, Chat, Message, Update, User
+
+    feed, today = "reddit:pitchtest", store.day()
+    order_id = store.insert_order(
+        "pitch button fixture", dict(SHOP_ORDER, source=feed), ["https://t.me/c/2/9"]
+    )
+    group = -1005555555555
+    store.record_delivery(order_id, group, 7, 77)
+    store.record_delivery(order_id, 4242, 0, 78)
+    edits, answers = [], []
+
+    class FakeBot(Bot):
+        async def edit_message_text(self, text, chat_id=None, message_id=None, **kw):
+            edits.append((chat_id, message_id, text, kw["reply_markup"].inline_keyboard[-1][0]))
+
+        async def __call__(self, method, request_timeout=None):
+            answers.append((method.text, bool(method.show_alert)))  # answerCallbackQuery
+            return True
+
+    fake = FakeBot(token=os.environ["BOT_TOKEN"])
+
+    def tap(user_id: int, data: str, message_id: int = 77) -> Update:
+        user = User(id=user_id, is_bot=False, first_name=f"Ops{user_id}")
+        return Update(update_id=1, callback_query=CallbackQuery(
+            id="1", from_user=user, chat_instance="ci", data=data,
+            message=Message(message_id=message_id, date=datetime.now(),
+                            chat=Chat(id=group, type="supergroup"), from_user=user),
+        ))
+
+    def count() -> int:
+        return store.stats_between(today, today).get(feed, {}).get("pitched", 0)
+
+    async def feed_one(update: Update) -> set[tuple[int, int]]:
+        """The copies the tap redrew."""
+        edits.clear()
+        await bot.dp.feed_update(fake, update)
+        return {(c, m) for c, m, *_ in edits}
+
+    every = {(group, 77), (4242, 78)}
+    mark, take_back = f"pitch:{order_id}:1", f"pitch:{order_id}:0"
+
+    async def taps():
+        assert await feed_one(tap(5, mark)) == every, \
+            "every copy of the card is redrawn, the tapped one once"
+        text, alert = answers[-1]
+        assert text.startswith("Отмечено") and "ещё раз" in text and not alert, \
+            "a toast, and how to take it back"
+        assert count() == 1
+        assert all("📨 Отписано: Ops5" in text and button.callback_data == take_back
+                   for *_, text, button in edits)
+
+        # A copy drawn before the mark — one /last drew — still offers to mark.
+        assert await feed_one(tap(5, mark, message_id=99)) == {(group, 99)}, \
+            "an out-of-date copy is brought up to date, alone"
+        assert "Уже отмечено" in answers[-1][0] and count() == 1, \
+            "and a tap on it is no tap taking the mark back"
+
+        for data in (mark, take_back):
+            assert await feed_one(tap(6, data)) == {(group, 77)}
+            text, alert = answers[-1]
+            assert alert and "Ops5" in text, "a teammate is told who already wrote"
+            assert count() == 1, "and takes nothing back"
+
+        # A repost redraws the card from the store, mark and all, whatever the
+        # caller had in hand.
+        edits.clear()
+        await bot.refresh(order_id, {}, [])
+        assert {(c, m) for c, m, *_ in edits} == every
+        assert all("📨 Отписано: Ops5" in text and "Верстальщик" in text
+                   for *_, text, _ in edits)
+
+        assert await feed_one(tap(5, take_back, message_id=99)) == every | {(group, 99)}, \
+            "a copy /last drew is redrawn too, though no delivery row knows it"
+        assert answers[-1] == ("Отметка снята.", False) and count() == 0
+        assert all("Отписано" not in text and button.callback_data == mark
+                   for *_, text, button in edits)
+        assert await feed_one(tap(5, take_back)) == {(group, 77)}
+        assert "Отметки уже нет" in answers[-1][0] and count() == 0, "a double tap undoes nothing"
+
+        await feed_one(tap(5, mark))
+        await feed_one(tap(7, take_back))
+        text, alert = answers[-1]
+        assert alert and "Ops5" in text and count() == 0, \
+            "an admin may take back anybody's mark, and hears whose it was"
+
+        for data in ("pitch:424242424:1", "pitch:²:1", f"pitch:{order_id}"):
+            await feed_one(tap(5, data))
+            assert "не найден" in answers[-1][0] and answers[-1][1], data
+        await fake.session.close()
+
+    real, bot.bot = bot.bot, fake
+    try:
+        asyncio.run(taps())
+    finally:
+        bot.bot = real
+        store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
+        store.conn().commit()
+
+
+def test_a_card_marked_while_its_copies_go_out_is_redrawn():
+    """The topic copy goes first; somebody marks it there while the DMs are
+    still on their way. Those went out unmarked, and the tap's redraw knew
+    only the copies sent by then."""
+    from aiogram import Bot
+
+    order_id = store.insert_order("pitch race fixture", dict(OTHER, source="reddit:race"), ["l"])
+    edits = []
+
+    class FakeBot(Bot):
+        async def edit_message_text(self, text, chat_id=None, message_id=None, **kw):
+            edits.append((chat_id, message_id, text))
+
+    async def send(chat_id, thread_id, text, markup=None, silent=False):
+        if chat_id == -1001:
+            store.pitch(order_id, {"by": 5, "name": "Ops", "at": store.now()})
+        return type("Sent", (), {"message_id": chat_id + 1000})()
+
+    fake = FakeBot(token=os.environ["BOT_TOKEN"])
+    saved = bot.bot, bot._send, bot._destinations, cfg.dry_run
+    bot.bot, bot._send, cfg.dry_run = fake, send, False
+    bot._destinations = lambda tier="a": [(-1001, 3), (4242, 0)]
+    try:
+        asyncio.run(bot.deliver(order_id, dict(OTHER, source="reddit:race"), ["l"]))
+        asyncio.run(fake.session.close())
+    finally:
+        bot.bot, bot._send, bot._destinations, cfg.dry_run = saved
+        store.conn().execute("DELETE FROM stats WHERE source = 'reddit:race'")
+        store.conn().commit()
+    assert {(c, m) for c, m, _ in edits} == {(-1001, -1), (4242, 5242)}, edits
+    assert all("📨 Отписано: Ops" in text for *_, text in edits), "every copy shows the mark"
+
+
+def test_orders_from_before_the_mark_take_one():
+    """A database whose orders table never had the column gets it on start."""
+    import sqlite3
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/old.db"
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, norm TEXT NOT NULL,"
+                    " payload TEXT NOT NULL, links TEXT NOT NULL, created_at INTEGER NOT NULL,"
+                    " text_hash TEXT, client TEXT, text TEXT)")
+        old.execute("INSERT INTO orders (norm, payload, links, created_at) VALUES (?,?,?,?)",
+                    ("n", json.dumps({"source": "reddit:old"}), "[]", store.now()))
+        old.commit()
+        old.close()
+        with other_database(path):
+            assert store.last_orders(1)[0]["pitched"] is None
+            assert store.pitch(1, {"by": 5, "name": "Ops", "at": store.now()}) is True
+            today = store.day()
+            assert store.stats_between(today, today)["reddit:old"]["pitched"] == 1
 
 
 def test_draft_is_rendered_as_a_copy_block():
@@ -1032,8 +1240,16 @@ def test_card_buttons():
         assert bot.text_ref(43) != f"text_43_{ref.rsplit('_', 1)[1]}", "per order"
         only = bot._keyboard(42, ORDER, ["l"]).inline_keyboard[0]
         assert [b.text for b in only] == ["📄 Текст"], "a link Telegram would refuse is left out"
+        (pitch,) = buttons.inline_keyboard[1]
+        assert (pitch.text, pitch.callback_data) == ("📨 Отписал", "pitch:42:1"), \
+            "«Отписал» on a row of its own, under what a card is opened for"
+        marked = bot._keyboard(42, ORDER, [], {"by": 5, "name": "Ops", "at": 1}).inline_keyboard
+        assert (marked[-1][0].text, marked[-1][0].callback_data) == ("✅ Отписано", "pitch:42:0"), \
+            "a marked card says so on the button, which offers to take it back"
         bot.BOT_USERNAME = ""
-        assert bot._keyboard(42, ORDER, []) is None, "nor before the bot knows its name"
+        assert [[b.text for b in row] for row in bot._keyboard(42, ORDER, []).inline_keyboard] \
+            == [["📨 Отписал"]], "no text link before the bot knows its name"
+        assert bot._keyboard(0, ORDER, []) is None, "and nothing to mark without an order"
     finally:
         bot.BOT_USERNAME = saved
 
@@ -2585,6 +2801,17 @@ def test_render():
     assert "Спорное" in doubtful and "вакансия" in doubtful, "tier B must say why"
     assert "Спорное" not in one, "a clean order carries no banner"
 
+    at = int(datetime(2026, 10, 1, 14, 32, tzinfo=config.tz()).timestamp())
+    taken = bot.render(ORDER, [], {"by": 5, "name": "Ops <Team>", "at": at})
+    assert taken.split("\n")[-1] == "📨 Отписано: Ops &lt;Team&gt; · 01.10 14:32", \
+        "who wrote to the client, escaped, last on the card"
+    assert "Отписано" not in one, "an unmarked card says nothing about it"
+    assert bot.render(ORDER, [], {"by": 5, "at": "вчера"}).endswith("📨 Отписано: кто-то"), \
+        "a mark with no name or an odd time still renders"
+    reposted = bot.render(ORDER, [f"https://t.me/c/{i}/1" for i in range(200)], {"name": "Ops"})
+    assert len(reposted) <= 4096 and "📨 Отписано: Ops" in reposted, \
+        "a long run of reposts costs links before it costs who wrote"
+
 
 def test_destinations_cover_threads_and_dms():
     store.add_target(-1001234567890, 42, "Команда / Заказы")
@@ -2629,7 +2856,7 @@ def test_recap_is_claimed_once():
 
 def test_render_stats():
     data = {"telegram:-1001": {"seen": 40, "cheap": 40, "passed": 6, "smart": 6, "orders": 2,
-                               "maybe": 3, "dupes": 1, "dropped": 2,
+                               "maybe": 3, "pitched": 2, "dupes": 1, "dropped": 2,
                                "rej:not_dev": 2, "rej:digest": 1},
             "reddit:forhire": {"seen": 9, "cheap": 9, "passed": 0, "smart": 0,
                                "rej:not_dev": 4}}
@@ -2643,6 +2870,8 @@ def test_render_stats():
     assert len(reports) == 3, "the totals, then a message per platform"
     assert "figma 1" in text.lower(), "top stack comes from the period's orders"
     assert "спорных 3" in text and "мимо 2" in text, "the new counters show up in the summary"
+    assert "отписали 2" in text, "and how many orders somebody wrote to"
+    assert "Отписали" in bot._plain(reports[1]), "a column of its own in the platform's table"
     assert "не разработка 6" in text, "reject reasons are summed across sources"
 
     # The wire format is what Telegram validates, so build it here too.
@@ -4256,6 +4485,15 @@ def test_stats_gives_every_platform_its_own_message():
     assert "Чат" in platforms[0], "Telegram has columns of its own too"
 
 
+def test_stats_rank_the_feeds_that_were_written_to_first():
+    """Orders found is a feed's promise; orders written to is what it gave."""
+    data = {"reddit:busy": {"seen": 90, "orders": 6}, "reddit:paid": {"seen": 9, "orders": 1,
+                                                                      "pitched": 1}}
+    text = bot._plain(bot.render_platform_stats("reddit", "Reddit", data, {}, {}, {}))
+    assert text.index("reddit:paid") < text.index("reddit:busy"), text
+    assert "Отписали" in text and "отписали 1" in text
+
+
 def test_stats_for_one_source_shows_what_the_table_has_no_room_for():
     """Five columns describe the Telegram pipeline. cheap, smart, replies,
     dupes and dropped were counted per source and shown only as a grand total."""
@@ -4579,7 +4817,8 @@ def test_last_redraws_the_newest_orders():
         return object()
 
     first = store.insert_order("n1", dict(ORDER, role="Самый старый"), ["https://t.me/a/1"])
-    store.insert_order("n2", dict(BOT_ORDER, reply="привет"), ["https://t.me/a/2"])
+    newest = store.insert_order("n2", dict(BOT_ORDER, reply="привет"), ["https://t.me/a/2"])
+    store.pitch(newest, {"by": 5, "name": "Ops", "at": store.now()})
     saved = bot._send
     bot._send = catch
     try:
@@ -4590,6 +4829,8 @@ def test_last_redraws_the_newest_orders():
 
     assert len(cards) == 2, "two asked for, two redrawn"
     assert "Telegram-ботов" in cards[-1], "the newest card ends up at the bottom"
+    assert "📨 Отписано: Ops" in cards[-1] and "Отписано" not in cards[0], \
+        "a redrawn card keeps its mark"
     assert store.last_orders(1)[0]["id"] > first, "and last_orders is newest first"
 
 

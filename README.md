@@ -21,7 +21,9 @@ Every order that survives all of that and turns out to be new also gets a
 drafted first message to the client, one button-tap away from the card, and a
 score from 1 to 5 on how well it fits the team, read against the team's own
 [profile](#order-scoring). The message itself is
-kept whole, one tap away from the card too.
+kept whole, one tap away from the card too. Whoever writes to the client
+presses [«Отписал»](#отписал-written-to-the-client) on the card, and `/stats`
+counts per feed how many orders the team actually went for.
 
 One more source rides alongside them: the n8n and Make community job boards,
 read out of a mailbox rather than off the sites. Its headers settle which
@@ -345,6 +347,7 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform with its feeds and ids (`📬` = a forum mailbox feed, `👽` = a subreddit, `🟧` = an HN thread), then topics and subscriber count; with a name, that platform alone |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
+| 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: every copy of the card shows who and when, and `/stats` counts it; tap again to take it back (yours, or anyone's if you are an admin) |
 | 📄 «исходный текст» on a card | anywhere | anyone | the message the order was read from, whole, in your DM (a signed `/start text_<id>_<sig>`, which subscribes nobody) |
 
 The list is published to Telegram's own command menu at startup
@@ -450,8 +453,8 @@ journalled, and the table is capped at the last 200 rows: letters are personal
 data, and this is a recent-history view rather than an archive.
 
 Cards can also be brought back: `/last [n]` redraws the newest orders still in
-the database, with their draft buttons, so a card that scrolled out of a busy
-feed does not have to be hunted for in the chat history.
+the database, with their buttons and their «Отписал» marks, so a card that
+scrolled out of a busy feed does not have to be hunted for in the chat history.
 
 ## Stats and the daily recap
 
@@ -468,6 +471,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `orders` | became a new tier-A order |
 | `maybe` | became a new tier-B card (DMs only) |
 | `replies` | got a drafted reply to the client |
+| `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
@@ -513,7 +517,7 @@ models are carrying the load is the question it answers.
 
 `/stats` reports today by default, `/stats 7` the last seven days. The first
 message is the totals: with more than one platform in the period, a row per
-platform — feeds, read, orders, doubtful, duplicates — so the recap compares
+platform — feeds, read, orders, doubtful, written to, duplicates — so the recap compares
 them at a glance, then the top stack and the reject buckets. After it comes one
 message per platform, in `SOURCES` order, each with every feed of that platform
 in its own row. It used to be one table of 25 rows shared between platforms,
@@ -521,7 +525,8 @@ which at twenty chats and fifty subreddits showed half of neither. Three other
 shapes answer the questions one table cannot:
 
 * `/stats telegram`, `/stats reddit`, `/stats hn`, `/stats mail` — that
-  platform's message alone, in columns that fit it. A chat, a subreddit or an
+  platform's message alone, in columns that fit it. Feeds whose orders somebody
+  wrote to («Отписали») come first, then the ones with the most orders. A chat, a subreddit or an
   HN thread shows what the filter let through; a forum shows letters, first
   posts, cards and how many were 🎯
   ours, and has no "doubtful" column to leave at zero. Under the table go the
@@ -823,6 +828,39 @@ doubtful cards too, or leave it empty to turn the feature off; anything else
 (`true`, `yes`) stops the start rather than reading as off. The call is
 capped by `REPLY_TIMEOUT`: delivery waits on the draft, so a provider that hangs
 loses the draft, never the order.
+
+## «Отписал»: written to the client
+
+`orders` and `maybe` say where orders were found; they do not say which of them
+were worth writing to. Every card carries a **📨 Отписал** button on a row of
+its own, under the post, the text and the draft: whoever wrote to the client
+presses it.
+
+* Every copy of the card — the bound topic and every DM it reached, plus the
+  one tapped if `/last` drew it — is redrawn with `📨 Отписано: <name> · <time>`
+  under the footer, and the button turns into **✅ Отписано**, so the rest of
+  the team leaves that client be.
+* `/stats` counts it as `pitched` («отписали») under the feed the order came
+  from, on the day the order arrived — the same row as its `orders` or
+  `maybe`. So for any range, per feed, it reads as "of this range's orders, this
+  many were written to", and a feed full of orders nobody takes stands out from
+  one that brings work.
+* **✅ Отписано** takes the mark back, and the count with it — a thumb slips.
+  Only from the one who marked it: anyone else is told who already wrote, and
+  an admin may take back anybody's mark and is told whose it was.
+* The button carries what it offers (`pitch:<id>:1` to mark, `:0` to take
+  back), not a toggle: a tap on a copy drawn before the last change — one
+  `/last` drew, say — changes nothing and brings that copy up to date.
+
+The mark lives in `orders.pitched`, apart from the payload the pipeline
+rewrites when a score or a draft lands, and the mark and its count are written
+in one transaction. The mark keeps the feed and the day it was counted under,
+so taking it back takes the count off that same row. The cards of one order
+are redrawn one pass at a time, each from what the store holds when its turn
+comes, so a tap, the tap that takes it back and a repost cannot leave copies
+showing a mark that is no longer there; a copy that went out while the order
+was being marked is redrawn once the rest are sent. A card older than the order retention window can no longer
+be marked; the counts it already added stay, like every other counter.
 
 ## Order scoring
 

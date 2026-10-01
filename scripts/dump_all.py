@@ -78,7 +78,7 @@ from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
 # runs hourly and the claim is written a poll after the message.
 HORIZON = store.CLAIM_KEEP - 2 * store.PRUNE_INTERVAL
 # The funnel as /stats reads it, in pipeline order.
-FUNNEL = ("seen", "cheap", "passed", "smart", "orders", "maybe", "dupes",
+FUNNEL = ("seen", "cheap", "passed", "smart", "orders", "maybe", "pitched", "dupes",
           "dropped", "unparsed", "failed")
 # A flood wait longer than Telethon sleeps through on its own (120 s) is slept
 # once more, up to this, and the chat read again; beyond it the chat is skipped.
@@ -319,6 +319,9 @@ def _orders(db: sqlite3.Connection, out: Path) -> int:
                 "links": json.loads(row["links"]),
                 "text": row["text"],
                 "payload": json.loads(row["payload"]),
+                # «Отписал»: who wrote to the client. Absent before the column was.
+                "pitched": json.loads(row["pitched"])
+                if "pitched" in row.keys() and row["pitched"] else None,
             }, ensure_ascii=False) + "\n")
             n += 1
     return n
