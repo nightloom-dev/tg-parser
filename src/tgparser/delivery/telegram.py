@@ -17,6 +17,10 @@ A card carrying a drafted reply gets a button instead of the draft itself: the
 text is long, and whoever taps it gets it in their own DM, so a shared feed does
 not turn into two messages per order for everyone. The message an order was read
 from is pulled the same way, through a button of its own.
+
+«Отписал» is the one button that writes: whoever wrote to the client says so,
+every copy of the card shows it, and /stats counts it under the order's feed —
+the number that says where the orders we actually went for came from.
 """
 
 import asyncio
@@ -29,7 +33,7 @@ import os
 import re
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher, F
@@ -95,6 +99,8 @@ BOT_USERNAME = ""
 # so rotating it retires the links on old cards — which only live a week.
 # Telegram allows [A-Za-z0-9_-] and 64 characters; this is at most 36.
 TEXT_START = "text_"
+# Callback data of the «Отписал» button, followed by the order id.
+PITCH = "pitch:"
 _TEXT_REF = re.compile(r"([0-9]{1,18})_([0-9a-f]{12})")
 # Telegram's ceiling on a message, counted in UTF-16 units — the stricter of the
 # ways it may be counted, so an emoji-heavy post cannot slip over it. Leaves
@@ -226,16 +232,32 @@ def _footer(payload: dict) -> str:
         parts.append(f"👤 {html.escape(str(client))}")
     if where := source_titles().get(payload.get("source") or ""):
         parts.append(html.escape(where))
-    at = payload.get("posted_at")
-    if isinstance(at, int | float) and at > 0:
-        # A moment rather than "40 min ago": the card is read, edited and
-        # redrawn long after it was sent, and a moment stays true. Guarded: a
-        # feed that hands over milliseconds must cost the time, not the card.
-        try:
-            parts.append(f"🕐 {datetime.fromtimestamp(at, config.tz()):%d.%m %H:%M}")
-        except (ValueError, OverflowError, OSError):
-            pass
+    if at := _moment(payload.get("posted_at")):
+        parts.append(f"🕐 {at}")
     return " · ".join(parts)
+
+
+def _moment(at: object) -> str:
+    """dd.mm HH:MM, or nothing.
+
+    A moment rather than "40 min ago": the card is read, edited and redrawn
+    long after it was sent, and a moment stays true. Guarded: a feed that hands
+    over milliseconds must cost the time, not the card."""
+    if not (isinstance(at, int | float) and at > 0):
+        return ""
+    try:
+        return f"{datetime.fromtimestamp(at, config.tz()):%d.%m %H:%M}"
+    except (ValueError, OverflowError, OSError):
+        return ""
+
+
+def _pitched(mark: dict | None) -> str:
+    """Who wrote to the client, and when: what tells the rest of the team to
+    leave this one be. Escaped HTML, empty with no mark."""
+    if not mark:
+        return ""
+    line = f"📨 Отписано: {html.escape(str(mark.get('name') or 'кто-то'))}"
+    return line + (f" · {at}" if (at := _moment(mark.get("at"))) else "")
 
 
 def _text_sig(order_id: int) -> str:
@@ -258,8 +280,9 @@ def _text_url(order_id: int | None) -> str:
     return f"https://t.me/{BOT_USERNAME}?start={text_ref(order_id)}"
 
 
-def render(payload: dict, links: list[str]) -> str:
-    """The card. The post, its text and the draft are buttons: _keyboard."""
+def render(payload: dict, links: list[str], mark: dict | None = None) -> str:
+    """The card. The post, its text and the draft are buttons: _keyboard.
+    `mark` is store.pitched(): whoever wrote to the client, under the footer."""
     e = lambda v: html.escape(str(v))  # noqa: E731
     head = [_head(payload)]
     if payload.get("tier") == "b":
@@ -286,6 +309,7 @@ def render(payload: dict, links: list[str]) -> str:
     if len(links) > 1:
         joined = " · ".join(f'<a href="{e(u)}">{i + 1}</a>' for i, u in enumerate(links))
         foot.append(f"🔁 Найдено в {len(links)} чатах: {joined}")
+    foot.append(_pitched(mark))
     # A blank line between the blocks, carried by the block's first line rather
     # than a line of its own: _clip drops whole lines, and a gap must go with them.
     lines: list[str] = []
@@ -337,9 +361,12 @@ def _pages(lines: list[str]) -> list[str]:
     return ["\n".join(page).strip("\n") or "…" for page in pages if page]
 
 
-def _keyboard(order_id: int, payload: dict, links: list[str]) -> InlineKeyboardMarkup | None:
+def _keyboard(
+    order_id: int, payload: dict, links: list[str], mark: dict | None = None,
+) -> InlineKeyboardMarkup | None:
     """The post, its text and the draft: what a card is opened for, as buttons —
-    a thumb finds a button where it misses a link inside a line of text.
+    a thumb finds a button where it misses a link inside a line of text. Under
+    them, on a row of its own, «Отписал»: the one that is pressed after.
 
     The draft's callback data is just the order id: the text itself lives in the
     payload and outlives a restart. Telegram refuses a whole message over one
@@ -351,7 +378,12 @@ def _keyboard(order_id: int, payload: dict, links: list[str]) -> InlineKeyboardM
         row.append(InlineKeyboardButton(text="📄 Текст", url=url))
     if payload.get("reply"):
         row.append(InlineKeyboardButton(text="✍️ Черновик", callback_data=f"reply:{order_id}"))
-    return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
+    rows = [row] if row else []
+    if order_id:
+        rows.append([InlineKeyboardButton(
+            text="✅ Отписано" if mark else "📨 Отписал", callback_data=f"{PITCH}{order_id}",
+        )])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 def render_draft(payload: dict) -> str:
@@ -405,6 +437,7 @@ STATS_COLUMNS = (
     ("Прошло", "passed"),
     ("Заказы", "orders"),
     ("Спорные", "maybe"),
+    ("Отписали", "pitched"),
 )
 # Rows in one platform's table: every subreddit reddit allows (75) and a chat
 # list of the same size. Past that a table stops being read, and the footer
@@ -425,6 +458,9 @@ COUNTER_LABELS = (
     ("orders", "заказов"),
     ("maybe", "спорных"),
     ("replies", "черновиков"),
+    # Orders somebody pressed «Отписал» on, filed on the day the order came:
+    # how many of this range's orders were worth writing to, not only found.
+    ("pitched", "отписали"),
     ("dupes", "дублей"),
     ("dropped", "мимо"),
     # Sent to stage 2 and no verdict came back: refused, or no JSON in any
@@ -446,6 +482,7 @@ PLATFORM_COLUMNS = {
         ("Прошло фильтр", "passed"),
         ("Заказы", "orders"),
         ("Спорные", "maybe"),
+        ("Отписали", "pitched"),
         ("Дубли", "dupes"),
     ),
     "reddit": (
@@ -454,6 +491,7 @@ PLATFORM_COLUMNS = {
         ("Прошло фильтр", "passed"),
         ("Заказы", "orders"),
         ("Спорные", "maybe"),
+        ("Отписали", "pitched"),
         ("Дубли", "dupes"),
     ),
     "hn": (
@@ -462,6 +500,7 @@ PLATFORM_COLUMNS = {
         ("Прошло фильтр", "passed"),
         ("Заказы", "orders"),
         ("Спорные", "maybe"),
+        ("Отписали", "pitched"),
         ("Дубли", "dupes"),
     ),
     "mail": (
@@ -471,6 +510,7 @@ PLATFORM_COLUMNS = {
         ("Прошло фильтр", "passed"),
         ("Заказы", "orders"),
         ("Спорные", "maybe"),
+        ("Отписали", "pitched"),
         ("Дубли", "dupes"),
     ),
 }
@@ -545,7 +585,8 @@ def _by_platform(data: dict[str, dict[str, int]]) -> InputRichBlockTable | None:
     if len(lanes) < 2:
         return None
     columns = (("Платформа", None), ("Фидов", "feeds"), ("Прочитано", "seen"),
-               ("Заказы", "orders"), ("Спорные", "maybe"), ("Дубли", "dupes"))
+               ("Заказы", "orders"), ("Спорные", "maybe"), ("Отписали", "pitched"),
+               ("Дубли", "dupes"))
     ranked = sorted(lanes.items(), key=lambda kv: (-kv[1]["orders"], -kv[1]["seen"]))
     return _table(columns, [
         (PLATFORM_NAMES.get(name, name), {**counters, "feeds": feeds[name]})
@@ -606,6 +647,7 @@ def _overview(
             ("orders", "заказов"),
             ("maybe", "спорных"),
             ("replies", "черновиков"),
+            ("pitched", "отписали"),
             ("dupes", "дублей"),
             ("dropped", "мимо"),
             ("unparsed", "не разобрано"),
@@ -652,7 +694,8 @@ def _overview(
 
     blocks.append(
         InputRichBlockFooter(
-            text="Заказы уходят в привязанные ветки и в личку, спорные — только в личку."
+            text="Заказы уходят в привязанные ветки и в личку, спорные — только в личку. "
+            "«Отписали» — заказы с нажатой «Отписал», по дню, когда заказ пришёл."
             + (f" {note}" if note else "")
         )
     )
@@ -774,11 +817,12 @@ def render_platform_stats(
         blocks.append(InputRichBlockParagraph(
             text=[RichTextBold(text="Итого: "), summary or "ни одного сообщения"]
         ))
-        # Feeds that produced orders first — that is the number that decides
-        # whether a chat or a subreddit is worth keeping on the list.
-        ranked = sorted(
-            data.items(), key=lambda kv: (-kv[1].get("orders", 0), -kv[1].get("seen", 0))
-        )
+        # Feeds whose orders somebody wrote to first, then the ones that
+        # produced orders — those are the numbers that decide whether a chat
+        # or a subreddit is worth keeping on the list.
+        ranked = sorted(data.items(), key=lambda kv: (
+            -kv[1].get("pitched", 0), -kv[1].get("orders", 0), -kv[1].get("seen", 0),
+        ))
         shown = ranked[:STATS_ROWS]
         blocks.append(_table(columns, [(titles.get(s) or s, c) for s, c in shown]))
         if len(ranked) > len(shown):
@@ -920,9 +964,12 @@ async def alert(text: str) -> None:
 
 
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
-    text = render(payload, links)
+    # A card finished after a restart may have been marked on the copies that
+    # did go out: the rest get it marked too.
+    mark = store.pitched(order_id)
+    text = render(payload, links, mark)
     tier = payload.get("tier", "a")
-    markup = _keyboard(order_id, payload, links)
+    markup = _keyboard(order_id, payload, links, mark)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
         if payload.get("reply"):
@@ -951,17 +998,25 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         )
 
 
-async def refresh(order_id: int, payload: dict, links: list[str]) -> None:
-    """A repost showed up: rewrite the already-sent notification in place."""
-    text = render(payload, links)
+async def refresh(
+    order_id: int, payload: dict, links: list[str], also: Iterable[tuple[int, int]] = (),
+) -> None:
+    """Rewrite the already-sent cards in place: a repost showed up, or somebody
+    pressed «Отписал». `also` is (chat_id, message_id) of copies no delivery
+    row knows about — the one /last drew and somebody tapped."""
+    mark = store.pitched(order_id)
+    text = render(payload, links, mark)
     if cfg.dry_run:
         log.info("[dry-run] would edit order %s to %d links:\n%s\n", order_id, len(links), text)
         return
-    markup = _keyboard(order_id, payload, links)
-    for d in store.list_deliveries(order_id):
+    markup = _keyboard(order_id, payload, links, mark)
+    cards = dict.fromkeys(
+        [(d["chat_id"], d["message_id"]) for d in store.list_deliveries(order_id)] + list(also)
+    )
+    for chat_id, message_id in cards:
         try:
             await bot.edit_message_text(
-                text, chat_id=d["chat_id"], message_id=d["message_id"],
+                text, chat_id=chat_id, message_id=message_id,
                 link_preview_options=NO_PREVIEW, reply_markup=markup,
             )
         except TelegramRetryAfter as exc:
@@ -1050,6 +1105,50 @@ async def cb_reply(q: CallbackQuery) -> None:
     await q.answer("Черновик в личке.")
 
 
+@dp.callback_query(F.data.startswith(PITCH))
+async def cb_pitch(q: CallbackQuery) -> None:
+    """«Отписал»: somebody wrote to this client.
+
+    Marked on every copy of the card, so the rest of the team leaves the client
+    be, and counted under the feed the order came from (store.pitch) — which is
+    what lets /stats say where the orders we actually went for were found, not
+    only where orders were. A second tap takes the mark back, because a thumb
+    slips; only from whoever set it, or an admin — a mark is somebody's word
+    that they wrote, and a teammate tapping a card already taken is told whose.
+    """
+    ref = q.data.removeprefix(PITCH)
+    row = store.get_order(int(ref)) if ref.isdigit() else None
+    if row is None:
+        await q.answer(f"Заказ не найден — в базе они живут {ORDER_DAYS} дн.", show_alert=True)
+        return
+    order_id, who = int(ref), q.from_user
+    mark = json.loads(row["pitched"]) if row["pitched"] else None
+    if mark is None:
+        store.pitch(order_id, {"by": who.id, "name": who.full_name[:64], "at": store.now()})
+        answer = "Отмечено: клиенту написали. Нажал(а) по ошибке — нажми ещё раз."
+    elif mark.get("by") == who.id or who.id in ADMINS:
+        store.pitch(order_id, None)
+        answer = "Отметка снята."
+    else:
+        at = _moment(mark.get("at"))
+        await q.answer(
+            f"Уже отписал(а) {mark.get('name') or 'кто-то'}{f', {at}' if at else ''}. "
+            "Снять отметку может тот, кто её поставил, или админ.",
+            show_alert=True,
+        )
+        return
+    # The answer first: Telegram waits a few seconds for it, and every copy of
+    # the card is an edit of its own.
+    await q.answer(answer)
+    tapped = [(q.message.chat.id, q.message.message_id)] if q.message else []
+    try:
+        await refresh(order_id, json.loads(row["payload"]), json.loads(row["links"]), tapped)
+    except Exception:
+        # The mark and its count are stored: a card left as it was is the
+        # whole cost, and the next refresh or /last draws it right.
+        log.exception("order %s: cards could not be redrawn with the mark", order_id)
+
+
 PUBLIC_COMMANDS = (
     ("start", "подписаться на заказы"),
     ("stop", "отписаться"),
@@ -1091,6 +1190,10 @@ def help_text(admin: bool) -> str:
         "Кнопки под карточкой: «Пост» открывает заказ там, где его нашли, "
         "«Текст» присылает в личку сообщение заказа целиком, «Черновик» — "
         "готовое первое сообщение клиенту.",
+        "",
+        "«Отписал» — нажми, когда написал(а) клиенту: на всех копиях карточки "
+        "появится, кто и когда, а /stats посчитает, сколько заказов и откуда мы "
+        "реально пытались взять. Нажал(а) по ошибке — нажми ещё раз.",
         "",
         f"Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.",
         "",
@@ -1621,9 +1724,10 @@ async def cmd_last(m: Message, command: CommandObject) -> None:
         return
     for row in reversed(rows):  # oldest first, so the newest ends up at the bottom
         payload, links = json.loads(row["payload"]), json.loads(row["links"])
+        mark = json.loads(row["pitched"]) if row["pitched"] else None
         await _send(
             m.chat.id, m.message_thread_id or 0,
-            render(payload, links), _keyboard(row["id"], payload, links),
+            render(payload, links, mark), _keyboard(row["id"], payload, links, mark),
         )
 
 

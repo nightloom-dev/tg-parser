@@ -99,7 +99,12 @@ CREATE TABLE IF NOT EXISTS orders (
     -- and the original is what a card's "исходный текст" link sends — it
     -- outlives a message the client deleted, and reads the same from a chat
     -- the reader is not a member of.
-    text      TEXT
+    text      TEXT,
+    -- «Отписал»: json {by, name, at} of whoever wrote to the client, NULL
+    -- until somebody does. A column of its own, not a payload key: the payload
+    -- is the pipeline's, and its rewrite when a score lands must not take a
+    -- person's mark with it. See pitch().
+    pitched   TEXT
 );
 
 -- Where each order was posted, so a later repost can edit instead of re-send.
@@ -121,8 +126,8 @@ CREATE TABLE IF NOT EXISTS stats (
                                 -- or GLOBAL ('') for process-wide bookkeeping:
                                 -- the recap, and the models (see llm_stats)
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
-                                -- | replies | dupes | dropped | unparsed
-                                -- | failed | rej:<reason>
+                                -- | replies | pitched | dupes | dropped
+                                -- | unparsed | failed | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, source, kind)
 ) WITHOUT ROWID;
@@ -299,6 +304,7 @@ def connect() -> sqlite3.Connection:
         ("orders", "text_hash", "TEXT"),
         ("orders", "client", "TEXT"),
         ("orders", "text", "TEXT"),
+        ("orders", "pitched", "TEXT"),
         # The queue as its first version wrote it had none of these.
         ("pending", "stage", "INTEGER NOT NULL DEFAULT 0"),
         ("pending", "order_id", "INTEGER"),
@@ -628,8 +634,51 @@ def last_orders(limit: int = 5) -> list[sqlite3.Row]:
     """The newest orders, whole, so the bot can redraw a card that scrolled
     away. Bounded by prune_seen like everything else in this table."""
     return _db.execute(
-        "SELECT id, payload, links FROM orders ORDER BY id DESC LIMIT ?", (limit,)
+        "SELECT id, payload, links, pitched FROM orders ORDER BY id DESC LIMIT ?", (limit,)
     ).fetchall()
+
+
+def pitch(order_id: int, mark: dict | None) -> bool | None:
+    """Set the order's «Отписал» mark — or, with None, take it back — and count it.
+
+    The count is `pitched`, filed under the order's own feed and on the day the
+    order arrived: the row its `orders` or `maybe` went into. So for any range
+    of days it says how many of that range's orders somebody actually wrote to,
+    feed by feed, and a mark taken back takes back the very count it added. The
+    mark and its count go in one transaction: one without the other would have
+    the card and /stats disagree for good.
+
+    None when the order is gone. False when it already was as asked — a second
+    mark is not a second order written to. True when it changed.
+    """
+    row = _db.execute(
+        "SELECT payload, created_at, pitched FROM orders WHERE id=?", (order_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    if (row["pitched"] is not None) == (mark is not None):
+        return False
+    source = str(json.loads(row["payload"]).get("source") or "")
+    with _db:
+        _db.execute(
+            "UPDATE orders SET pitched=? WHERE id=?",
+            (json.dumps(mark, ensure_ascii=False) if mark is not None else None, order_id),
+        )
+        # Orders from before the payload named its feed have nowhere to be
+        # counted: the card still takes the mark.
+        if ":" in source:
+            _db.execute(
+                "INSERT INTO stats (day, source, kind, n) VALUES (?,?,'pitched',?)"
+                " ON CONFLICT(day, source, kind) DO UPDATE SET n = n + excluded.n",
+                (day_at(row["created_at"]), source, 1 if mark is not None else -1),
+            )
+    return True
+
+
+def pitched(order_id: int) -> dict | None:
+    """The order's «Отписал» mark, if it has one."""
+    row = _db.execute("SELECT pitched FROM orders WHERE id=?", (order_id,)).fetchone()
+    return json.loads(row["pitched"]) if row and row["pitched"] else None
 
 
 def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int) -> None:
@@ -649,6 +698,11 @@ def list_deliveries(order_id: int) -> list[sqlite3.Row]:
 def day(offset: int = 0) -> str:
     """Bucket key. offset=-1 is yesterday, in the configured timezone."""
     return (datetime.now(config.tz()) + timedelta(days=offset)).strftime("%Y-%m-%d")
+
+
+def day_at(at: float) -> str:
+    """The bucket key of a moment, in the configured timezone."""
+    return datetime.fromtimestamp(at, config.tz()).strftime("%Y-%m-%d")
 
 
 def bump(source: str, kind: str, n: int = 1) -> None:
