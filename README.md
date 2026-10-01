@@ -23,7 +23,9 @@ score from 1 to 5 on how well it fits the team, read against the team's own
 [profile](#order-scoring). The message itself is
 kept whole, one tap away from the card too. Whoever writes to the client
 presses [«Отписал»](#отписал-written-to-the-client) on the card, and `/stats`
-counts per feed how many orders the team actually went for.
+counts per feed how many orders the team actually went for. A card that is a
+bot's gets [«Блок»](#блок-authors-whose-posts-are-not-read) from an admin, and
+nothing its author posts on that platform is read again.
 
 One more source rides alongside them: the n8n and Make community job boards,
 read out of a mailbox rather than off the sites. Its headers settle which
@@ -118,10 +120,12 @@ class MySource:
 | `context` | preceding messages, for stage 2. Empty where a platform has none |
 | `about` | where it was posted — an HN thread's title, a forum board — shown to stage 2 as the setting, and never accepted as the `dev_evidence` quote |
 | `raw` | the platform's payload, kept for debugging. Core never reads it |
+| `author_id` | who wrote it, as the platform tells people apart — Telegram's numeric sender id, the handle where that is the id. What [«Блок»](#блок-authors-whose-posts-are-not-read) is keyed by (`author_key`, `<platform>:<author_id>`); `None` where nobody can be told apart, and the card has no «Блок» |
 
 The sink returns `False` when that `(source, external_id)` has been handled
 before, and is the only place the claim ledger is written — so dedup is not
-something a new platform can get subtly wrong. Two optional methods,
+something a new platform can get subtly wrong. A post by a blocked author is
+claimed there and never queued. Two optional methods,
 `describe()` and `legend()`, contribute that platform's message in `/list`, and `vitals()` adds
 lines under the source's own entry in `/status`. Two more, `add(ref)` and
 `drop(ref)`, wire up `/add` and `/remove` for a platform whose feeds are managed
@@ -414,10 +418,13 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 | `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
 | `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
+| `/blocked` | anywhere | admin | every author «Блок» was pressed on: name, key, who blocked and when |
+| `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints or by the name (`@` and case do not matter) |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform with its feeds and ids (`📬` = a forum mailbox feed, `👽` = a subreddit, `🟧` = an HN thread), then topics and subscriber count; with a name, that platform alone |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: every copy of the card shows who and when, and `/stats` counts it; tap again to take it back (yours, or anyone's if you are an admin) |
+| 🚫 «Блок» on a card | anywhere | admin | the author is a bot: nothing they post on that platform is read from now on, and every card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
 | 📄 «исходный текст» on a card | anywhere | anyone | the message the order was read from, whole, in your DM (a signed `/start text_<id>_<sig>`, which subscribes nobody) |
 
 The list is published to Telegram's own command menu at startup
@@ -547,6 +554,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `replies` | got a drafted reply to the client |
 | `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
+| `blocked` | its author was blocked with «Блок»: never read — stopped at the sink, or before stage 2 if it was queued before the block |
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
 | `failed` | was an order, and the card never reached a destination — only the mailbox's old direct path counted this; kept so its history still reads |
@@ -939,6 +947,38 @@ showing a mark that is no longer there; a copy that went out while the order
 was being marked is redrawn once the rest are sent. A card older than the order retention window can no longer
 be marked; the counts it already added stay, like every other counter.
 
+## «Блок»: authors whose posts are not read
+
+Some of what reaches the feed is bots: the same fake order, posted into every
+chat they are in, reworded just enough to get past dedup. Every card whose
+order knows its author carries a **🚫 Блок** button next to «Отписал».
+
+* Admins only. A block quietly costs the whole team whatever that author posts
+  next, and anybody can `/start` the bot; anyone else is told so.
+* From then on the author's posts stop at the sink: claimed, so they are not
+  offered again, counted as `blocked` under their feed, journalled as
+  `skipped` with reason `blocked`, and never queued — no model is billed for a
+  bot. A post queued before the block is dropped the same way before stage 2.
+* One block covers every feed of the platform: the key is
+  `<platform>:<id>` — `telegram:<sender id>`, `reddit:<name>`, `hn:<handle>`,
+  `mail:<forum>/<handle>` — so a bot spamming twenty chats is one tap. In
+  Telegram it is the sender's numeric id, not the name on the card: two people
+  can share a display name, and a bot changes its own. A channel's own posts
+  and an anonymous admin's have the chat itself as the sender and get no
+  button — blocking that is `/remove`. Reddit's `[deleted]` gets none either.
+* Every card of that author's still in the database is redrawn with
+  `🚫 Автор в блоке: заблокировал(а) <name> · <time>`, and the button turns
+  into **🔓 Разблокировать**, which lifts the block — a thumb slips. Like
+  «Отписал», it carries what it offers (`ban:<id>:1` / `:0`), so a tap on a
+  copy drawn before the last change only brings that copy up to date.
+* Blocks live in the `blocked` table and are never pruned. `/blocked` lists
+  them, `/unblock <key|name>` lifts one once its cards are gone.
+
+The author is whoever wrote the post the order was read from — the pipeline
+writes it into the payload as `author: {key, name}` — not the `client` stage 2
+may have read out of the text: a bot advertises somebody else's handle as often
+as its own. Orders from before this have no author, and no button.
+
 ## Order scoring
 
 Stages 1 and 2 decide whether a post is an IT order at all. Neither knows who
@@ -1316,7 +1356,7 @@ The `journal` table keeps one row per post, whatever became of it:
 
 | Outcome | Meaning |
 |---|---|
-| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`; the media type in `note`, and `album:<id>` for a picture whose caption may sit on another message of its album), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post too old to be new (`too_old`, `before_added`). Once per post, and never for one the claim ledger shows was read |
+| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`; the media type in `note`, and `album:<id>` for a picture whose caption may sit on another message of its album), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post too old to be new (`too_old`, `before_added`), a post by a blocked author (`blocked`, its key in `note`). Once per post, and never for one the claim ledger shows was read |
 | `queued`, `passed` | waiting for stage 1, or through it and waiting for stage 2 |
 | `stage1` | stage 1 said no |
 | `not_order` | stage 2: nobody offering work at all |
@@ -1325,9 +1365,10 @@ The `journal` table keeps one row per post, whatever became of it:
 | `unparsed` | stage 2 struck out on it; still tried every 6 hours |
 | `dup` | folded into an order already sent |
 | `order` | a new order; `order_id`, and the tier in `stage2` |
+| `blocked` | queued before its author was blocked, and dropped before stage 2; the key in `note` |
 | `gave_up`, `unreadable` | a week in the queue without a verdict, or a queued row that could not be read back |
 
-A post handed to the pipeline ends in one of `stage1` … `unreadable`, or is
+A post handed to the pipeline ends in one of `stage1` … `unreadable` (`blocked` among them), or is
 still in `pending`; the self-check holds the pipeline to that through a
 provider that fails at random and three restarts. The prompt's version is a
 hash of its text, so the same post read before and after an edit says what

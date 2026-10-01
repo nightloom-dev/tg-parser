@@ -25,8 +25,10 @@ one file to copy off the box.
 
   order     it became an order, or was folded into one (`order_id`, `tier`)
   queued    still in `pending`, waiting for a verdict
-  rejected  read, and dropped by stage 1 or stage 2 — `outcome` says which
-            when the journal has it; these are the ones to check for lost orders
+  rejected  read, and dropped by stage 1 or stage 2, or its author was blocked
+            — `outcome` says which when the journal has it (`skipped` with
+            reason `blocked` for a block); these are the ones to check for
+            lost orders
   unread    above the chat's cursor: posted after the bot last read the chat,
             e.g. while it was stopped for this dump
   missed    below the cursor and never read — the reader lost it
@@ -79,7 +81,7 @@ from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
 HORIZON = store.CLAIM_KEEP - 2 * store.PRUNE_INTERVAL
 # The funnel as /stats reads it, in pipeline order.
 FUNNEL = ("seen", "cheap", "passed", "smart", "orders", "maybe", "pitched", "dupes",
-          "dropped", "unparsed", "failed")
+          "blocked", "dropped", "unparsed", "failed")
 # A flood wait longer than Telethon sleeps through on its own (120 s) is slept
 # once more, up to this, and the chat read again; beyond it the chat is skipped.
 FLOOD_RETRY_MAX = 900

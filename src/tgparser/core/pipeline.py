@@ -148,13 +148,30 @@ async def sink(post: Post) -> bool:
     core's job, so a new platform cannot get it subtly wrong. The claim and the
     queued row are written together, so a post that was claimed is a post that
     will be read — and a source never waits on the models to hand one over.
+
+    A post by a blocked author is claimed and never queued: the models are not
+    billed for a bot, and the same post is not offered again.
     """
+    if store.blocked(post.author_key) is not None:
+        return _blocked(post)
     if not store.admit(post.source, post.external_id, _dump(post)):
         return False
     _open(post)
     store.bump(post.source, "seen")
     if _arrived is not None:
         _arrived.set()
+    return True
+
+
+def _blocked(post: Post) -> bool:
+    """A post whose author somebody blocked, at the door. True when it was new
+    to the ledger: to a source paging back for what it has not read, it is a
+    post read, not one it had before."""
+    # Before the claim: the journal writes a skip only for a post never claimed.
+    skipped(post, "blocked", post.author_key)
+    if not store.claim(post.source, post.external_id):
+        return False
+    store.bump(post.source, "blocked")
     return True
 
 
@@ -309,6 +326,13 @@ async def _nothing() -> None:
 
 
 async def _handle(post: Post) -> None:
+    if store.blocked(post.author_key) is not None:
+        # Queued before its author was blocked. Before the repost check too: a
+        # bot's copy must not add its link to somebody else's card.
+        store.bump(post.source, "blocked")
+        _journal(post, "blocked", note=post.author_key)
+        log.info("%s: %s is blocked, not read", post.source, post.author_key)
+        return
     text_hash = dedup.fingerprint(post.text)
     if await _collapse(post, text_hash):
         return
@@ -350,6 +374,11 @@ async def _handle(post: Post) -> None:
     # not when the card arrives, for a feed read late or with a lag.
     payload["source"] = post.source
     payload["posted_at"] = post.created_at
+    # Whom the card's «Блок» blocks: the post's author, whoever `client` names.
+    # Stage 2 may have read a contact out of the text, and a bot advertises
+    # somebody else's handle as often as its own.
+    if post.author_key:
+        payload["author"] = {"key": post.author_key, "name": post.author or post.author_id}
     await _publish(payload, post, text_hash)
 
 

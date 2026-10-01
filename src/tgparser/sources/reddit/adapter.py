@@ -274,6 +274,10 @@ def normalize(item: dict, fallback: str = "") -> Post | None:
         text=text,
         url=url or f"{BASE}/r/{subreddit}/comments/{external_id}/",
         author=author or None,
+        # Reddit's names are case-insensitive. A deleted account is everybody's
+        # "[deleted]", and blocking it would block all of them.
+        author_id=author.removeprefix("u/").lower()
+        if author and author != "u/[deleted]" else None,
         created_at=_timestamp(item),
         # A reddit submission stands on its own; there is no preceding chatter
         # for stage 2 to read.

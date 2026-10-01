@@ -41,7 +41,20 @@ class Post:
     # The platform's own payload, for debugging and for anything an adapter
     # wants to keep. Nothing in core reads it.
     raw: dict = field(default_factory=dict)
+    # Who wrote it, as the platform tells people apart: Telegram's numeric
+    # sender id, which survives a rename and a new display name; the handle
+    # where that is the id, as on Reddit. What a block is keyed by (see
+    # author_key) — `author` is what the card shows, and it is no key: two
+    # Telegram users can share a display name, and a bot changes its own.
+    # None where nobody can be told apart, and then the card has no «Блок».
+    author_id: str | None = None
 
     @property
     def platform(self) -> str:
         return self.source.split(":", 1)[0]
+
+    @property
+    def author_key(self) -> str | None:
+        """`<platform>:<author_id>`: one author across every feed of a platform —
+        a bot spamming twenty chats is one block, not twenty."""
+        return f"{self.platform}:{self.author_id}" if self.author_id else None
