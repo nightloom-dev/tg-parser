@@ -27,6 +27,7 @@ import functools  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
 import pathlib  # noqa: E402
+import random  # noqa: E402
 import re  # noqa: E402
 import sqlite3  # noqa: E402
 import time  # noqa: E402
@@ -6015,6 +6016,347 @@ def test_a_source_that_never_gets_a_clean_cycle_is_alerted_however_long_it_waits
     assert len(sent) == 1 and "patient" in sent[0], sent
     assert not any("flaky" in text for text in sent), \
         "a source that keeps getting clean cycles in is only unlucky, not down"
+
+
+# --- the journal -------------------------------------------------------------
+
+def journalled(source: str, external_id: str) -> dict:
+    """One post's journal row, its JSON columns read."""
+    row = store.journal_row(source, external_id)
+    assert row is not None, f"no journal row for {source}/{external_id}"
+    out = dict(row)
+    for key in ("post", "stage1", "stage2", "dup"):
+        if out[key]:
+            out[key] = json.loads(out[key])
+    return out
+
+
+def judge(kw) -> object:
+    """A provider with opinions, by keyword: stage 1 lets through whatever says
+    "нужен", stage 2 sorts the rest. An order's fields are its own words, so
+    two orders are never one to dedup, nor to any other check's orders."""
+    system, user = kw["messages"][0]["content"], kw["messages"][1]["content"]
+    if system == llm.CLASSIFY_PROMPT:
+        parts = re.split(r"### (\d+)\n", user)[1:]
+        keep = [int(parts[i]) for i in range(0, len(parts), 2) if "нужен" in parts[i + 1]]
+        return answered(json.dumps({"ids": keep}))
+    text = user.split("CANDIDATE:\n", 1)[1]
+    if "SMM" in text:
+        return answered(json.dumps({"is_order": True, "reject": "not_dev", "dev_evidence": None,
+                                    "title": "SMM", "stack": [], "description": "Вести соцсети."}))
+    if "просто" in text or "нужен" not in text:
+        return answered('{"is_order": false, "reject": null}')
+    if "пустой" in text:
+        return answered(json.dumps({"is_order": True, "reject": None, "dev_evidence": None,
+                                    "title": "", "stack": [], "description": ""}))
+    return answered(json.dumps({"is_order": True, "reject": None, "dev_evidence": text[:40],
+                                "title": text[:40], "stack": [], "description": text,
+                                "red_flags": []}))
+
+
+def gibberish(seed: int, words: int = 8) -> str:
+    """Words nobody else's order shares, for an order dedup must leave alone."""
+    rng = random.Random(seed)
+    return " ".join("".join(rng.choice("бвгджзклмнпрстфхцчшщ") + rng.choice("аеиоуы")
+                            for _ in range(3)) for _ in range(words))
+
+
+@contextlib.contextmanager
+def wired(sent: list, refreshed: list | None = None):
+    """Cards into a list, no draft and no score: what a check of the journal
+    needs from the rest of the pipeline."""
+    async def deliver(order_id, payload, links):
+        sent.append(order_id)
+
+    async def refresh(order_id, payload, links):
+        if refreshed is not None:
+            refreshed.append(order_id)
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    saved = notify.deliver, notify.refresh, llm.draft_reply, cfg.score_tiers
+    notify.deliver, notify.refresh, llm.draft_reply = deliver, refresh, nothing
+    cfg.score_tiers = frozenset()
+    try:
+        yield
+    finally:
+        notify.deliver, notify.refresh, llm.draft_reply, cfg.score_tiers = saved
+
+
+def test_the_journal_says_what_became_of_every_post():
+    """Every way out of the pipeline, each with the stage, the model and the
+    prompt that decided it — the rejected ones most of all, since nothing else
+    keeps them."""
+    feed = "journal:feed"
+    order = "нужен " + gibberish(101)
+    texts = {
+        "order": order,
+        "repost": order,                                  # word for word, later
+        "chatter": "погода сегодня отличная",             # stage 1 says no
+        "smm": "нужен SMM для кофейни",                   # stage 2 rejects it
+        "nothing": "нужен совет, просто спрашиваю",       # not an offer of work
+        "empty": "нужен пустой ответ модели",             # an order with no fields
+    }
+    sent, refreshed = [], []
+
+    async def create(**kw):
+        return judge(kw)
+
+    async def go():
+        drain()
+        for key in ("order", "chatter", "smm", "nothing", "empty"):
+            assert await pipeline.sink(post(feed, key, texts[key], f"https://t.me/c/41/{key}"))
+        worker = asyncio.create_task(pipeline.run())
+        await _settle(lambda: not queued(feed))
+        # The repost after the original is an order, so it is folded before stage 2.
+        assert await pipeline.sink(post(feed, "repost", texts["repost"], "https://t.me/c/41/r"))
+        await _settle(lambda: not queued(feed))
+        await _restart(worker)
+
+    with provider(create), quick_pipeline(), wired(sent, refreshed):
+        asyncio.run(go())
+
+    got = {key: journalled(feed, key) for key in texts}
+    assert {k: (v["outcome"], v["reason"]) for k, v in got.items()} == {
+        "order": ("order", None), "repost": ("dup", None), "chatter": ("stage1", None),
+        "smm": ("rejected", "not_dev"), "nothing": ("not_order", None),
+        "empty": ("empty", None),
+    }, got
+    first = got["chatter"]["stage1"]
+    assert first["model"] == cfg.model_cheap and first["prompt"] == llm.PROMPTS["classify"]
+    assert first["size"] == 5 and sorted(v["stage1"]["pos"] for k, v in got.items()
+                                         if k != "repost") == [0, 1, 2, 3, 4], \
+        "which batch, how big, and where in it"
+    second = got["smm"]["stage2"]
+    assert second["model"] == cfg.model_smart and second["prompt"] == llm.PROMPTS["parse"]
+    assert second["answer"]["reject"] == "not_dev", "the answer as the model gave it"
+    assert got["nothing"]["stage2"]["answer"]["is_order"] is False, \
+        "a post that is no order at all keeps the answer that said so"
+    assert got["order"]["stage2"]["answer"]["tier"] == "a"
+    assert got["order"]["order_id"] and sent == [got["order"]["order_id"]]
+    assert got["repost"]["dup"] == {"order": got["order"]["order_id"], "how": "hash",
+                                    "ratio": 1.0, "before_stage_2": True}
+    assert got["repost"]["stage2"] is None, "folded before stage 2 was asked"
+    assert got["chatter"]["post"]["text"] == texts["chatter"] and "raw" not in got["chatter"]["post"]
+
+
+def test_a_fuzzy_repost_says_which_order_and_how_close():
+    """A reworded repost is folded after stage 2, and the journal keeps what it
+    was folded into and the ratio it cleared — the one way to find a fold of
+    two different orders."""
+    norm = dedup.normalize(dict(ORDER, role="Журнальный бэкенд"))
+    oid = store.insert_order(norm, ORDER, ["https://t.me/c/42/1"],
+                             client=dedup.client_key("@journalclient"))
+    reworded = dedup.normalize(dict(REPOST, role="Журнальный бэкенд"))
+    found = dedup.match(reworded, client="@journalclient")
+    assert found is not None and found[0] == oid and found[1] == "fuzzy"
+    assert cfg.dedup_ratio_client <= found[2] <= 1.0, found
+    assert dedup.find_duplicate(reworded, client="@journalclient") == oid, "the old name agrees"
+    text_hash = dedup.fingerprint("журнальный тест, хеш")
+    store.conn().execute("UPDATE orders SET text_hash = ? WHERE id = ?", (text_hash, oid))
+    assert dedup.match("совсем другое", text_hash) == (oid, "hash", 1.0)
+
+
+def test_no_post_is_lost_to_a_flaky_provider_and_restarts():
+    """What the journal exists to check, checked. The provider rate-limits,
+    errs, answers garbage and nothing at all, and the process is stopped three
+    times along the way; once the provider is healthy, every post handed over
+    has a verdict the journal can name, and every order among them a card."""
+    feed = "conserve:feed"
+    rng = random.Random(7)
+    state = {"flaky": True}
+    count = 36
+    wanted = {str(i) for i in range(0, count, 3)}
+    # Some posts the provider refuses outright for as long as it is flaky —
+    # the ones stage 2 strikes out on and sets aside for hours.
+    poison = {str(i) for i in range(0, count, 4)}
+    texts = {str(i): (f"нужен {gibberish(1000 + i)}" if str(i) in wanted
+                      else f"болтовня {gibberish(2000 + i, 3)}")
+             + (" яд" if str(i) in poison else "") for i in range(count)}
+    sent = []
+
+    async def create(**kw):
+        if state["flaky"]:
+            stage_1 = kw["messages"][0]["content"] == llm.CLASSIFY_PROMPT
+            if not stage_1 and " яд" in kw["messages"][1]["content"]:
+                raise moderated()
+            roll = rng.random()
+            if stage_1 and roll < 0.25:
+                # Refused the batch every time: stage 1 passes it through whole.
+                raise moderated()
+            if roll < 0.4:
+                raise api_error(429, {"error": {"message": "Rate limit exceeded"}})
+            if roll < 0.55:
+                raise api_error(503, {"error": {"message": "upstream error"}})
+            if roll < 0.65:
+                return answered("извините, не могу")
+            if roll < 0.7:
+                return answered("")
+        return judge(kw)
+
+    async def go():
+        drain()
+        for i in range(count):
+            assert await pipeline.sink(post(feed, str(i), texts[str(i)], f"https://t.me/c/43/{i}"))
+        worker = asyncio.create_task(pipeline.run())
+        for pause in (0.15, 0.3, 0.45):
+            await asyncio.sleep(pause)
+            worker = await _restart(worker)
+        await asyncio.sleep(0.3)
+        state["flaky"] = False
+        await _settle(lambda: not queued(feed), seconds=30)
+        await _restart(worker)
+
+    saved = pipeline.STRUCK_OUT_EVERY
+    pipeline.STRUCK_OUT_EVERY = 0.05
+    quiet = [logging.getLogger(name) for name in
+             ("src.tgparser.core.pipeline", "src.tgparser.core.llm")]
+    levels = [q.level for q in quiet]
+    for q in quiet:
+        q.setLevel(logging.CRITICAL)
+    try:
+        with provider(create, retry_min=0.01, retry_max=0.03), quick_pipeline(), wired(sent):
+            asyncio.run(go())
+    finally:
+        pipeline.STRUCK_OUT_EVERY = saved
+        for q, level in zip(quiet, levels, strict=True):
+            q.setLevel(level)
+
+    for i in range(count):
+        row = journalled(feed, str(i))
+        assert row["outcome"] in store.JOURNAL_FINAL, (i, row["outcome"], row["note"])
+        if str(i) in wanted:
+            assert row["outcome"] == "order", (i, row["outcome"], row["reason"], row["note"])
+            assert store.get_order(row["order_id"]) is not None
+            assert row["order_id"] in sent, f"order {row['order_id']} was stored and never sent"
+        else:
+            assert row["outcome"] in ("stage1", "not_order"), (i, row["outcome"])
+
+
+def test_what_a_source_turns_away_is_journalled_once_and_never_over_a_verdict():
+    """A Telegram message with nothing but a picture, a forum letter whose
+    subject reads as a contractor's, a subreddit post too old to be new: none
+    reaches the models, so the journal is the only place they show up."""
+    class Photo:
+        pass
+
+    class Message:
+        id, raw_text, media, sender = 77, "", Photo(), None
+        date = datetime.now(UTC)
+
+    chat = {"tg_id": -1009001, "username": "skipchat", "title": "Skip chat"}
+    assert asyncio.run(tg._offer(chat, Message())) is False
+    row = journalled(reader.source_key(-1009001), "77")
+    assert (row["outcome"], row["reason"], row["note"]) == ("skipped", "no_text", "Photo")
+    assert row["post"]["url"] == "https://t.me/skipchat/77"
+
+    promo = letter(x_discourse_topic_id="77001", body="We build n8n flows for you. DM me.\n",
+                   subject="[n8n Community] [Jobs] Integrator for hire")
+
+    async def mailbox():
+        return await mail._handle(promo, 5, collecting([]))
+
+    assert asyncio.run(mailbox()) == "self_promo"
+    row = journalled(mail.FORUMS[0].source, "77001")
+    assert (row["outcome"], row["reason"]) == ("skipped", "self_promo")
+    assert "We build n8n flows" in row["post"]["text"], "the whole letter, to read back"
+
+    now = time.time()
+    rows = [{"id": f"t3_jr{i}", "title": f"[Hiring] journal {i}", "body": "x",
+             "subreddit": "journalsub", "permalink": f"/r/journalsub/comments/jr{i}/x/",
+             "created_utc": iso(now - age)} for i, age in ((1, reddit.MAX_AGE + 3600), (2, 60))]
+    with subreddits("journalsub", at=int(now - 2 * reddit.MAX_AGE)):
+        source = reddit.RedditSource()
+        asyncio.run(source._poll(FakeFeed(rows), pipeline.sink))
+        drain()
+    row = journalled("reddit:journalsub", "jr1")
+    assert (row["outcome"], row["reason"]) == ("skipped", "too_old")
+    assert journalled("reddit:journalsub", "jr2")["outcome"] == "queued"
+
+    # A post read when it was new, and seen again as old a poll later, keeps
+    # what the pipeline made of it.
+    store.journal("reddit:journalsub", "jr2", "order", order_id=1)
+    pipeline.skipped(post("reddit:journalsub", "jr2", "x", "u"), "too_old")
+    assert journalled("reddit:journalsub", "jr2")["outcome"] == "order"
+
+
+def test_the_journal_outlives_a_claim_and_names_what_was_given_up():
+    """Kept JOURNAL_DAYS by its last write, and a post the week-long sweep
+    gives up on says so instead of vanishing from the queue."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp, other_database(f"{tmp}/journal.db"):
+        assert asyncio.run(pipeline.sink(post("keep:feed", "1", "нужен бот", "u1")))
+        assert asyncio.run(pipeline.sink(post("keep:feed", "2", "нужен сайт", "u2")))
+        conn = store.conn()
+        conn.execute("UPDATE pending SET at = at - ? WHERE external_id = '1'",
+                     (store.CLAIM_KEEP + 60,))
+        conn.execute("UPDATE journal SET updated = updated - ? WHERE external_id = '2'",
+                     (cfg.journal_days * 86400 + 60,))
+        conn.commit()
+        quiet = logging.getLogger("src.tgparser.core.store")
+        level = quiet.level
+        quiet.setLevel(logging.CRITICAL)
+        try:
+            store.prune_seen()
+        finally:
+            quiet.setLevel(level)
+        assert store.journal_row("keep:feed", "1")["outcome"] == "gave_up"
+        assert store.journal_row("keep:feed", "2") is None, "past JOURNAL_DAYS, gone"
+
+        saved = cfg.journal_days
+        cfg.journal_days = 0
+        try:
+            assert asyncio.run(pipeline.sink(post("keep:feed", "3", "нужен бот", "u3")))
+            assert store.journal_row("keep:feed", "3") is None, "0 keeps no journal at all"
+        finally:
+            cfg.journal_days = saved
+
+
+def test_a_journal_that_will_not_write_costs_no_post():
+    """Bookkeeping: a journal the database refuses is logged, and the post
+    goes on to its card as if nothing happened."""
+    feed = "nojournal:feed"
+    sent = []
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    async def create(**kw):
+        return judge(kw)
+
+    async def go():
+        drain()
+        assert await pipeline.sink(post(feed, "1", "нужен " + gibberish(303), "https://t.me/c/44/1"))
+        worker = asyncio.create_task(pipeline.run())
+        await _settle(lambda: not queued(feed))
+        await _restart(worker)
+
+    saved = store.journal, store.journal_open
+    store.journal = store.journal_open = broken
+    quiet = logging.getLogger("src.tgparser.core.pipeline")
+    level = quiet.level
+    quiet.setLevel(logging.CRITICAL)
+    try:
+        with provider(create), quick_pipeline(), wired(sent):
+            asyncio.run(go())
+    finally:
+        store.journal, store.journal_open = saved
+        quiet.setLevel(level)
+    assert len(sent) == 1, "the card went out all the same"
+
+
+def test_journal_refuses_what_it_has_no_column_for():
+    """A typo in an outcome or a field is a bug to hear about at once, not a
+    row quietly written wrong."""
+    for bad in (lambda: store.journal("x:y", "1", "ordr"),
+                lambda: store.journal("x:y", "1", "order", tier="a")):
+        try:
+            bad()
+        except ValueError:
+            continue
+        raise AssertionError("an unknown outcome or field was written")
 
 
 for name, fn in sorted(globals().items()):

@@ -24,7 +24,7 @@ from telethon.errors import FloodWaitError, RPCError, UserAlreadyParticipantErro
 from telethon.sessions import StringSession
 from telethon.tl import types
 
-from ...core import registry
+from ...core import pipeline, registry
 from ...core.config import cfg
 from ...core.models import Post
 from ...core.registry import Sink
@@ -219,6 +219,18 @@ class TelegramSource:
         """
         text = (msg.raw_text or "").strip()
         if not text:
+            if getattr(msg, "media", None) is not None:
+                # A brief sent as a screenshot or a file with no caption: the
+                # models read text only, so this is where such an order is lost.
+                # Journalled, so how often that happens is a number, not a guess.
+                pipeline.skipped(Post(
+                    source=source_key(source["tg_id"]),
+                    external_id=str(msg.id),
+                    text="",
+                    url=link_for(source["tg_id"], source["username"], msg.id),
+                    author=_sender_handle(msg),
+                    created_at=int(msg.date.timestamp()) if getattr(msg, "date", None) else 0,
+                ), "no_text", type(msg.media).__name__)
             return False
         ctx = self._context[source["tg_id"]]
         context = tuple(ctx)

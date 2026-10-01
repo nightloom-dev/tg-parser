@@ -14,6 +14,9 @@ one file to copy off the box.
   telegram.jsonl  every message with text from every chat in `sources`, oldest
                   first per chat, in the row shape `scripts/replay.py run` reads
                   — plus `prod`, what production did with it (below)
+  journal.jsonl   the `journal` table, every source: each post's text, what
+                  each stage made of it, which model said so, under which
+                  prompt — the rejected ones included
   orders.jsonl    the `orders` table: what got through, its text and payload
   stats.jsonl     the daily counters, the funnel stage by stage
   manifest.json   per chat: read, media without text, verdicts, errors
@@ -29,6 +32,9 @@ one file to copy off the box.
   missed    below the cursor and never read — the reader lost it
   null      too old to tell: claims are kept a week, and nothing posted before
             the chat was added was ever read
+
+When the journal has the message, `outcome` and `reason` carry its exact
+verdict too — `stage1`, `not_order`, `rejected` with the reason, and so on.
 
 The session. The bot's own TG_SESSION used from a second process while the bot
 is connected can get the key revoked by Telegram (AUTH_KEY_DUPLICATED), and the
@@ -85,6 +91,7 @@ class Known:
     orders: dict[str, tuple[int, str]] = field(default_factory=dict)  # link -> (id, tier)
     seen: dict[str, set[str]] = field(default_factory=dict)           # source -> external ids
     queued: dict[str, set[str]] = field(default_factory=dict)
+    journal: dict[tuple[str, str], tuple[str, str | None]] = field(default_factory=dict)
     horizon: float = 0.0
 
 
@@ -112,10 +119,22 @@ def _known(db: sqlite3.Connection) -> Known:
         known.seen.setdefault(row["source"], set()).add(row["external_id"])
     for row in db.execute("SELECT source, external_id FROM pending"):
         known.queued.setdefault(row["source"], set()).add(row["external_id"])
+    if "journal" in _tables(db):
+        for row in db.execute("SELECT source, external_id, outcome, reason FROM journal"
+                              " WHERE source LIKE 'telegram:%'"):
+            known.journal[(row["source"], row["external_id"])] = (row["outcome"], row["reason"])
     return known
 
 
 def _verdict(known: Known, chat: sqlite3.Row, msg_id: int, at: int, url: str) -> dict:
+    said = known.journal.get((tg.source_key(chat["tg_id"]), str(msg_id)))
+    out = _prod(known, chat, msg_id, at, url)
+    if said is not None:
+        out.update(outcome=said[0], reason=said[1])
+    return out
+
+
+def _prod(known: Known, chat: sqlite3.Row, msg_id: int, at: int, url: str) -> dict:
     if url in known.orders:
         order_id, tier = known.orders[url]
         return {"prod": "order", "order_id": order_id, "tier": tier}
@@ -272,6 +291,23 @@ def _line(report: dict) -> str:
     return " · ".join(parts)
 
 
+def _journal(db: sqlite3.Connection, out: Path) -> Counter:
+    """The whole journal, its JSON columns decoded; the outcomes counted per
+    platform. Nothing when the database predates the journal."""
+    outcomes = Counter()
+    with (out / "journal.jsonl").open("w", encoding="utf-8") as fh:
+        if "journal" not in _tables(db):
+            return outcomes
+        for row in db.execute("SELECT * FROM journal ORDER BY id"):
+            item = dict(row)
+            for key in ("post", "stage1", "stage2", "dup"):
+                if item.get(key):
+                    item[key] = json.loads(item[key])
+            fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+            outcomes[f"{row['source'].split(':', 1)[0]}:{row['outcome']}"] += 1
+    return outcomes
+
+
 def _orders(db: sqlite3.Connection, out: Path) -> int:
     n = 0
     with (out / "orders.jsonl").open("w", encoding="utf-8") as fh:
@@ -335,6 +371,7 @@ def main() -> None:
     else:
         reports = asyncio.run(_telegram(db, _known(db), args, args.out))
 
+    journal = _journal(db, args.out)
     orders = _orders(db, args.out)
     funnel = _stats(db, args.out, max(args.days, 28))
 
@@ -351,6 +388,7 @@ def main() -> None:
         "messages": sum(r.get("messages", 0) for r in reports),
         "prod": dict(total),
         "orders": orders,
+        "journal": dict(sorted(journal.items())),
         "funnel": {k: funnel[k] for k in sorted(funnel, key=lambda k: (
             FUNNEL.index(k) if k in FUNNEL else len(FUNNEL), k))},
     }
@@ -369,6 +407,9 @@ def main() -> None:
     if total.get("missed"):
         print("  ^ read by nobody while the bot was up: worth a look first")
     print("  funnel: " + " → ".join(f"{k} {v}" for k, v in manifest["funnel"].items()))
+    if journal:
+        print(f"  journal: {sum(journal.values())} posts, "
+              + " · ".join(f"{k} {v}" for k, v in sorted(journal.items())))
     if failed := [r for r in reports if "error" in r]:
         print(f"  {len(failed)} chat(s) failed, see manifest.json")
     print(f"\nwrote {args.out}/ and {archive}")

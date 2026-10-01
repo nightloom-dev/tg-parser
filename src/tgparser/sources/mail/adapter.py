@@ -44,7 +44,7 @@ from datetime import UTC
 from email.message import EmailMessage
 from typing import NamedTuple
 
-from ...core import notify, registry, store
+from ...core import notify, pipeline, registry, store
 from ...core.models import Post
 from ...core.registry import Sink
 from . import store as mail_store
@@ -316,7 +316,11 @@ def examine(raw: bytes) -> tuple[str, Forum | None, Post | None]:
     topic_id = _get(msg, H_TOPIC) or _get(msg, "Message-Id")
     if not topic_id:
         return "no_topic", forum, None
+    return "ok", forum, _post(msg, forum, subject, sender, topic_id)
 
+
+def _post(msg: EmailMessage, forum: Forum, subject: str, sender: str, topic_id: str) -> Post:
+    """The first post of a topic, as the pipeline will read it."""
     title = title_of(subject, forum)
     try:
         sent = email.utils.parsedate_to_datetime(_get(msg, "Date"))
@@ -325,7 +329,7 @@ def examine(raw: bytes) -> tuple[str, Forum | None, Post | None]:
         sent_at = (sent if sent.tzinfo else sent.replace(tzinfo=UTC)).timestamp()
     except (TypeError, ValueError, IndexError, OverflowError):
         sent_at = 0.0
-    return "ok", forum, Post(
+    return Post(
         source=forum.source,
         external_id=topic_id,
         # The title first: on a job board it is half the order ("n8n expert for
@@ -537,6 +541,8 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
         # were replies. `self_promo` lands in the same bucket a freelancer
         # advertising in a Telegram chat does.
         store.bump(forum.source, f"rej:{verdict}")
+        if verdict in JOURNALLED:
+            _journal(raw, uid, forum, verdict)
         return verdict
     key = topic_key(post)
     if not mail_store.claim_topic(key):
@@ -560,6 +566,26 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
         _last_lag = time.time() - post.created_at
     log.info("new topic %s · %s", key, post.raw["title"][:80])
     return "queued"
+
+
+# The verdicts that are a judgement about a first post, and so could be wrong
+# about an order: a subject that only reads like a contractor's, a topic
+# without the header that names it. Their whole text goes to the journal, so a
+# client the word list took for a freelancer can be found. Replies, digests and
+# our own posts are what the headers settle beyond doubt.
+JOURNALLED = frozenset({"self_promo", "no_topic"})
+
+
+def _journal(raw: bytes, uid: int, forum: Forum, verdict: str) -> None:
+    try:
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        subject = _get(msg, "Subject")
+        topic_id = _get(msg, H_TOPIC) or _get(msg, "Message-Id") or f"uid:{uid}"
+        post = _post(msg, forum, subject, _get(msg, H_SENDER), topic_id)
+    except Exception:
+        log.warning("letter %s: could not be read for the journal", uid, exc_info=True)
+        return
+    pipeline.skipped(post, verdict, subject)
 
 
 async def _cycle(sink: Sink) -> None:

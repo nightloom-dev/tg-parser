@@ -21,7 +21,9 @@ the one provider there used to be.
 
 import asyncio
 import contextlib
+import contextvars
 import email.utils
+import hashlib
 import html
 import json
 import logging
@@ -39,6 +41,14 @@ from .config import cfg
 log = logging.getLogger(__name__)
 
 _clients: dict[str, AsyncOpenAI] = {}
+
+# The last answer a _json_call got in this task: {"model": who served it,
+# "data": the object, as the caller goes on to shape it}. The journal reads it
+# after classify and parse, which return only what the pipeline acts on. Per
+# task, so two posts at stage 2 at once never read each other's; set to None
+# by whoever reads it before the call, so a call that got no answer leaves
+# nothing behind to be mistaken for one.
+last_answer: contextvars.ContextVar[dict | None] = contextvars.ContextVar("llm_last", default=None)
 
 
 def client(provider: str = config.DEFAULT_PROVIDER) -> AsyncOpenAI:
@@ -272,6 +282,14 @@ Return JSON only, keys in this order — the reasons first, the number last:
 "fit" and "gaps" are what the person reading the card sees as the reason for the \
 score: in Russian, two to four words each, at most three of each. "gaps" leaves out \
 the order's own red_flags — the card shows those already."""
+
+def _version(prompt: str) -> str:
+    return hashlib.blake2s(prompt.encode(), digest_size=4).hexdigest()
+
+
+# Which wording of each gate a verdict was given under, for the journal: the
+# same post read before and after a prompt edit is the edit's whole test.
+PROMPTS = {"classify": _version(CLASSIFY_PROMPT), "parse": _version(PARSE_PROMPT)}
 
 SCORE_LEVELS = range(1, 6)
 # Whatever the model put in "score", a stale order is never read as worth answering.
@@ -1129,6 +1147,7 @@ async def _json_call(
         gate.answered += 1
         gate.refusals = 0
         _answered[spec] = _answered.get(spec, 0) + 1
+        last_answer.set({"model": served_by, "data": data})
         await _health(None, gate, spec)
         await _billed(spec, chain, one)
         return data
@@ -1167,12 +1186,13 @@ async def classify(texts: list[str]) -> list[bool]:
         )
     except Stalled:
         raise
-    except Exception:
+    except Exception as exc:
         # Recall over precision: a broken classifier must not silently swallow
         # orders, so an unclassifiable batch goes through to stage 2 whole. A
         # model that is down never gets here — or every batch of the outage
         # would be billed to stage 2 one post at a time.
         log.exception("stage-1 failed, passing batch through")
+        last_answer.set({"model": None, "fallback": f"{type(exc).__name__}: {exc}"[:300]})
         return [True] * len(texts)
     hits = _ids(data) or set()
     return [i in hits for i in range(len(texts))]

@@ -126,7 +126,48 @@ CREATE TABLE IF NOT EXISTS stats (
     n      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, source, kind)
 ) WITHOUT ROWID;
+
+-- What became of every post, and why: one row per post, whatever the outcome.
+-- The queue forgets a post the moment it has a verdict and `stats` keeps only
+-- numbers, so without this a post stage 1 threw away left nothing to read back
+-- — not the text, not which model said no, not to which prompt. Kept
+-- JOURNAL_DAYS, longer than a claim, and written so that a failed write never
+-- costs the post it describes (see pipeline._journal).
+CREATE TABLE IF NOT EXISTS journal (
+    id          INTEGER PRIMARY KEY,
+    source      TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    at          INTEGER NOT NULL,   -- when the pipeline (or a source) first had it
+    updated     INTEGER NOT NULL,
+    -- skipped | queued | stage1 | passed | not_order | rejected | empty
+    -- | unparsed | dup | order | gave_up | unreadable. See JOURNAL_OUTCOMES.
+    outcome     TEXT NOT NULL,
+    reason      TEXT,               -- stage 2's reject, or why a source skipped it
+    note        TEXT,               -- free text: the last error, a skip's detail
+    post        TEXT,               -- json: the Post as the models saw it, minus `raw`
+    stage1      TEXT,               -- json: model, prompt, batch, pos, size
+    stage2      TEXT,               -- json: model, prompt, the answer as parsed
+    order_id    INTEGER,
+    dup         TEXT,               -- json: the order it was folded into, how, ratio
+    tries       INTEGER NOT NULL DEFAULT 0,  -- attempts that ended without a verdict
+    UNIQUE (source, external_id)
+);
+CREATE INDEX IF NOT EXISTS journal_updated ON journal (updated);
 """
+
+# Every value `journal.outcome` takes. A post the pipeline was handed ends in
+# one of FINAL, or is still in `pending`; one a source turned away is `skipped`.
+JOURNAL_OUTCOMES = (
+    "skipped", "queued", "stage1", "passed", "not_order", "rejected", "empty",
+    "unparsed", "dup", "order", "gave_up", "unreadable",
+)
+JOURNAL_FINAL = frozenset({
+    "stage1", "not_order", "rejected", "empty", "dup", "order", "gave_up", "unreadable",
+})
+# The columns journal() writes, and which of them hold JSON.
+_JOURNAL_FIELDS = frozenset({"reason", "note", "post", "stage1", "stage2", "order_id", "dup",
+                             "tries"})
+_JOURNAL_JSON = frozenset({"stage1", "stage2", "dup"})
 
 _db: sqlite3.Connection
 
@@ -346,7 +387,8 @@ def _posts(ids: list[int]) -> list[sqlite3.Row]:
     if not ids:
         return []
     return _db.execute(
-        f"SELECT id, post, order_id FROM pending WHERE id IN ({_marks(ids)}) ORDER BY id", ids
+        f"SELECT id, source, external_id, post, order_id FROM pending"
+        f" WHERE id IN ({_marks(ids)}) ORDER BY id", ids
     ).fetchall()
 
 
@@ -449,13 +491,24 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     for row in stale:
         log.error("gave up on %s/%s: queued for a week, %d tries without a verdict",
                   row["source"], row["external_id"], row["fails"])
+        if _journal_on():
+            _db.execute(
+                "UPDATE journal SET outcome = 'gave_up', updated = ?"
+                " WHERE source = ? AND external_id = ?",
+                (now(), row["source"], row["external_id"]),
+            )
     _db.execute("DELETE FROM pending WHERE at < ?", (now() - max_age,))
+    # By its last word, not its first: a post still being retried is not old.
+    # Swept whatever JOURNAL_DAYS says now, so turning it to 0 empties it too.
+    journal = _db.execute(
+        "DELETE FROM journal WHERE updated < ?", (now() - cfg.journal_days * 86400,)
+    ).rowcount
     _db.commit()
     # Only when it removed something: the sweep runs hourly, and twenty-four
     # lines a day of "nothing to do" is a tenth of the buffer /logs reads from.
-    if claims or orders or sent:
-        log.info("retention: %d claim(s), %d order(s), %d delivery row(s) removed",
-                 claims, orders, sent)
+    if claims or orders or sent or journal:
+        log.info("retention: %d claim(s), %d order(s), %d delivery row(s), %d journal"
+                 " row(s) removed", claims, orders, sent, journal)
 
 
 # --- delivery targets --------------------------------------------------------
@@ -702,6 +755,94 @@ def order_payloads(first_day: str, last_day: str) -> list[dict]:
         (int(start.timestamp()), int(end.timestamp())),
     )
     return [json.loads(r["payload"]) for r in rows]
+
+
+# --- the journal -------------------------------------------------------------
+
+def _journal_on() -> bool:
+    return cfg.journal_days > 0
+
+
+def journal_open(source: str, external_id: str, post: str) -> None:
+    """A post entering the queue: a fresh row, whatever an earlier pass left.
+
+    A post can come round again — its claim expired, or replay.py reading the
+    same capture once more — and the row then describes this pass only.
+    """
+    if not _journal_on():
+        return
+    t = now()
+    _db.execute(
+        "INSERT INTO journal (source, external_id, at, updated, outcome, post)"
+        " VALUES (?,?,?,?, 'queued', ?)"
+        " ON CONFLICT(source, external_id) DO UPDATE SET at = excluded.at,"
+        " updated = excluded.updated, outcome = 'queued', post = excluded.post,"
+        " reason = NULL, note = NULL, stage1 = NULL, stage2 = NULL, order_id = NULL,"
+        " dup = NULL, tries = 0",
+        (source, external_id, t, t, post),
+    )
+    _db.commit()
+
+
+def journal(source: str, external_id: str, outcome: str | None = None, *,
+            post_if_new: str | None = None, **fields) -> None:
+    """Record what became of a post: `outcome`, and only the fields named.
+
+    A field left out keeps what an earlier stage wrote, so stage 2 does not
+    erase what stage 1 said. A post with no row — queued before the journal
+    existed, or by a version that did not write one — gets one here, with
+    `post_if_new` as its text.
+    """
+    if not _journal_on():
+        return
+    if outcome is not None and outcome not in JOURNAL_OUTCOMES:
+        raise ValueError(f"{outcome!r} is not a journal outcome")
+    if unknown := set(fields) - _JOURNAL_FIELDS:
+        raise ValueError(f"not journal fields: {', '.join(sorted(unknown))}")
+    values = {k: json.dumps(v, ensure_ascii=False, default=str)
+              if k in _JOURNAL_JSON and v is not None else v for k, v in fields.items()}
+    if outcome is not None:
+        values["outcome"] = outcome
+    values["updated"] = now()
+    sets = ", ".join(f"{k} = ?" for k in values)
+    cur = _db.execute(f"UPDATE journal SET {sets} WHERE source = ? AND external_id = ?",
+                      [*values.values(), source, external_id])
+    if cur.rowcount == 0:
+        values.setdefault("outcome", "queued")
+        values.setdefault("post", post_if_new)
+        values["at"] = values["updated"]
+        _db.execute(
+            f"INSERT INTO journal (source, external_id, {', '.join(values)})"
+            f" VALUES (?,?,{','.join('?' * len(values))})"
+            " ON CONFLICT(source, external_id) DO NOTHING",
+            [source, external_id, *values.values()],
+        )
+    _db.commit()
+
+
+def journal_skip(source: str, external_id: str, post: str, reason: str,
+                 note: str | None = None) -> None:
+    """A post a source turned away before the queue. Never over a row that
+    says more: a post read when it was new and skipped as old a poll later
+    keeps what the pipeline made of it."""
+    if not _journal_on():
+        return
+    t = now()
+    _db.execute(
+        "INSERT INTO journal (source, external_id, at, updated, outcome, reason, note, post)"
+        " VALUES (?,?,?,?, 'skipped', ?,?,?)"
+        " ON CONFLICT(source, external_id) DO UPDATE SET updated = excluded.updated,"
+        " reason = excluded.reason, note = excluded.note, post = excluded.post"
+        " WHERE journal.outcome = 'skipped'",
+        (source, external_id, t, t, reason, note, post),
+    )
+    _db.commit()
+
+
+def journal_row(source: str, external_id: str) -> sqlite3.Row | None:
+    return _db.execute(
+        "SELECT * FROM journal WHERE source = ? AND external_id = ?", (source, external_id)
+    ).fetchone()
 
 
 def claim_recap(recap_day: str) -> bool:

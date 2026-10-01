@@ -87,6 +87,56 @@ def _load(raw: str) -> Post:
     return Post(**data)
 
 
+def _lean(post: Post) -> str:
+    """The post as the journal keeps it: what the models read, without `raw`,
+    which is the platform's whole payload again — a Hacker News hit carries
+    the comment twice over, in HTML."""
+    data = dataclasses.asdict(post)
+    data.pop("raw", None)
+    return json.dumps(data, ensure_ascii=False, default=str)
+
+
+def _journal(post: Post, outcome: str | None, **fields) -> None:
+    """What became of `post`, to the journal (store.journal). Bookkeeping: a
+    write the database will not take is logged and costs the post nothing."""
+    try:
+        store.journal(post.source, post.external_id, outcome, post_if_new=_lean(post), **fields)
+    except Exception:
+        log.warning("journal: could not record %s for %s/%s", outcome or "a try",
+                    post.source, post.external_id, exc_info=True)
+
+
+def skipped(post: Post, reason: str, note: str | None = None) -> None:
+    """A post a source turned away before the queue — a message with no text,
+    a letter whose subject reads as self-promotion, a post too old to be new.
+
+    The other half of `sink` for the journal: what never reached the models is
+    exactly what nobody would otherwise know was lost. Never raises.
+    """
+    try:
+        store.journal_skip(post.source, post.external_id, _lean(post), reason, note)
+    except Exception:
+        log.warning("journal: could not record %s/%s as skipped", post.source,
+                    post.external_id, exc_info=True)
+
+
+def stage_2_outcome(payload: dict | None) -> tuple[str, str | None]:
+    """What stage 2's answer means for delivery: (outcome, reject reason).
+
+    `order` goes on to dedup and a card; `not_order`, `rejected` and `empty`
+    end there. scripts/eval.py reads answers through this too, so what it
+    measures is what the bot does.
+    """
+    if payload is None:
+        return "not_order", None
+    reason = payload.get("reject")
+    if reason in llm.DROP_REASONS:
+        return "rejected", reason
+    if not dedup.normalize(payload):
+        return "empty", reason
+    return "order", reason
+
+
 async def sink(post: Post) -> bool:
     """Take one normalised post from a source. False if it is old news.
 
@@ -98,6 +148,7 @@ async def sink(post: Post) -> bool:
     """
     if not store.admit(post.source, post.external_id, _dump(post)):
         return False
+    _open(post)
     store.bump(post.source, "seen")
     if _arrived is not None:
         _arrived.set()
@@ -107,8 +158,18 @@ async def sink(post: Post) -> bool:
 def enqueue(post: Post) -> None:
     """Queue a post without claiming it. For scripts/replay.py only."""
     store.enqueue(post.source, post.external_id, _dump(post))
+    _open(post)
     if _arrived is not None:
         _arrived.set()
+
+
+def _open(post: Post) -> None:
+    """The journal row of a post that has just been queued."""
+    try:
+        store.journal_open(post.source, post.external_id, _lean(post))
+    except Exception:
+        log.warning("journal: could not open a row for %s/%s", post.source,
+                    post.external_id, exc_info=True)
 
 
 def waiting() -> int:
@@ -157,6 +218,8 @@ async def _collapse(post: Post, text_hash: str) -> bool:
         links = _fold(existing, post) if existing is not None else None
     if existing is None:
         return False
+    _journal(post, "dup", order_id=existing,
+             dup={"order": existing, "how": "hash", "ratio": 1.0, "before_stage_2": True})
     log.info("%s: exact repost of order %s, stage 2 skipped", post.source, existing)
     await _show_links(existing, links)
     return True
@@ -170,10 +233,12 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         # empty. Dropped — silently until now, which is how a prompt that quietly
         # stopped filling those fields would read as a feed gone quiet.
         log.warning("%s: parsed order has nothing to identify it by, dropped", post.source)
+        _journal(post, "empty")
         return
     async with _publish_lock:
-        existing = dedup.find_duplicate(norm, text_hash, payload.get("client"))
-        if existing is not None:
+        found = dedup.match(norm, text_hash, payload.get("client"))
+        existing = found[0] if found else None
+        if found is not None:
             links = _fold(existing, post)
         else:
             order_id = store.insert_order(
@@ -181,11 +246,14 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                 post.text, pending_id=_current.get(),
             )
             store.bump(post.source, "orders" if payload.get("tier") == "a" else "maybe")
-    if existing is not None:
+    if found is not None:
+        _journal(post, "dup", order_id=existing,
+                 dup={"order": existing, "how": found[1], "ratio": found[2]})
         log.info("%s: repeats order %s, %d link(s) on it now",
                  post.source, existing, len(links or []))
         await _show_links(existing, links)
         return
+    _journal(post, "order", order_id=order_id, reason=payload.get("reject"))
     log.info("order %s from %s · tier %s · %s", order_id, post.source,
              payload.get("tier", "a"), str(payload.get("title") or payload.get("role") or "?")[:60])
     await _complete(order_id, payload, post)
@@ -242,6 +310,7 @@ async def _handle(post: Post) -> None:
     if await _collapse(post, text_hash):
         return
     async with _parse_slots:
+        llm.last_answer.set(None)
         try:
             payload = await llm.parse(post.context, post.text, post.about)
         except Exception as exc:
@@ -250,16 +319,23 @@ async def _handle(post: Post) -> None:
             raise NoVerdict(f"{type(exc).__name__}: {exc}") from exc
         # Once the verdict is in, not before a call that may wait out a night.
         store.bump(post.source, "smart")
+    answer = llm.last_answer.get() or {}
+    outcome, reason = stage_2_outcome(payload)
+    # The whole answer, the tier and the verbatim quote included: "why did this
+    # not come through" is answered here or nowhere.
+    _journal(post, outcome if outcome != "order" else None, reason=reason,
+             stage2={"model": answer.get("model"), "prompt": llm.PROMPTS["parse"],
+                     "answer": answer.get("data", payload)})
     if payload is None:
         # Not an offer of work at all. Counted, because a source that produces
         # nothing but these is the source worth removing.
         store.bump(post.source, "dropped")
         log.info("%s: not an offer of work", post.source)
         return
-    if reason := payload.get("reject"):
+    if reason:
         # Per-reason, so /stats can show what the strict gate is actually catching.
         store.bump(post.source, f"rej:{reason}")
-        if reason in llm.DROP_REASONS:
+        if outcome == "rejected":
             # Not work we take: self-promo, ads, digests, bait, non-dev roles, jobs.
             # Counted, not delivered — nobody wants these in either feed.
             log.info("%s: rejected as %s, not delivered", post.source, reason)
@@ -293,13 +369,13 @@ async def _process(pending_id: int, post: Post, order_id: int | None = None) -> 
         raise
     except NoVerdict as exc:
         log.warning("%s: stage 2 gave no verdict on %s: %s", post.source, post.url, exc)
-        _setback(pending_id, post, cfg.model_smart, stage=1)
-    except Exception:
+        _setback(pending_id, post, cfg.model_smart, stage=1, error=str(exc))
+    except Exception as exc:
         # Past stage 2. The order is stored and the row knows it, so the next
         # try goes straight to the card, and whoever already has it is skipped.
         log.exception("%s: post %s failed after stage 2, will try again",
                       post.source, post.external_id)
-        _setback(pending_id, post, None, stage=1)
+        _setback(pending_id, post, None, stage=1, error=f"{type(exc).__name__}: {exc}")
     else:
         store.done([pending_id])
         _marks.pop(pending_id, None)
@@ -307,7 +383,8 @@ async def _process(pending_id: int, post: Post, order_id: int | None = None) -> 
         _running.discard(pending_id)
 
 
-def _setback(pending_id: int, post: Post, model: str | None, stage: int) -> None:
+def _setback(pending_id: int, post: Post, model: str | None, stage: int,
+             error: str | None = None) -> None:
     """Set a post aside after a try without a verdict, and decide what next.
 
     The one question is whose fault it was. If `model` has answered other posts
@@ -329,10 +406,13 @@ def _setback(pending_id: int, post: Post, model: str | None, stage: int) -> None
     if row is None:
         return
     fails, strikes = row["fails"] + 1, row["strikes"] + strike
+    note = error[:500] if error else None
     if stage == 0 and strikes >= STRIKES:
         log.warning("%s: stage 1 keeps failing on %s alone, passing it through",
                     post.source, post.url)
         store.screened([pending_id], [])
+        _journal(post, "passed", tries=fails, note=note,
+                 stage1={"prompt": llm.PROMPTS["classify"], "struck_out": True})
         _marks.pop(pending_id, None)
         if _wake is not None:
             _wake.set()
@@ -346,6 +426,10 @@ def _setback(pending_id: int, post: Post, model: str | None, stage: int) -> None
                       " trying it again every %dh", post.source, post.url, fails,
                       STRUCK_OUT_EVERY // 3600)
     store.set_aside(pending_id, time.time() + delay, strike)
+    # `unparsed` only on stage 2's own strike-out: a card Telegram would not
+    # take, after the order is stored, is still the order it is.
+    _journal(post, "unparsed" if stage == 1 and strike and strikes >= STRIKES else None,
+             tries=fails, note=note)
     if _wake is not None:
         _wake.set()
 
@@ -401,6 +485,7 @@ def _dispatch() -> None:
             # Only a row written by some other version could do this, and
             # reading it again would fail the same way.
             log.exception("queued post %s cannot be read, dropped", row["id"])
+            _unreadable(row)
             store.done([row["id"]])
             continue
         _running.add(row["id"])
@@ -441,8 +526,17 @@ async def _next_batch() -> list[tuple[int, Post]]:
             batch.append((row["id"], _load(row["post"])))
         except Exception:
             log.exception("queued post %s cannot be read, dropped", row["id"])
+            _unreadable(row)
             store.done([row["id"]])
     return batch
+
+
+def _unreadable(row) -> None:
+    try:
+        store.journal(row["source"], row["external_id"], "unreadable", note=str(row["post"])[:500])
+    except Exception:
+        log.warning("journal: could not record queued post %s as unreadable", row["id"],
+                    exc_info=True)
 
 
 async def _screen(batch: list[tuple[int, Post]]) -> None:
@@ -450,6 +544,7 @@ async def _screen(batch: list[tuple[int, Post]]) -> None:
     posts = [post for _, post in batch]
     for pid, _ in batch:
         _marks.setdefault(pid, llm.answered(cfg.model_cheap))
+    llm.last_answer.set(None)
     try:
         mask = await llm.classify([p.text for p in posts])
     except llm.Stalled as exc:
@@ -457,7 +552,7 @@ async def _screen(batch: list[tuple[int, Post]]) -> None:
         # meanwhile. Set aside, not held: the next batch is somebody else's.
         log.warning("stage-1 got no answer for %d post(s), set aside: %s", len(batch), exc)
         for pid, post in batch:
-            _setback(pid, post, cfg.model_cheap, stage=0)
+            _setback(pid, post, cfg.model_cheap, stage=0, error=str(exc))
         return
     hits = [(pid, post) for (pid, post), keep in zip(batch, mask, strict=True) if keep]
     # Nothing is written until stage 1 has answered, so a batch that waited out
@@ -467,6 +562,15 @@ async def _screen(batch: list[tuple[int, Post]]) -> None:
                    (pid for (pid, _), keep in zip(batch, mask, strict=True) if not keep))
     for pid, _ in batch:
         _marks.pop(pid, None)
+    # Which model, which prompt, and where in which batch: a post that only
+    # ever loses at the end of a full batch is a finding about the batch.
+    answer = llm.last_answer.get() or {}
+    said = {"model": answer.get("model"), "prompt": llm.PROMPTS["classify"],
+            "batch": batch[0][0], "size": len(batch)}
+    if answer.get("fallback"):
+        said["fallback"] = answer["fallback"]
+    for pos, ((_, post), keep) in enumerate(zip(batch, mask, strict=True)):
+        _journal(post, "passed" if keep else "stage1", stage1=dict(said, pos=pos))
     if hits and _wake is not None:
         # Started by the dispatcher, like every post past stage 1.
         _wake.set()
