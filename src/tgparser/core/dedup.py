@@ -71,7 +71,16 @@ def client_key(client: str | None) -> str | None:
 
 
 def find_duplicate(norm: str, text_hash: str = "", client: str | None = None) -> int | None:
-    """The order this one repeats, or None.
+    """The order this one repeats, or None. See match()."""
+    found = match(norm, text_hash, client)
+    return found[0] if found else None
+
+
+def match(norm: str, text_hash: str = "", client: str | None = None
+          ) -> tuple[int, str, float] | None:
+    """The order this one repeats, how it was told — `hash` or `fuzzy` — and,
+    for a fuzzy one, the ratio it cleared; None when it repeats nothing. The
+    journal keeps the last two, so a wrong fold can be told from a right one.
 
     Cheapest signal first:
       1. the message hash — an exact repost, whatever the parse made of it;
@@ -88,7 +97,7 @@ def find_duplicate(norm: str, text_hash: str = "", client: str | None = None) ->
     window has to grow past that.
     """
     if text_hash and (hit := store.order_by_hash(text_hash, cfg.dedup_window)) is not None:
-        return hit
+        return hit, "hash", 1.0
     who = client_key(client)
     marks = shingles(norm)
     # b is what SequenceMatcher indexes; set_seq1 per row reuses that index.
@@ -100,6 +109,6 @@ def find_duplicate(norm: str, text_hash: str = "", client: str | None = None) ->
         matcher.set_seq1(row["norm"])
         if matcher.real_quick_ratio() < floor:
             continue
-        if matcher.ratio() >= floor:
-            return int(row["id"])
+        if (ratio := matcher.ratio()) >= floor:
+            return int(row["id"]), "fuzzy", round(ratio, 3)
     return None

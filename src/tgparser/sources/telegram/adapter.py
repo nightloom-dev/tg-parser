@@ -24,7 +24,7 @@ from telethon.errors import FloodWaitError, RPCError, UserAlreadyParticipantErro
 from telethon.sessions import StringSession
 from telethon.tl import types
 
-from ...core import registry
+from ...core import pipeline, registry
 from ...core.config import cfg
 from ...core.models import Post
 from ...core.registry import Sink
@@ -219,6 +219,13 @@ class TelegramSource:
         """
         text = (msg.raw_text or "").strip()
         if not text:
+            if getattr(msg, "media", None) is not None:
+                self._skipped(source, msg)
+            # Nothing to read, and nothing to read again, so behind the cursor
+            # with it. Left in front, a hundred pictures or join notices in a
+            # row — one poll's worth — held the cursor where it was for good,
+            # and every message after them went unread.
+            tg_store.set_cursor(source["tg_id"], msg.id)
             return False
         ctx = self._context[source["tg_id"]]
         context = tuple(ctx)
@@ -241,9 +248,36 @@ class TelegramSource:
             },
         )
         if not await self._sink(post):
+            # Already had it: as handled as a message gets, and the same run of
+            # them could otherwise hold the cursor back.
+            tg_store.set_cursor(source["tg_id"], msg.id)
             return False
         tg_store.set_cursor(source["tg_id"], msg.id)
         return True
+
+    @staticmethod
+    def _skipped(source: sqlite3.Row, msg) -> None:
+        """A brief sent as a screenshot or a file with no caption: the models
+        read text only, so this is where such an order is lost. Journalled, so
+        how often that happens is a number, not a guess. An album's caption
+        sits on one of its messages; the rest carry the album's id, so the
+        journal can tell a captioned album from a bare picture."""
+        try:
+            note = type(msg.media).__name__
+            if grouped := getattr(msg, "grouped_id", None):
+                note += f" album:{grouped}"
+            post = Post(
+                source=source_key(source["tg_id"]),
+                external_id=str(msg.id),
+                text="",
+                url=link_for(source["tg_id"], source["username"], msg.id),
+                author=_sender_handle(msg),
+                created_at=int(msg.date.timestamp()) if getattr(msg, "date", None) else 0,
+            )
+        except Exception:
+            log.warning("message %s with no text could not be journalled", msg.id, exc_info=True)
+            return
+        pipeline.skipped(post, "no_text", note)
 
     async def _catch_up(self, source: sqlite3.Row, limit: int = 100) -> tuple[int, int]:
         """Fetch everything above the cursor, oldest first. (read, new)."""

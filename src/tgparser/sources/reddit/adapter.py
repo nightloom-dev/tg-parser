@@ -17,7 +17,7 @@ import re
 import time
 from datetime import datetime
 
-from ...core import notify, registry, store
+from ...core import notify, pipeline, registry, store
 from ...core.models import Post
 from ...core.registry import Sink
 from . import store as reddit_store
@@ -585,7 +585,19 @@ class RedditSource:
                 # Written before the subreddit was added, or so long ago that
                 # its claim may already be gone: either way not a new order.
                 if post.created_at < max(subs.get(sub, 0), oldest_allowed):
-                    skipped.add(f"{post.source}/{post.external_id}")
+                    key = f"{post.source}/{post.external_id}"
+                    skipped.add(key)
+                    if key not in self._skipped and now - post.created_at < store.CLAIM_KEEP:
+                        # Once, not every poll it stays in the listing, and only
+                        # while a claim could still say it was read after all
+                        # (the journal checks). Before the subreddit was added
+                        # is by design; merely old is a reader that was down or
+                        # behind, and a post nobody read.
+                        pipeline.skipped(
+                            post, "before_added" if post.created_at < subs.get(sub, 0)
+                            else "too_old",
+                            f"posted {int((now - post.created_at) // 3600)}h before this poll",
+                        )
                     continue
             else:
                 # Kept rather than guessed at: a post nobody can date is still

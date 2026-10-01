@@ -40,7 +40,7 @@ both know about the core, the core knows about neither. Paths below are under
 |---|---|
 | `core/models.py` | `Post` — the one shape every source produces |
 | `core/config.py` | neutral settings, the LLM providers and model chains, fail-fast validation |
-| `core/store.py` | SQLite schema, the claim ledger, orders, stats |
+| `core/store.py` | SQLite schema, the claim ledger, orders, stats, the [journal](#the-journal) |
 | `core/llm.py` | stage 1 batch classifier, stage 2 parser, stage 3 score, reply drafter; the fallback along each model chain |
 | `core/profile.py` | reads the team profile and portfolio the score is judged against |
 | `core/dedup.py` | fingerprint, word overlap, fuzzy match |
@@ -55,6 +55,10 @@ both know about the core, the core knows about neither. Paths below are under
 | `__main__.py` | validation, wiring, one supervised task per source |
 | `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter; `-o` writes them as `replay.py` input |
 | `scripts/hnprobe.py` | dump real HN threads, read-only, as `replay.py` input |
+| `scripts/dump_all.py` | on the VPS: every chat's last days, each message with what the pipeline did with it, plus the journal, `orders` and the counters — for testing the prompts; read-only on the database |
+| `scripts/eval.py` | how many real orders the two gates let through, on a labelled set: per stage, per model, per run — see [testing the gates](#testing-the-gates) |
+| `scripts/capture.py` | the capture format `replay.py`, `eval.py` and `dump_all.py` share |
+| `evals/` | labelled sets for `eval.py`; `hard_cases.jsonl` is the edge cases the gates are most likely to get wrong (repo root) |
 | `scripts/llmprobe.py` | try every model the chains name: listed, JSON mode, latency, rate-limit headers, `--burst` for the real limit |
 | `profile/` | `team.md` and `portfolio.md`: who we are, for the score (repo root) |
 | `test_pipeline.py` | self-check, no framework (repo root) |
@@ -1025,7 +1029,8 @@ every header, which is how to spot one the filter does not know about yet.
 
 To see what the models make of real topics before a prompt change is deployed,
 write them out and replay them — nothing is claimed and nothing is sent, and
-the last lines of the replay are one per topic, the order it became or a dash:
+the last lines of the replay are one per topic: the order it became, or the
+stage that stopped it and why (`stage1`, `rejected:self_promo`, …):
 
 ```bash
 uv run python scripts/mailprobe.py 300 --brief -o mail.jsonl
@@ -1044,6 +1049,11 @@ joined and consumed from the live update stream (`🔴`), with a periodic sweep
 covering disconnects. Private invite links are always `🔴` and count against
 `MAX_JOINS_PER_DAY`; if the account is already a member, no join happens and
 the quota is untouched.
+
+The cursor of a chat moves past every message read, text or not. It used to
+move only on a new message with text, so a hundred pictures or join notices in
+a row — one poll's worth — held it in place for good: every poll read the same
+hundred, and nothing after them was ever read.
 
 `/remove` matches the stored list first — by id, `@username`, or title — so a
 chat that was deleted or that kicked the account can still be removed. Only if
@@ -1170,8 +1180,92 @@ user `NOPASSWD` for `systemctl`, `install` and `journalctl`. `install` as root
 writes any file, so the second is root-equivalent too — it only saves the key
 from being root's.
 
+## The journal
+
+The queue forgets a post the moment it has a verdict, and `stats` keeps only
+numbers. So until the journal, a post stage 1 threw away left nothing behind —
+not its text, not which model said no, not under which prompt — and an order
+lost to a gate could only be found by going back to the chat by hand.
+
+The `journal` table keeps one row per post, whatever became of it:
+
+| Column | What it holds |
+|---|---|
+| `outcome` | where it ended: see below |
+| `reason` | stage 2's reject, or why a source skipped it |
+| `post` | the post: text, link, author, time, `about` — without the platform's raw payload, and without its context, which is other posts' rows |
+| `stage1` | the model that answered, the prompt's version, which batch, its size and the post's place in it; `fallback` when stage 1 could not answer and passed the batch through, `struck_out` when it kept failing on this post alone |
+| `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `reject`, the verbatim `dev_evidence`, the tier and the fields |
+| `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
+| `tries`, `note` | attempts without a verdict, and the last error |
+
+| Outcome | Meaning |
+|---|---|
+| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`; the media type in `note`, and `album:<id>` for a picture whose caption may sit on another message of its album), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post too old to be new (`too_old`, `before_added`). Once per post, and never for one the claim ledger shows was read |
+| `queued`, `passed` | waiting for stage 1, or through it and waiting for stage 2 |
+| `stage1` | stage 1 said no |
+| `not_order` | stage 2: nobody offering work at all |
+| `rejected` | stage 2: a reason in `DROP_REASONS` |
+| `empty` | stage 2 called it an order and filled in nothing to identify it by |
+| `unparsed` | stage 2 struck out on it; still tried every 6 hours |
+| `dup` | folded into an order already sent |
+| `order` | a new order; `order_id`, and the tier in `stage2` |
+| `gave_up`, `unreadable` | a week in the queue without a verdict, or a queued row that could not be read back |
+
+A post handed to the pipeline ends in one of `stage1` … `unreadable`, or is
+still in `pending`; the self-check holds the pipeline to that through a
+provider that fails at random and three restarts. The prompt's version is a
+hash of its text, so the same post read before and after an edit says what
+the edit did. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
+claim is kept 7 — and `0` keeps none; a row is never swept while its post is
+still queued. A write the database will not take is logged and costs the post
+nothing.
+
+`scripts/dump_all.py` writes the whole of it to `journal.jsonl`; on the box,
+`sqlite3 tgparser.db "SELECT outcome, reason, COUNT(*) FROM journal GROUP BY 1, 2"`
+is the funnel with names on it.
+
+## Testing the gates
+
+`scripts/eval.py` measures what the journal can only show after the fact: how
+many real orders the gates let through. It reads a labelled set — capture rows,
+or rows of `journal.jsonl`, with a `label`: `order`, `not_order`, or the
+stage-2 reason a post should be turned away with — and asks each stage about
+every labelled row, so a stage-1 miss does not hide what stage 2 would have
+said. A row without a label is context: a chat capture can be labelled here
+and there and keep its conversation.
+
+```bash
+uv run python scripts/eval.py evals/hard_cases.jsonl
+uv run python scripts/eval.py evals/*.jsonl --each-model --runs 3 -o report.json
+```
+
+It prints, per configuration, the orders through stage 1, through stage 2 and
+end to end, the non-orders let through, the reject reasons that matched, and
+every lost order with the stage and model that lost it. A call that errs or
+times out (`--deadline`), and a stage-1 batch the model never answered, are no
+verdict and counted apart — they say nothing about the prompt. `--each-model`
+asks each link of the chains on its own, since in production whichever is up
+answers; `--runs` repeats it and flags the posts whose verdict moves;
+`--shuffle SEED` reorders the stage-1 batches, each post keeping its context;
+`--min-recall 0.95` exits 1 below that, or when nothing could be measured, for
+holding a prompt edit to a number. A reason label the configuration does not
+drop (`vacancy` taken out of `DROP_REASONS`) is expected as a tier-B card.
+What an answer means for delivery is read through `pipeline.stage_2_outcome`,
+the same function the pipeline uses.
+
+`evals/hard_cases.jsonl` is a seed: the edge cases the gates are most likely
+to get wrong — an order at the end of a long post, past stage 1's 1500
+characters; one split across two messages; automation for a non-IT team;
+project work paid monthly; a digest with one real order in it — each with a
+`note` on why it is labelled so. Real ones belong next to it: the orders the
+journal shows as rejected, once somebody has read them.
+
 ## Tests
 
 ```bash
 uv run python test_pipeline.py
 ```
+
+GitHub Actions runs it on every push and pull request (`.github/workflows/test.yml`);
+the deploy runs it again on the VPS before it restarts anything.

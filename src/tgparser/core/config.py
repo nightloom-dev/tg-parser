@@ -205,6 +205,11 @@ class Config:
     # Ceiling on the fuzzy scan, so a busy day cannot turn dedup into the slow
     # part of the loop. Newest orders are compared first.
     dedup_scan = int(os.environ.get("DEDUP_SCAN", "600"))
+    # Days each post's journal row is kept: its text, what every stage made of
+    # it and which model said so, whatever the outcome (see store.journal).
+    # Twice the week a claim is kept, so a week's posts can be read back against
+    # the week before. 0 keeps no journal at all.
+    journal_days = int(os.environ.get("JOURNAL_DAYS", "14"))
 
     # --- what stage 2's verdicts mean ---
     # Reasons that mean "not work we take": dropped outright, never delivered.
@@ -329,6 +334,8 @@ def validate() -> None:
         raise SystemExit("SOURCES is empty: nothing would be read")
     if not 0 <= cfg.recap_hour <= 23:
         raise SystemExit(f"RECAP_HOUR must be 0-23, got {cfg.recap_hour}")
+    if cfg.journal_days < 0:
+        raise SystemExit(f"JOURNAL_DAYS is a number of days, 0 for none; got {cfg.journal_days}")
     # Scoring is on unless this says otherwise, so a value it cannot read —
     # `true`, `1`, `yes` — must not quietly read as "off".
     if bad := [x for x in words("SCORE_TIERS", DEFAULT_SCORE_TIERS) if x.lower() not in TIERS]:

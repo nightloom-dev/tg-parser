@@ -1,0 +1,25 @@
+# The self-check on every push and every pull request, so a branch is known to
+# be green before it is merged — the deploy runs the same check on the VPS, but
+# only once the commit is already on main. No secrets: the checks run against
+# an in-memory database, a fake bot token and a fake provider.
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # pyproject only says >=3.13, which uv reads as the newest Python there
+      # is: pinned, so a new release cannot turn CI red on its own.
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install
+        run: uv sync --frozen
+      - name: Self-check
+        run: uv run python test_pipeline.py

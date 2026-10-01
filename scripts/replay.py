@@ -17,16 +17,18 @@ run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env say
 
 Replay drives the actual pipeline module — batching, both LLM stages, dedup, the
 score and the drafted reply — so what it prints is what the bot would have
-posted. Nothing is sent.
+posted. Nothing is sent. At the end it reads the journal back: how many posts
+ended where, and for a capture of normalised posts, what became of each one.
+The journal in the scratch database has the rest — which model said what. To
+measure the gates against a labelled set instead, see scripts/eval.py.
 """
 
 import argparse
 import asyncio
-import dataclasses
 import json
 import os
 import sys
-from collections import defaultdict, deque
+from collections import Counter
 from pathlib import Path
 
 # Shadow mode and a scratch database, so a replay never touches production
@@ -36,6 +38,9 @@ from pathlib import Path
 # reposts into cards nobody was ever sent. REPLAY_DB picks another scratch file.
 os.environ["DRY_RUN"] = "1"
 os.environ["DB_PATH"] = os.environ.get("REPLAY_DB") or "replay.db"
+# The per-post table at the end is read out of the journal, so it is kept here
+# whatever the production .env says about keeping one.
+os.environ["JOURNAL_DAYS"] = "14"
 # Placeholder token: the delivery module builds its Bot at import time and
 # never connects here.
 os.environ.setdefault("BOT_TOKEN", "123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")
@@ -45,9 +50,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import logging  # noqa: E402
 
+import capture  # noqa: E402
 from src.tgparser.core import notify, pipeline, profile, store  # noqa: E402
-from src.tgparser.core.config import cfg  # noqa: E402
-from src.tgparser.core.models import Post  # noqa: E402
 from src.tgparser.delivery import telegram as delivery  # noqa: E402
 from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
 
@@ -58,8 +62,6 @@ notify.deliver, notify.refresh, notify.alert = (
 )
 
 reader = tg.TelegramSource()
-# What a normalised row may carry. `raw` is the row itself.
-_POST_FIELDS = frozenset(f.name for f in dataclasses.fields(Post)) - {"raw"}
 
 
 async def dump(ref: str, limit: int, out: Path) -> None:
@@ -98,45 +100,20 @@ async def run(path: Path) -> None:
     # in, a second replay of the same capture folds every post into the first
     # run's orders as an exact repost, the prompt being tuned is never asked,
     # and the table at the end reports the old run's verdicts as this one's.
-    for table in ("pending", "deliveries", "orders"):
+    for table in ("pending", "deliveries", "orders", "journal"):
         store.conn().execute(f"DELETE FROM {table}")
     store.conn().commit()
-    context: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=cfg.context_size + 1))
-    counts: dict[str, int] = defaultdict(int)
 
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-    for row in rows:
-        if "source" in row:
-            # Already a normalised post, context and all — another platform's
-            # capture, which has no chat to rebuild the context from. Every
-            # field the row has, so a field the probes start writing is read
-            # without a line here.
-            data = {k: row[k] for k in _POST_FIELDS if k in row}
-            data["external_id"] = str(data["external_id"])
-            data["context"] = tuple(data.get("context") or ())
-            pipeline.enqueue(Post(**data, raw=row))
-            counts[row["source"]] += 1
-            continue
-        ctx = context[row["chat_id"]]
-        # Straight onto the queue rather than through pipeline.sink: a replay is
-        # run over the same capture again and again, and the claim ledger would
-        # throw every message away after the first pass. A message captured
-        # twice is queued once, the way the bot would have read it.
-        pipeline.enqueue(Post(
-            source=tg.source_key(row["chat_id"]),
-            external_id=str(row["msg_id"]),
-            text=row["text"],
-            url=tg.link_for(row["chat_id"], row.get("username"), row["msg_id"]),
-            author=row.get("sender"),
-            # Captures made before the date was recorded score as "posted: unknown".
-            created_at=row.get("date", 0),
-            context=tuple(ctx),
-            raw=row,
-        ))
-        ctx.append(row["text"])
-        counts[row["chat"] or "?"] += 1
+    rows = capture.read(path)
+    # Straight onto the queue rather than through pipeline.sink: a replay is
+    # run over the same capture again and again, and the claim ledger would
+    # throw every message away after the first pass. A message captured twice
+    # is queued once, the way the bot would have read it.
+    for post in capture.posts(rows):
+        pipeline.enqueue(post)
+    feeds = Counter(capture.feed(row) for row in rows)
 
-    print(f"replaying {len(rows)} messages from {len(counts)} feed(s)\n")
+    print(f"replaying {len(rows)} messages from {len(feeds)} feed(s)\n")
     worker = asyncio.create_task(pipeline.run())
     # A post leaves the queue only once it is finished with — stage 2, the
     # draft, the score and the card logged — so an empty queue is the end of
@@ -151,32 +128,38 @@ async def run(path: Path) -> None:
 
     orders = store.recent_orders(10**9)
     print(f"\n=== {len(orders)} distinct orders out of {len(rows)} messages ===")
+    outcomes = Counter(r["outcome"] for r in store.conn().execute("SELECT outcome FROM journal"))
+    print("  " + " · ".join(f"{k} {n}" for k, n in outcomes.most_common()))
     _verdicts([row for row in rows if "source" in row])
 
 
 def _verdicts(rows: list[dict]) -> None:
-    """One line per normalised post: the order it became, or a dash.
+    """One line per normalised post: the order it became, or what stopped it.
 
     A board read by mail is a few dozen topics, and the question a replay of
     one answers is which of them would have reached the chat — the log above
-    says why, this says what. Matched by link, which is what a card keeps.
+    says why, this says what. Read out of the journal.
     """
     if not rows:
         return
-    by_link = {}
-    for order in store.conn().execute("SELECT id, payload, links FROM orders"):
-        for link in json.loads(order["links"]):
-            by_link[link] = order
-    print("\n=== per post: order · tier · score, or — for not delivered ===")
+    print("\n=== per post: order · tier · score, or the stage that stopped it ===")
     for row in rows:
         first = (row["text"].splitlines() or [""])[0][:90]
-        order = by_link.get(row["url"])
-        if order is None:
-            print(f"  {'—':<6} {'':7}     {first}")
+        said = store.journal_row(row["source"], str(row["external_id"]))
+        if said is None:
+            print(f"  {'?':<22} {first}")
             continue
-        payload = json.loads(order["payload"])
-        score = (payload.get("score") or {}).get("n", "?")
-        print(f"  #{order['id']:<5} {payload.get('tier', 'a')} · {score}/5     {first}")
+        if said["order_id"] and said["outcome"] in ("order", "dup"):
+            order = store.get_order(said["order_id"])
+            payload = json.loads(order["payload"]) if order else {}
+            score = (payload.get("score") or {}).get("n", "?")
+            mark = f"#{said['order_id']} {payload.get('tier', 'a')} · {score}/5"
+            if said["outcome"] == "dup":
+                mark = f"dup of #{said['order_id']}"
+            print(f"  {mark:<22} {first}")
+            continue
+        why = said["outcome"] + (f":{said['reason']}" if said["reason"] else "")
+        print(f"  {why:<22} {first}")
 
 
 def main() -> None:
