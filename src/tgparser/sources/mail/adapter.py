@@ -341,6 +341,9 @@ def _post(msg: EmailMessage, forum: Forum, subject: str, sender: str, topic_id: 
         # The forum handle: the card's "who", and the client key dedup groups
         # reposts by. Written to on the forum, not in Telegram.
         author=sender or None,
+        # The handle is the forum's own, so the forum goes with it: the same
+        # name on the n8n and the Make boards is two accounts, maybe two people.
+        author_id=f"{forum.key}/{sender.strip().lower()}" if sender.strip() else None,
         # When the forum mailed it, which is what stage 3 judges freshness by
         # and /status measures the lag from. 0 when the letter does not say.
         created_at=int(sent_at),

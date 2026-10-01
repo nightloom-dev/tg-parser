@@ -18,9 +18,12 @@ text is long, and whoever taps it gets it in their own DM, so a shared feed does
 not turn into two messages per order for everyone. The message an order was read
 from is pulled the same way, through a button of its own.
 
-«Отписал» is the one button that writes: whoever wrote to the client says so,
+«Отписал» is a button that writes: whoever wrote to the client says so,
 every copy of the card shows it, and /stats counts it under the order's feed —
 the number that says where the orders we actually went for came from.
+
+«Блок» is the other: an admin takes the order's author for a bot, and from then
+on nothing that author posts on that platform is read (see pipeline.sink).
 """
 
 import asyncio
@@ -31,6 +34,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 import weakref
 from collections import Counter
@@ -104,7 +108,11 @@ TEXT_START = "text_"
 # take back>`. What the tapped copy offered, not a toggle: a copy drawn before
 # the last change — one /last drew, one an edit missed — must not undo it.
 PITCH = "pitch:"
-_PITCH_REF = re.compile(r"([0-9]{1,18}):([01])")
+# And of «Блок»: `ban:<order id>:<1 to block its author, 0 to lift it>`, for
+# the same reason. The author is read off the order, never off the button.
+BAN = "ban:"
+# What either of them carries after its prefix.
+_INTENT_REF = re.compile(r"([0-9]{1,18}):([01])")
 _TEXT_REF = re.compile(r"([0-9]{1,18})_([0-9a-f]{12})")
 # Telegram's ceiling on a message, counted in UTF-16 units — the stricter of the
 # ways it may be counted, so an emoji-heavy post cannot slip over it. Leaves
@@ -264,6 +272,31 @@ def _pitched(mark: dict | None) -> str:
     return line + (f" · {at}" if (at := _moment(mark.get("at"))) else "")
 
 
+def _author(payload: dict) -> tuple[str, str] | None:
+    """(key, name) of whoever wrote the post the order was read from — what
+    «Блок» blocks. None for an order from before the payload named one, or
+    from a platform that cannot tell its authors apart."""
+    author = payload.get("author")
+    if not isinstance(author, dict) or ":" not in str(author.get("key") or ""):
+        return None
+    return str(author["key"]), str(author.get("name") or author["key"])
+
+
+def _ban(payload: dict) -> dict | None:
+    """The block on the order's author, if there is one."""
+    author = _author(payload)
+    return store.blocked(author[0]) if author else None
+
+
+def _banned(ban: dict | None) -> str:
+    """Who blocked the author, and when: what tells the team this card is a
+    bot's. Escaped HTML, empty with no block."""
+    if not ban:
+        return ""
+    line = f"🚫 Автор в блоке: заблокировал(а) {html.escape(str(ban.get('by_name') or 'админ'))}"
+    return line + (f" · {at}" if (at := _moment(ban.get("at"))) else "")
+
+
 def _text_sig(order_id: int) -> str:
     key = BOT_TOKEN.encode()
     return hmac.new(key, f"{TEXT_START}{order_id}".encode(), hashlib.sha256).hexdigest()[:12]
@@ -284,9 +317,12 @@ def _text_url(order_id: int | None) -> str:
     return f"https://t.me/{BOT_USERNAME}?start={text_ref(order_id)}"
 
 
-def render(payload: dict, links: list[str], mark: dict | None = None) -> str:
+def render(
+    payload: dict, links: list[str], mark: dict | None = None, ban: dict | None = None,
+) -> str:
     """The card. The post, its text and the draft are buttons: _keyboard.
-    `mark` is store.pitched(): whoever wrote to the client, under the footer."""
+    `mark` is store.pitched(): whoever wrote to the client, under the footer;
+    `ban` is store.blocked() of its author, under that."""
     e = lambda v: html.escape(str(v))  # noqa: E731
     head = [_head(payload)]
     if payload.get("tier") == "b":
@@ -309,9 +345,9 @@ def render(payload: dict, links: list[str], mark: dict | None = None) -> str:
             body.append("⚠️ " + e(" · ".join(map(str, flags))))
         if desc := payload.get("description"):
             quote = [f"<blockquote expandable>{e(_cut_units(str(desc), DESC_UNITS))}</blockquote>"]
-    # The mark before the links: _clip drops lines from the end, and a card
+    # The marks before the links: _clip drops lines from the end, and a card
     # with a long run of reposts must lose links before it loses who wrote.
-    foot = [_footer(payload), _pitched(mark)]
+    foot = [_footer(payload), _pitched(mark), _banned(ban)]
     if len(links) > 1:
         joined = " · ".join(f'<a href="{e(u)}">{i + 1}</a>' for i, u in enumerate(links))
         foot.append(f"🔁 Найдено в {len(links)} чатах: {joined}")
@@ -368,10 +404,12 @@ def _pages(lines: list[str]) -> list[str]:
 
 def _keyboard(
     order_id: int, payload: dict, links: list[str], mark: dict | None = None,
+    ban: dict | None = None,
 ) -> InlineKeyboardMarkup | None:
     """The post, its text and the draft: what a card is opened for, as buttons —
     a thumb finds a button where it misses a link inside a line of text. Under
-    them, on a row of its own, «Отписал»: the one that is pressed after.
+    them, on a row of their own, «Отписал» and «Блок»: the ones pressed after,
+    «Блок» only when the order knows its author.
 
     The draft's callback data is just the order id: the text itself lives in the
     payload and outlives a restart. Telegram refuses a whole message over one
@@ -385,10 +423,16 @@ def _keyboard(
         row.append(InlineKeyboardButton(text="✍️ Черновик", callback_data=f"reply:{order_id}"))
     rows = [row] if row else []
     if order_id:
-        rows.append([InlineKeyboardButton(
+        after = [InlineKeyboardButton(
             text="✅ Отписано" if mark else "📨 Отписал",
             callback_data=f"{PITCH}{order_id}:{0 if mark else 1}",
-        )])
+        )]
+        if _author(payload):
+            after.append(InlineKeyboardButton(
+                text="🔓 Разблокировать" if ban else "🚫 Блок",
+                callback_data=f"{BAN}{order_id}:{0 if ban else 1}",
+            ))
+        rows.append(after)
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
@@ -468,6 +512,8 @@ COUNTER_LABELS = (
     # how many of this range's orders were worth writing to, not only found.
     ("pitched", "отписали"),
     ("dupes", "дублей"),
+    # Posts whose author somebody blocked with «Блок»: never read.
+    ("blocked", "от заблокированных"),
     ("dropped", "мимо"),
     # Sent to stage 2 and no verdict came back: refused, or no JSON in any
     # answer. Not "мимо" — nobody knows whether it was an order.
@@ -661,6 +707,7 @@ def _overview(
             ("replies", "черновиков"),
             ("pitched", "отписали"),
             ("dupes", "дублей"),
+            ("blocked", "от заблокированных"),
             ("dropped", "мимо"),
             ("unparsed", "не разобрано"),
             ("failed", "не доставлено"),
@@ -981,10 +1028,10 @@ async def alert(text: str) -> None:
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     # A card finished after a restart may have been marked on the copies that
     # did go out: the rest get it marked too.
-    mark = store.pitched(order_id)
-    text = render(payload, links, mark)
+    mark, ban = store.pitched(order_id), _ban(payload)
+    text = render(payload, links, mark, ban)
     tier = payload.get("tier", "a")
-    markup = _keyboard(order_id, payload, links, mark)
+    markup = _keyboard(order_id, payload, links, mark, ban)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
         if payload.get("reply"):
@@ -1001,10 +1048,10 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         if msg:
             store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
             sent += 1
-    if sent and store.pitched(order_id) != mark:
+    if sent and (store.pitched(order_id) != mark or _ban(payload) != ban):
         # Marked, or taken back, on a copy that went out while the rest were
-        # still on their way: those went out as they were, and the redraw the
-        # tap made did not know about them yet.
+        # still on their way — or its author blocked: those went out as they
+        # were, and the redraw the tap made did not know about them yet.
         await refresh(order_id, payload, links)
     if sent:
         log.info("order %s (tier %s) sent to %d destination(s)", order_id, tier, sent)
@@ -1029,7 +1076,7 @@ async def refresh(
     *, sent: bool = True,
 ) -> None:
     """Rewrite the already-sent cards in place: a repost showed up, or somebody
-    pressed «Отписал». `also` is (chat_id, message_id) of copies no delivery
+    pressed «Отписал» or «Блок». `also` is (chat_id, message_id) of copies no delivery
     row knows about — the one /last drew and somebody tapped; with `sent`
     False, those alone.
 
@@ -1042,12 +1089,13 @@ async def refresh(
         if row := store.get_order(order_id):
             payload, links = json.loads(row["payload"]), json.loads(row["links"])
             mark = json.loads(row["pitched"]) if row["pitched"] else None
-        text = render(payload, links, mark)
+        ban = _ban(payload)
+        text = render(payload, links, mark, ban)
         if cfg.dry_run:
             log.info("[dry-run] would redraw order %s, %d link(s):\n%s\n",
                      order_id, len(links), text)
             return
-        markup = _keyboard(order_id, payload, links, mark)
+        markup = _keyboard(order_id, payload, links, mark, ban)
         cards = [(d["chat_id"], d["message_id"]) for d in store.list_deliveries(order_id)
                  ] if sent else []
         for chat_id, message_id in dict.fromkeys(cards + list(also)):
@@ -1120,6 +1168,16 @@ async def recap_loop() -> None:
 
 # --- commands ----------------------------------------------------------------
 
+async def _answer(q: CallbackQuery, text: str, alert: bool = False) -> None:
+    """Answer a tap that has already changed something. Telegram refuses an
+    answer to a query that is too old — a tap made while the bot restarted —
+    and that refusal must not cost the redraw of what the tap stored."""
+    try:
+        await q.answer(text, show_alert=alert)
+    except TelegramBadRequest:
+        log.info("tap %s answered too late: %s", q.data, text)
+
+
 @dp.callback_query(F.data.startswith("reply:"))
 async def cb_reply(q: CallbackQuery) -> None:
     """The draft goes to whoever asked for it, privately.
@@ -1160,7 +1218,7 @@ async def cb_pitch(q: CallbackQuery) -> None:
     whose. A tap on a copy that offers what is already so changes nothing and
     redraws that copy.
     """
-    ref = _PITCH_REF.fullmatch(q.data.removeprefix(PITCH))
+    ref = _INTENT_REF.fullmatch(q.data.removeprefix(PITCH))
     row = store.get_order(int(ref[1])) if ref else None
     if row is None:
         await q.answer(f"Заказ не найден — в базе они живут {ORDER_DAYS} дн.", show_alert=True)
@@ -1190,7 +1248,7 @@ async def cb_pitch(q: CallbackQuery) -> None:
                   "Снять отметку может тот, кто её поставил, или админ.")
     # The answer first: Telegram waits a few seconds for it, and every copy of
     # the card is an edit of its own.
-    await q.answer(answer, show_alert=alert)
+    await _answer(q, answer, alert)
     tapped = [(q.message.chat.id, q.message.message_id)] if q.message else []
     try:
         # Every copy when the mark changed; when it did not, only the tapped one,
@@ -1201,6 +1259,85 @@ async def cb_pitch(q: CallbackQuery) -> None:
         # The mark and its count are stored: a card left as it was is the
         # whole cost, and the next refresh or /last draws it right.
         log.exception("order %s: cards could not be redrawn with the mark", order_id)
+
+
+async def _redraw_author(author: str, first: sqlite3.Row | None = None,
+                         tapped: Iterable[tuple[int, int]] = ()) -> None:
+    """Every card of `author` still on disk, after a block or its lifting, so
+    the whole run of a bot's cards says so — `first`, the order tapped, before
+    the rest, with `tapped` copies no delivery row knows about. The block is
+    stored by now: a card left as it was is the whole cost of a failure here."""
+    try:
+        ids = store.orders_by(author)
+    except Exception:
+        log.exception("the cards of %s could not be found to redraw", author)
+        ids = []
+    if first is not None:
+        ids = [first["id"]] + [i for i in ids if i != first["id"]]
+    for order_id in ids:
+        try:
+            if first is not None and order_id == first["id"]:
+                await refresh(order_id, json.loads(first["payload"]), json.loads(first["links"]),
+                              tapped)
+            else:
+                await refresh(order_id, {}, [])
+        except Exception:
+            log.exception("order %s: cards could not be redrawn with the block", order_id)
+
+
+@dp.callback_query(F.data.startswith(BAN))
+async def cb_ban(q: CallbackQuery) -> None:
+    """«Блок»: the author of this order is a bot, or as good as one.
+
+    From then on their posts stop at the door, on every feed of the platform
+    (pipeline.sink), and every card of theirs still on disk says who blocked
+    them. Admins only: a block quietly costs the whole team whatever that
+    author posts next, and anyone at all can /start the bot. The button then
+    lifts the block, because a thumb slips; like «Отписал», it carries what it
+    offers, so a tap on a copy drawn before the last change changes nothing
+    and brings that copy up to date.
+    """
+    ref = _INTENT_REF.fullmatch(q.data.removeprefix(BAN))
+    row = store.get_order(int(ref[1])) if ref else None
+    if row is None:
+        await q.answer(f"Заказ не найден — в базе они живут {ORDER_DAYS} дн.", show_alert=True)
+        return
+    order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user
+    payload = json.loads(row["payload"])
+    if (author := _author(payload)) is None:
+        await q.answer("Автор этого заказа неизвестен — блокировать некого.", show_alert=True)
+        return
+    if who.id not in ADMINS:
+        await q.answer("Блокировать авторов могут только админы.", show_alert=True)
+        return
+    key, name = author
+    # Cut for the answer: Telegram takes 200 characters in a callback answer.
+    shown, ban = name[:48], store.blocked(key)
+    if wanted and ban is None:
+        changed = store.block(key, {"name": name[:200], "by": who.id,
+                                    "by_name": who.full_name[:64], "at": store.now(),
+                                    "order_id": order_id})
+        answer = (f"{shown} в блоке: посты автора больше не читаются. "
+                  "Нажал(а) по ошибке — «Разблокировать».")
+    elif not wanted and ban is not None:
+        changed = store.block(key, None)
+        answer = f"{shown} разблокирован(а): посты снова читаются."
+    elif ban is None:
+        changed, answer = False, "Автор уже не в блоке — карточка обновлена."
+    else:
+        changed, answer = False, "Автор уже в блоке — карточка обновлена."
+    if changed:
+        log.info("%s %s by %s from order %s", "blocked" if wanted else "unblocked",
+                 key, who.id, order_id)
+    await _answer(q, answer)
+    tapped = [(q.message.chat.id, q.message.message_id)] if q.message else []
+    if changed:
+        await _redraw_author(key, row, tapped)
+        return
+    try:
+        await refresh(order_id, payload, json.loads(row["links"]), tapped, sent=False)
+    except Exception:
+        log.exception("order %s: the tapped card could not be redrawn", order_id)
 
 
 PUBLIC_COMMANDS = (
@@ -1218,6 +1355,8 @@ ADMIN_COMMANDS = (
     ("last", "[n] — перерисовать последние заказы"),
     ("add", "@chat | r/sub … — добавить источники, можно списком"),
     ("remove", "@chat | id | r/sub — убрать источник"),
+    ("blocked", "заблокированные авторы"),
+    ("unblock", "ключ | имя — разблокировать автора"),
     ("bind", "привязать ветку (внутри ветки)"),
     ("unbind", "отвязать ветку"),
 )
@@ -1248,6 +1387,10 @@ def help_text(admin: bool) -> str:
         "«Отписал» — нажми, когда написал(а) клиенту: на всех копиях карточки "
         "появится, кто и когда, а /stats посчитает, сколько заказов и откуда мы "
         "реально пытались взять. Нажал(а) по ошибке — нажми ещё раз.",
+        "",
+        "«Блок» — автор заказа бот или спамер: его посты больше не читаются ни в "
+        "одном чате платформы, а его карточки получат отметку. Блокируют админы; "
+        "снять — «Разблокировать» на карточке или /unblock.",
         "",
         f"Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.",
         "",
@@ -1810,10 +1953,64 @@ async def cmd_last(m: Message, command: CommandObject) -> None:
     for row in reversed(rows):  # oldest first, so the newest ends up at the bottom
         payload, links = json.loads(row["payload"]), json.loads(row["links"])
         mark = json.loads(row["pitched"]) if row["pitched"] else None
+        ban = _ban(payload)
         await _send(
             m.chat.id, m.message_thread_id or 0,
-            render(payload, links, mark), _keyboard(row["id"], payload, links, mark),
+            render(payload, links, mark, ban), _keyboard(row["id"], payload, links, mark, ban),
         )
+
+
+@dp.message(Command("blocked"))
+async def cmd_blocked(m: Message) -> None:
+    """Everybody «Блок» was pressed on, newest first: the one place a block can
+    be found once the card it was pressed on is gone."""
+    if not await _admin_only(m):
+        return
+    rows = store.list_blocked()
+    if not rows:
+        await m.answer("Никто не заблокирован. Блокируют кнопкой «🚫 Блок» на карточке заказа.")
+        return
+    lines = [f"🚫 <b>Заблокированные авторы ({len(rows)})</b>", ""]
+    for r in rows:
+        at = _moment(r["at"])
+        lines.append(
+            f"• {html.escape(r['name'] or r['author'])} · <code>{html.escape(r['author'])}</code>"
+            f" · {html.escape(r['by_name'] or str(r['by']))}" + (f", {at}" if at else "")
+        )
+    lines += ["", "Разблокировать: /unblock &lt;ключ или имя&gt; — или кнопкой на карточке."]
+    for page in _pages(lines):
+        await m.answer(page, link_preview_options=NO_PREVIEW)
+
+
+def _handle_of(name: str) -> str:
+    """A name as people type it: `@Bot`, `bot` and `BOT` are one."""
+    return name.strip().lower().lstrip("@")
+
+
+@dp.message(Command("unblock"))
+async def cmd_unblock(m: Message, command: CommandObject) -> None:
+    if not await _admin_only(m):
+        return
+    wanted = (command.args or "").strip()
+    if not wanted:
+        await m.answer("Использование: /unblock &lt;ключ или имя&gt; — список в /blocked.")
+        return
+    rows = store.list_blocked()
+    hits = [r for r in rows if r["author"] == wanted] or [
+        r for r in rows if r["name"] and _handle_of(r["name"]) == _handle_of(wanted)
+    ]
+    if not hits:
+        await m.answer(f"«{html.escape(wanted)}» не в блоке. Список — /blocked.")
+        return
+    if len(hits) > 1:
+        await m.answer(f"Под «{html.escape(wanted)}» несколько авторов — "
+                       "укажи ключ из /blocked.")
+        return
+    key = hits[0]["author"]
+    store.block(key, None)
+    log.info("unblocked %s by %s", key, m.from_user.id if m.from_user else "?")
+    await m.answer(f"Разблокирован(а): {html.escape(hits[0]['name'] or key)}. Посты снова читаются.")
+    await _redraw_author(key)
 
 
 @dp.message(Command("list"))

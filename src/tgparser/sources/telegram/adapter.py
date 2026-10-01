@@ -67,6 +67,16 @@ def _sender_handle(msg) -> str | None:
     return name or None
 
 
+def _sender_id(source: sqlite3.Row, msg) -> str | None:
+    """Who to block for this message: the sender's peer id, which outlives a
+    new name or username. None when the sender is the chat itself — a
+    channel's own posts, an anonymous admin — since blocking that is /remove."""
+    sender = getattr(msg, "sender_id", None)
+    if not sender or sender == source["tg_id"]:
+        return None
+    return str(sender)
+
+
 def _peer(source: sqlite3.Row):
     """Rebuild an InputPeer from what the sources table stores.
 
@@ -239,6 +249,7 @@ class TelegramSource:
             text=text,
             url=link_for(source["tg_id"], source["username"], msg.id),
             author=_sender_handle(msg),
+            author_id=_sender_id(source, msg),
             created_at=int(msg.date.timestamp()) if getattr(msg, "date", None) else 0,
             context=context,
             raw={

@@ -123,6 +123,8 @@ def normalize(hit: dict, thread: Thread, title: str = "") -> Post | None:
         # HN has no private messages: the handle is who wrote it, not a way to
         # reach them. The post itself says how — an address, a form.
         author=str(hit.get("author") or "").strip() or None,
+        # The handle is the account: HN has nothing else to tell people apart by.
+        author_id=str(hit.get("author") or "").strip() or None,
         created_at=int(hit.get("created_at_i") or 0),
         about=title,
         raw=hit,

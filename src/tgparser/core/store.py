@@ -116,6 +116,19 @@ CREATE TABLE IF NOT EXISTS deliveries (
     PRIMARY KEY (order_id, chat_id, thread_id)
 );
 
+-- Authors whose posts are not read: bots, mostly, that post the same fake
+-- order into every chat they are in. Keyed by Post.author_key —
+-- "<platform>:<id on the platform>" — so one block covers every feed of a
+-- platform. Never pruned: a block holds until somebody lifts it. See block().
+CREATE TABLE IF NOT EXISTS blocked (
+    author   TEXT PRIMARY KEY,
+    name     TEXT,               -- the handle the card showed, for /blocked
+    by       INTEGER NOT NULL,   -- who blocked it: a Telegram user id
+    by_name  TEXT,
+    at       INTEGER NOT NULL,
+    order_id INTEGER             -- the card it was blocked from
+);
+
 -- Per-source, per-day counters. Long format (one row per metric) so a new
 -- metric never needs an ALTER TABLE. Deliberately outside prune_seen: a few
 -- rows a day is nothing, and the whole point is comparing sources over time.
@@ -127,7 +140,7 @@ CREATE TABLE IF NOT EXISTS stats (
                                 -- the recap, and the models (see llm_stats)
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
                                 -- | replies | pitched | dupes | dropped
-                                -- | unparsed | failed | rej:<reason>
+                                -- | unparsed | failed | blocked | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, source, kind)
 ) WITHOUT ROWID;
@@ -145,7 +158,8 @@ CREATE TABLE IF NOT EXISTS journal (
     at          INTEGER NOT NULL,   -- when the pipeline (or a source) first had it
     updated     INTEGER NOT NULL,
     -- skipped | queued | stage1 | passed | not_order | rejected | empty
-    -- | unparsed | dup | order | gave_up | unreadable. See JOURNAL_OUTCOMES.
+    -- | unparsed | dup | order | blocked | gave_up | unreadable.
+    -- See JOURNAL_OUTCOMES.
     outcome     TEXT NOT NULL,
     reason      TEXT,               -- stage 2's reject, or why a source skipped it
     note        TEXT,               -- free text: the last error, a skip's detail
@@ -164,10 +178,11 @@ CREATE INDEX IF NOT EXISTS journal_updated ON journal (updated);
 # one of FINAL, or is still in `pending`; one a source turned away is `skipped`.
 JOURNAL_OUTCOMES = (
     "skipped", "queued", "stage1", "passed", "not_order", "rejected", "empty",
-    "unparsed", "dup", "order", "gave_up", "unreadable",
+    "unparsed", "dup", "order", "blocked", "gave_up", "unreadable",
 )
 JOURNAL_FINAL = frozenset({
-    "stage1", "not_order", "rejected", "empty", "dup", "order", "gave_up", "unreadable",
+    "stage1", "not_order", "rejected", "empty", "dup", "order", "blocked", "gave_up",
+    "unreadable",
 })
 # The columns journal() writes, and which of them hold JSON.
 _JOURNAL_FIELDS = frozenset({"reason", "note", "post", "stage1", "stage2", "order_id", "dup",
@@ -564,20 +579,30 @@ def list_targets() -> list[sqlite3.Row]:
 
 # --- orders ------------------------------------------------------------------
 
+# An order whose author is blocked is nobody's to fold into: a bot that copied
+# a real order got there first, and the client posting it after would end up a
+# link on a card marked as the bot's. IFNULL, because NULL NOT IN (…) is NULL.
+_NOT_BLOCKED = ("IFNULL(json_extract(payload, '$.author.key'), '')"
+                " NOT IN (SELECT author FROM blocked)")
+
+
 def recent_orders(window: int, limit: int = 600) -> list[sqlite3.Row]:
     """Dedup candidates, newest first — the most likely match is the most recent."""
     return _db.execute(
-        "SELECT id, norm, client FROM orders WHERE created_at > ? ORDER BY id DESC LIMIT ?",
+        f"SELECT id, norm, client FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}"
+        " ORDER BY id DESC LIMIT ?",
         (now() - window, limit),
     ).fetchall()
 
 
 def order_by_hash(text_hash: str, window: int) -> int | None:
-    """The order this exact message already produced, if it is still in window."""
+    """The order this exact message already produced, if it is still in window
+    and its author is not blocked."""
     if not text_hash:
         return None
     row = _db.execute(
-        "SELECT id FROM orders WHERE text_hash=? AND created_at > ? ORDER BY id DESC LIMIT 1",
+        f"SELECT id FROM orders WHERE text_hash=? AND created_at > ? AND {_NOT_BLOCKED}"
+        " ORDER BY id DESC LIMIT 1",
         (text_hash, now() - window),
     ).fetchone()
     return int(row["id"]) if row else None
@@ -688,6 +713,51 @@ def pitched(order_id: int) -> dict | None:
     """The order's «Отписал» mark, if it has one."""
     row = _db.execute("SELECT pitched FROM orders WHERE id=?", (order_id,)).fetchone()
     return json.loads(row["pitched"]) if row and row["pitched"] else None
+
+
+def orders_by(author: str, limit: int = 20) -> list[int]:
+    """The newest orders still on disk whose post `author` wrote: the cards a
+    block or its lifting redraws."""
+    return [r["id"] for r in _db.execute(
+        "SELECT id FROM orders WHERE json_extract(payload, '$.author.key') = ?"
+        " ORDER BY id DESC LIMIT ?", (author, limit),
+    )]
+
+
+# --- blocked authors ---------------------------------------------------------
+
+def block(author: str, entry: dict | None) -> bool:
+    """Block `author` (a Post.author_key) — or, with None, lift the block.
+
+    `entry` is {name, by, by_name, at, order_id}. True when it changed; False
+    when it already was as asked, and a second block does not take the first
+    one's place: who blocked, and when, stays whoever did it first.
+    """
+    if entry is None:
+        cur = _db.execute("DELETE FROM blocked WHERE author = ?", (author,))
+    else:
+        cur = _db.execute(
+            "INSERT OR IGNORE INTO blocked (author, name, by, by_name, at, order_id)"
+            " VALUES (?,?,?,?,?,?)",
+            (author, entry.get("name"), entry["by"], entry.get("by_name"),
+             entry.get("at") or now(), entry.get("order_id")),
+        )
+    _db.commit()
+    return cur.rowcount > 0
+
+
+def blocked(author: str | None) -> dict | None:
+    """The block on `author`, if there is one. None for no author at all, so a
+    post nobody can be told apart by is never taken for a blocked one."""
+    if not author:
+        return None
+    row = _db.execute("SELECT * FROM blocked WHERE author = ?", (author,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_blocked() -> list[sqlite3.Row]:
+    """Every block, newest first."""
+    return _db.execute("SELECT * FROM blocked ORDER BY at DESC, author").fetchall()
 
 
 def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int) -> None:
