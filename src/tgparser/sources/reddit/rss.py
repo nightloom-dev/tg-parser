@@ -1,11 +1,11 @@
-"""Reddit's own Atom feed: `/r/<subs>/new.rss`, one request for every subreddit.
+"""Reddit's own Atom feed: `/r/<subs>/new.rss`, one listing for every subreddit.
 
 No Reddit app, no OAuth refresh, no scraping service — the listing Reddit
 publishes for feed readers is already the newest submissions with their bodies
-whole, and `a+b+c` in the path is a multireddit, so ten subreddits are still
-one request. Measured: 100 entries reach 44.9h back on the two busiest job
-subreddits and ~9h on ten of them, which is a wide margin over a five-minute
-poll.
+whole, and `a+b+c` in the path is a multireddit, so two hundred subreddits are
+still one listing, read a page of 100 at a time (`after=`). Measured: a page
+reaches 44.9h back on the two busiest job subreddits, ~9h on ten of them and
+~30 min on 197; the adapter turns as many pages as a poll needs.
 
 What it does have is throttling. Six requests a minute apart from the
 production host all answered 200; the same from another address mixed 429s in,
@@ -35,16 +35,17 @@ MAX_LIMIT = 100
 # One listing is ~1.4s from production. The ceiling is for a request that is
 # not going to answer at all, not for a slow one.
 TIMEOUT = 30.0
-# Two attempts after the first, not three. With the backoff below the worst run
-# is 90s of waiting plus three 30s timeouts — 180s, still inside the adapter's
-# five-minute interval, which a fourth attempt would overrun. Every attempt also
-# spends a slot out of a budget production measured at one request per window,
+# Two attempts after the first, for a caller that wants the client to retry.
+# The adapter does not: it asks with retries=0 and turns a failed page into a
+# request of its own, REQUEST_GAP after the last — production answers 429 to
+# anything much closer than a minute, and a retry inside that window is how a
+# 429 becomes the anti-bot 403. Every attempt spends a slot out of that budget,
 # so the cheapest retry is the one not made.
 RETRIES = 2
-# Backoff between attempts at a request that failed for a reason that may clear.
-# 30s because the throttle window seen in production is 22s: at 5s all three
-# retries landed inside the window Reddit was still counting, which is how one
-# 429 became the anti-bot 403 and then a restart loop.
+# Backoff between attempts at a request that failed for a reason that may clear,
+# for a caller that retries. 30s outlasts the 22s window production first saw:
+# at 5s all three retries landed inside the window Reddit was still counting,
+# which is how one 429 became the anti-bot 403 and then a restart loop.
 RETRY_BASE = 30.0
 # The longest wait a retry will sit through. A `Retry-After` beyond it is not
 # clamped down to fit — entries() gives up and leaves the wait to the adapter's
@@ -222,13 +223,18 @@ class Reddit:
             await self._session.close()
             self._session = None
 
-    async def entries(self) -> list[dict]:
-        """The newest submissions across every subreddit named, with retries."""
+    async def entries(self, after: str = "") -> list[dict]:
+        """The newest submissions across every subreddit named, with retries.
+
+        `after` is an entry's id, `t3_…`: the page below it. Reddit answers an
+        id that is no longer in the listing — removed, deleted — with an empty
+        page, the same as the end of it.
+        """
         delay = RETRY_BASE
         last: Exception | None = None
         for attempt in range(self._retries + 1):
             try:
-                return parse(await self._attempt())
+                return parse(await self._attempt(after))
             except RedditError as exc:
                 self.errors[exc.kind] += 1
                 if isinstance(exc, RedditFatal):
@@ -263,12 +269,13 @@ class Reddit:
             gave_up.retry_after = retry_after  # type: ignore[attr-defined]
         raise gave_up
 
-    async def _attempt(self) -> str:
+    async def _attempt(self, after: str = "") -> str:
         if self._session is None:
             raise RuntimeError("use Reddit as an async context manager")
+        params = {**self._params, "after": after} if after else self._params
         try:
             async with self._session.get(
-                self.url, params=self._params, allow_redirects=self._follow
+                self.url, params=params, allow_redirects=self._follow
             ) as resp:
                 body = await resp.text()
                 self._raise_for_status(resp, body)

@@ -3061,7 +3061,9 @@ FEED = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 class FakeFeed:
-    """rss.Reddit, minus Reddit. Its retries are tested separately."""
+    """rss.Reddit, minus Reddit. Its retries are tested separately. A list is
+    the whole listing, served a page at a time the way Reddit serves it: `after`
+    an entry that is not in it is an empty page."""
 
     url = "https://www.reddit.com/r/forhire+slavelabour/new.rss"
 
@@ -3069,14 +3071,20 @@ class FakeFeed:
         self.outcome = outcome
         self.subreddits = ()
         self.asked: list[tuple[str, ...]] = []
+        self.after: list[str] = []
         # What rss.Reddit counts per failed attempt, retries included.
         self.errors = Counter(errors or {})
 
-    async def entries(self):
+    async def entries(self, after=""):
         self.asked.append(self.subreddits)
+        self.after.append(after)
         if isinstance(self.outcome, Exception):
             raise self.outcome
-        return self.outcome
+        ids = [row.get("id") for row in self.outcome]
+        if after and after not in ids:
+            return []
+        start = ids.index(after) + 1 if after else 0
+        return self.outcome[start:start + reddit.LIMIT]
 
 
 @contextlib.contextmanager
@@ -3256,6 +3264,21 @@ def test_reddit_asks_for_one_listing_within_reddit_s_own_ceiling():
     finally:
         reddit.LIMIT = saved
 
+    # What an .env written for the one-request poll may still say: a small page
+    # only costs requests, a poll a minute leaves /add no turn. Read as the least
+    # that works, with a word in the log — never a bot that will not start.
+    warned = []
+    saved = reddit._LIMIT_SET, reddit._INTERVAL_SET, reddit.log.warning
+    reddit._LIMIT_SET, reddit._INTERVAL_SET = 20, 60.0
+    reddit.log.warning = lambda msg, *a: warned.append(msg % a)
+    try:
+        reddit.RedditSource().validate()
+    finally:
+        reddit._LIMIT_SET, reddit._INTERVAL_SET, reddit.log.warning = saved
+    assert any("REDDIT_LIMIT=20" in w for w in warned), warned
+    assert any("REDDIT_INTERVAL=60" in w for w in warned), warned
+    assert reddit.LIMIT >= reddit.MIN_LIMIT and reddit.INTERVAL >= 150
+
 
 def test_reddit_tells_a_wait_from_a_dead_end():
     class Resp:
@@ -3298,7 +3321,7 @@ def test_reddit_retries_a_wait_and_stops_at_a_dead_end():
     api = rss.Reddit(("forhire",), user_agent="ua", retries=2)
     attempts = []
 
-    async def flaky():
+    async def flaky(after=""):
         attempts.append(1)
         if len(attempts) < 3:
             raise rss.RedditError("HTTP 429")
@@ -3312,7 +3335,7 @@ def test_reddit_retries_a_wait_and_stops_at_a_dead_end():
 
         fatal = []
 
-        async def dead():
+        async def dead(after=""):
             fatal.append(1)
             raise rss.RedditFatal("HTTP 404")
 
@@ -3327,7 +3350,7 @@ def test_reddit_retries_a_wait_and_stops_at_a_dead_end():
 
         always = []
 
-        async def down():
+        async def down(after=""):
             always.append(1)
             raise rss.RedditError("HTTP 503")
 
@@ -3423,7 +3446,7 @@ def test_reddit_waits_as_long_as_reddit_asks():
     def waits_for(exc):
         api = rss.Reddit(("forhire",), user_agent="ua", retries=3)
 
-        async def down():
+        async def down(after=""):
             raise exc
 
         api._attempt = down
@@ -3579,7 +3602,7 @@ def test_reddit_keeps_its_interval_across_a_restart():
         async def __aexit__(self, *exc):
             return False
 
-        async def entries(self):
+        async def entries(self, after=""):
             polls.append(asyncio.get_running_loop().time())
             raise rss.RedditFatal("HTTP 404")
 
@@ -3622,8 +3645,13 @@ def test_reddit_says_when_a_subreddit_never_shows_up():
         with subreddits("forhire", "typosub"):
             source = reddit.RedditSource()
             asyncio.run(source._poll(FakeFeed(recent(rss.parse(FEED))), pipeline.sink))
+            assert not source._checked and not any("typosub" in w for w in warnings), \
+                "one page is half an hour of two hundred subreddits: too soon to say"
+            source._since -= reddit.MISSING_AFTER
+            asyncio.run(source._poll(FakeFeed(recent(rss.parse(FEED))), pipeline.sink))
             assert any("typosub" in line for line in warnings), warnings
-            assert source._checked, "asked once"
+            assert not any("forhire" in line for line in warnings), warnings
+            assert source._checked, "asked once, a day in"
 
             warnings.clear()
             asyncio.run(source._poll(FakeFeed(recent(rss.parse(FEED))), pipeline.sink))
@@ -4931,7 +4959,7 @@ class Probe:
     async def __aexit__(self, *exc):
         return False
 
-    async def entries(self):
+    async def entries(self, after=""):
         Probe.made[-1] = Probe.made[-1] + (asyncio.get_running_loop().time(),)
         outcome = Probe.outcome
         if isinstance(outcome, tuple):
@@ -5050,18 +5078,18 @@ def test_reddit_add_refuses_what_it_cannot_read():
 
     with subreddits(*(f"sub{i}" for i in range(reddit.MAX_SUBS))), probing([]) as made:
         full = asyncio.run(source.add("r/onemore"))
-        assert "потолок" in full and made == [], "the 51st is refused before asking Reddit"
+        assert "потолок" in full and made == [], "one past the cap is refused before asking Reddit"
         assert len(reddit_store.subreddits()) == reddit.MAX_SUBS
 
 
 def test_reddit_check_and_poll_keep_their_distance():
-    """Production's anonymous budget is one request per 22-40s window. A check
+    """Production's anonymous budget is about one request a minute. A check
     squeezed in right behind a poll is a 429 and a refusal nobody earned."""
     source = reddit.RedditSource()
     polled = []
 
     class Feed(FakeFeed):
-        async def entries(self):
+        async def entries(self, after=""):
             polled.append(asyncio.get_running_loop().time())
             return []
 
@@ -5097,7 +5125,7 @@ def test_reddit_check_neither_knocks_inside_a_named_wait_nor_waits_for_ever():
     polled = []
 
     class Feed(FakeFeed):
-        async def entries(self):
+        async def entries(self, after=""):
             polled.append(asyncio.get_running_loop().time())
             await asyncio.sleep(0.3)
             return []
@@ -5132,7 +5160,7 @@ def test_reddit_check_neither_knocks_inside_a_named_wait_nor_waits_for_ever():
 
     gave_up = []
 
-    async def refuse():
+    async def refuse(after=""):
         raise throttled
 
     api = rss.Reddit(("forhire",), user_agent="ua", retries=2)
@@ -5169,6 +5197,23 @@ def test_a_report_the_server_will_not_take_still_arrives_as_text():
         bot.bot, bot._send = saved_bot, saved_send
     assert "&lt;ключ&gt;" in sent[0] and "A &amp; B" in sent[0], sent
     assert "<ключ>" not in sent[0]
+
+    # Two hundred subreddits are well past one message: paged, not clipped, so
+    # the line under the table — with the lost posts in it — still arrives.
+    sent.clear()
+    big = bot.render_platform_stats(
+        "reddit", "Итоги", {f"reddit:sub{i}": {"seen": i + 1} for i in range(200)},
+        {"poll": 3, "gap": 1}, {}, {},
+    )
+    bot.bot, bot._send = _types.SimpleNamespace(send_rich_message=refuse), keep
+    try:
+        asyncio.run(bot._send_rich(7, 0, big))
+    finally:
+        bot.bot, bot._send = saved_bot, saved_send
+    assert len(sent) > 1 and all(len(page) <= 4096 for page in sent), [len(p) for p in sent]
+    everything = "\n".join(sent)
+    assert all(f"reddit:sub{i}" in everything for i in range(200))
+    assert "посты потеряны 1" in everything and "Один фид целиком" in sent[-1]
 
 
 def test_router_sends_each_argument_to_its_own_source():
@@ -5248,6 +5293,23 @@ def test_router_sends_each_argument_to_its_own_source():
         assert len(single.replies) == 2 and "повторю сам" in single.replies[0], \
             "a single /add that has to wait says so rather than going quiet for minutes"
         assert single.replies[1].startswith(f"later:@down4 Попыток: {bot.ADD_TRIES}")
+
+        # A hundred subreddits take hours: the report comes ten at a time, and
+        # a part of it that cannot be sent costs none of the references after.
+        class Refusing(Msg):
+            async def answer(self, text, **kw):
+                if "@c10<" in text:
+                    raise RuntimeError("telegram is having a moment")
+                await super().answer(text, **kw)
+
+        many = Refusing()
+        refs = [f"@c{i}" for i in range(21)]
+        asyncio.run(bot.cmd_add(many, args(" ".join(refs))))
+        parts = many.replies[1:]
+        assert len(parts) == 2, parts
+        assert "tg:@c9" in parts[0] and "@c10<" not in parts[0], parts[0]
+        assert "tg:@c20" in parts[1], "the references after a refused part are still added"
+        assert all(chats.tried[ref] == 1 for ref in refs)
     finally:
         bot.add_source, bot.ADD_GAP, bot.ADD_RETRY_GAP = saved, gap, retry_gap
 
@@ -5339,51 +5401,542 @@ def test_reddit_skips_what_was_written_before_anyone_asked_for_it():
             reddit.MAX_AGE = saved
 
 
-def test_reddit_counts_its_polls_and_says_when_the_listing_is_too_short():
-    """What decides whether Reddit works is not in any one subreddit's row:
-    how many polls failed and why, and whether a hundred entries still reach
-    back past the previous poll — if not, posts fall off the end unread."""
-    now = time.time()
-    rows = [{"id": f"t3_sh{i}", "title": f"[Hiring] short {i}", "body": "x",
-             "subreddit": "shortsub", "permalink": f"/r/shortsub/comments/sh{i}/x/",
-             "created_utc": iso(now - 1 - i)} for i in range(reddit.LIMIT)]
+def page_rows(now, prefix, n, age, sub="pagesub"):
+    """`n` entries of `sub`, newest first, the first written `age` seconds
+    before `now` and each one a second before the one above it."""
+    return [{"id": f"t3_{prefix}{i}", "title": f"[Hiring] {prefix} {i}", "body": "x",
+             "subreddit": sub, "permalink": f"/r/{sub}/comments/{prefix}{i}/x/",
+             "created_utc": iso(now - age - i)} for i in range(n)]
+
+
+def _when_text(at):
+    return reddit._when(at)
+
+
+def ids_of(rows):
+    return sorted(row["id"][3:] for row in rows)
+
+
+def taken():
+    return sorted(p.external_id for p in drain())
+
+
+class Flaky(FakeFeed):
+    """Page one and nothing after it: every turned page is a 429."""
+
+    async def entries(self, after=""):
+        if after:
+            raise rss.RedditError("giving up after 1 attempts: HTTP 429", kind="429")
+        return await super().entries(after)
+
+
+@contextlib.contextmanager
+def reddit_alerts():
     alerts = []
 
     async def catch(text):
         alerts.append(text)
 
+    saved_mark, saved_alert = reddit_store.covered(), notify.alert
+    notify.alert = catch
+    try:
+        yield alerts
+    finally:
+        notify.alert = saved_alert
+        store.conn().execute("DELETE FROM reddit_read")
+        store.conn().commit()
+        if saved_mark is not None:
+            reddit_store.cover(saved_mark)
+        drain()
+
+
+def test_reddit_reads_back_to_the_last_poll_however_many_pages_it_takes():
+    """A page is a hundred entries, and two hundred subreddits write more than
+    that between two polls after a restart or a run of 429s. What fell off the
+    end of the page used to be lost without a word. Now a poll turns pages until
+    it is back among what the last complete one read — ten covered entries in a
+    row, not one out of place — a poll that fails half-way leaves that for the
+    next one, and Reddit's own floor is the only loss, said out loud."""
+    now = time.time()
     today = store.day()
     before = store.platform_stats(today, today).get("reddit", {})
     source = reddit.RedditSource()
-    saved = notify.alert
-    notify.alert = catch
-    try:
-        with subreddits("shortsub"):
-            asyncio.run(source._poll(FakeFeed(rows, {"429": 1}), pipeline.sink))
-            asyncio.run(source._poll(FakeFeed(rows), pipeline.sink))
-            asyncio.run(source._poll(FakeFeed(rss.RedditError("x", kind="5xx"), {"5xx": 3}),
-                                     pipeline.sink))
-            vitals = source.vitals()
-            listed = source.describe()
-    finally:
-        notify.alert = saved
-        drain()
+    with subreddits("pagesub"), reddit_alerts() as alerts:
+        # The last complete poll began fifty minutes ago, and read all of this.
+        reddit_store.cover(int(now - 3000))
+        read = page_rows(now, "old", 150, 3000 + reddit.SLACK)
+        # Out of place, hours old: seven read long ago at the top of the page,
+        # nine more at its end — one short of OVERLAP — and ten in between that
+        # nobody has read: new to the ledger however old they are, so no part of
+        # a run. None of it is the mark.
+        top = page_rows(now, "top", 7, 6 * 3600)
+        stray = page_rows(now, "stray", 9, 5 * 3600)
+        for row in read + top + stray:
+            store.claim("reddit:pagesub", row["id"][3:])
+        odd = page_rows(now, "odd", 10, 4 * 3600)
+        new = page_rows(now, "new", 250, 60)
+        listing = top + new[:74] + odd + stray + new[74:] + read
+        feed = FakeFeed(listing, {"429": 1})
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert feed.after == ["", "t3_stray8", "t3_new173"], feed.after
+        assert taken() == ids_of(odd + new), "every one of them, and not one read before"
+        assert reddit_store.covered() >= int(now), "and the mark moves to this poll"
+
+        mark = int(now) - 1
+        reddit_store.cover(mark)
+        beat = registry._state("reddit")["last_ok"]
+        more = page_rows(now, "more", 150, 30)
+        asyncio.run(source._poll(Flaky(more + listing), pipeline.sink))
+        assert taken() == ids_of(more[:100]) and reddit_store.covered() == mark, \
+            "a page that failed every try leaves the mark where it was"
+        assert registry._state("reddit")["last_ok"] == beat, \
+            "and a poll that never got back to the mark is no sign of life"
+        asyncio.run(source._poll(FakeFeed(more + listing), pipeline.sink))
+        assert taken() == ids_of(more[100:]), \
+            "so the next poll reads the rest of that stretch, and only the rest"
+        assert registry._state("reddit")["last_ok"] > beat
+
+        class Filtered(FakeFeed):
+            """Three entries short of a full first page, and more below it."""
+
+            async def entries(self, after=""):
+                page = await super().entries(after)
+                return page if after else page[3:]
+
+        lean = page_rows(now, "lean", 150, 20)
+        asyncio.run(source._poll(Filtered(lean + more + listing), pipeline.sink))
+        assert taken() == ids_of(lean[3:]), "a short page is no end of the listing"
+        assert not alerts, alerts
+
+        # Two hours unread, and the listing ends 250 entries in: too soon for
+        # Reddit's floor. Reddit having a moment, so nothing is written off.
+        mark = int(now - 7200)
+        reddit_store.cover(mark)
+        asyncio.run(source._poll(FakeFeed(page_rows(now, "early", 250, 1)), pipeline.sink))
+        assert len(taken()) == 250 and reddit_store.covered() == mark, \
+            "an end that soon leaves the mark where it was"
+        assert not [a for a in alerts if "потеряна" in a], alerts
+        # Six hundred in, it is the floor: a short page, then nothing past its
+        # last entry or the two above it.
+        flood = page_rows(now, "flood", 600, 1)
+        feed = FakeFeed(flood)
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert len(taken()) == 600
+        assert feed.after == ["", *(f"t3_flood{i * 100 + 99}" for i in range(6)),
+                              "t3_flood598", "t3_flood597"], feed.after
+        lost = [a for a in alerts if "потеряна" in a]
+        assert len(lost) == 1 and "6 стр., 600 постов" in lost[0], alerts
+        assert _when_text(mark - reddit.SLACK) in lost[0], "with the times to read by hand"
+        assert any("не дочитывается" in a for a in alerts), "two hours still: said first"
+        assert "снова дочитан" in alerts[-1], alerts
+        assert reddit_store.covered() >= int(now), "past the floor there is nothing to wait for"
+        vitals = source.vitals()
+
+        asyncio.run(source._poll(FakeFeed(page_rows(now, "calm", 3, 1)), pipeline.sink))
+        assert len(taken()) == 3, "a listing shorter than a page is all there is"
+        assert len(alerts) == 3, "and no loss in it"
+        asyncio.run(source._poll(FakeFeed(rss.RedditError("x", kind="5xx"), {"5xx": 3}),
+                                 pipeline.sink))
+        listed = source.describe()
 
     after = store.platform_stats(today, today)["reddit"]
     delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
-    assert delta["poll"] == 3 and delta["poll_fail"] == 1
+    assert (delta["poll"], delta["poll_fail"]) == (8, 3), delta
     assert delta["err:429"] == 1 and delta["err:5xx"] == 3, \
         "every failed attempt, retries included, by what went wrong"
-    assert delta["fetched"] == 2 * reddit.LIMIT and delta["fresh"] == reddit.LIMIT
-    assert delta["short"] == 2, "a full listing that reaches back under two intervals"
-    assert len(alerts) == 1 and "короче интервала" in alerts[0], "told once a day, not per poll"
-    assert "⚠️" in vitals[0] and "429×" in vitals[1], vitals
-    few = reddit.RedditSource()
-    with subreddits("shortsub"):
-        asyncio.run(few._poll(FakeFeed(rows[:3]), pipeline.sink))
-        assert "⚠️" not in few.vitals()[0], "three entries are all there is, not a short listing"
+    assert delta["fresh"] == 260 + 100 + 50 + 147 + 250 + 600 + 3 and delta["gap"] == 1
+    assert "⚠️ потерь 1" in vitals[1] and "429×" in vitals[1], vitals
+    assert "прочитано всё до" in vitals[0], vitals
     assert "последний пост" in listed[0], listed
     assert "reddit" not in store.stats_between(today, today), "none of it is a feed's traffic"
+
+
+def test_reddit_tells_the_end_of_the_listing_from_reddit_misbehaving():
+    """Every answer that would have ended a poll on a wrong guess: an entry
+    removed between two pages, a page that was not turned, a page that is the
+    same as the one before, a fatal half-way, a reader down for longer than
+    REDDIT_MAX_AGE, and a first poll on a database that has claims but no mark."""
+    now = time.time()
+    new = page_rows(now, "gone", 250, 60)
+    # What the last complete poll, ten minutes ago, had read.
+    base = page_rows(now, "base", 20, 1000)
+    for row in base:
+        store.claim("reddit:pagesub", row["id"][3:])
+
+    class Vanishing(FakeFeed):
+        """Removes the last entry of every page it serves before the next one."""
+
+        async def entries(self, after=""):
+            page = await super().entries(after)
+            if page and len(page) == reddit.LIMIT:
+                self.outcome = [row for row in self.outcome if row is not page[-1]]
+            return page
+
+    class Unturned(FakeFeed):
+        async def entries(self, after=""):
+            return await super().entries("")
+
+    source = reddit.RedditSource()
+    with subreddits("pagesub"), reddit_alerts() as alerts:
+        reddit_store.cover(int(now - 600))
+        feed = Vanishing(new + base)
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert taken() == ids_of(new), "the entry asked after was gone; the one above it was not"
+        assert feed.after[:3] == ["", "t3_gone99", "t3_gone98"], feed.after
+        assert reddit_store.covered() >= int(now) and not alerts, alerts
+
+        mark = int(now) - 1
+        reddit_store.cover(mark)
+        asyncio.run(source._poll(Unturned(page_rows(now, "same", 150, 60) + base),
+                                 pipeline.sink))
+        assert len(taken()) == 100 and reddit_store.covered() == mark, \
+            "a page that was not turned is no end of anything"
+
+        class Fatal(FakeFeed):
+            async def entries(self, after=""):
+                if after:
+                    raise rss.RedditFatal("HTTP 404", status=404)
+                return await super().entries(after)
+
+        today = store.day()
+        fresh = store.platform_stats(today, today)["reddit"].get("fresh", 0)
+        try:
+            asyncio.run(source._poll(Fatal(page_rows(now, "fatal", 150, 60) + base),
+                                     pipeline.sink))
+        except rss.RedditFatal:
+            pass
+        else:
+            raise AssertionError("a fatal still reaches the supervisor")
+        assert store.platform_stats(today, today)["reddit"]["fresh"] - fresh == 100, \
+            "and the page it delivered before that is counted"
+        assert len(taken()) == 100 and reddit_store.covered() == mark
+
+        # Not turned once, with a post that came in since on top of page one:
+        # taken at its word, the newcomer would be the next page and the listing
+        # would seem to end under it. Asked again, the page turns.
+        turn = page_rows(now, "turn", 250, 60)
+        arrival = page_rows(now, "arrival", 1, 30)[0]
+
+        class TurnsLate(FakeFeed):
+            async def entries(self, after=""):
+                if after and arrival not in self.outcome:
+                    self.outcome = [arrival, *self.outcome]
+                    after = ""
+                return await super().entries(after)
+
+        asyncio.run(source._poll(TurnsLate(turn + base), pipeline.sink))
+        assert taken() == ids_of(turn) and reddit_store.covered() >= int(now), \
+            "a page that was not turned once is asked for again"
+
+        # Down four days: what was written since the mark and is past
+        # REDDIT_MAX_AGE now is skipped by design, and is lost all the same.
+        # What a subreddit added since wrote before it was added is no loss.
+        reddit_store.cover(int(now - 4 * 86400))
+        reddit_store.add("latesub", int(now - 86400))
+        aged = page_rows(now, "aged", 30, reddit.MAX_AGE + 3600)
+        prior = page_rows(now, "prior", 5, 2 * 86400, sub="latesub")
+        asyncio.run(source._poll(FakeFeed(page_rows(now, "young", 20, 60) + prior + aged),
+                                 pipeline.sink))
+        assert len(taken()) == 20
+        lost = [a for a in alerts if "потеряна" in a]
+        assert len(lost) == 1 and "30 постов" in lost[0] and "REDDIT_MAX_AGE" in lost[0], alerts
+
+        # An alert that never goes out costs the poll nothing: the mark moves
+        # before it, and the poll stops waiting for it after ALERT_TIMEOUT.
+        async def hang(text):
+            await asyncio.sleep(3600)
+
+        saved = notify.alert, reddit.ALERT_TIMEOUT
+        notify.alert, reddit.ALERT_TIMEOUT = hang, 0.05
+        try:
+            reddit_store.cover(int(now - 4 * 86400))
+            asyncio.run(asyncio.wait_for(
+                source._poll(FakeFeed(page_rows(now, "young", 20, 60) + aged), pipeline.sink), 5))
+        finally:
+            notify.alert, reddit.ALERT_TIMEOUT = saved
+        assert reddit_store.covered() >= int(now)
+
+    # Pages of one poll keep REQUEST_GAP between them like any two requests.
+    stamps = []
+
+    class Clocked(FakeFeed):
+        async def entries(self, after=""):
+            stamps.append(asyncio.get_running_loop().time())
+            return await super().entries(after)
+
+    saved_gap, reddit.REQUEST_GAP = reddit.REQUEST_GAP, 0.05
+    try:
+        with subreddits("pagesub"), reddit_alerts():
+            reddit_store.cover(int(now - 600))
+            asyncio.run(reddit.RedditSource()._poll(
+                Clocked(page_rows(now, "spaced", 150, 60) + base),
+                pipeline.sink))
+    finally:
+        reddit.REQUEST_GAP = saved_gap
+    assert len(stamps) == 2 and stamps[1] - stamps[0] >= 0.05, stamps
+
+    # A database with claims and no mark: the version before this one read up
+    # to its last claim. A first poll that fails half-way must not leave the
+    # next one its own claims to stop on.
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp, other_database(f"{tmp}/seed.db"):
+        reddit_store.install()
+        reddit_store.add("seedsub", 0)
+        then = int(now - 1800)
+        read = page_rows(now, "seen", 50, 1800 + reddit.SLACK, sub="seedsub")
+        for row in read:
+            store.claim("reddit:seedsub", row["id"][3:])
+        store.conn().execute("UPDATE seen SET at = ?", (then,))
+        store.conn().commit()
+        unread = page_rows(now, "unread", 150, 60, sub="seedsub")
+        # Two hours since the last claim of the version before: no poll of this
+        # one has failed, and the first one says nothing about it.
+        quiet = reddit.RedditSource()
+        deep = page_rows(now, "deep", 20, 9000, sub="seedsub")
+        for row in deep:
+            store.claim("reddit:seedsub", row["id"][3:])
+        with reddit_alerts() as alerts:
+            store.conn().execute("UPDATE seen SET at = ?", (int(now - 7200),))
+            asyncio.run(quiet._poll(FakeFeed(page_rows(now, "q", 5, 60, sub="seedsub") + deep),
+                                    pipeline.sink))
+            assert reddit_store.covered() >= int(now) and not alerts, alerts
+        store.conn().execute("UPDATE seen SET at = ?", (then,))
+        store.conn().commit()
+        seeded = reddit.RedditSource()
+        asyncio.run(seeded._poll(Flaky(unread + read), pipeline.sink))
+        assert reddit_store.covered() == then, "the mark is the last claim, and stays there"
+        asyncio.run(seeded._poll(FakeFeed(unread + read), pipeline.sink))
+        assert taken() == ids_of(unread), "and the next poll reads past its own claims"
+        assert reddit_store.covered() >= int(now)
+
+
+def test_reddit_moves_the_mark_only_on_an_answer_it_can_trust():
+    """The second round of answers a poll used to take at its word: the end of
+    the listing one page in, a listing of somebody else's subreddits, a stale
+    copy of it, a page with nothing datable on it, a mark ahead of the clock, a
+    wait Reddit named that outlasts the interval — and the answers that are
+    fine after all: a listing that ends just past the mark, a page that fails
+    once."""
+    now = time.time()
+    base = page_rows(now, "base", 20, 1000)
+    for row in base:
+        store.claim("reddit:pagesub", row["id"][3:])
+    today = store.day()
+
+    def fails():
+        return store.platform_stats(today, today).get("reddit", {}).get("poll_fail", 0)
+
+    class Dry(FakeFeed):
+        """Page one, and nothing after any entry of it: Reddit having a moment."""
+
+        async def entries(self, after=""):
+            if after:
+                self.after.append(after)
+                return []
+            return await super().entries(after)
+
+    class Hiccup(FakeFeed):
+        """Every page after the first fails once, and is there when asked again."""
+
+        async def entries(self, after=""):
+            if after and after not in self.after:
+                self.after.append(after)
+                raise rss.RedditError("HTTP 503", kind="5xx", status=503)
+            return await super().entries(after)
+
+    source = reddit.RedditSource()
+    with subreddits("pagesub"), reddit_alerts() as alerts:
+        mark = int(now - 1800)
+        reddit_store.cover(mark)
+        before = fails()
+        dry = Dry(page_rows(now, "dry", 150, 60) + base)
+        asyncio.run(source._poll(dry, pipeline.sink))
+        assert len(taken()) == 100 and reddit_store.covered() == mark, \
+            "a full page and then nothing is no end of anything"
+        assert dry.after == ["", "t3_dry99", "t3_dry98", "t3_dry97"], dry.after
+        assert fails() - before == 1 and not alerts, alerts
+        asyncio.run(source._poll(FakeFeed(page_rows(now, "dry", 150, 60) + base), pipeline.sink))
+        assert len(taken()) == 50, "and the next poll reads the rest"
+
+        # Ends four entries past the mark: back among what was read.
+        reddit_store.cover(int(now - 600))
+        asyncio.run(source._poll(FakeFeed(page_rows(now, "shallow", 120, 60) + base[:4]),
+                                 pipeline.sink))
+        assert len(taken()) == 120 and reddit_store.covered() >= int(now) and not alerts
+
+        hiccup = Hiccup(page_rows(now, "hic", 350, 60) + base)
+        reddit_store.cover(int(now - 600))
+        asyncio.run(source._poll(hiccup, pipeline.sink))
+        assert len(taken()) == 350 and reddit_store.covered() >= int(now), \
+            "a page that fails once is asked again, in its turn, and so is every next one"
+
+        mark = int(now) - 1
+        reddit_store.cover(mark)
+        before = fails()
+        alien = page_rows(now, "alien", 30, 60, sub="askreddit")
+        asyncio.run(source._poll(FakeFeed(alien + page_rows(now, "own", 5, 60) + base),
+                                 pipeline.sink))
+        assert taken() == ids_of(page_rows(now, "own", 5, 60)), \
+            "somebody else's listing is read by nobody"
+        assert reddit_store.covered() == mark and fails() - before == 1
+
+        source._top = int(now - 60)
+        asyncio.run(source._poll(FakeFeed(base), pipeline.sink))
+        assert reddit_store.covered() == mark, "a copy of the listing stuck in a cache"
+        source._top = None
+
+        undated = [dict(row, created_utc="") for row in page_rows(now, "nodate", 5, 60)]
+        asyncio.run(source._poll(FakeFeed(undated), pipeline.sink))
+        assert len(taken()) == 5 and reddit_store.covered() == mark, \
+            "read, since they may be orders, but no sign of where the mark is"
+
+        # Ahead of the clock: every claim would pass for covered, this poll's own
+        # included. It reads on past them, and puts the mark back on the clock.
+        reddit_store.cover(int(now + 3600))
+        ahead = page_rows(now, "ahead", 150, 60)
+        asyncio.run(source._poll(Flaky(ahead + base), pipeline.sink))
+        asyncio.run(source._poll(FakeFeed(ahead + base), pipeline.sink))
+        assert len(taken()) == 150 and int(now) <= reddit_store.covered() <= time.time()
+        assert not [a for a in alerts if "потеряна" in a], alerts
+
+        # Stuck for two hours across two polls: said once.
+        reddit_store.cover(int(now - 7200))
+        stuck = page_rows(now, "stuck", 150, 60)
+        asyncio.run(source._poll(Flaky(stuck + base), pipeline.sink))
+        asyncio.run(source._poll(Flaky(stuck + base), pipeline.sink))
+        assert sum("не дочитывается" in a for a in alerts) == 1, alerts
+        drain()
+
+        # A wait Reddit named that outlasts the interval fails the poll at once,
+        # rather than sleep through the hour the mark is watched for.
+        mark = reddit_store.covered()
+        source._not_before = time.monotonic() + 10_000
+        started = time.monotonic()
+        asyncio.run(source._poll(FakeFeed(base), pipeline.sink))
+        assert time.monotonic() - started < 5 and reddit_store.covered() == mark
+        held = reddit.RedditSource()
+        held._not_before = source._not_before
+
+        async def probe_behind_a_poll():
+            await held._lock.acquire()  # a poll in the middle of its request
+            try:
+                return await held.add("r/heldsub")
+            finally:
+                held._lock.release()
+
+        answer = asyncio.run(asyncio.wait_for(probe_behind_a_poll(), 5))
+        assert isinstance(answer, registry.Later) and "не беспокоить" in answer, \
+            "and a check names the wait at once instead of queueing behind it"
+
+        # Nothing to read is everything read: a list emptied for a week and
+        # filled again owes nothing for that week.
+        reddit_store.cover(int(now - 7 * 86400))
+        with subreddits():
+            asyncio.run(source._poll(FakeFeed(base), pipeline.sink))
+        assert reddit_store.covered() >= int(now), "an empty list is all of it read"
+
+
+def test_reddit_sweeps_below_where_polls_stop_once_an_hour():
+    """A post that turns up in the listing below where polls stop — approved by
+    a moderator hours after it was written, or from a subreddit the merged
+    listing left out for a while — is never reached by a poll that stops at the
+    mark. Once an hour a poll reads on to the end of what Reddit serves."""
+    now = time.time()
+    fresh = page_rows(now, "swnew", 30, 60)
+    older = page_rows(now, "swold", 300, 1200)
+    for row in older:
+        store.claim("reddit:pagesub", row["id"][3:])
+    late = page_rows(now, "swlate", 1, 3 * 3600)
+    listing = fresh + older + late
+    today = store.day()
+    found = store.platform_stats(today, today).get("reddit", {}).get("late", 0)
+    with subreddits("pagesub"), reddit_alerts() as alerts:
+        source = reddit.RedditSource()
+        reddit_store.cover(int(now - 600))
+        feed = FakeFeed(listing)
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert taken() == ids_of(fresh) and feed.after == [""], "a poll stops at the mark"
+        source._swept_at -= reddit.SWEEP_EVERY
+        due = source._swept_at
+        # Failing below the mark, a sweep has still read all above it; it is just
+        # not done, and the next poll sweeps again.
+        reddit_store.cover(int(now - 600))
+        asyncio.run(source._poll(Flaky(listing), pipeline.sink))
+        assert reddit_store.covered() >= int(now) and source._swept_at == due
+        feed = FakeFeed(listing)
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert taken() == ids_of(late), "the sweep an hour on reads down and finds it"
+        assert len(feed.after) > 4 and not alerts, (feed.after, alerts)
+        assert source._swept_at >= now, "and the next one is an hour from now"
+    assert store.platform_stats(today, today)["reddit"]["late"] - found == 1
+
+
+def test_reddit_counts_its_own_start_as_a_request():
+    """A process that has just started may be seconds behind the last request
+    of the one before it — every deploy is one — and Reddit counts from that."""
+    polls = []
+
+    class Api:
+        url = "https://www.reddit.com/r/forhire/new.rss"
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def entries(self, after=""):
+            polls.append(asyncio.get_running_loop().time())
+            raise rss.RedditFatal("HTTP 404")
+
+    async def go():
+        started = asyncio.get_running_loop().time()
+        with contextlib.suppress(rss.RedditFatal):
+            await reddit.RedditSource().run(None)
+        return polls[0] - started
+
+    saved = reddit.Reddit, reddit.REQUEST_GAP
+    reddit.Reddit, reddit.REQUEST_GAP = Api, 0.2
+    try:
+        with subreddits("forhire"):
+            waited = asyncio.run(go())
+    finally:
+        reddit.Reddit, reddit.REQUEST_GAP = saved
+    assert waited >= 0.2, waited
+
+
+def test_reddit_asks_reddit_for_the_page_it_means():
+    """FakeFeed stands in for entries(), so this is the one place `after`
+    is seen reaching the request itself."""
+    sent = []
+
+    class Resp:
+        status, headers = 200, {}
+
+        async def text(self):
+            return FEED
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class Session:
+        def get(self, url, params, allow_redirects):
+            sent.append(dict(params))
+            return Resp()
+
+    api = rss.Reddit(("forhire",), user_agent="ua", retries=0)
+    api._session = Session()
+    asyncio.run(api.entries())
+    asyncio.run(api.entries("t3_1abc2de"))
+    assert sent == [{"limit": "100"}, {"limit": "100", "after": "t3_1abc2de"}], sent
+    assert api._params == {"limit": "100"}, "the next request starts from the top again"
 
 
 def test_reddit_errors_say_what_went_wrong():
@@ -5415,7 +5968,7 @@ def test_reddit_errors_say_what_went_wrong():
     api = rss.Reddit(("forhire",), user_agent="ua", retries=2)
     tries = []
 
-    async def throttled():
+    async def throttled(after=""):
         tries.append(1)
         if len(tries) < 3:
             raise rss.RedditError("HTTP 429", kind="429")

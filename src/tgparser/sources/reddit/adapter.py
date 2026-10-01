@@ -18,10 +18,11 @@ import time
 from datetime import datetime
 
 from ...core import notify, pipeline, registry, store
+from ...core.config import tz
 from ...core.models import Post
 from ...core.registry import Sink
 from . import store as reddit_store
-from .rss import BASE, MAX_LIMIT, Reddit, RedditError, RedditFatal
+from .rss import BASE, MAX_LIMIT, TIMEOUT, Reddit, RedditError, RedditFatal
 
 log = logging.getLogger(__name__)
 
@@ -59,38 +60,96 @@ def _subreddit_name(raw: str) -> str:
 _VALID_NAME = re.compile(r"^[a-z0-9][a-z0-9_]{1,20}$")
 
 # --- settings ----------------------------------------------------------------
-# Seconds between polls. The feed is free however often it is read, so this is
-# no longer a bill — it is only how late an order may reach the operator.
-INTERVAL = float(os.environ.get("REDDIT_INTERVAL", "300"))
-# Entries per request. Reddit's ceiling is 100, and 100 is 45h of the two
-# busiest job subreddits or ~9h of ten of them: a wide margin over the interval
-# above, which is what a restart after an outage spends.
-LIMIT = int(os.environ.get("REDDIT_LIMIT", "100"))
+# The least time between any two requests to Reddit — a page of a poll and an
+# /add check alike. Production's anonymous budget answers 429 to anything much
+# closer than a minute, and a check that lands inside a poll's window is a 429
+# and a refusal the admin did nothing to earn.
+REQUEST_GAP = 75.0
+# Seconds between polls: how late an order may reach the operator. A poll is at
+# least one of the requests Reddit allows about once a minute, and /add checks
+# share them, so anything under two of them reads as two — raised, with a word
+# in the log, rather than refused: an .env written when a poll was one request
+# must not keep the whole bot from starting.
+_INTERVAL_SET = float(os.environ.get("REDDIT_INTERVAL", "300"))
+INTERVAL = max(_INTERVAL_SET, 2 * REQUEST_GAP)
+# Entries per page. Reddit's ceiling is 100. A poll turns as many pages as it
+# takes to reach the last one, so a smaller page saves nothing and costs
+# requests: anything under MIN_LIMIT reads as MIN_LIMIT, the same way.
+MIN_LIMIT = 50
+_LIMIT_SET = int(os.environ.get("REDDIT_LIMIT", "100"))
+LIMIT = MIN_LIMIT if 1 <= _LIMIT_SET < MIN_LIMIT else _LIMIT_SET
 USER_AGENT = os.environ.get("REDDIT_USER_AGENT", "").strip() or DEFAULT_USER_AGENT
 # Oldest post, in seconds, that is still read as new. A quiet subreddit's
 # listing reaches months back, and a claim in `seen` is kept only a week
 # (store.CLAIM_KEEP): past that the same old post would be claimed, billed and
 # delivered all over again. Also the most a restart after an outage recovers.
 MAX_AGE = int(os.environ.get("REDDIT_MAX_AGE", str(3 * 86400)))
-# One multireddit carries every subreddit, and every one of them takes a share
-# of the same hundred entries: ten already bring the listing down to ~9h.
-MAX_SUBS = 75
-# The least time between any two requests to Reddit — a poll and an /add check
-# alike. The anonymous budget production measured is one request per 22-40s
-# window, and a check that lands inside a poll's window is a 429 and a refusal
-# the admin did nothing to earn.
-REQUEST_GAP = 30.0
+# One multireddit carries every subreddit, and every one of them adds to how
+# fast its pages turn over: one page is ~9h of ten job subreddits, and ~30
+# minutes of 197 — the job subreddits plus big general ones like r/ChatGPT and
+# r/programming (measured 2026-10-01). The URL is ~2 KB at that size, ~4.4 KB
+# if every name were 21 characters long; Reddit read all 197.
+MAX_SUBS = 200
 # How long an /add check waits for its turn before it gives up and says "not
-# now". A poll sitting out Reddit's backoff holds the slot for minutes; /add
-# asks again after a pause that holds nothing, so the poll gets its turn.
-PROBE_PATIENCE = 60.0
-# A full listing that reaches back less than this many intervals is turning
-# over faster than it is read: whatever fell off the end between two polls was
-# never seen.
-SHORT_LISTING = 2
-# Once a day is enough to be told that the listing is too short; the fix is a
-# setting or a subreddit fewer, and neither happens faster for being repeated.
-SHORT_ALERT_EVERY = 86400.0
+# now": long enough to queue behind a poll's page that is sitting out its gap —
+# the rest of that gap, the page itself, and a gap of its own — so that only a
+# wait Reddit named turns it away.
+PROBE_PATIENCE = 2 * REQUEST_GAP + TIMEOUT
+# How long a poll waits for its turn. A wait Reddit named that is longer fails
+# the poll, rather than sleep through the hour that STALE_AFTER is about; the
+# next poll asks again.
+POLL_PATIENCE = INTERVAL
+# Reddit serves no listing deeper than about a thousand entries, and the end of
+# it is an empty page. A poll that has read MAX_ENTRIES without getting back to
+# the mark stops: Reddit is serving more than it ever has. MAX_PAGES is the same
+# backstop in requests, at the 25 a page Reddit serves when it ignores `limit`.
+MAX_ENTRIES = 1200
+MAX_PAGES = MAX_ENTRIES // 25
+# Entries read before an end of the listing counts as Reddit's floor, with what
+# lay below it lost. Short of that, an end is Reddit having a moment — the page
+# after an entry and the pages after the two above it all empty — and the next
+# poll reads from the top again rather than write anything off.
+FLOOR_AT = 500
+# Covered entries in a row, at the end of what a poll has read, for it to stop
+# there: back among what the last complete poll read. In a row and more than
+# one, because the listing is only nearly sorted: an entry minutes out of place
+# is on most pages, and one written hours earlier has been seen at the top of
+# one. A few of those must not end a poll above an unread stretch.
+OVERLAP = 10
+# Fewer will do where the listing itself ends: a few covered entries at its
+# very end say the poll got back past the mark, with nothing left below.
+TAIL = 3
+# How long before the last complete poll began an entry has to be written to
+# count as covered by it: a post is not in the listing the instant it is
+# written, and the listing is minutes out of order here and there.
+SLACK = 300
+# Tries at one page before a poll gives up on it. Each is a turn of its own —
+# REQUEST_GAP after the request before, and after any wait Reddit named — not
+# a retry on the spot, which inside Reddit's window is a 429 that turns into
+# the anti-bot wall. A wait Reddit names longer than PAGE_WAIT_MAX is not sat
+# through inside the poll; the next poll waits it out.
+PAGE_TRIES = 3
+PAGE_WAIT_MAX = 120.0
+# Earlier entries of a page to turn it at again when the page after its last
+# entry comes back empty. Reddit answers an entry that has left the listing
+# since — removed, deleted — with an empty page, the same as the end of the
+# listing; an entry further up tells the two apart.
+SPARE = 2
+# Once an hour a poll reads on past the mark, down to all Reddit serves. A post
+# that turns up below where polls stop — approved by a moderator hours after it
+# was written, or from a subreddit missing from the merged listing for a while
+# — is found no other way. Ten pages or so an hour; `late` counts what it finds.
+SWEEP_EVERY = 3600.0
+# How long the mark may stand still before the admins hear of it: well inside
+# the four to five hours a thousand entries last at two hundred subreddits, so
+# there is still time to do something before posts fall off the end.
+STALE_AFTER = max(3600.0, 3 * INTERVAL)
+# Seconds an alert may take to go out before the poll stops waiting for it.
+ALERT_TIMEOUT = 60.0
+# How long a subreddit has to be on the list and absent from everything read
+# since the start before the log names it as maybe private or banned. One page
+# is half an hour of two hundred subreddits, and a quiet one posts once a day.
+MISSING_AFTER = 86400.0
 
 # Field names are ours now — one feed, one shape — but a stored `raw` from an
 # older run is replayed through here too, so the alternatives stay.
@@ -264,11 +323,13 @@ class RedditSource:
     name = NAME
 
     def __init__(self) -> None:
-        # Whether the first listing has been checked for subreddits that are
-        # not in it. A subreddit that went private or got banned after it was
-        # added is simply absent from a multireddit — the other members keep
-        # the counts looking healthy, and nothing else would say so.
+        # Whether the subreddits have been checked for any that never show up.
+        # A subreddit that went private or got banned after it was added is
+        # simply absent from a multireddit — the other members keep the counts
+        # looking healthy, and nothing else would say so. Checked once, a day
+        # after the start, against everything read by then.
         self._checked = False
+        self._since = time.time()
         # When the next poll may start, on the loop's own clock. It lives on
         # the source and not inside run() because supervise() keeps this object
         # across restarts, and a restart is precisely when the interval has to
@@ -283,16 +344,23 @@ class RedditSource:
         # a Retry-After longer than a retry could sit through. Kept here, not in
         # the client, because the next request may be an /add check's.
         self._not_before = float("-inf")
-        # What the listing looked like last time, for /status and /list. In
-        # memory: the next poll after a restart fills it in again.
+        # How far back the last poll read, which /list reads only as "has a poll
+        # run yet". In memory: the next poll after a restart fills it in again.
         self._depth: float | None = None
-        self._short = False
         self._latest: dict[str, int] = {}
-        self._short_alerted_at: float | None = None
-        # Ids skipped as too old in the previous poll. A post that old stays
-        # in the listing for days, and counting it once per poll would make
-        # `stale` a count of polls rather than of posts.
-        self._skipped: set[str] = set()
+        # Entries skipped as too old, and when each was last seen. A post that
+        # old stays in the listing for days, and counting it once per poll would
+        # make `stale` a count of polls rather than of posts; one poll reads a
+        # page and the next ten, so the previous poll alone is not memory enough.
+        self._skipped: dict[str, float] = {}
+        # The mark the admins were told stands still.
+        self._stale_mark: int | None = None
+        # When the last sweep was, so the next is an hour after it; the first
+        # an hour after the start, when the catch-up of the restart is done.
+        self._swept_at = time.time()
+        # The newest entry the last complete poll saw. A listing whose first page
+        # tops out well below it is a stale copy, not news.
+        self._top: int | None = None
 
     def validate(self) -> None:
         # Checked against the values this module actually holds, not against the
@@ -304,8 +372,16 @@ class RedditSource:
             # somebody expects 500 posts, and they are not coming.
             raise SystemExit(
                 f"REDDIT_LIMIT={LIMIT} is outside 1..{MAX_LIMIT}, which is Reddit's"
-                " own ceiling on one listing"
+                " own ceiling on one page"
             )
+        if LIMIT != _LIMIT_SET:
+            log.warning("REDDIT_LIMIT=%d reads as %d: a poll turns as many pages as it"
+                        " takes, so a smaller page saves nothing and costs requests",
+                        _LIMIT_SET, LIMIT)
+        if INTERVAL != _INTERVAL_SET:
+            log.warning("REDDIT_INTERVAL=%.0f reads as %.0f: a poll is at least one of the"
+                        " requests Reddit allows about once a minute, and /add checks need"
+                        " turns of their own", _INTERVAL_SET, INTERVAL)
         if not INTERVAL < MAX_AGE < store.CLAIM_KEEP:
             raise SystemExit(
                 f"REDDIT_MAX_AGE={MAX_AGE} has to be longer than REDDIT_INTERVAL"
@@ -325,7 +401,7 @@ class RedditSource:
             elif self._depth is None:
                 last = "ещё не опрашивался"
             else:
-                last = "в выдаче не встречался"
+                last = "с запуска не встречался"
             lines.append(
                 f"👽 r/{sub} · <code>{NAME}:{sub}</code>"
                 f" · с {time.strftime('%d.%m', time.localtime(added_at))} · {last}"
@@ -336,23 +412,30 @@ class RedditSource:
         return [f"👽 reddit через RSS, опрос раз в {INTERVAL:.0f}с — /add r/имя, /remove r/имя"]
 
     def vitals(self) -> list[str]:
-        """Under reddit's line in /status: the listing and today's requests."""
+        """Under reddit's line in /status: how far the listing is read, and
+        today's requests."""
         subs = reddit_store.subreddits()
         head = f"сабреддитов {len(subs)} из {MAX_SUBS}"
         if not subs:
             head += " — добавь: /add r/имя"
-        if self._depth is not None:
-            head += (f" · выдача на {registry.span(self._depth)} назад"
-                     f"{' ⚠️' if self._short else ''}")
+        elif (covered := reddit_store.covered()) is not None:
+            # The one number that says whether posts are being missed: everything
+            # written before it is read, and Reddit forgets past four hours or so.
+            age = time.time() - covered
+            head += (f" · прочитано всё до {registry.span(age)} назад"
+                     f"{' ⚠️' if age > STALE_AFTER else ''}")
         today = store.day()
         ops = store.platform_stats(today, today).get(NAME, {})
         errors = " · ".join(
             f"{kind[4:]}×{n}" for kind, n in sorted(ops.items()) if kind.startswith("err:")
         )
-        parts = [f"опросов {ops.get('poll', 0)}", f"неудачных {ops.get('poll_fail', 0)}"]
+        parts = [f"опросов {ops.get('poll', 0)}", f"страниц {ops.get('pages', 0)}",
+                 f"неудачных {ops.get('poll_fail', 0)}"]
         if errors:
             parts.append(f"ошибки: {html.escape(errors)}")
         parts.append(f"новых постов {ops.get('fresh', 0)}")
+        if ops.get("gap"):
+            parts.append(f"⚠️ потерь {ops['gap']}")
         return [head, "сегодня: " + " · ".join(parts)]
 
     def owns(self, ref: str) -> bool:
@@ -421,8 +504,8 @@ class RedditSource:
         if len(reddit_store.subreddits()) < MAX_SUBS:
             return None
         return (
-            f"В списке уже {MAX_SUBS} сабреддитов — это потолок: все они делят одну"
-            " выдачу из 100 постов, и каждый новый сокращает, как далеко она достаёт."
+            f"В списке уже {MAX_SUBS} сабреддитов — это потолок: все они читаются одной"
+            " лентой, и каждый новый прибавляет ей страниц на опрос."
             " Сначала убери лишний: /remove r/имя."
         )
 
@@ -474,6 +557,10 @@ class RedditSource:
         """
         loop = asyncio.get_running_loop()
         deadline = None if patience is None else loop.time() + patience
+        if deadline is not None and self._not_before > deadline:
+            # A wait Reddit named that outlasts the patience: no use queueing for
+            # the slot behind a poll that is sitting it out, only to say less.
+            raise _Busy(self._not_before - loop.time())
         try:
             async with asyncio.timeout_at(deadline):
                 await self._lock.acquire()
@@ -510,11 +597,19 @@ class RedditSource:
         errors.clear()
 
     async def run(self, sink: Sink) -> None:
-        async with Reddit(user_agent=USER_AGENT, limit=LIMIT) as api:
+        # No retries inside the client: a page that fails is asked again on its
+        # own turn (PAGE_TRIES), REQUEST_GAP later, and not 30s later inside it.
+        async with Reddit(user_agent=USER_AGENT, limit=LIMIT, retries=0) as api:
             subs = reddit_store.subreddits()
             log.info("reading %s every %.0fs",
                      ", ".join(f"r/{s}" for s in subs) or "nothing yet — /add r/<name>",
                      INTERVAL)
+            loop = asyncio.get_running_loop()
+            if self._last_request == float("-inf"):
+                # A process that has just started may be seconds behind the last
+                # request of the one before it — a deploy, a crash — and Reddit
+                # counts from that one. The start counts as a request.
+                self._last_request = loop.time()
             while True:
                 # The interval is counted from the last poll, not from the last
                 # start. A fatal is meant to reach the supervisor, and the
@@ -524,154 +619,397 @@ class RedditSource:
                 # Fixed here rather than in supervise(): the mailbox swallows
                 # its own failures and Telegram is event-driven, so neither has
                 # a polling interval for a shared restart delay to respect.
-                loop = asyncio.get_running_loop()
                 if loop.time() < self._next_poll:
                     await asyncio.sleep(self._next_poll - loop.time())
                 self._next_poll = loop.time() + INTERVAL
                 await self._poll(api, sink)
 
     async def _poll(self, api: Reddit, sink: Sink) -> None:
+        """Read the listing down to where the last complete poll began.
+
+        A page is a hundred entries, and between two polls there may have been
+        more: a restart, a run of 429s, a busy evening across two hundred
+        subreddits. So the poll turns pages — `after` the last entry read —
+        until the last OVERLAP entries it read are covered, in a row: not new to
+        the claim ledger, and written before the last complete poll began, less
+        SLACK. Only then does it move that mark to its own start. Once an hour
+        it reads on, to the end of what Reddit serves (SWEEP_EVERY).
+
+        A poll that stops short of the mark for any reason — a page that
+        failed, an answer that makes no sense, a listing that ends too soon —
+        leaves the mark where it was, and the next one reads the same stretch
+        again; the ledger keeps what is read twice from being delivered twice.
+        The one loss is Reddit's floor: a listing that ends FLOOR_AT entries in
+        or deeper, before the mark. The admins hear of it, with the times, so
+        what was lost can be read by hand.
+        """
         # Read at every poll, so /add and /remove take effect at the next one
         # without a restart and without a request of their own.
         subs = reddit_store.subreddits()
+        now = time.time()
         if not subs:
+            # Nothing to read is everything read: a list emptied for a week and
+            # filled again owes nothing for that week.
+            reddit_store.cover(int(now))
             return
         api.subreddits = tuple(subs)
         store.bump_platform(NAME, "poll")
-        try:
-            async with self._turn():
-                items = await api.entries()
-        except RedditFatal:
-            # The path or the User-Agent is wrong, or the only subreddit left
-            # is gone. Let it reach the supervisor: it logs the whole thing and
-            # backs off, rather than this loop asking the same rejected
-            # question every five minutes.
-            store.bump_platform(NAME, "poll_fail")
-            raise
-        except RedditError as exc:
-            # Already retried inside the client, Retry-After and all. One quiet
-            # interval and again — or longer, if Reddit named a longer break.
-            self._owe(exc)
-            store.bump_platform(NAME, "poll_fail")
-            log.error("fetch failed, retrying at the next interval: %s", exc)
-            return
-        finally:
-            self._count_errors(api)
-
-        # The listing arrived, which is the only thing "reddit is alive" can
-        # mean here — a quiet subreddit answers with the same 200 as a busy one.
-        registry.beat(NAME)
-        now = time.time()
         oldest_allowed = now - MAX_AGE
-        fresh = usable = undated = 0
-        found: set[str] = set()
+        # The first poll of this version starts where the one before it got to,
+        # its last claim, and on a fresh database from now. Written before the
+        # first request: a poll that dies half-way has to leave the next one
+        # this mark, and not its own claims to mistake for one.
+        mark = reddit_store.covered()
+        seeded = mark is None
+        if mark is None:
+            mark = reddit_store.seed(int(now))
+        covered = mark
+        if ahead := covered > now + SLACK:
+            # Ahead of the clock — stepped back since, or claims stamped by a
+            # fast one — every claim would read as covered, this very poll's
+            # included. Everything Reddit serves is read instead, once.
+            log.warning("the mark is %s ahead of the clock; reading the whole listing",
+                        registry.span(covered - now))
+            covered = int(oldest_allowed)
+        # What was written before the mark, less SLACK, is read; a sweep reads
+        # on, down to whatever MAX_AGE leaves.
+        cutoff = max(covered - SLACK, oldest_allowed)
+        sweep = now - self._swept_at >= SWEEP_EVERY
+        deep = oldest_allowed if sweep else cutoff
+        fresh = usable = undated = stale = expired = late = pages = tries = 0
+        # Covered entries in a row: `run` against how deep this poll reads,
+        # `mark_run` against the mark alone, which is what a sweep is measured by.
+        run = mark_run = top = 0
+        items: list[dict] = []
         dated: list[int] = []
-        skipped: set[str] = set()
+        foreign: set[str] = set()
+        # Every entry this poll has read, by id, with its place in the listing.
+        read: dict[str, int] = {}
+        after, spare = "", []
         fallback = next(iter(subs))
-        for item in items:
-            try:
-                post = normalize(item, fallback)
-            except Exception:
-                log.exception("could not read an entry, skipped")
-                continue
-            if post is None:
-                continue
-            usable += 1
-            sub = post.source.split(":", 1)[1]
-            found.add(sub)
-            if post.created_at:
-                dated.append(post.created_at)
-                self._latest[sub] = max(self._latest.get(sub, 0), post.created_at)
-                # Written before the subreddit was added, or so long ago that
-                # its claim may already be gone: either way not a new order.
-                if post.created_at < max(subs.get(sub, 0), oldest_allowed):
-                    key = f"{post.source}/{post.external_id}"
-                    skipped.add(key)
-                    if key not in self._skipped and now - post.created_at < store.CLAIM_KEEP:
-                        # Once, not every poll it stays in the listing, and only
-                        # while a claim could still say it was read after all
-                        # (the journal checks). Before the subreddit was added
-                        # is by design; merely old is a reader that was down or
-                        # behind, and a post nobody read.
-                        pipeline.skipped(
-                            post, "before_added" if post.created_at < subs.get(sub, 0)
-                            else "too_old",
-                            f"posted {int((now - post.created_at) // 3600)}h before this poll",
-                        )
-                    continue
-            else:
-                # Kept rather than guessed at: a post nobody can date is still
-                # more likely an order than not, and the feed always dates them.
-                undated += 1
-            if await sink(post):
-                fresh += 1
-        stale = len(skipped - self._skipped)
-        self._skipped = skipped
-
-        store.bump_platform(NAME, "fetched", len(items))
-        if fresh:
-            store.bump_platform(NAME, "fresh", fresh)
-        if stale:
-            store.bump_platform(NAME, "stale", stale)
-        log.info("%d new of %d fetched from %s%s", fresh, len(items), api.url,
-                 f", {stale} too old to be new" if stale else "")
-        if undated:
-            log.warning("%d entries carry no date and were read as new — check the"
-                        " feed's shape", undated)
-        if not self._checked and items:
-            missing = set(subs) - found
-            if missing:
-                log.warning(
-                    "%d entries and not one from r/%s — a private or banned"
-                    " subreddit looks exactly like a quiet one from here",
-                    len(items), ", r/".join(sorted(missing)),
-                )
-            # Asked once: after this the operator either knows or the subreddit
-            # is simply slow, and a warning every five minutes is one nobody reads.
-            self._checked = True
-        if items and not usable:
-            # Every entry rejected is what a changed feed looks like, and it is
-            # otherwise indistinguishable from a quiet subreddit.
-            log.warning(
-                "none of the %d entries from %s looked like a post — check the"
-                " feed's shape. First entry: %s",
-                len(items), api.url, str(items[0])[:300],
-            )
-        if dated:
-            await self._measure(now - min(dated), full=len(items) >= LIMIT)
-
-    async def _measure(self, depth: float, full: bool) -> None:
-        """How far back the listing reached, and whether that is far enough.
-
-        Only a full listing can be too short: one that came back with fewer
-        entries than asked for already holds everything there is.
-        """
-        self._depth = depth
-        self._short = full and depth < SHORT_LISTING * INTERVAL
-        if not self._short:
-            return
-        store.bump_platform(NAME, "short")
-        log.warning(
-            "the listing reaches back only %s against a %.0fs interval — posts fall"
-            " off its end between polls. Lower REDDIT_INTERVAL or /remove the"
-            " busiest subreddit", registry.span(depth), INTERVAL,
-        )
-        now = time.time()
-        if self._short_alerted_at is not None and now - self._short_alerted_at < SHORT_ALERT_EVERY:
-            return
-        self._short_alerted_at = now
+        reached = marked = ended = failed = complete = lost = False
         try:
-            await notify.alert(
-                "⚠️ <b>Reddit: выдача короче интервала</b>\n"
-                f"{LIMIT} последних постов покрывают всего {registry.span(depth)}, а опрос"
-                f" идёт раз в {INTERVAL:.0f}с — посты между опросами теряются.\n\n"
-                "Уменьши REDDIT_INTERVAL или убери самый шумный сабреддит"
-                " (/stats reddit покажет, какой)."
+            while pages < MAX_PAGES and len(items) < MAX_ENTRIES:
+                if not seeded:
+                    # Before every page: a poll can take long enough itself to
+                    # be the hour the mark stands still.
+                    await self._mind_the_mark(time.time(), mark)
+                try:
+                    async with self._turn(patience=POLL_PATIENCE):
+                        batch = await api.entries(after)
+                except _Busy as busy:
+                    log.warning("Reddit asked for %s of quiet; the next poll asks again",
+                                registry.span(busy.wait or POLL_PATIENCE))
+                    failed = True
+                    break
+                except RedditFatal:
+                    # The path or the User-Agent is wrong, or the only subreddit
+                    # left is gone. Let it reach the supervisor: it logs the whole
+                    # thing and backs off, rather than this loop asking the same
+                    # rejected question every five minutes.
+                    raise
+                except RedditError as exc:
+                    self._owe(exc)
+                    tries += 1
+                    wait = getattr(exc, "retry_after", None) or 0.0
+                    if tries < PAGE_TRIES and wait <= PAGE_WAIT_MAX:
+                        log.warning("page %d failed, asking again in its turn (%d/%d): %s",
+                                    pages + 1, tries, PAGE_TRIES - 1, exc)
+                        continue
+                    log.error("page %d failed, the next poll reads from the top: %s",
+                              pages + 1, exc)
+                    failed = True
+                    break
+                finally:
+                    self._count_errors(api)
+                if after and any(read.get(entry.get("id") or "", len(read)) <= read[after]
+                                 for entry in batch):
+                    # Entries from above the one asked after: Reddit did not turn
+                    # the page — it answers an id it never had with the first one.
+                    # Taken at its word, the poll would end on its own claims;
+                    # asked again, it may well turn.
+                    tries += 1
+                    if tries < PAGE_TRIES:
+                        log.warning("the page after %s repeats the listing above it,"
+                                    " asking again (%d/%d)", after, tries, PAGE_TRIES - 1)
+                        continue
+                    log.warning("the page after %s keeps repeating the listing above it;"
+                                " the next poll reads from the top", after)
+                    failed = True
+                    break
+                tries = 0
+                new = [entry for entry in batch if entry.get("id") not in read]
+                if not new:
+                    if after and spare:
+                        # Empty after an entry: the end of the listing, or the
+                        # entry has left it since its page was read — removed,
+                        # deleted — which Reddit answers with an empty page too.
+                        # One further up tells them apart: past the end it brings
+                        # back nothing new.
+                        after = spare.pop()
+                        continue
+                    ended = True
+                    break
+                pages += 1
+                items += new
+                page_dated = 0
+                for item in new:
+                    if item.get("id"):
+                        read[item["id"]] = len(read)
+                    try:
+                        post = normalize(item, fallback)
+                    except Exception:
+                        log.exception("could not read an entry, skipped")
+                        continue
+                    if post is None:
+                        continue
+                    sub = post.source.split(":", 1)[1]
+                    if sub not in subs:
+                        # Not one of ours: Reddit answered with some other
+                        # listing — a redirect to r/popular, say. Not read, and
+                        # the page is no evidence of anything (below).
+                        foreign.add(sub)
+                        continue
+                    usable += 1
+                    added = subs[sub]
+                    created = post.created_at
+                    skip = False
+                    if created:
+                        page_dated += 1
+                        dated.append(created)
+                        if pages == 1 and created <= now + SLACK:
+                            top = max(top, created)
+                        self._latest[sub] = max(self._latest.get(sub, 0), created)
+                        # Written before the subreddit was added, or so long ago
+                        # that its claim may already be gone: not a new order.
+                        skip = created < max(added, oldest_allowed)
+                    else:
+                        # Kept rather than guessed at: a post nobody can date is
+                        # still more likely an order than not, and the feed always
+                        # dates them.
+                        undated += 1
+                    if skip:
+                        if created >= max(covered, added):
+                            # Written since the last complete poll and too old to
+                            # read now: a reader down for longer than MAX_AGE, and
+                            # a post nobody will ever read.
+                            expired += 1
+                        key = f"{post.source}/{post.external_id}"
+                        if key not in self._skipped:
+                            stale += 1
+                            if now - created < store.CLAIM_KEEP:
+                                # Only while a claim could still say it was read
+                                # after all (the journal checks). Before the
+                                # subreddit was added is by design; merely old is
+                                # a reader that was down or behind.
+                                pipeline.skipped(
+                                    post, "before_added" if created < added else "too_old",
+                                    f"posted {int((now - created) // 3600)}h before this poll",
+                                )
+                        self._skipped[key] = now
+                    taken = not skip and await sink(post)
+                    if taken:
+                        fresh += 1
+                        run = mark_run = 0
+                        if created and created < cutoff:
+                            # Written before the last complete poll began, read only
+                            # now: out of place higher up, or found by a sweep below
+                            # where polls stop.
+                            late += 1
+                    elif created and created <= now + SLACK:
+                        # Covered: not new to the ledger — read by an earlier poll,
+                        # or not to be read at all — and written before the mark.
+                        # Not new, because an entry out of place was written long
+                        # ago and is unread all the same; before the mark, because
+                        # what a poll that failed half-way claimed lies above it.
+                        run = run + 1 if created < deep else 0
+                        mark_run = mark_run + 1 if created < cutoff else 0
+                    # Read before, and undated or dated ahead of the clock: no
+                    # evidence either way, so neither run moves.
+                if foreign:
+                    log.error("the listing holds r/%s, which is not on the list: Reddit"
+                              " answered with something else; the next poll reads from"
+                              " the top", ", r/".join(sorted(foreign)))
+                    failed = True
+                    break
+                if not page_dated:
+                    log.warning("nothing on page %d could be dated — the feed's shape?;"
+                                " the next poll reads from the top", pages)
+                    failed = True
+                    break
+                if pages == 1 and self._top is not None and top < self._top - SLACK:
+                    # The newest entry is well older than the newest the last
+                    # complete poll saw: a copy of the listing stuck in some cache.
+                    # Its claims would end this poll above everything since.
+                    log.warning("the listing tops out %s before the newest entry the last"
+                                " poll saw: a stale copy; the next poll reads from the top",
+                                registry.span(self._top - top))
+                    failed = True
+                    break
+                marked = marked or mark_run >= OVERLAP
+                if run >= OVERLAP:
+                    reached = True
+                    break
+                if not (after := new[-1].get("id") or ""):
+                    log.warning("the last entry of page %d has no id to turn the page at;"
+                                " the next poll reads from the top", pages)
+                    failed = True
+                    break
+                spare = [entry["id"] for entry in new[-1 - SPARE:-1] if entry.get("id")]
+            complete, lost = _verdict(reached, marked, ended, failed, len(items), run, pages)
+            if ahead:
+                # Read to the end against a mark that meant nothing: all of the
+                # listing is read now, and what came before it cannot be told.
+                complete, lost = complete or (ended and pages > 0), False
+            if not complete and not failed:
+                log.warning("the listing ended %d entries in, short of the mark and of"
+                            " Reddit's floor; the next poll reads from the top", len(items))
+        finally:
+            # Whatever ended the poll: a fatal on page three still delivered
+            # pages one and two, and they count.
+            self._skipped = {key: seen for key, seen in self._skipped.items()
+                             if now - seen < 86400}
+            if not complete:
+                store.bump_platform(NAME, "poll_fail")
+            if pages:
+                store.bump_platform(NAME, "pages", pages)
+                store.bump_platform(NAME, "fetched", len(items))
+                log.info("%d new of %d fetched in %d page(s) from %d subreddits%s%s",
+                         fresh, len(items), pages, len(subs),
+                         f", {stale} too old to be new" if stale else "",
+                         "" if complete else ", the rest at the next poll")
+            for kind, n in (("fresh", fresh), ("stale", stale), ("late", late)):
+                if n:
+                    store.bump_platform(NAME, kind, n)
+            if late:
+                log.warning("%d posts written before the last complete poll began turned"
+                            " up only now, and are read now", late)
+            if dated:
+                self._depth = now - min(dated)
+            if undated:
+                log.warning("%d entries carry no date and were read as new — check the"
+                            " feed's shape", undated)
+            if items and not usable and not foreign:
+                # Every entry rejected is what a changed feed looks like, and it
+                # is otherwise indistinguishable from a quiet subreddit.
+                log.warning(
+                    "none of the %d entries from %s looked like a post — check the"
+                    " feed's shape. First entry: %s",
+                    len(items), api.url, str(items[0])[:300],
+                )
+
+        if complete:
+            # The mark first and the alerts after it: an alert that hangs must
+            # not cost the poll its result.
+            reddit_store.cover(int(now))
+            # Read through to the mark, which is the only thing "reddit is
+            # alive" can mean here: a quiet subreddit answers with the same 200
+            # as a busy one, and a poll that fails on page two is not alive.
+            registry.beat(NAME)
+            if top:
+                self._top = max(self._top or 0, top)
+            if sweep and not failed:
+                self._swept_at = now
+            recovered = self._stale_mark is not None
+            self._stale_mark = None
+            if lost or expired:
+                store.bump_platform(NAME, "gap")
+                await self._alert_gap(cutoff, dated, len(items), pages, expired, lost)
+            if recovered:
+                await self._tell("✅ <b>Reddit снова дочитан</b> до этой минуты."
+                                 " Если что-то потеряно, об этом было отдельное сообщение.")
+        self._check_missing(subs, now)
+
+    async def _mind_the_mark(self, now: float, mark: int) -> None:
+        """Tell the admins once that the mark has stood still for STALE_AFTER:
+        there is still time to look before posts fall off the end of the listing."""
+        if now - mark <= STALE_AFTER or self._stale_mark == mark:
+            return
+        self._stale_mark = mark
+        log.error("no complete poll for %s (since %s): every one since failed or did"
+                  " not run", registry.span(now - mark), _when(mark))
+        await self._tell(
+            "⚠️ <b>Reddit не дочитывается</b>\n"
+            f"Последний полный опрос был {registry.span(now - mark)} назад"
+            f" ({_when(mark)}), каждый после него обрывался или не начинался. Первый"
+            " удачный дочитает пропущенное, пока лента его помнит: на двухстах"
+            " сабреддитах это часа четыре.\n\nПодробности: /status"
+        )
+
+    async def _alert_gap(self, cutoff: float, dated: list[int], entries: int, pages: int,
+                         expired: int, at_floor: bool) -> None:
+        """What a complete poll could not read, with the times, so it can be read
+        by hand. Every time: a loss is never one too many to hear about."""
+        lines = []
+        if at_floor:
+            # Where the listing ran out: the middle of the last entries read,
+            # so that one entry hours out of place does not move it.
+            last = sorted(dated[-OVERLAP:])
+            bottom = last[len(last) // 2] if last else None
+            if bottom and bottom > cutoff:
+                window = f"с {_when(cutoff)} по {_when(bottom)}"
+                where = f"между {_when(cutoff)} и {_when(bottom)}"
+            else:
+                window = where = "до этого опроса — точнее не определить"
+            log.error("read %d pages, %d entries, and the listing ended before the last"
+                      " complete poll: posts written %s are lost", pages, entries, window)
+            lines.append(
+                f"Опрос пролистал всё, что отдаёт Reddit — {pages} стр., {entries} постов, —"
+                f" и не дошёл до прошлого полного опроса. Не прочитаны посты, написанные"
+                f" {where}."
             )
+        if expired:
+            log.error("%d posts written since %s are older than REDDIT_MAX_AGE now and"
+                      " skipped", expired, _when(cutoff))
+            lines.append(
+                f"{expired} постов, написанных после {_when(cutoff)}, уже старше"
+                f" REDDIT_MAX_AGE ({registry.span(MAX_AGE)}) и пропущены."
+            )
+        await self._tell("⚠️ <b>Reddit: часть постов потеряна</b>\n" + "\n".join(lines))
+
+    async def _tell(self, text: str) -> None:
+        try:
+            await asyncio.wait_for(notify.alert(text), ALERT_TIMEOUT)
         except Exception:
-            # The warning above is already in the log; an alert that cannot be
-            # sent must not cost the poll that found the problem.
-            log.exception("could not alert about the short listing")
+            # Not sent, or not in time: the text goes to the log whole, so what
+            # it said — the times of lost posts — is not lost with it.
+            log.exception("could not alert: %s", text)
+
+    def _check_missing(self, subs: dict[str, int], now: float) -> None:
+        """Name, once and a day after the start, every subreddit that has been on
+        the list all that time and that nothing read came from."""
+        if self._checked or now - self._since < MISSING_AFTER:
+            return
+        self._checked = True
+        missing = sorted(sub for sub, added in subs.items()
+                         if sub not in self._latest and now - added >= MISSING_AFTER)
+        if missing:
+            log.warning("not one entry from r/%s in a day of reading — a private or banned"
+                        " subreddit looks exactly like a quiet one from here",
+                        ", r/".join(missing))
+
+
+def _verdict(reached: bool, marked: bool, ended: bool, failed: bool, entries: int,
+             run: int, pages: int) -> tuple[bool, bool]:
+    """(complete, lost) for a poll that read `entries` entries in `pages` pages.
+
+    Complete when back among what was read — OVERLAP covered in a row, or a
+    listing that ends with TAIL covered entries past the mark, or one that is
+    all of a first page of fewer than OVERLAP entries — or when Reddit has
+    nothing deeper to give: the end of the listing, or the backstop, FLOOR_AT
+    entries in or deeper. Lost when that last one is how it ended. A sweep
+    that got past the mark is complete whatever stopped it after that.
+    Anything else leaves the mark where it was.
+    """
+    tail = ended and entries > 0 and (
+        run >= min(TAIL, entries) or (pages == 1 and entries < OVERLAP))
+    floor = not (reached or failed) and entries >= FLOOR_AT
+    complete = marked or (not failed and (reached or tail or floor))
+    return complete, complete and not (reached or tail or marked)
+
+
+def _when(at: float) -> str:
+    return datetime.fromtimestamp(at, tz()).strftime("%d.%m %H:%M")
 
 
 def build() -> RedditSource:

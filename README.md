@@ -146,8 +146,8 @@ with their bodies whole.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `REDDIT_INTERVAL` | `300` | seconds between polls — how late an order may arrive, nothing more |
-| `REDDIT_LIMIT` | `100` | entries per request, 1..100 — Reddit's own ceiling on a listing |
+| `REDDIT_INTERVAL` | `300` | seconds between polls — how late an order may arrive; under 150, two of the ~75s request slots `/add` shares, it reads as 150, with a warning |
+| `REDDIT_LIMIT` | `100` | entries per page — 100 is Reddit's ceiling; under 50 it reads as 50, with a warning, since a smaller page only costs requests |
 | `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new; has to stay under the 7-day claim retention |
 | `REDDIT_USER_AGENT` | `tg-parser/0.1 (+…)` | Reddit throttles a faceless caller hardest; put your contact in it |
 
@@ -165,18 +165,19 @@ Reddit would not answer about right then (a 429, the anti-bot wall, a timeout)
 is not added either — the list is meant to be checked, not hopeful — but that
 answer is "not now" (`registry.Later`), and `/add` asks again by itself: up to
 three tries, 30s and then 60s apart, and only the last answer reaches the admin.
-A single `/add` that has to wait says so first. The check and the poll take
-turns on one slot and are never less than 30s apart — production's anonymous
-budget is about one request per 22–40s window, and at 30s every other check of
-a pasted list came back a 429. A `Retry-After` too long for the poll's own
-retries is remembered and sat out by whoever asks next. The next poll waits;
-an `/add` retry waits it out too when it fits into the retries left, and when
-it does not, gives up at once without a request, naming how long Reddit asked
-for. A check waits at most a minute for its turn behind a poll that is working
-through its backoff, then counts as "not now" and is tried again after a pause
-that leaves the slot to the poll. The name has to be Reddit-shaped (letters, digits
-and `_`, 2–21 characters), and the list stops at 75: every subreddit takes a
-share of the same hundred entries.
+A single `/add` that has to wait says so first, and one still checking after
+15s says that. The check and the poll's pages take turns on one slot and are
+never less than 75s apart — production's anonymous budget answers 429 to
+anything much closer than a minute, so a pasted list of a hundred takes hours.
+A process that has just started counts its start as a request, since the one
+before it may have asked seconds ago. A `Retry-After` too long for the poll's
+own retries is remembered and sat out by whoever asks next. An `/add` check
+queues for its turn behind a poll's page for up to three minutes — the rest of
+that page's gap, the page, a gap of its own — so only a wait Reddit named turns
+it away, at once and naming how long; a retry waits it out when it fits into
+the retries left. The name has to be
+Reddit-shaped (letters, digits and `_`, 2–21 characters), and the list stops at
+200: every subreddit adds to how fast the one listing turns over.
 
 Several subreddits are one request, not one each: Reddit reads `a+b+c` in the
 path as a multireddit and answers with the merged listing, so three subreddits
@@ -193,30 +194,99 @@ old never outlives its own claim. A claim is kept seven days, and without the
 age limit a slow subreddit's oldest entries came back as new orders a week
 later. Skipped posts are counted once each as `stale`.
 
-A hundred entries is the depth: 44.9h back on the two busiest job subreddits,
-~9h on ten of them. At a 300s poll that is a margin of two orders of magnitude,
-and it is also the outage budget — a restart is only blind to what fell off the
-end of the listing while the process was down.
+A page is a hundred entries: 44.9h back on the two busiest job subreddits, ~9h
+on ten of them, ~30 min on 197 that include big general ones (r/ChatGPT,
+r/programming). A poll does not stop at one. It keeps a mark in `reddit_read` —
+when the last complete poll began — and turns pages, `?after=` the last entry
+read, until the last ten entries it has read are covered, in a row: written
+before the mark (less five minutes: a post is not in the listing the instant it
+is written, and the listing is minutes out of order here and there) and either
+already in the claim ledger or too old to read. Only then does it move the mark
+to its own start. In a row, ten of them, and read rather than merely old,
+because an entry hours out of place turns up at the top of a page now and then
+— new to the ledger, read like any other, and no sign that the gap above it is
+closed. A quiet poll is one page up to about 500 posts an hour across the list;
+after a restart or a run of 429s it is as many as the gap takes, each one its
+own request 75s after the one before.
 
-429 and 5xx are retried with exponential backoff from 30s, honouring Reddit's
-own `Retry-After` over our calculation and, when it sends none, the
+Once an hour a poll reads on past the mark to the end of what Reddit serves —
+ten pages or so at two hundred subreddits. A post that turns up in the listing
+below where polls stop is found no other way: one a moderator approved hours
+after it was written, if Reddit files it under when it was written, or one of a
+subreddit the merged listing left out for a while. What a sweep finds, and any
+post written before the mark that is read only now, is counted as `late` in
+`/stats reddit`: if it stays at zero for weeks, the sweeps can go.
+
+A poll that does not get back to the mark leaves it where it was, and the next
+poll reads the same stretch again from the top; the claim ledger keeps what is
+read twice from being delivered twice. That covers a page that failed three
+tries, a fatal half-way, a page that keeps repeating the listing above the
+entry it was asked after (Reddit answers an id it never had with page one), an
+entry with no id to turn the page at, a page with nothing on it that can be
+dated, a listing that holds subreddits not on the list (a redirect to
+r/popular: none of it is read), a first page whose newest entry is well older
+than the newest one the last complete poll saw (a copy stuck in some cache),
+and a wait Reddit named that is longer than the interval. A page shorter than
+a hundred is not taken for the end — Reddit filters what it will not show after
+it cuts the page — and an empty page after an entry is not taken at its word
+either: Reddit answers an entry that has left the listing since (removed,
+deleted) with an empty page, the same as the end, so the page is asked for
+again after the entry above it, and the one above that. Past the real end it
+brings back nothing new.
+
+Where the listing does end, what it means depends on where. Three covered
+entries at its very end — a listing that ends just past the mark — or all of a
+first page of fewer than ten entries is everything read. Five hundred entries
+in or deeper it is Reddit's floor — no listing goes deeper than about a
+thousand entries, 4–5 hours of 197 subreddits — and what lay between it and the
+mark is lost: the admins get an alert with both times, so it can be read by
+hand, `gap` goes up in `/stats reddit`, and the mark moves on, since nothing
+deeper is coming. So does a post written after the mark that is older than
+`REDDIT_MAX_AGE` by now. Anywhere else an end is Reddit having a moment, and
+the next poll reads from the top: a full page followed by three empty answers is
+no reason to write off what lies below it.
+
+The first poll of this version, on a database with claims and no mark, starts
+from the last Reddit claim (the version before read up to there, a page a poll)
+and writes that mark before its first request, so a first poll that fails
+half-way leaves the next one the mark rather than its own claims to stop on. A
+fresh database starts from now. A mark ahead of the clock — a clock stepped
+back — would make every claim look covered; the poll that finds one reads the
+whole listing instead and puts the mark back on the clock. Never delete the row
+by hand: the mark it would be rebuilt from is the last claim, and a poll that
+failed half-way just made that. After rolling back to a version without the
+mark and forward again, the first poll reads deep and may raise one false loss
+alert; that is the safe price. A list emptied and filled again owes nothing: an
+empty list moves the mark too.
+
+A mark that stands still for an hour (or three intervals, if that is longer) —
+every poll since failed, or none ran — is an alert of its own, once, with the
+time of the last complete poll: at two hundred subreddits that leaves three
+hours or so before posts start falling off the end. It is checked before every
+page, since one poll can take a while, and not on the first poll of this
+version, whose mark is the version before's. `/status` shows how long ago the
+mark was (⚠️ past that point), and a complete poll after the alert says so.
+Only a complete poll counts as a successful one there, and every poll that is
+not complete is a `poll_fail`. Alerts go out after the mark is written, and one
+that cannot be sent in a minute goes to the log whole.
+
+A page that fails is asked again on its own turn, 75s and any wait Reddit named
+later, up to three tries; the client itself does not retry, because a retry 30s
+later inside Reddit's window is a 429 that turns into the anti-bot 403. A wait
+Reddit names that is longer than 120s is left to the next poll. The client
+reads Reddit's own `Retry-After` and, when it sends none, the
 `x-ratelimit-reset` beside it — an anonymous budget answers `remaining: 0.0`
-and `reset: 22` with no `Retry-After` anywhere, and a backoff shorter than that
-window only spends what is left of it. A wait Reddit names but no retry can sit
-through — anything over 120s — ends the attempts instead of being shortened to
-fit: knocking inside a window it just asked us to sit out is what turns a 429
-into the anti-bot 403. After two retries the interval is skipped and the next
-one tries again. A 403 is read twice over: Reddit's
-anti-bot wall answers one with an HTML page and clears like any throttle, while
-a subreddit that is gone or private refuses in JSON, so the body is what
-decides. Every other 4xx — a path Reddit will not serve, a `User-Agent` it
-refuses — is not retried at all: it goes to the supervisor, which logs it and
+and `reset: 22` with no `Retry-After` anywhere. A 403 is read twice over:
+Reddit's anti-bot wall answers one with an HTML page and clears like any
+throttle, while a subreddit that is gone or private refuses in JSON, so the body
+is what decides. Every other 4xx — a path Reddit will not serve, a `User-Agent`
+it refuses — is not retried at all: it goes to the supervisor, which logs it and
 backs off. The next poll still waits out `REDDIT_INTERVAL` counted from the
 last one, so a restart after a fatal does not ask the same rejected question
 every five seconds. A 200 whose body is not an Atom feed counts as a wait
 rather than an answer; Reddit serves a block page with that status, and it
 would otherwise read as a subreddit with nothing new in it, quietly and for
-ever.
+ever. An empty listing is not read as "nothing new" either: the mark stays.
 
 Measured from the production host: six requests a minute apart, all 200, 100
 entries each, ~1.4s per request. From a different address the same sequence
@@ -373,7 +443,11 @@ and the answers come back as one report, a reference that failed included. A
 reference whose source answered "not now" — Reddit throttling the check, the
 Telegram reader reconnecting — is tried again before the list moves on
 (`ADD_TRIES`, pauses of `ADD_RETRY_GAP` 30s and then 60s), so a report comes
-back minutes later but with nothing left to re-type by hand. Once one reference
+back later but with nothing left to re-type by hand. The report arrives ten references at a time: a hundred subreddits take
+hours, and a restart in the middle would otherwise take the whole report with
+it, and a part that cannot be sent does not stop the references after it.
+Pasting the list again after a restart is cheap — what is already on it answers
+"уже в списке" without a request. Once one reference
 used up its tries the trouble is lasting, and the ones after it get a single try
 each until one of them goes through.
 
@@ -388,8 +462,8 @@ A non-admin running an admin command gets told so. It used to be a bare
   reported a cycle — with how long it has been up, how long ago its last
   successful cycle was, how many times it has been restarted, and the last
   error. Under it, what the source says about itself: Reddit how many
-  subreddits it reads, how far back its last listing reached (⚠️ when that is
-  under two intervals) and today's polls and errors by kind; Hacker News
+  subreddits it reads, how long ago everything was read up to (⚠️ past the
+  hour that is alerted) and today's polls, pages, errors by kind and losses; Hacker News
   whether this month's thread was found for each of `HN_THREADS` (⚠️ from the
   5th when it was not) and today's polls, errors and new posts; the mailbox when
   the last letter came, how long the last topic took from the forum's outbox to
@@ -496,10 +570,12 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 
 | Platform | Metric | Meaning |
 |---|---|---|
-| `reddit` | `poll`, `poll_fail` | polls made, and the ones that came back with nothing |
+| `reddit` | `poll`, `poll_fail`, `pages` | polls made, the ones that stopped short of the mark (whatever stopped them), and pages read |
 | `reddit` | `err:<kind>` | every failed request by what it was — `429`, `antibot`, `5xx`, `timeout`, `net`, `notfeed`, `redirect`, `fatal` — retries and `/add` checks included |
 | `reddit` | `fetched`, `fresh`, `stale` | entries received, new posts queued, posts too old to be new |
-| `reddit` | `short` | a full listing that reached back less than two intervals — posts fell off its end unread; alerted once a day |
+| `reddit` | `gap` | a complete poll that lost posts: Reddit's floor reached before the mark, or posts past `REDDIT_MAX_AGE` written after it; alerted every time, with the times |
+| `reddit` | `late` | posts written before the mark that were read only now — out of place in the listing, or found by the hourly sweep below where polls stop |
+| `reddit` | `short` | before paging: a listing that turned over faster than it was read; kept for the days before |
 | `hn` | `poll`, `poll_fail` | polls made, and the ones that came back with nothing |
 | `hn` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries included |
 | `hn` | `fetched`, `fresh` | comments received, replies included, and new posts queued |
@@ -540,8 +616,9 @@ shapes answer the questions one table cannot:
 * `/stats 7 дни` — one row per day across all feeds. A weekly sum hides the day
   a source died, because the days it was alive cover for it.
 
-A platform's table stops at 80 rows — every subreddit Reddit's cap allows and
-a chat list of the same size — and says how many it left out past that. A range
+A platform's table stops at 200 rows — every subreddit Reddit's cap allows —
+and says how many it left out past that; the plain-text fallback, when the rich
+table is refused, is paged rather than cut. A range
 longer than the order retention window says so in the footer — the counters go
 back further than the orders the top-stack line is computed from.
 

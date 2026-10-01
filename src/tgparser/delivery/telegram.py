@@ -445,10 +445,10 @@ STATS_COLUMNS = (
     ("Спорные", "maybe"),
     ("Отписали", "pitched"),
 )
-# Rows in one platform's table: every subreddit reddit allows (75) and a chat
-# list of the same size. Past that a table stops being read, and the footer
-# says how many were left out.
-STATS_ROWS = 80
+# Rows in one platform's table: every subreddit reddit allows (200), so the
+# one that never produced an order is on the page to be dropped. Past that
+# the footer says how many were left out.
+STATS_ROWS = 200
 # Every counter the pipeline keeps, in the order a message goes through it.
 # The table above shows five of them; a single-feed card shows the lot, which
 # is the only place `cheap`, `smart`, `replies`, `dupes` and `dropped` were
@@ -529,9 +529,14 @@ OPS_LABELS = {
     "reddit": (
         ("poll", "опросов"),
         ("poll_fail", "неудачных"),
+        ("pages", "страниц"),
         ("fetched", "записей получено"),
         ("fresh", "новых"),
+        ("late", "найдено глубже прошлого опроса"),
         ("stale", "старых пропущено"),
+        ("gap", "разрывов, посты потеряны"),
+        # Kept for the days before paging: a listing that turned over faster
+        # than it was read, and lost what fell off its end.
         ("short", "выдача короче интервала"),
     ),
     "hn": (
@@ -951,7 +956,10 @@ async def _send_rich(chat_id: int, thread_id: int, blocks: list) -> None:
         # Escaped: the blocks are plain strings, and the text path is HTML. A
         # footer saying "/stats <ключ>" or a chat called "A & B" otherwise gets
         # "can't parse entities", and the fallback delivers nothing either.
-        await _send(chat_id, thread_id, _clip(html.escape(_plain(blocks)).split("\n")))
+        # Paged, not clipped: two hundred subreddits are well past one message,
+        # and the clipped tail was the totals and the lost-posts line.
+        for page in _pages(html.escape(_plain(blocks)).split("\n")):
+            await _send(chat_id, thread_id, page)
 
 
 async def alert(text: str) -> None:
@@ -1379,11 +1387,26 @@ ADD_GAP = 5.0
 # (registry.Later), and the pause before the n-th retry is n times the gap.
 # Retried right away rather than after the rest of the list: Reddit's throttle
 # refused every other check of a pasted list, and the turn right after a
-# refusal is the one it answers. The pause is Reddit's spacing too — its
-# REQUEST_GAP counts from the refused request — and a wait Reddit named
-# replaces the pause when it is the longer one.
+# refusal is the one it answers. A wait Reddit named replaces the pause when it
+# is the longer one; Reddit's own spacing is its check's business — it queues
+# for its turn (reddit.PROBE_PATIENCE) rather than come back with "not now".
 ADD_TRIES = 3
 ADD_RETRY_GAP = 30.0
+# References per message of a long /add's report. A list of a hundred
+# subreddits takes hours, and a deploy in the middle of it would otherwise
+# take the whole report with it.
+ADD_REPORT_EVERY = 10
+# A single /add that has not answered in this many seconds says it is still at
+# it: a Reddit check can queue for minutes behind a poll turning its pages.
+ADD_NOTE_AFTER = 15.0
+
+
+async def _say_later(m: Message, delay: float, text: str) -> None:
+    await asyncio.sleep(delay)
+    try:
+        await m.answer(text)
+    except Exception:
+        log.exception("could not send a note")
 
 
 async def _add_patiently(ref: str, tries: int, m: Message | None = None) -> str:
@@ -1402,7 +1425,7 @@ async def _add_patiently(ref: str, tries: int, m: Message | None = None) -> str:
         if wait > ADD_RETRY_GAP * sum(range(attempt, tries)):
             break
         if m is not None and attempt == 1:
-            await m.answer("Пока не вышло — повторю сам, ответ придёт в течение пары минут.")
+            await m.answer("Пока не вышло — повторю сам, ответ придёт в течение нескольких минут.")
         log.info("/add %s: not now, try %d of %d", ref, attempt, tries)
         await asyncio.sleep(max(ADD_RETRY_GAP * attempt, wait))
         attempt += 1
@@ -1433,13 +1456,22 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
         )
         return
     if len(refs) == 1:
-        await m.answer(await _add_patiently(refs[0], ADD_TRIES, m))
+        note = asyncio.create_task(_say_later(
+            m, ADD_NOTE_AFTER,
+            "Проверяю — Reddit отвечает не чаще раза в минуту, ответ придёт в течение пары минут.",
+        ))
+        try:
+            reply = await _add_patiently(refs[0], ADD_TRIES, m)
+        finally:
+            note.cancel()
+        await m.answer(reply)
         return
     await m.answer(
-        f"Добавляю {len(refs)} по одному, итог придёт одним сообщением. "
-        "Сабреддиты проверяются раз в полминуты — их пачка займёт минуты. "
+        f"Добавляю {len(refs)} по одному, итог — частями по {ADD_REPORT_EVERY}. "
+        "Сабреддиты проверяются раз в ~75с, так что их пачка займёт часы. "
         "Что не проверилось сразу (Reddit притормаживает, читатель переподключается), "
-        "повторю сам."
+        "повторю сам. Если бот перезапустится посреди пачки, пришли её ещё раз: "
+        "уже добавленные ответят «уже в списке» без запроса к Reddit."
     )
     lines = []
     # Once a reference used up its tries, whatever is wrong is lasting: the
@@ -1459,8 +1491,15 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
             reply = f"ошибка: {html.escape(type(exc).__name__)}"
         patient = not isinstance(reply, registry.Later)
         lines += [f"<code>{html.escape(ref)}</code>: {reply}", ""]
-    for page in _pages(lines):
-        await m.answer(page, link_preview_options=NO_PREVIEW)
+        if (i + 1) % ADD_REPORT_EVERY == 0 or i + 1 == len(refs):
+            for page in _pages(lines):
+                try:
+                    await m.answer(page, link_preview_options=NO_PREVIEW)
+                except Exception:
+                    # The report is for the admin; the references after it have
+                    # to be added whether or not this part of it arrived.
+                    log.exception("/add: could not send part of the report")
+            lines = []
 
 
 @dp.message(Command("remove"))
