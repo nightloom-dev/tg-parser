@@ -26,9 +26,8 @@ one file to copy off the box.
   order     it became an order, or was folded into one (`order_id`, `tier`)
   queued    still in `pending`, waiting for a verdict
   rejected  read, and dropped by stage 1 or stage 2, or its author was blocked
-            — `outcome` says which when the journal has it (`skipped` with
-            reason `blocked` for a block); these are the ones to check for
-            lost orders
+            — `outcome` says which when the journal has it (`blocked` for a
+            block); these are the ones to check for lost orders
   unread    above the chat's cursor: posted after the bot last read the chat,
             e.g. while it was stopped for this dump
   missed    below the cursor and never read — the reader lost it

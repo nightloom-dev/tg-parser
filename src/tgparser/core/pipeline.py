@@ -167,11 +167,26 @@ def _blocked(post: Post) -> bool:
     """A post whose author somebody blocked, at the door. True when it was new
     to the ledger: to a source paging back for what it has not read, it is a
     post read, not one it had before."""
-    # Before the claim: the journal writes a skip only for a post never claimed.
-    skipped(post, "blocked", post.author_key)
     if not store.claim(post.source, post.external_id):
         return False
+    _drop_blocked(post)
+    return True
+
+
+def _drop_blocked(post: Post) -> None:
+    """Counted and journalled the same way wherever the block caught it."""
     store.bump(post.source, "blocked")
+    _journal(post, "blocked", note=post.author_key)
+    log.info("%s: %s is blocked, not read", post.source, post.author_key)
+
+
+def _is_blocked(post: Post) -> bool:
+    """Asked again at every step that costs something: a block can land while a
+    post waits for its turn at stage 2 or for the answer — a bot's burst of
+    copies, all past stage 1 together, is exactly when one does."""
+    if store.blocked(post.author_key) is None:
+        return False
+    _drop_blocked(post)
     return True
 
 
@@ -326,17 +341,17 @@ async def _nothing() -> None:
 
 
 async def _handle(post: Post) -> None:
-    if store.blocked(post.author_key) is not None:
-        # Queued before its author was blocked. Before the repost check too: a
-        # bot's copy must not add its link to somebody else's card.
-        store.bump(post.source, "blocked")
-        _journal(post, "blocked", note=post.author_key)
-        log.info("%s: %s is blocked, not read", post.source, post.author_key)
+    # Queued before its author was blocked. Before the repost check too: a
+    # bot's copy must not add its link to somebody else's card.
+    if _is_blocked(post):
         return
     text_hash = dedup.fingerprint(post.text)
     if await _collapse(post, text_hash):
         return
     async with _parse_slots:
+        # Blocked while it waited for a slot: stage 2 is not billed for it.
+        if _is_blocked(post):
+            return
         llm.last_answer.set(None)
         try:
             payload = await llm.parse(post.context, post.text, post.about)
@@ -376,9 +391,15 @@ async def _handle(post: Post) -> None:
     payload["posted_at"] = post.created_at
     # Whom the card's «Блок» blocks: the post's author, whoever `client` names.
     # Stage 2 may have read a contact out of the text, and a bot advertises
-    # somebody else's handle as often as its own.
+    # somebody else's handle as often as its own. Always written over: an
+    # answer that brings an `author` of its own must not choose whom an
+    # admin's tap blocks.
+    payload.pop("author", None)
     if post.author_key:
         payload["author"] = {"key": post.author_key, "name": post.author or post.author_id}
+    # Blocked while stage 2 was reading it: no card, and no link on anybody's.
+    if _is_blocked(post):
+        return
     await _publish(payload, post, text_hash)
 
 

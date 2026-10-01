@@ -579,20 +579,30 @@ def list_targets() -> list[sqlite3.Row]:
 
 # --- orders ------------------------------------------------------------------
 
+# An order whose author is blocked is nobody's to fold into: a bot that copied
+# a real order got there first, and the client posting it after would end up a
+# link on a card marked as the bot's. IFNULL, because NULL NOT IN (…) is NULL.
+_NOT_BLOCKED = ("IFNULL(json_extract(payload, '$.author.key'), '')"
+                " NOT IN (SELECT author FROM blocked)")
+
+
 def recent_orders(window: int, limit: int = 600) -> list[sqlite3.Row]:
     """Dedup candidates, newest first — the most likely match is the most recent."""
     return _db.execute(
-        "SELECT id, norm, client FROM orders WHERE created_at > ? ORDER BY id DESC LIMIT ?",
+        f"SELECT id, norm, client FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}"
+        " ORDER BY id DESC LIMIT ?",
         (now() - window, limit),
     ).fetchall()
 
 
 def order_by_hash(text_hash: str, window: int) -> int | None:
-    """The order this exact message already produced, if it is still in window."""
+    """The order this exact message already produced, if it is still in window
+    and its author is not blocked."""
     if not text_hash:
         return None
     row = _db.execute(
-        "SELECT id FROM orders WHERE text_hash=? AND created_at > ? ORDER BY id DESC LIMIT 1",
+        f"SELECT id FROM orders WHERE text_hash=? AND created_at > ? AND {_NOT_BLOCKED}"
+        " ORDER BY id DESC LIMIT 1",
         (text_hash, now() - window),
     ).fetchone()
     return int(row["id"]) if row else None

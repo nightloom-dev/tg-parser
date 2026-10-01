@@ -554,7 +554,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `replies` | got a drafted reply to the client |
 | `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
-| `blocked` | its author was blocked with «Блок»: never read — stopped at the sink, or before stage 2 if it was queued before the block |
+| `blocked` | its author was blocked with «Блок»: never read — stopped at the sink, or dropped on its way through the pipeline if it was queued before the block |
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
 | `failed` | was an order, and the card never reached a destination — only the mailbox's old direct path counted this; kept so its history still reads |
@@ -957,8 +957,13 @@ order knows its author carries a **🚫 Блок** button next to «Отписа
   next, and anybody can `/start` the bot; anyone else is told so.
 * From then on the author's posts stop at the sink: claimed, so they are not
   offered again, counted as `blocked` under their feed, journalled as
-  `skipped` with reason `blocked`, and never queued — no model is billed for a
-  bot. A post queued before the block is dropped the same way before stage 2.
+  `blocked`, and never queued — no model is billed for a bot. A post already
+  on its way is dropped the same way at each step that costs something: before
+  stage 2, once a stage-2 slot is free, and after stage 2 answers — a bot's
+  burst of copies, all past stage 1 together, is exactly when a block lands.
+* A blocked author's order is nobody's to fold into: a bot that copied a real
+  order got the card first, and the client posting it after gets a card of
+  their own rather than a link on the bot's.
 * One block covers every feed of the platform: the key is
   `<platform>:<id>` — `telegram:<sender id>`, `reddit:<name>`, `hn:<handle>`,
   `mail:<forum>/<handle>` — so a bot spamming twenty chats is one tap. In
@@ -975,9 +980,11 @@ order knows its author carries a **🚫 Блок** button next to «Отписа
   them, `/unblock <key|name>` lifts one once its cards are gone.
 
 The author is whoever wrote the post the order was read from — the pipeline
-writes it into the payload as `author: {key, name}` — not the `client` stage 2
-may have read out of the text: a bot advertises somebody else's handle as often
-as its own. Orders from before this have no author, and no button.
+writes it into the payload as `author: {key, name}`, over anything stage 2's
+answer brought under that name — not the `client` stage 2 may have read out of
+the text: a bot advertises somebody else's handle as often as its own, and a
+post must not get to choose whom an admin's tap blocks. Orders from before this
+have no author, and no button.
 
 ## Order scoring
 
@@ -1356,7 +1363,7 @@ The `journal` table keeps one row per post, whatever became of it:
 
 | Outcome | Meaning |
 |---|---|
-| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`; the media type in `note`, and `album:<id>` for a picture whose caption may sit on another message of its album), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post too old to be new (`too_old`, `before_added`), a post by a blocked author (`blocked`, its key in `note`). Once per post, and never for one the claim ledger shows was read |
+| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`; the media type in `note`, and `album:<id>` for a picture whose caption may sit on another message of its album), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post too old to be new (`too_old`, `before_added`). Once per post, and never for one the claim ledger shows was read |
 | `queued`, `passed` | waiting for stage 1, or through it and waiting for stage 2 |
 | `stage1` | stage 1 said no |
 | `not_order` | stage 2: nobody offering work at all |
@@ -1365,7 +1372,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `unparsed` | stage 2 struck out on it; still tried every 6 hours |
 | `dup` | folded into an order already sent |
 | `order` | a new order; `order_id`, and the tier in `stage2` |
-| `blocked` | queued before its author was blocked, and dropped before stage 2; the key in `note` |
+| `blocked` | its author was blocked with «Блок»: stopped at the sink, or dropped on its way through the pipeline; the key in `note` |
 | `gave_up`, `unreadable` | a week in the queue without a verdict, or a queued row that could not be read back |
 
 A post handed to the pipeline ends in one of `stage1` … `unreadable` (`blocked` among them), or is

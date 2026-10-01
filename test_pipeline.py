@@ -980,8 +980,9 @@ def test_a_blocked_author_is_never_read():
         asyncio.run(go())
     try:
         late = journalled(feed, "late")
-        assert (late["outcome"], late["reason"], late["note"]) == ("skipped", "blocked", spam_key)
-        assert journalled(feed, "early")["outcome"] == "blocked", "the queued one, when its turn came"
+        assert (late["outcome"], late["note"]) == ("blocked", spam_key), "at the door"
+        assert (journalled(feed, "early")["outcome"], journalled(feed, "early")["note"]) == \
+            ("blocked", spam_key), "and the queued one when its turn came, alike"
         assert not any("бот-спамер" in text for text in asked), "stage 2 is never billed for it"
         assert counted("blocked") == 2 and counted("seen") == 3, \
             "blocked at the door is no post read; one queued before the block was"
@@ -1002,6 +1003,106 @@ def test_a_blocked_author_is_never_read():
         store.block(spam_key, None)
         store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
         store.conn().commit()
+
+
+def test_a_block_lands_on_posts_already_on_their_way_through_stage_2():
+    """A bot's burst: eight copies past stage 1 together, five being read and
+    three waiting for a slot, when the admin blocks it on the first card. None
+    becomes a card or a link on one, and the three waiting are never billed."""
+    feed, key = "blockrace:feed", "blockrace:666"
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def parse(context, text, about=""):
+        calls.append(text)
+        if len(calls) == 5:
+            started.set()
+        await release.wait()
+        return {"is_order": True, "reject": None, "tier": "a", "title": f"Спам {text}",
+                "stack": ["django"], "description": f"нужен сайт {text}"}
+
+    sent = []
+
+    async def go():
+        posts = [Post(source=feed, external_id=str(i), text=f"спам {gibberish(500 + i)}",
+                      url=f"https://t.me/c/88/{i}", author="@bot", author_id="666")
+                 for i in range(8)]
+        tasks = [asyncio.create_task(pipeline._handle(p)) for p in posts]
+        await asyncio.wait_for(started.wait(), 5)
+        store.block(key, {"name": "@bot", "by": 7, "at": store.now()})
+        release.set()
+        await asyncio.gather(*tasks)
+        return posts
+
+    # A semaphore that had to make somebody wait belongs to that loop for good,
+    # and every check runs in a loop of its own.
+    saved = llm.parse, pipeline._parse_slots
+    llm.parse, pipeline._parse_slots = parse, asyncio.Semaphore(5)
+    try:
+        with wired(sent):
+            posts = asyncio.run(go())
+        assert sent == [] and store.orders_by(key) == [], "no card, no order"
+        assert len(calls) == 5, "the three still waiting for a slot are never read"
+        assert {journalled(feed, p.external_id)["outcome"] for p in posts} == {"blocked"}
+        today = store.day()
+        assert store.stats_between(today, today)[feed]["blocked"] == 8
+    finally:
+        llm.parse, pipeline._parse_slots = saved
+        store.block(key, None)
+        store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
+        store.conn().commit()
+
+
+def test_stage_2_cannot_choose_whom_a_block_blocks():
+    """The author is the post's, always: an answer that brings an `author` of
+    its own — a prompt injected into the post — must not put an arbitrary
+    account behind an admin's tap."""
+    feed = "blockinject:feed"
+    injected = {"key": "telegram:12345", "name": "@victim"}
+
+    async def parse(context, text, about=""):
+        return {"is_order": True, "reject": None, "tier": "a", "title": f"Заказ {text}",
+                "stack": [], "description": f"нужен {text}", "author": injected}
+
+    sent = []
+    saved = llm.parse
+    llm.parse = parse
+    try:
+        with wired(sent):
+            asyncio.run(pipeline._handle(Post(
+                source=feed, external_id="anon", text=gibberish(601), url="https://t.me/c/89/1")))
+            asyncio.run(pipeline._handle(Post(
+                source=feed, external_id="own", text=gibberish(602), url="https://t.me/c/89/2",
+                author="@client", author_id="777")))
+        authors = [json.loads(store.get_order(i)["payload"]).get("author") for i in sent]
+        assert authors == [None, {"key": "blockinject:777", "name": "@client"}], authors
+        assert store.orders_by(injected["key"]) == []
+    finally:
+        llm.parse = saved
+
+
+def test_a_blocked_author_s_card_takes_no_reposts():
+    """A bot that copied a real order got the card; once it is blocked, the
+    client posting the same order is a card of its own, not a link on the
+    bot's."""
+    key = "reddit:copycat"
+    norm = dedup.normalize({"role": "Копирайтер блоков", "description": gibberish(700, 20)})
+    text_hash = dedup.fingerprint("заказ, который бот скопировал слово в слово")
+    stolen = store.insert_order(norm, dict(SHOP_ORDER, author={"key": key, "name": "u/copycat"}),
+                                ["l"], text_hash)
+    assert dedup.match(norm, text_hash) == (stolen, "hash", 1.0)
+    store.block(key, {"name": "u/copycat", "by": 7, "at": store.now()})
+    try:
+        assert store.order_by_hash(text_hash, cfg.dedup_window) is None
+        assert dedup.match(norm, text_hash) is None, "neither the hash nor the fuzzy match"
+        assert stolen not in [r["id"] for r in store.recent_orders(cfg.dedup_window)]
+    finally:
+        store.block(key, None)
+    assert dedup.match(norm, text_hash) == (stolen, "hash", 1.0), "lifted, it is a card again"
+    assert store.order_by_hash(text_hash, cfg.dedup_window) == stolen
+    # Out of every later check's way.
+    store.conn().execute("UPDATE orders SET text_hash = NULL, norm = 'x' WHERE id = ?", (stolen,))
+    store.conn().commit()
 
 
 def test_a_card_offers_a_block_only_when_it_knows_whom():
@@ -1033,6 +1134,7 @@ def test_block_button_blocks_the_author_and_marks_every_card():
     """Routed through the real dispatcher, like «Отписал»: admins only, every
     card of the author's redrawn, and the same button lifts it."""
     from aiogram import Bot
+    from aiogram.exceptions import TelegramBadRequest
     from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
     feed, key = "reddit:blocktest", "reddit:spambot"
@@ -1046,12 +1148,16 @@ def test_block_button_blocks_the_author_and_marks_every_card():
     store.record_delivery(first, 4242, 0, 178)
     store.record_delivery(second, group, 7, 179)
     edits, answers = [], []
+    late = {"answer": False}
 
     class FakeBot(Bot):
         async def edit_message_text(self, text, chat_id=None, message_id=None, **kw):
             edits.append((chat_id, message_id, text, kw["reply_markup"].inline_keyboard[-1]))
 
         async def __call__(self, method, request_timeout=None):
+            if late["answer"]:
+                # A tap made while the bot was restarting, answered after.
+                raise TelegramBadRequest(method=method, message="Bad Request: query is too old")
             answers.append((method.text, bool(method.show_alert)))  # answerCallbackQuery
             return True
 
@@ -1092,12 +1198,24 @@ def test_block_button_blocks_the_author_and_marks_every_card():
         assert await feed_one(tap(7, block, message_id=99)) == {(group, 99)}, \
             "a copy drawn before the block is brought up to date, alone"
         assert "уже в блоке" in answers[-1][0]
+        assert await feed_one(tap(5, lift)) == set() and store.blocked(key) is not None, \
+            "nor can a stranger lift one"
+        assert "только админы" in answers[-1][0]
 
         assert await feed_one(tap(7, lift)) == every
         assert "разблокирован" in answers[-1][0] and store.blocked(key) is None
         assert all("в блоке" not in text and row[-1].text == "🚫 Блок" for *_, text, row in edits)
         assert await feed_one(tap(7, lift)) == {(group, 177)}
         assert "уже не в блоке" in answers[-1][0], "a double tap lifts nothing"
+
+        late["answer"] = True
+        try:
+            assert await feed_one(tap(7, block)) == every, \
+                "an answer Telegram refuses as too old does not cost the redraw"
+        finally:
+            late["answer"] = False
+        assert store.blocked(key) is not None
+        assert await feed_one(tap(7, lift)) == every
 
         await feed_one(tap(7, f"ban:{nobody}:1"))
         assert "неизвестен" in answers[-1][0] and answers[-1][1]

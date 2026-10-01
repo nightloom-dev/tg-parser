@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 import weakref
 from collections import Counter
@@ -1167,6 +1168,16 @@ async def recap_loop() -> None:
 
 # --- commands ----------------------------------------------------------------
 
+async def _answer(q: CallbackQuery, text: str, alert: bool = False) -> None:
+    """Answer a tap that has already changed something. Telegram refuses an
+    answer to a query that is too old — a tap made while the bot restarted —
+    and that refusal must not cost the redraw of what the tap stored."""
+    try:
+        await q.answer(text, show_alert=alert)
+    except TelegramBadRequest:
+        log.info("tap %s answered too late: %s", q.data, text)
+
+
 @dp.callback_query(F.data.startswith("reply:"))
 async def cb_reply(q: CallbackQuery) -> None:
     """The draft goes to whoever asked for it, privately.
@@ -1237,7 +1248,7 @@ async def cb_pitch(q: CallbackQuery) -> None:
                   "Снять отметку может тот, кто её поставил, или админ.")
     # The answer first: Telegram waits a few seconds for it, and every copy of
     # the card is an edit of its own.
-    await q.answer(answer, show_alert=alert)
+    await _answer(q, answer, alert)
     tapped = [(q.message.chat.id, q.message.message_id)] if q.message else []
     try:
         # Every copy when the mark changed; when it did not, only the tapped one,
@@ -1250,19 +1261,27 @@ async def cb_pitch(q: CallbackQuery) -> None:
         log.exception("order %s: cards could not be redrawn with the mark", order_id)
 
 
-async def _redraw_author(author: str, first: int | None = None,
+async def _redraw_author(author: str, first: sqlite3.Row | None = None,
                          tapped: Iterable[tuple[int, int]] = ()) -> None:
     """Every card of `author` still on disk, after a block or its lifting, so
-    the whole run of a bot's cards says so — `first`, the one tapped, before
-    the rest, with `tapped` copies no delivery row knows about."""
-    ids = store.orders_by(author)
+    the whole run of a bot's cards says so — `first`, the order tapped, before
+    the rest, with `tapped` copies no delivery row knows about. The block is
+    stored by now: a card left as it was is the whole cost of a failure here."""
+    try:
+        ids = store.orders_by(author)
+    except Exception:
+        log.exception("the cards of %s could not be found to redraw", author)
+        ids = []
     if first is not None:
-        ids = [first] + [i for i in ids if i != first]
+        ids = [first["id"]] + [i for i in ids if i != first["id"]]
     for order_id in ids:
         try:
-            await refresh(order_id, {}, [], tapped if order_id == first else ())
+            if first is not None and order_id == first["id"]:
+                await refresh(order_id, json.loads(first["payload"]), json.loads(first["links"]),
+                              tapped)
+            else:
+                await refresh(order_id, {}, [])
         except Exception:
-            # The block is stored: a card left as it was is the whole cost.
             log.exception("order %s: cards could not be redrawn with the block", order_id)
 
 
@@ -1310,10 +1329,10 @@ async def cb_ban(q: CallbackQuery) -> None:
     if changed:
         log.info("%s %s by %s from order %s", "blocked" if wanted else "unblocked",
                  key, who.id, order_id)
-    await q.answer(answer)
+    await _answer(q, answer)
     tapped = [(q.message.chat.id, q.message.message_id)] if q.message else []
     if changed:
-        await _redraw_author(key, order_id, tapped)
+        await _redraw_author(key, row, tapped)
         return
     try:
         await refresh(order_id, payload, json.loads(row["links"]), tapped, sent=False)
