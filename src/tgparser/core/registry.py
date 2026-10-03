@@ -267,7 +267,10 @@ async def _alert_crash(name: str, state: dict) -> None:
         await notify.alert(
             f"🚨 <b>Источник {html.escape(name)} не держится</b>\n"
             f"{state['fails']} падений подряд, заказы оттуда не идут.\n\n"
-            f"<code>{html.escape(str(state['error'] or '?'))[:600]}</code>\n\n"
+            # Collapsed, and cut before escaping: a cut through "&amp;" is a
+            # message Telegram refuses, and then the alert is lost.
+            f"<blockquote expandable>{html.escape(str(state['error'] or '?')[:600])}"
+            "</blockquote>\n\n"
             "Подробности: /status"
         )
     except Exception:

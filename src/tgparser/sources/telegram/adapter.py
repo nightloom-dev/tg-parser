@@ -204,17 +204,19 @@ class TelegramSource:
 
     def describe(self) -> list[str]:
         """The /list block for these chats. HTML, already escaped."""
+        # ⚡ rather than 🔴 for live: red is "down" everywhere else in the bot.
+        # ⚠️ first, where a mark is looked for, not after the username.
         return [
-            f"{'🔴' if s['mode'] == 'live' else '🔵'} {html.escape(s['title'])}"
+            f"{'' if s['access_hash'] is not None else '⚠️ '}"
+            f"{'⚡' if s['mode'] == 'live' else '🕓'} {html.escape(s['title'])}"
             f"{' @' + s['username'] if s['username'] else ''}"
-            f"{'' if s['access_hash'] is not None else ' ⚠️'}"
             f" · <code>{s['tg_id']}</code>"
             for s in tg_store.list_sources()
         ]
 
     def legend(self) -> list[str]:
         return [
-            "🔴 live (аккаунт вступил) · 🔵 опрос истории",
+            "⚡ live (аккаунт вступил) · 🕓 опрос истории",
             "⚠️ — нет access_hash, переподключи через /add",
             "/add @чат — добавить, /remove с id, @username или названием — убрать",
         ]

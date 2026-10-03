@@ -1254,6 +1254,7 @@ def test_blocked_lists_every_block_and_unblock_lifts_one():
         for key in ("telegram:4243", "reddit:cmdspam", "hn:twin", "reddit:twin"):
             assert f"<code>{key}</code>" in text, key
         assert "A &amp; B" in text and "(4)" in text, "escaped, and counted"
+        assert text.count("Заблокировал(а) 7") == 1, "who blocked is said once per group"
 
         def unblock(arg: str) -> str:
             m = Msg()
@@ -1574,7 +1575,7 @@ def test_card_leads_with_the_score():
     first = card.split("\n")[0]
     assert "4/5" in first and "Backend-разработчик" in first and "⏳" in first, \
         "the verdict and what the order is: the line a notification shows"
-    assert "✅ наш &lt;стек&gt; · ❌ нет кейса" in card, "the reasons, escaped like the rest"
+    assert "✅ наш &lt;стек&gt;\n❌ нет кейса" in card, "the reasons, escaped, a line each"
     assert "📁 Похожий кейс: Бот записи" in card, "a case of ours, not the order's name"
     assert "/5" not in bot.render(ORDER, ["https://t.me/chat1/10"]), "no score, no number"
     old = dict(score, fit=[], gaps=[], summary="Unity — не наше")
@@ -2710,13 +2711,16 @@ def test_the_stats_say_which_model_answered_and_what_the_reserve_took():
     assert delta[f"llm-tok:{free}"] == 3000 and delta["llm-reserve"] == 2, delta
     assert store.GLOBAL not in store.stats_between(today, today), "not a feed's traffic"
 
-    line = bot.llm_usage({"llm:nim:a": 90, "llm:openrouter:b": 10,
-                          "llm-tok:nim:a": 1_200_000, "llm-reserve": 10})
-    assert line == "nim:a 90 (1.2M ток.) · openrouter:b 10 · резерв 10 из 100 (10 %)", line
-    assert bot.llm_usage({}) == ""
+    rows, total = bot.llm_usage({"llm:nim:a": 90, "llm:openrouter:b": 10,
+                                 "llm-tok:nim:a": 1_200_000, "llm-reserve": 10})
+    assert rows == [("a · nim", 90, "1.2M"), ("b · openrouter", 10, "—")], rows
+    assert total == "всего 100 · резерв 10 (10 %)", total
+    assert bot.llm_usage({"llm:nim:a": 645, "llm-reserve": 1})[1] == "всего 645 · резерв 1 (<1 %)", \
+        "one paid answer in hundreds is not 0 %"
+    assert bot.llm_usage({}) == ([], "")
     report = plain_all(bot.render_stats("Итоги", {"telegram:-1": {"seen": 1}}, {}, [], {},
                                         models={"llm:nim:a": 3}))
-    assert "Модели: nim:a 3" in report, report
+    assert "Модели: всего 3" in report and "a · nim · 3" in report, report
 
 
 def test_status_and_llm_show_every_model_of_a_chain():
@@ -2729,12 +2733,16 @@ def test_status_and_llm_show_every_model_of_a_chain():
             gate = llm._gate(FREE)
             gate.down_until, gate.error, gate.fails = time.monotonic() + 60, "429", 2
             status = "\n".join(bot.status_lines())
-            assert f"stage 1, stage 2: ⏸ {FREE} → 🟢 {PAID}" in status, status
+            assert "🔴 stage 1, stage 2: отвечают 1 из 2 — только резерв, платно" in status, status
+            assert f"⏸ {bot._short(FREE)} — пауза до" in status, "what is down, once"
             assert "NIM_API_KEY задан" in status and "OPENROUTER_API_KEY НЕ ЗАДАН" in status
-            assert "secret-nim-key" not in status
+            assert "<mark>🔑 НЕ ЗАДАН: OPENROUTER_API_KEY</mark>" in status, "and above it all"
+            assert "secret-nim-key" not in status and balanced(status)
             text = "\n".join(bot.llm_lines(7))
-            assert f"2. 🟢 {PAID} · резерв" in text and "пауза до" in text, text
-            assert "ошибок подряд: 2" in text and "последняя: 429" in text
+            assert f"🟢 {bot._short(PAID)} · <i>резерв</i>" in text and "пауза до" in text, text
+            assert f"<code>{FREE}</code>" in text, "the whole link where it gets copied"
+            assert text.count("ошибок подряд: 2") == 1, "a model in two chains, its failure once"
+            assert "ошибок подряд: 2" in text and "последняя: 429" in text and balanced(text)
             assert "https://integrate.api.nvidia.com/v1" in text and "за 7 дн." in text
             assert "secret-nim-key" not in text
             admin, stranger = Msg(user_id=7), Msg(user_id=999)
@@ -2964,7 +2972,7 @@ def test_providers_come_from_both_their_variables_and_names_stay_unique():
 
 def test_a_day_that_only_drained_the_queue_still_shows_the_models():
     report = plain_all(bot.render_stats("Итоги", {}, {}, [], {}, models={"llm:nim:a": 7}))
-    assert "Ни одного сообщения" in report and "Модели: nim:a 7" in report, report
+    assert "Ни одного сообщения" in report and "Модели: всего 7" in report, report
     assert bot._tokens(999_600) == "1.0M" and bot._tokens(45_000) == "45k"
 
 
@@ -3249,7 +3257,14 @@ def test_render_stats():
     assert "спорных 3" in text and "мимо 2" in text, "the new counters show up in the summary"
     assert "отписали 2" in text, "and how many orders somebody wrote to"
     assert "Отписали" in bot._plain(reports[1]), "a column of its own in the platform's table"
-    assert "не разработка 6" in text, "reject reasons are summed across sources"
+    assert "не разработка · 6" in text, "reject reasons are summed across sources"
+    overview = bot._plain(reports[0])
+    assert "Итого: прочитано 49 · разобрано 6" in overview and "Не в ленте: дублей 1 · мимо 2" \
+        in overview, "the funnel in one line, what stayed out of the feeds in the next"
+    assert "Возможно потеряны" not in overview, "and the losses only when there are any"
+    lost = bot._plain(bot.render_stats("x", {"t:1": {"seen": 3, "unparsed": 1, "failed": 2}},
+                                       {}, [], {})[0])
+    assert "⚠️ Возможно потеряны: не разобрано 1 · не доставлено 2" in lost, lost
 
     # The wire format is what Telegram validates, so build it here too.
     from aiogram.types import InputRichMessage
@@ -4760,6 +4775,44 @@ class Msg:
         self.replies.append(text)
 
 
+_real_answer_rich = bot._answer_rich
+
+
+async def _rich_into_replies(m, content):
+    """A rich answer lands where a plain one does, so the checks read one list.
+    Anything that is not a Msg goes the real way."""
+    if not isinstance(m, Msg):
+        return await _real_answer_rich(m, content)
+    assert balanced(content) if isinstance(content, str) else True, content
+    m.replies.append(bot._plain(content))
+
+
+bot._answer_rich = _rich_into_replies
+
+
+def balanced(markup: str) -> bool:
+    """Every tag of a rich HTML message closed, in order: Telegram refuses the
+    whole message over one that is not, and the command answers nothing."""
+    from html.parser import HTMLParser
+
+    class Check(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.open, self.ok = [], True
+
+        def handle_starttag(self, tag, attrs):
+            if tag not in {"br", "hr"}:
+                self.open.append(tag)
+
+        def handle_endtag(self, tag):
+            self.ok = self.ok and bool(self.open) and self.open.pop() == tag
+
+    check = Check()
+    check.feed(markup)
+    check.close()
+    return check.ok and not check.open
+
+
 def args(text: str):
     """CommandObject as the handlers read it — only `.args` is ever touched."""
     import types as _types
@@ -4787,7 +4840,44 @@ def test_status_answers_the_question_that_used_to_need_ssh():
         assert bot.BOT_TOKEN not in text and cfg.llm_api_key not in text, \
             "a secret must never reach a chat that outlives it"
         assert "BOT_TOKEN задан" in text, "only whether it is set"
-        assert len(bot._clip(bot.status_lines())) <= 4096
+        whole = "".join(bot.status_lines())
+        assert balanced(whole) and "<details>" in whole, "the configuration is collapsed"
+        assert "<mark>🧪" not in whole, "no banner while cards go out"
+
+        # Collapsed, the configuration's "DRY_RUN: да" is out of sight: the
+        # banner above it all is what says that no card is going out.
+        import types as _types
+
+        from aiogram.exceptions import TelegramBadRequest
+        saved_dry, cfg.dry_run = cfg.dry_run, True
+        try:
+            whole = "".join(bot.status_lines())
+        finally:
+            cfg.dry_run = saved_dry
+        assert 0 <= whole.find("<mark>🧪 DRY_RUN") < whole.find("<details>"), whole
+
+        # And the real way out, refused as rich: the same words arrive as
+        # text, in the topic the command was asked in, no tag left in them.
+        sent = []
+
+        async def refuse(*a, **kw):
+            raise TelegramBadRequest(method=None, message="unknown method")
+
+        async def keep(chat_id, thread_id, text, markup=None):
+            sent.append((chat_id, thread_id, text))
+            return object()
+
+        saved_bot, saved_send = bot.bot, bot._send
+        bot.bot, bot._send = _types.SimpleNamespace(send_rich_message=refuse), keep
+        try:
+            asyncio.run(_real_answer_rich(Msg(chat_id=-100, thread_id=5, topic=True), whole))
+            asyncio.run(_real_answer_rich(Msg(chat_id=-100, thread_id=5, topic=False), "<p>x</p>"))
+        finally:
+            bot.bot, bot._send = saved_bot, saved_send
+        (chat, thread, flat), plain_group = sent[0], sent[-1]
+        assert (chat, thread) == (-100, 5) and plain_group[1] == 0, \
+            "a topic's reply stays in it; a reply in a plain group is no topic"
+        assert "🧪 DRY_RUN" in flat and "AUTHENTICATIONFAILED" in flat and "<li>" not in flat
     finally:
         registry.health.clear()
         registry.health.update(saved)
@@ -4886,7 +4976,7 @@ def test_stats_gives_every_platform_its_own_message():
     reddit_text = next(t for t in platforms if t.startswith("Reddit"))
     assert all(f"reddit:sub{i} " in reddit_text for i in range(reddit.MAX_SUBS)), \
         "every subreddit gets its row"
-    assert "Показаны" not in reddit_text and "опросов 5" in reddit_text
+    assert "Показаны" not in reddit_text and "опросов · 5" in reddit_text
     assert "Чат" in platforms[0], "Telegram has columns of its own too"
 
 
@@ -4909,9 +4999,9 @@ def test_stats_for_one_source_shows_what_the_table_has_no_room_for():
     )
     text = bot._plain(blocks)
     assert "n8n · Jobs" in text and "mail:n8n" in text, "the key too, to feed it back to /stats"
-    assert "дублей 2" in text and "мимо 3" in text, "counters the wide table has no column for"
-    assert "самопиар или резюме 3" in text, "and the reject buckets of this feed alone"
-    assert "01-01" in text and "01-02" in text, "day rows say when a feed went quiet"
+    assert "дублей · 2" in text and "мимо · 3" in text, "counters the wide table has no column for"
+    assert "самопиар или резюме · 3" in text, "and the reject buckets of this feed alone"
+    assert "01.01" in text and "02.01" in text, "day rows say when a feed went quiet"
     assert "ничего не найдено" in bot._plain(bot.render_source_stats("x", {}, {}, {})).lower()
 
 
@@ -4950,15 +5040,15 @@ def test_stats_routes_a_number_a_word_and_a_source_key():
     try:
         asyncio.run(bot.cmd_stats(Msg(), args("")))
         assert captured[0].startswith("Статистика за сегодня"), "the totals"
-        assert "nim:routed-model 3" in captured[0], "and who answered them"
+        assert "routed-model · nim · 3" in captured[0], "and who answered them"
         assert any(c.startswith("demo · Статистика за сегодня") for c in captured), \
             "then each platform"
 
         asyncio.run(bot.cmd_stats(Msg(), args("7 дни")))
-        assert "по дням" in captured[-1] and store.day()[5:] in captured[-1]
+        assert "по дням" in captured[-1] and bot._day(store.day()) in captured[-1]
 
         asyncio.run(bot.cmd_stats(Msg(), args("demo:routed")))
-        assert "demo:routed" in captured[-1] and "прочитано 4" in captured[-1]
+        assert "demo:routed" in captured[-1] and "прочитано · 4" in captured[-1]
 
         missing = Msg()
         asyncio.run(bot.cmd_stats(missing, args("нетакого")))
@@ -5028,20 +5118,19 @@ def test_list_survives_a_wall_of_chats():
     finally:
         for i in range(60):
             store.remove_target(-100000 - i, 0)
-    assert len(m.replies) > 1, "too much for one message, so several"
+    assert len(m.replies) == 2, "a message per platform, then the topics"
     for page in m.replies:
-        assert len(page) <= 4096, "each within the limit"
-        # Length alone was never the test: a slice through <code> is 4096
-        # characters Telegram answers "can't parse entities" to, so the command
-        # still says nothing at all.
-        assert page.count("<code>") == page.count("</code>"), "split between lines, not through a tag"
+        # Rich: 32768 characters and 500 blocks — a list item and the
+        # paragraph inside it are two.
+        assert len(page) < 32768 and 2 * page.count("<li>") + 10 < 500, len(page)
+        assert balanced(page), "a tag left open is a message Telegram refuses whole"
     everything = "\n".join(m.replies)
     assert "-100000" in everything, "a bound chat prints the id needed to unbind it"
     assert all(f"r/wallsub{i} " in everything for i in range(reddit.MAX_SUBS)), \
         "every subreddit on a full list, not the first forty-odd"
     assert "/remove r/имя" in everything, "and the legend under the list survives too"
     assert "Личные подписки" in m.replies[-1], "topics and subscriptions come last"
-    assert m.replies[0].startswith("<b>Reddit"), "a platform opens its own message"
+    assert m.replies[0].startswith("<h3>👽 Reddit"), "a platform opens its own message"
 
     alone = "\n".join(only.replies)
     assert "r/wallsub0 " in alone and "Ветки" not in alone, "/list reddit is reddit alone"
@@ -5087,7 +5176,8 @@ def test_help_names_every_command_and_works_in_a_group():
     assert 7 not in store.list_subscribers(), "and does not subscribe the group either"
 
     asyncio.run(bot.cmd_help(group))
-    assert "Команды:" in group.replies[-1], "help is the one справка a group has"
+    assert "Команды" in group.replies[-1], "help is the one справка a group has"
+    assert balanced(bot.help_text(admin=True)) and balanced(bot.help_text(admin=False))
 
 
 def test_text_link_sends_the_message_and_subscribes_nobody():
@@ -5403,7 +5493,7 @@ def test_subreddits_are_managed_from_the_bot_and_need_no_restart():
         asyncio.run(source._poll(feed, pipeline.sink))
         assert len(feed.asked) == 3, "an empty list is not a request to Reddit"
         assert "нет в списке" in asyncio.run(source.drop("r/slavelabour"))
-        assert "/add r/" in source.vitals()[0], "/status says how to start"
+        assert any("/add r/" in line for line in source.vitals()), "/status says how to start"
 
 
 def redirected(to: str) -> rss.RedditFatal:
@@ -5590,7 +5680,21 @@ def test_a_report_the_server_will_not_take_still_arrives_as_text():
     assert len(sent) > 1 and all(len(page) <= 4096 for page in sent), [len(p) for p in sent]
     everything = "\n".join(sent)
     assert all(f"reddit:sub{i}" in everything for i in range(200))
-    assert "посты потеряны 1" in everything and "Один фид целиком" in sent[-1]
+    assert "посты потеряны · 1" in everything and "Один источник целиком" in sent[-1]
+
+    # Rich HTML falls back the same way. Its lines come from the tags — a
+    # newline is a space there — and every tag goes, entities and all.
+    sent.clear()
+    bot.bot, bot._send = _types.SimpleNamespace(send_rich_message=refuse), keep
+    try:
+        asyncio.run(bot._send_rich(7, 0, "<h3>A &amp; B</h3><ul><li>один</li><li><b>два</b><br>"
+                                         "<code>x:1</code></li></ul><footer>/unblock &lt;ключ&gt;"
+                                         "</footer>"))
+    finally:
+        bot.bot, bot._send = saved_bot, saved_send
+    assert sent == ["A &amp; B\n• один\n• два\nx:1\n\n/unblock &lt;ключ&gt;"], sent
+    assert bot._flat("<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table>"
+                     ) == "a · b\n1 · 2", "cells joined between, not after the last"
 
 
 def test_router_sends_each_argument_to_its_own_source():
@@ -5922,8 +6026,9 @@ def test_reddit_reads_back_to_the_last_poll_however_many_pages_it_takes():
     assert delta["err:429"] == 1 and delta["err:5xx"] == 3, \
         "every failed attempt, retries included, by what went wrong"
     assert delta["fresh"] == 260 + 100 + 50 + 147 + 250 + 600 + 3 and delta["gap"] == 1
-    assert "⚠️ потерь 1" in vitals[1] and "429×" in vitals[1], vitals
-    assert "прочитано всё до" in vitals[0], vitals
+    assert vitals[0] == "⚠️ разрывов, посты потеряны: 1", "a loss is the first line"
+    assert vitals[1].startswith("⚠️ неудачных опросов:") and "429×" in vitals[1], vitals
+    assert any("прочитано всё" in line for line in vitals), vitals
     assert "последний пост" in listed[0], listed
     assert "reddit" not in store.stats_between(today, today), "none of it is a feed's traffic"
 
@@ -6421,8 +6526,9 @@ def test_mail_counts_its_cycles_strangers_and_replies():
         "a letter that is no forum's is counted, just not against a forum"
     assert ops_delta["cycle"] == 2 and ops_delta["cycle_fail"] == 1
     assert ops_delta["err:imap"] == 1, "and the failure says it was the mailbox"
-    assert "последнее письмо" in vitals[0] and "от форума до разбора" in vitals[0], vitals
-    assert "циклов" in vitals[1], vitals
+    assert vitals[0] == "⚠️ неудачных циклов: 1", "a failure first, a line of its own"
+    assert "последнее письмо" in vitals[1] and "от форума до разбора" in vitals[1], vitals
+    assert "циклов" in vitals[2], vitals
 
 
 @contextlib.contextmanager
@@ -6450,8 +6556,9 @@ def test_stats_for_a_platform_has_columns_that_fit_it():
     )
     text = bot._plain(mail_blocks)
     for expected in ("Писем", "Новых тем", "Прошло фильтр", "Спорные", "n8n · Jobs",
-                     "циклов 1400", "IMAP ×2", "не с форумов 3", "ответ в уже известной теме 5",
-                     "вакансия в штат", "писем 14", "01-01"):
+                     "циклов · 1400", "ошибка: IMAP · 2", "не с форумов · 3",
+                     "ответ в уже известной теме · 5",
+                     "вакансия в штат", "писем 14", "01.01"):
         assert expected in text, (expected, text)
     assert "🎯" not in text, "the word-list label is gone with the word list"
 
@@ -6462,14 +6569,14 @@ def test_stats_for_a_platform_has_columns_that_fit_it():
          "fresh": 40}, {"reddit:forhire": "r/forhire"}, {},
     )
     text = bot._plain(reddit_blocks)
-    for expected in ("Сабреддит", "Прошло фильтр", "r/forhire", "опросов 288",
-                     "429 ×3", "анти-бот ×1", "новых 40"):
+    for expected in ("Сабреддит", "Прошло фильтр", "r/forhire", "опросов · 288",
+                     "ошибка: 429 · 3", "ошибка: анти-бот · 1", "новых · 40"):
         assert expected in text, (expected, text)
     for blocks in (mail_blocks, reddit_blocks):
         InputRichMessage(blocks=blocks).model_dump(exclude_none=True)
 
     polls_only = bot._plain(bot.render_platform_stats("reddit", "x", {}, {"poll": 5}, {}, {}))
-    assert "опросов 5" in polls_only, "a platform that read nothing still shows it tried"
+    assert "опросов · 5" in polls_only, "a platform that read nothing still shows it tried"
     assert "Ни одного" in bot._plain(bot.render_platform_stats("reddit", "x", {}, {}, {}, {}))
 
 
@@ -6489,7 +6596,7 @@ def test_stats_routes_a_platform_by_name():
         assert "опросов" in captured[-1], "the platform's own counters come with it"
 
         asyncio.run(bot.cmd_stats(Msg(), args("7 reddit")))
-        assert store.day()[5:] in captured[-1], "a longer range brings the day rows"
+        assert bot._day(store.day()) in captured[-1], "a longer range brings the day rows"
 
         asyncio.run(bot.cmd_stats(Msg(), args("reddit:")))
         assert "«reddit:»" in captured[-1] and "reddit:routedsub" in captured[-1], \
@@ -6518,7 +6625,7 @@ def test_status_prints_what_each_platform_says_about_itself():
     try:
         registry.beat("reddit")
         text = "\n".join(bot.status_lines())
-        assert "   выдача на 31ч назад" in text, "under reddit's own line"
+        assert "<li>выдача на 31ч назад</li>" in text, "under reddit's own line"
         assert "никто не спросит" not in text, "only for a source that is supervised"
     finally:
         registry.health.clear()
@@ -7044,11 +7151,12 @@ def test_hn_reports_on_itself():
         assert f'href="{hn.ITEM}1"' in hiring and "последний пост 2ч назад" in hiring
         assert "не найден" in freelancer
         assert "HN_THREADS" in source.legend()[0]
-        found, today = source.vitals()
+        *warnings, found, today = source.vitals()
+        assert all(w.startswith("⚠️") for w in warnings), "what is wrong comes first, marked"
         assert found.startswith("треды: hiring ✓"), found
         assert today.startswith("сегодня: опросов")
         source._failed = {"hiring"}
-        assert "hiring ⚠️ поиск треда не удался" in source.vitals()[0]
+        assert "hiring ⚠️ поиск треда не удался" in source.vitals()[-2]
 
         built = registry.load(["telegram", "reddit", "hn"])
         assert [s.name for s in built] == ["telegram", "reddit", "hn"]
@@ -7063,7 +7171,8 @@ def test_hn_reports_on_itself():
         {"hn:hiring": "HN · Who is hiring?"}, {},
     ))
     assert "Тред" in text and "HN · Who is hiring?" in text, text
-    assert "опросов 144" in text and "не JSON ×1" in text and "тред за месяц не найден 1" in text
+    assert "опросов · 144" in text and "ошибка: не JSON · 1" in text
+    assert "тред за месяц не найден · 1" in text
     assert "hn" in bot.help_text(admin=True), "the menus name the platform"
 
 

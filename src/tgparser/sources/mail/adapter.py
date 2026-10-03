@@ -662,7 +662,8 @@ async def _health(exc: BaseException | None) -> None:
     await notify.alert(
         f"🚨 <b>{'Почта не читается' if mailbox else 'Разбор почты падает'}</b>\n"
         f"{_fails} ошибок подряд, заказы с форумов стоят.\n\n"
-        f"<code>{html.escape(f'{type(exc).__name__}: {exc}')[:600]}</code>\n\n{hint}"
+        f"<blockquote expandable>{html.escape(f'{type(exc).__name__}: {exc}'[:600])}"
+        f"</blockquote>\n\n{hint}"
     )
 
 
@@ -684,12 +685,12 @@ class MailSource:
 
     def describe(self) -> list[str]:
         return [
-            f"📬 {html.escape(forum.title)} · <code>{forum.source}</code>"
+            f"{html.escape(forum.title)} · <code>{forum.source}</code>"
             for forum in FORUMS
         ]
 
     def legend(self) -> list[str]:
-        return ["📬 письма с форумов — новые темы разбираются моделями, как сообщения из чатов"]
+        return ["Письма с форумов: новые темы разбираются моделями, как сообщения из чатов"]
 
     def vitals(self) -> list[str]:
         """Under the mailbox's line in /status: the last letter and today's cycles."""
@@ -701,9 +702,12 @@ class MailSource:
             head += f" · от форума до разбора ~{registry.span(_last_lag)}"
         today = store.day()
         ops = store.platform_stats(today, today).get(NAME, {})
-        line = (f"сегодня: циклов {ops.get('cycle', 0)} · неудачных {ops.get('cycle_fail', 0)}"
-                f" · писем {ops.get('letters', 0)}, не с форумов {ops.get('foreign', 0)}")
-        return [head, line]
+        line = (f"сегодня: циклов {ops.get('cycle', 0)} · писем {ops.get('letters', 0)}"
+                f", не с форумов {ops.get('foreign', 0)}")
+        # Failures first, a line of their own, and only when there were any.
+        warnings = ([f"⚠️ неудачных циклов: {ops['cycle_fail']}"]
+                    if ops.get("cycle_fail") else [])
+        return [*warnings, head, line]
 
     def letters(self, limit: int = 10) -> list[str]:
         """The last letters, as /mail prints them. Straight from the journal.
@@ -719,12 +723,19 @@ class MailSource:
         lines = []
         for row in mail_store.recent_letters(limit):
             when = time.strftime("%d.%m %H:%M", time.localtime(row["at"]))
-            title = row["subject"] or VERDICT_LABELS.get(row["verdict"], row["verdict"])
-            who = f" · {html.escape(row['sender'])}" if row["sender"] else ""
-            mark = "✅" if row["verdict"] == "ok" else "▫️"
+            # A topic in bold; with none, the verdict in its place, plainly, so
+            # it does not read as somebody's subject line.
+            title = (f"<b>{html.escape(row['subject'])}</b>" if row["subject"]
+                     else html.escape(str(VERDICT_LABELS.get(row["verdict"], row["verdict"]))))
+            # "от": the forum's own name may carry a "·" of its own.
+            who = f" · от {html.escape(row['sender'])}" if row["sender"] else ""
+            # ➖, not ▫️: a white square is invisible on a light theme.
+            mark = "✅" if row["verdict"] == "ok" else "➖"
+            # The topic first, in bold: it is what the list is scanned for.
+            # Rich HTML, where a line break is <br> and never a newline.
             lines.append(
-                f"{mark} <i>{when}</i> · {html.escape(row['forum'])}{who}\n"
-                f"   {html.escape(str(title))}"
+                f"{mark} {title}<br>"
+                f"<i>{when} · {html.escape(row['forum'])}{who}</i>"
             )
         return lines
 

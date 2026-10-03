@@ -43,7 +43,7 @@ from datetime import datetime, timedelta
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ChatType, ParseMode
+from aiogram.enums import ButtonStyle, ChatType, ParseMode
 from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
@@ -60,6 +60,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputRichBlock,
+    InputRichBlockDetails,
     InputRichBlockFooter,
     InputRichBlockParagraph,
     InputRichBlockSectionHeading,
@@ -215,8 +216,10 @@ def _head(payload: dict) -> str:
     title = html.escape(_title(payload))
     if score := payload.get("score"):
         n = score.get("n")
-        head = f"{SCORE_MARKS.get(n, '⚪')} <b>{html.escape(str(n))}/5 · {title}</b>"
-        return head + (" ⏳" if score.get("stale") else "")
+        # ⏳ next to the score it qualifies: at the end of a long title it
+        # wrapped onto a line of its own.
+        stale = " ⏳" if score.get("stale") else ""
+        return f"{SCORE_MARKS.get(n, '⚪')} <b>{html.escape(str(n))}/5{stale} · {title}</b>"
     if payload.get("tier", "a") in cfg.score_tiers:
         # Scored tiers always lead with a verdict; without one this card would
         # read like it came from some other bot.
@@ -224,17 +227,19 @@ def _head(payload: dict) -> str:
     return f"<b>{title}</b>"
 
 
-def _why(score: dict) -> str:
-    """Stage 3's reasons in a line. `summary` is what it wrote before fit and gaps."""
+def _why(score: dict) -> list[str]:
+    """Stage 3's reasons, a line each: what matched, then what did not — on
+    one line the two lists ran together on a phone. `summary` is what it
+    wrote before fit and gaps."""
     e = lambda v: html.escape(str(v))  # noqa: E731
-    parts = []
+    lines = []
     if fit := score.get("fit"):
-        parts.append("✅ " + e(", ".join(map(str, fit))))
+        lines.append("✅ " + e(", ".join(map(str, fit))))
     if gaps := score.get("gaps"):
-        parts.append("❌ " + e(", ".join(map(str, gaps))))
-    if not parts and (summary := score.get("summary")):
-        parts.append(f"<i>{e(summary)}</i>")
-    return " · ".join(parts)
+        lines.append("❌ " + e(", ".join(map(str, gaps))))
+    if not lines and (summary := score.get("summary")):
+        lines.append(f"<i>{e(summary)}</i>")
+    return lines
 
 
 def _footer(payload: dict) -> str:
@@ -331,13 +336,13 @@ def render(
     score = payload.get("score") or {}
     why = _why(score)
     # A low score is a card to glance at, not to read: why, and who.
-    body, quote = [why], []
+    body, quote = list(why), []
     if not _quiet(payload):
         facts = [f"💰 {e(payload.get('budget') or 'не указан')}"]
         if stack := payload.get("stack"):
             more = f" +{len(stack) - STACK_SHOWN}" if len(stack) > STACK_SHOWN else ""
             facts.append(f"🧩 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
-        body = [" · ".join(facts), why]
+        body = [" · ".join(facts), *why]
         if cases := score.get("cases"):
             label = "Похожий кейс" if len(cases) == 1 else "Похожие кейсы"
             body.append(f"📁 {label}: {e('; '.join(cases))}")
@@ -384,6 +389,44 @@ def _clip(lines: list[str]) -> str:
     return text + "…"
 
 
+def _short(link: str) -> str:
+    """`nim:nvidia/nemotron-3-ultra` as `nemotron-3-ultra · nim`: what a phone
+    line has room for. The whole link stays in /llm's list of failures, where
+    it is copied into MODEL_*."""
+    provider, _, model = link.partition(":")
+    name = model.rsplit("/", 1)[-1]
+    # A name too short to stand alone — `openrouter/free` — keeps its path:
+    # "free" on its own reads as a state, not a model.
+    return f"{name if len(name) > 4 else model} · {provider}" if model else link
+
+
+def _ul(items: Iterable[str], tag: str = "ul") -> str:
+    """Escaped HTML items as a rich message's list, or nothing for none.
+
+    A list item that wraps keeps its indent; a `·`-joined line of plain text
+    wrapped to the left edge, under the line it belonged to."""
+    items = list(items)
+    return f"<{tag}>" + "".join(f"<li>{item}</li>" for item in items) + f"</{tag}>" if items else ""
+
+
+# Where a rich message's blocks end: a line of text in the fallback.
+_RICH_BREAK = re.compile(r"<br\s*/?>|<hr\s*/?>|</(?:p|h\d|li|tr|summary|footer|blockquote|pre|"
+                         r"table|ul|ol|details)>", re.IGNORECASE)
+
+
+def _flat(markup: str) -> str:
+    """Rich HTML as plain lines, for when the server will not take it.
+
+    Rich HTML treats a newline as a space — its structure is in the tags — so
+    the lines are recovered from those, and every tag goes."""
+    text = re.sub(r"<h\d[^>]*>", "\n", markup)  # a heading stands apart
+    text = _RICH_BREAK.sub("\n", text)
+    text = re.sub(r"<li[^>]*>", "• ", text)
+    text = re.sub(r"</t[dh]>(?=\s*<t[dh])", " · ", text)  # between cells only
+    text = html.unescape(re.sub(r"<[^>]+>", "", text))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line.strip() for line in text.split("\n"))).strip()
+
+
 def _pages(lines: list[str]) -> list[str]:
     """Whole lines, packed into as few messages as Telegram's limit allows.
 
@@ -423,9 +466,12 @@ def _keyboard(
         row.append(InlineKeyboardButton(text="✍️ Черновик", callback_data=f"reply:{order_id}"))
     rows = [row] if row else []
     if order_id:
+        # Green once somebody wrote: the one thing a teammate scrolling the
+        # feed has to see before writing to the same client.
         after = [InlineKeyboardButton(
             text="✅ Отписано" if mark else "📨 Отписал",
             callback_data=f"{PITCH}{order_id}:{0 if mark else 1}",
+            style=ButtonStyle.SUCCESS if mark else None,
         )]
         if _author(payload):
             after.append(InlineKeyboardButton(
@@ -523,6 +569,9 @@ COUNTER_LABELS = (
     # one was, and it was lost on the way out.
     ("failed", "не доставлено"),
 )
+# The report's own "Итого": the platform tables below it have the filter's
+# columns, so the totals skip the steps only some platforms take.
+OVERVIEW_LABELS = tuple(kv for kv in COUNTER_LABELS if kv[0] not in {"letters", "cheap", "passed"})
 # The same funnel, in the words that fit each platform. Every platform goes
 # through the models, so every table has the filter spelled out; the mailbox
 # has one step in front of them — the letters its headers stopped — so its
@@ -569,6 +618,8 @@ PLATFORM_COLUMNS = {
 PLATFORM_NAMES = {
     "telegram": "Telegram", "reddit": "Reddit", "hn": "Hacker News", "mail": "Почта",
 }
+# On the heading of a platform's /list: once, rather than on each of its lines.
+PLATFORM_ICONS = {"telegram": "💬", "reddit": "👽", "hn": "🟧", "mail": "📬"}
 # The platform's own counters (store.bump_platform), in the order they happen.
 # `err:<kind>` rows are spelled out separately, from ERROR_LABELS.
 OPS_LABELS = {
@@ -631,6 +682,55 @@ def _table(columns: tuple, rows: list[tuple[str, dict]]) -> InputRichBlockTable:
     return InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True)
 
 
+def _counts(title: str, rows: Iterable[tuple[str, object]]) -> InputRichBlockTable | None:
+    """(label, number) pairs as a two-column table — what used to be one
+    `·`-joined line, which past five or six of them was a paragraph nobody read."""
+    rows = list(rows)
+    if not rows:
+        return None
+    # The title across both columns: a "Сколько" over the numbers said nothing.
+    head = RichBlockTableCell(align="left", valign="middle", text=title, is_header=True, colspan=2)
+    return InputRichBlockTable(
+        cells=[[head]] + [[_cell(label, first=True), _cell(str(n))] for label, n in rows],
+        is_bordered=True, is_striped=True,
+    )
+
+
+# What became of a post that reached no feed, each its own line under the
+# funnel: at the end of one long line they were lost. Reposts, blocked authors
+# and the drop gate are by design; no verdict and no delivery may be an order
+# lost, and say so.
+OFF_FEED = ("dupes", "blocked", "dropped")
+LOST = ("unparsed", "failed")
+
+
+def _totals(totals: dict[str, int], labels: tuple) -> list[InputRichBlockParagraph]:
+    """The funnel in one line, what stayed out of the feeds in the next, and
+    what may have been lost in a third — only the lines that have a number."""
+    def line(kinds: Iterable[str] | None) -> str:
+        return " · ".join(f"{label} {totals[kind]}" for kind, label in labels
+                          if totals.get(kind) and (kind in kinds if kinds else
+                                                   kind not in OFF_FEED + LOST))
+    out = [InputRichBlockParagraph(
+        text=[RichTextBold(text="Итого: "), line(None) or "ни одного сообщения"]
+    )]
+    for title, kinds in (("Не в ленте: ", OFF_FEED), ("⚠️ Возможно потеряны: ", LOST)):
+        if text := line(kinds):
+            out.append(InputRichBlockParagraph(text=[RichTextBold(text=title), text]))
+    return out
+
+
+def _models(counters: dict[str, int]) -> InputRichBlockDetails | None:
+    """store.llm_stats as a table under a collapsed heading: the daily report
+    is read for the orders, and the models are a tap away for whoever pays."""
+    rows, summary = llm_usage(counters)
+    if not rows:
+        return None
+    table = _table((("Модель", None), ("Запросы", "n"), ("Токены", "tok")),
+                   [(model, {"n": n, "tok": tok}) for model, n, tok in rows])
+    return InputRichBlockDetails(summary=[RichTextBold(text="Модели: "), summary], blocks=[table])
+
+
 def _by_platform(data: dict[str, dict[str, int]]) -> InputRichBlockTable | None:
     """One row per platform, for comparing them at a glance. None with one only:
     it would repeat the "Итого" line word for word."""
@@ -687,38 +787,21 @@ def _overview(
     blocks: list = [InputRichBlockSectionHeading(text=header, size=2)]
     # Before the early return: a day that only drained a backlog read nothing
     # new, and still paid for every model it asked.
-    usage = llm_usage(models)
+    usage = _models(models)
     if not data:
         blocks.append(InputRichBlockParagraph(text="Ни одного сообщения за период."))
         if usage:
-            blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Модели: "), usage]))
+            blocks.append(usage)
         return blocks
 
-    def total(kind: str) -> int:
-        return sum(c.get(kind, 0) for c in data.values())
-
-    summary = [
-        f"{label} {total(kind)}"
-        for kind, label in (
-            ("seen", "прочитано"),
-            ("smart", "разобрано"),
-            ("orders", "заказов"),
-            ("maybe", "спорных"),
-            ("replies", "черновиков"),
-            ("pitched", "отписали"),
-            ("dupes", "дублей"),
-            ("blocked", "от заблокированных"),
-            ("dropped", "мимо"),
-            ("unparsed", "не разобрано"),
-            ("failed", "не доставлено"),
-        )
-        if total(kind)
-    ]
-    blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Итого: "), " · ".join(summary)]))
+    totals: Counter = Counter()
+    rejects: Counter = Counter()
+    for counters in data.values():
+        totals.update(counters)
+        rejects.update({k: n for k, n in counters.items() if k.startswith("rej:")})
+    blocks += _totals(totals, OVERVIEW_LABELS)
     if platforms := _by_platform(data):
         blocks.append(platforms)
-    if usage:
-        blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Модели: "), usage]))
 
     stacks = Counter(
         tech.strip().lower()
@@ -732,24 +815,10 @@ def _overview(
                 text=[RichTextBold(text="Стек: "), " · ".join(f"{t} {n}" for t, n in top)]
             )
         )
-
-    rejects = Counter()
-    for counters in data.values():
-        for kind, n in counters.items():
-            if kind.startswith("rej:"):
-                rejects[kind[4:]] += n
-    if rejects:
-        blocks.append(
-            InputRichBlockParagraph(
-                text=[
-                    RichTextBold(text="Отсеяно: "),
-                    " · ".join(
-                        f"{REJECT_LABELS.get(reason, reason)} {n}"
-                        for reason, n in rejects.most_common()
-                    ),
-                ]
-            )
-        )
+    if rejected := _counts("Отсеяно", _rejects(dict(rejects))):
+        blocks.append(rejected)
+    if usage:
+        blocks.append(usage)
 
     blocks.append(
         InputRichBlockFooter(
@@ -767,31 +836,34 @@ def _tokens(n: int) -> str:
     return f"{n / 1000:.0f}k" if n >= 1000 else str(n)
 
 
-def llm_usage(counters: dict[str, int]) -> str:
-    """store.llm_stats as one line: answers per model, most used first, their
-    tokens, and the share the reserve took — whether the free models are
+def llm_usage(counters: dict[str, int]) -> tuple[list[tuple[str, int, str]], str]:
+    """store.llm_stats as (model, answers, tokens) rows, most used first, and
+    a total with the share the reserve took — whether the free models are
     actually carrying the load is the question it answers. Plain text."""
     answers = {kind[4:]: n for kind, n in counters.items() if kind.startswith("llm:")}
     if not answers:
-        return ""
+        return [], ""
     tokens = {kind[8:]: n for kind, n in counters.items() if kind.startswith("llm-tok:")}
     total = sum(answers.values())
-    line = " · ".join(
-        f"{model} {n}" + (f" ({_tokens(tokens[model])} ток.)" if tokens.get(model) else "")
+    rows = [
+        (_short(model), n, _tokens(tokens[model]) if tokens.get(model) else "—")
         for model, n in sorted(answers.items(), key=lambda kv: (-kv[1], kv[0]))
-    )
+    ]
+    summary = f"всего {total}"
     if reserve := counters.get("llm-reserve", 0):
-        line += f" · резерв {reserve} из {total} ({round(100 * reserve / total)} %)"
-    return line
+        # "0 %" read as "the reserve took nothing" while it was paid for.
+        share = round(100 * reserve / total)
+        summary += f" · резерв {reserve} ({share or '<1'} %)"
+    return rows, summary
 
 
-def _rejects(counters: dict[str, int]) -> str:
-    """The rej:* buckets of one feed, spelled out."""
-    return " · ".join(
-        f"{REJECT_LABELS.get(kind[4:], kind[4:])} {n}"
+def _rejects(counters: dict[str, int]) -> list[tuple[str, int]]:
+    """The rej:* buckets, spelled out, the biggest first."""
+    return [
+        (REJECT_LABELS.get(kind[4:], kind[4:]), n)
         for kind, n in sorted(counters.items(), key=lambda kv: -kv[1])
         if kind.startswith("rej:")
-    )
+    ]
 
 
 def render_source_stats(
@@ -810,17 +882,17 @@ def render_source_stats(
         blocks.append(InputRichBlockParagraph(text="По этому источнику ничего не найдено."))
         return blocks
     for source, counters in sorted(data.items()):
-        numbers = " · ".join(
-            f"{label} {counters[kind]}" for kind, label in COUNTER_LABELS if counters.get(kind)
-        )
         blocks.append(
             InputRichBlockParagraph(
                 text=[RichTextBold(text=f"{titles.get(source) or source} "), f"({source})"]
             )
         )
-        blocks.append(InputRichBlockParagraph(text=numbers or "ни одного сообщения"))
-        if rejected := _rejects(counters):
-            blocks.append(InputRichBlockParagraph(text=f"Отсеяно: {rejected}"))
+        # Up to fourteen counters: a table, not a line three screens wide.
+        blocks.append(_counts("Счётчики", [(label, counters[kind]) for kind, label in COUNTER_LABELS
+                                           if counters.get(kind)])
+                      or InputRichBlockParagraph(text="ни одного сообщения"))
+        if rejected := _counts("Отсеяно", _rejects(counters)):
+            blocks.append(rejected)
     if daily:
         blocks.append(render_days_table(daily))
     if note:
@@ -832,23 +904,25 @@ def render_days_table(
     daily: dict[str, dict[str, int]], columns: tuple = STATS_COLUMNS
 ) -> InputRichBlockTable:
     """One row per day, so a source that stopped is visible as a row of zeroes."""
-    # MM-DD: the year is the same all week.
+    # dd.mm, as every other date in the bot: the year is the same all week, and
+    # "10-02" read as the tenth of February.
     return _table((("День", None),) + columns[1:],
-                  [(bucket[5:], daily[bucket]) for bucket in sorted(daily)])
+                  [(_day(bucket), daily[bucket]) for bucket in sorted(daily)])
 
 
-def _ops(platform: str, ops: dict[str, int]) -> str:
-    """The platform's own counters as one line: polls, cycles, errors by kind."""
-    parts = [f"{label} {ops[kind]}" for kind, label in OPS_LABELS.get(platform, ())
-             if ops.get(kind)]
-    errors = " · ".join(
-        f"{ERROR_LABELS.get(kind[4:], kind[4:])} ×{n}"
+def _day(bucket: str) -> str:
+    """A YYYY-MM-DD day as dd.mm."""
+    return f"{bucket[8:10]}.{bucket[5:7]}"
+
+
+def _ops(platform: str, ops: dict[str, int]) -> list[tuple[str, int]]:
+    """The platform's own counters: polls, cycles, then errors by kind."""
+    return [(label, ops[kind]) for kind, label in OPS_LABELS.get(platform, ())
+            if ops.get(kind)] + [
+        (f"ошибка: {ERROR_LABELS.get(kind[4:], kind[4:])}", n)
         for kind, n in sorted(ops.items(), key=lambda kv: -kv[1])
         if kind.startswith("err:")
-    )
-    if errors:
-        parts.append(f"ошибки: {errors}")
-    return " · ".join(parts)
+    ]
 
 
 def render_platform_stats(
@@ -870,12 +944,7 @@ def render_platform_stats(
         totals: Counter = Counter()
         for counters in data.values():
             totals.update(counters)
-        summary = " · ".join(
-            f"{label} {totals[kind]}" for kind, label in COUNTER_LABELS if totals[kind]
-        )
-        blocks.append(InputRichBlockParagraph(
-            text=[RichTextBold(text="Итого: "), summary or "ни одного сообщения"]
-        ))
+        blocks += _totals(totals, COUNTER_LABELS)
         # Feeds whose orders somebody wrote to first, then the ones that
         # produced orders — those are the numbers that decide whether a chat
         # or a subreddit is worth keeping on the list.
@@ -888,17 +957,17 @@ def render_platform_stats(
             blocks.append(InputRichBlockParagraph(
                 text=f"Показаны {len(shown)} из {len(ranked)}."
             ))
-    if line := _ops(platform, ops):
-        blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Работа источника: "), line]))
+    if work := _counts("Работа источника", _ops(platform, ops)):
+        blocks.append(work)
     rejects: Counter = Counter()
     for counters in data.values():
         rejects.update({k: n for k, n in counters.items() if k.startswith("rej:")})
-    if rejected := _rejects(dict(rejects)):
-        blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Отсеяно: "), rejected]))
+    if rejected := _counts("Отсеяно", _rejects(dict(rejects))):
+        blocks.append(rejected)
     if daily:
         blocks.append(render_days_table(daily, columns))
     blocks.append(InputRichBlockFooter(
-        text=" ".join(filter(None, ("Один фид целиком: /stats <ключ>.", note)))
+        text=" ".join(filter(None, ("Один источник целиком: /stats <ключ>.", note)))
     ))
     return blocks
 
@@ -921,6 +990,8 @@ def _plain(node: object) -> str:
     when the server will not take a rich message."""
     if isinstance(node, str):
         return node
+    if isinstance(node, InputRichBlockDetails):
+        return f"{_plain(node.summary)}\n{_plain(node.blocks)}"
     if isinstance(node, list):
         if node and isinstance(node[0], RichBlockTableCell):
             sep = " · "  # a table row
@@ -988,25 +1059,35 @@ async def _send(
     return None
 
 
-async def _send_rich(chat_id: int, thread_id: int, blocks: list) -> None:
+async def _send_rich(chat_id: int, thread_id: int, content: list | str) -> None:
+    """A rich message: `content` is blocks, or rich HTML — what the commands
+    whose lines come from the sources use, since those lines are HTML already."""
+    rich = (InputRichMessage(html=content) if isinstance(content, str)
+            else InputRichMessage(blocks=content))
     try:
-        await bot.send_rich_message(
-            chat_id, InputRichMessage(blocks=blocks), message_thread_id=thread_id or None
-        )
+        await bot.send_rich_message(chat_id, rich, message_thread_id=thread_id or None)
     except TelegramRetryAfter as exc:
         await asyncio.sleep(exc.retry_after + 1)
-        await _send_rich(chat_id, thread_id, blocks)
+        await _send_rich(chat_id, thread_id, content)
     except (TelegramBadRequest, TelegramForbiddenError):
-        # Covers a server that does not know sendRichMessage yet. The numbers
-        # matter more than the layout, and _send handles a dead destination.
+        # Covers a server that does not know sendRichMessage yet, and a message
+        # past its limits (32768 characters, 500 blocks): a /blocked that
+        # outgrew one. The numbers matter more than the layout, and _send
+        # handles a dead destination.
         log.warning("rich send failed for %s/%s, falling back to text", chat_id, thread_id)
         # Escaped: the blocks are plain strings, and the text path is HTML. A
         # footer saying "/stats <ключ>" or a chat called "A & B" otherwise gets
         # "can't parse entities", and the fallback delivers nothing either.
         # Paged, not clipped: two hundred subreddits are well past one message,
         # and the clipped tail was the totals and the lost-posts line.
-        for page in _pages(html.escape(_plain(blocks)).split("\n")):
+        flat = _flat(content) if isinstance(content, str) else _plain(content)
+        for page in _pages(html.escape(flat).split("\n")):
             await _send(chat_id, thread_id, page)
+
+
+async def _answer_rich(m: Message, content: list | str) -> None:
+    """m.answer, as a rich message: into the topic it was asked in, if any."""
+    await _send_rich(m.chat.id, (m.message_thread_id or 0) if m.is_topic_message else 0, content)
 
 
 async def alert(text: str) -> None:
@@ -1142,7 +1223,7 @@ async def recap_loop() -> None:
             if not store.claim_recap(yesterday):
                 continue
             reports = render_stats(
-                f"Итоги за {yesterday}",
+                f"Итоги за {_day(yesterday)}",
                 store.stats_between(yesterday, yesterday),
                 source_titles(),
                 store.order_payloads(yesterday, yesterday),
@@ -1342,7 +1423,7 @@ async def cb_ban(q: CallbackQuery) -> None:
 
 PUBLIC_COMMANDS = (
     ("start", "подписаться на заказы"),
-    ("stop", "отписаться"),
+    ("stop", "не присылать заказы"),
     ("help", "что умеет бот"),
 )
 ADMIN_COMMANDS = (
@@ -1363,44 +1444,56 @@ ADMIN_COMMANDS = (
 
 
 def help_text(admin: bool) -> str:
-    """One text for /start and /help, because two drifted apart immediately."""
-    lines = [
-        "Бот ищет заказы в подключённых источниках и присылает карточки.",
-        "",
-        "Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
-        "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые.",
-        "",
+    """One text for /start and /help, because two drifted apart immediately.
+    Rich HTML: sections under headings, the buttons and commands as lists —
+    as eight paragraphs of plain text it was the one message nobody read."""
+    out = [
+        "<h3>🤖 Что умеет бот</h3>",
+        "<p>Бот ищет заказы в подключённых источниках и присылает карточки.</p>",
+        "<p>Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
+        "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые.</p>",
     ]
     if cfg.score_tiers:
-        lines += [
-            "Первая строка карточки — оценка от 1 до 5 и суть заказа. Оценка — "
-            "насколько заказ подходит команде и актуален ли он ещё: ✅ — что "
-            "совпало, ❌ — что нет. ⏳ — похоже, уже неактуален, ⚪ — оценить не "
-            "вышло. Заказы на 1–2 приходят короткой карточкой и без звука.",
-            "",
+        out += [
+            "<h4>Карточка</h4>",
+            "<p>Первая строка — оценка от 1 до 5 и суть заказа. Оценка — насколько "
+            "заказ подходит команде и актуален ли он ещё.</p>",
+            _ul([
+                "✅ — что совпало, ❌ — что нет",
+                "⏳ — похоже, уже неактуален",
+                "⚪ — оценить не вышло",
+                "заказы на 1–2 приходят короткой карточкой и без звука",
+            ]),
         ]
-    lines += [
-        "Кнопки под карточкой: «Пост» открывает заказ там, где его нашли, "
-        "«Текст» присылает в личку сообщение заказа целиком, «Черновик» — "
-        "готовое первое сообщение клиенту.",
-        "",
-        "«Отписал» — нажми, когда написал(а) клиенту: на всех копиях карточки "
-        "появится, кто и когда, а /stats посчитает, сколько заказов и откуда мы "
-        "реально пытались взять. Нажал(а) по ошибке — нажми ещё раз.",
-        "",
-        "«Блок» — автор заказа бот или спамер: его посты больше не читаются ни в "
-        "одном чате платформы, а его карточки получат отметку. Блокируют админы; "
-        "снять — «Разблокировать» на карточке или /unblock.",
-        "",
-        f"Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.",
-        "",
-        "Команды:",
+    out += [
+        "<h4>Кнопки под карточкой</h4>",
+        _ul([
+            "<b>🔗 Пост</b> — открывает заказ там, где его нашли",
+            "<b>📄 Текст</b> — присылает в личку сообщение заказа целиком",
+            "<b>✍️ Черновик</b> — готовое первое сообщение клиенту",
+            "<b>📨 Отписал</b> — нажми, когда написал(а) клиенту: на всех копиях "
+            "карточки появится, кто и когда, а /stats посчитает, сколько заказов и "
+            "откуда мы реально пытались взять. Нажал(а) по ошибке — нажми ещё раз",
+            "<b>🚫 Блок</b> — автор заказа бот или спамер: его посты больше не "
+            "читаются ни в одном чате платформы, а его карточки получат отметку. "
+            "Блокируют админы; снять — «Разблокировать» на карточке или /unblock",
+        ]),
+        f"<p>Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.</p>",
+        "<h4>Команды</h4>",
+        _ul(map(_usage, PUBLIC_COMMANDS)),
     ]
-    lines += [f"/{name} — {about}" for name, about in PUBLIC_COMMANDS]
     if admin:
-        lines.append("\nАдмин-команды:")
-        lines += [f"/{name} — {about}" for name, about in ADMIN_COMMANDS]
-    return _clip(lines)
+        out += ["<h4>Админ-команды</h4>", _ul(map(_usage, ADMIN_COMMANDS))]
+    return "".join(out)
+
+
+def _usage(command: tuple[str, str]) -> str:
+    """`/list [telegram | reddit] — источники`: the arguments next to the
+    command, where they are typed. The menu's text carries them in front of
+    the description, after a dash, which in /help read as two descriptions."""
+    name, about = command
+    args, sep, what = about.partition(" — ")
+    return html.escape(f"/{name} {args} — {what}" if sep else f"/{name} — {about}")
 
 
 async def _learn_username() -> None:
@@ -1470,19 +1563,20 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
         await m.answer(render_source(args), link_preview_options=NO_PREVIEW)
         return
     store.add_subscriber(m.chat.id)
-    await m.answer("Подписка на заказы включена. ✅\n\n" + help_text(is_admin(m)))
+    await _answer_rich(m, "<p><b>✅ Подписка на заказы включена.</b></p>" + help_text(is_admin(m)))
 
 
 @dp.message(Command("help"))
 async def cmd_help(m: Message) -> None:
     """Deliberately not private-only: in a group this is the only справка there is."""
-    await m.answer(help_text(is_admin(m)))
+    await _answer_rich(m, help_text(is_admin(m)))
 
 
 @dp.message(Command("stop"), F.chat.type == ChatType.PRIVATE)
 async def cmd_stop(m: Message) -> None:
     store.remove_subscriber(m.chat.id)
-    await m.answer("Отписан.")
+    # Not "отписан": «Отписал» is the button that says somebody wrote to a client.
+    await m.answer("Подписка выключена: заказы сюда больше не приходят. Включить снова — /start.")
 
 
 @dp.message(Command("bind"))
@@ -1497,12 +1591,13 @@ async def cmd_bind(m: Message) -> None:
     # is also set on replies, and binding to one would post into nowhere.
     thread_id = m.message_thread_id or 0 if m.is_topic_message else 0
     where = f"ветка {thread_id}" if thread_id else "группа целиком"
+    into = f"в ветку {thread_id}" if thread_id else "в эту группу"
     # Prove the bot can post here before promising that it will. "Привязано"
     # used to mean "written down": the first card then failed and _send dropped
     # the binding silently, so the feed simply never started.
     if await _send(m.chat.id, thread_id, "Проверка связи — сюда пойдут заказы.") is None:
         await m.answer(
-            f"Не привязано: не могу писать в {where}. Дай боту право отправлять "
+            f"Не привязано: не могу писать {into}. Дай боту право отправлять "
             "сообщения в этой ветке и повтори /bind."
         )
         return
@@ -1699,7 +1794,8 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
         }
         if not picked:
             await m.answer(
-                f"Под «{html.escape(needle)}» ничего не нашлось. Ключи источников — в /list."
+                f"Под «{html.escape(needle)}» ничего не нашлось. Подойдёт название или ключ "
+                "из /list: @чат, r/имя, mail:n8n."
             )
             return
         reports = [render_source_stats(
@@ -1732,13 +1828,46 @@ def _secret(value: str) -> str:
     return "задан" if value else "НЕ ЗАДАН"
 
 
+def _secrets() -> list[tuple[str, str]]:
+    """(variable, value) of every secret the running configuration needs."""
+    return [("BOT_TOKEN", BOT_TOKEN)] + [(f"{p.env}_API_KEY", p.api_key) for p in _llm_providers()]
+
+
+def _missing_keys() -> str:
+    """A highlighted line naming every secret that is not set, or nothing."""
+    missing = [name for name, value in _secrets() if not value]
+    return f"<p><mark>🔑 НЕ ЗАДАН: {html.escape(', '.join(missing))}</mark></p>" if missing else ""
+
+
+def _html_table(head: tuple[str, ...], rows: Iterable[tuple]) -> str:
+    """A rich HTML table, the first column to the left and the numbers to the
+    right. The cells are plain values, escaped here."""
+    def row(cells: Iterable, tag: str) -> str:
+        return "<tr>" + "".join(
+            f'<{tag} align="{"left" if i == 0 else "right"}">{html.escape(str(c))}</{tag}>'
+            for i, c in enumerate(cells)
+        ) + "</tr>"
+    return ("<table bordered striped compact>" + row(head, "th")
+            + "".join(row(r, "td") for r in rows) + "</table>")
+
+
 def status_lines() -> list[str]:
-    """Everything /status prints, as escaped HTML lines.
+    """Everything /status prints, as rich HTML blocks.
 
     Split out of the handler so the checks can read it without a bot: this is
     the one command whose whole job is to be right about the process it runs in.
     """
-    lines = ["🩺 <b>Статус</b>", ""]
+    e = html.escape
+    out = ["<h3>🩺 Статус</h3>"]
+    # Above everything: the two settings that look exactly like "no orders
+    # today" from the outside.
+    if cfg.dry_run:
+        out.append("<p><mark>🧪 DRY_RUN: карточки не отправляются</mark></p>")
+    out += [
+        _missing_keys(),
+        f"<p>⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {store.pending_count()}</p>",
+        "<h4>Источники</h4>",
+    ]
     vitals = source_vitals()
     for name, state in sorted(registry.health.items()):
         # Judged on what the source itself reported, not on a guessed timeout:
@@ -1747,48 +1876,42 @@ def status_lines() -> list[str]:
         # healthy slow source dead. An error is cleared by the next good cycle,
         # so a red line means "crashed and not back yet".
         mark = "🔴" if state["error"] else ("🟢" if state["last_ok"] else "🟡")
-        lines.append(
-            f"{mark} <b>{html.escape(name)}</b> · "
-            f"в работе {_uptime(state['started_at'])} · "
-            f"успешный опрос {_ago(state['last_ok'])}"
-        )
+        out.append(f"<p>{mark} <b>{e(name)}</b> · успешный опрос {_ago(state['last_ok'])}</p>")
+        details = []
         if state["restarts"]:
-            lines.append(f"   ↻ перезапусков: {state['restarts']}")
+            # A source's own uptime only once it differs from the process's.
+            details.append(f"↻ перезапусков: {state['restarts']} · "
+                           f"в работе {_uptime(state['started_at'])}")
         if state["error"]:
-            lines.append(f"   ⚠️ <code>{html.escape(str(state['error']))[:300]}</code>")
-        lines += [f"   {line}" for line in vitals.get(name, [])]
+            details.append(f"⚠️ <code>{e(str(state['error'])[:300])}</code>")
+        out.append(_ul([*details, *vitals.get(name, [])]))
     if not registry.health:
-        lines.append("Ни один источник ещё не стартовал.")
+        out.append("<p>Ни один источник ещё не стартовал.</p>")
 
-    lines += [
-        "",
-        f"⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {store.pending_count()}",
-    ]
     # Per chain, the way the pause is per model: the queue number above next
     # to a paused one is the backlog, not the traffic. The details are /llm's.
-    lines += [f"🧠 {html.escape(', '.join(roles))}: {_chain_line(spec)}"
-              for roles, _, spec in _llm_roles()]
-    lines += [
-        f"📤 Привязок: {len(store.list_targets())} · подписок: {len(store.list_subscribers())}",
-        "",
-        "<b>Конфигурация</b>",
-        f"• источники: {html.escape(', '.join(cfg.sources))}",
-        f"• DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
-        f"• черновики для тиров: {', '.join(sorted(cfg.reply_tiers)) or 'выключено'}",
-        f"• оценка для тиров: {', '.join(sorted(cfg.score_tiers)) or 'выключено'}"
+    chains, trouble = _chains()
+    out += ["<h4>🧠 Модели</h4>", _ul(chains), _ul(trouble), "<p>Подробно — /llm</p>"]
+    out.append(f"<p>📤 Привязок: {len(store.list_targets())} · "
+               f"подписок: {len(store.list_subscribers())}</p>")
+    settings = [
+        f"источники: {e(', '.join(cfg.sources))}",
+        f"DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
+        f"черновики для тиров: {', '.join(sorted(cfg.reply_tiers)) or 'выключено'}",
+        f"оценка для тиров: {', '.join(sorted(cfg.score_tiers)) or 'выключено'}"
         + (f" · кейсов в портфолио: {len(profile.cases())}" if cfg.score_tiers else ""),
         # The gate as it runs, which is llm's: an unknown word in DROP_REASONS
         # is ignored there, and showing it here would report a gate that is off.
-        f"• не доставляются: {html.escape(', '.join(sorted(llm.DROP_REASONS))) or '—'}"
-        + (f" · не понял: {html.escape(', '.join(sorted(ignored)))}"
+        f"не доставляются: {e(', '.join(sorted(llm.DROP_REASONS))) or '—'}"
+        + (f" · не понял: {e(', '.join(sorted(ignored)))}"
            if (ignored := cfg.drop_reasons - llm.DROP_REASONS) else ""),
-        f"• дайджест в {cfg.recap_hour}:00 ({html.escape(cfg.recap_tz)})",
+        f"итоги дня в {cfg.recap_hour}:00 ({e(cfg.recap_tz)})",
         # Values, never secrets: this message lands in a chat that outlives it.
-        " · ".join([f"• BOT_TOKEN {_secret(BOT_TOKEN)}"] + [
-            f"{p.env}_API_KEY {_secret(p.api_key)}" for p in _llm_providers()
-        ]),
+        "ключи: " + " · ".join(f"{name} {_secret(value)}" for name, value in _secrets()),
     ]
-    return lines
+    # Collapsed: it changes once a month, and was half the message every time.
+    out.append(f"<details><summary><b>Конфигурация</b></summary>{_ul(settings)}</details>")
+    return [block for block in out if block]
 
 
 # What each MODEL_* is for, in the words /status and /llm use.
@@ -1827,8 +1950,27 @@ def _mark(model: dict) -> str:
     return next((mark for key, mark in LLM_MARKS if model[key]), "🟢")
 
 
-def _chain_line(spec: str) -> str:
-    return " → ".join(f"{_mark(m)} {html.escape(m['link'])}" for m in llm.chain_state(spec))
+def _chains() -> tuple[list[str], list[str]]:
+    """/status's view of the models, escaped HTML: a line per chain — 🟢 all
+    answer, 🟡 some do, 🔴 only the paid reserve or nothing — then every model
+    that is not answering, once, though it sits in several chains. The chains
+    model by model are /llm's."""
+    lines, trouble = [], {}
+    for roles, _, spec in _llm_roles():
+        chain = llm.chain_state(spec)
+        up = [m for m in chain if not (m["gone"] or m["paused"])]
+        free = chain[:-1] if len(chain) > 1 else chain
+        if len(up) == len(chain) and not any(m["fails"] for m in chain):
+            mark, note = "🟢", ""
+        elif any(m in up for m in free):
+            mark, note = "🟡", ""
+        else:
+            mark, note = "🔴", " — только резерв, платно" if up else " — ни одна"
+        lines.append(f"{mark} {html.escape(', '.join(roles))}: отвечают {len(up)} из {len(chain)}"
+                     + note)
+        trouble.update({m["link"]: m for m in chain if _mark(m) != "🟢"})
+    return lines, [f"{_mark(m)} {html.escape(_short(link))} — {_model_detail(m)[0]}"
+                   for link, m in trouble.items()]
 
 
 def _clock(at: float) -> str:
@@ -1837,8 +1979,9 @@ def _clock(at: float) -> str:
     return f"{moment:%H:%M}" if moment.date() == today else f"{moment:%d.%m %H:%M}"
 
 
-def _model_detail(model: dict) -> str:
-    """What /llm says after a model's name. Escaped HTML."""
+def _model_detail(model: dict) -> list[str]:
+    """What is wrong with a model, most telling first. Escaped HTML; empty for
+    one with nothing to say."""
     parts = []
     if model["gone"]:
         parts.append(html.escape(f"{model['gone']}: {llm.PERMANENT.get(model['gone'], '')}"))
@@ -1850,42 +1993,55 @@ def _model_detail(model: dict) -> str:
         parts.append(f"ошибок подряд: {model['fails']}")
     if model["error"] and not model["gone"]:
         parts.append(html.escape(f"последняя: {model['error']}"))
-    if not model["json_mode"]:
-        parts.append("без JSON-режима")
-    return f" — {' · '.join(parts)}" if parts else ""
+    return parts
 
 
 def llm_lines(days: int = 1) -> list[str]:
-    """Everything /llm prints, as escaped HTML lines: every chain model by
-    model, the providers behind them, and what was asked of each."""
-    lines = ["🧠 <b>Модели</b>", ""]
+    """Everything /llm prints, as rich HTML blocks: every chain model by model,
+    what is wrong with the ones that are not well — once, though they sit in
+    several chains — what was asked of each, and the providers behind them."""
+    e = html.escape
+    out = ["<h3>🧠 Модели</h3>", _missing_keys()]
+    trouble: dict[str, dict] = {}
     for roles, names, spec in _llm_roles():
-        lines.append(f"<b>{html.escape(', '.join(roles))}</b> · {html.escape(', '.join(names))}")
         chain = llm.chain_state(spec)
+        items = []
         for i, model in enumerate(chain, 1):
-            reserve = " · резерв" if len(chain) > 1 and i == len(chain) else ""
-            lines.append(f"{i}. {_mark(model)} {html.escape(model['link'])}{reserve}"
-                         f"{_model_detail(model)}")
-        lines.append("")
-    lines.append("<b>Провайдеры</b>")
-    lines += [
-        f"• {html.escape(p.name)} · {html.escape(p.shown_url)} · {p.env}_API_KEY "
-        f"{_secret(p.api_key)} · таймаут {p.timeout:g} с"
-        for p in _llm_providers()
-    ]
+            tags = ["резерв"] if len(chain) > 1 and i == len(chain) else []
+            if not model["json_mode"]:
+                tags.append("без JSON-режима")
+            items.append(f"{_mark(model)} {e(_short(model['link']))}"
+                         + "".join(f" · <i>{tag}</i>" for tag in tags))
+            if _model_detail(model):
+                trouble.setdefault(model["link"], model)
+        out += [f"<h4>{e(', '.join(roles))}</h4>", f"<p><i>{e(' · '.join(names))}</i></p>",
+                _ul(items, "ol")]
+    if trouble:
+        # The whole link here: this is what gets copied into MODEL_*.
+        out += ["<h4>⚠️ Паузы и ошибки</h4>", _ul(
+            f"{_mark(m)} <code>{e(link)}</code><br>{' · '.join(_model_detail(m))}"
+            for link, m in trouble.items()
+        )]
     first, last = store.day(-(days - 1)), store.day()
     period = "за сегодня" if days == 1 else f"за {days} дн."
-    usage = llm_usage(store.llm_stats(first, last))
-    lines += ["", f"<b>Запросы {period}</b>", html.escape(usage) if usage else "ни одного", "",
-              f"<i>{LLM_LEGEND}</i>"]
-    return lines
+    rows, summary = llm_usage(store.llm_stats(first, last))
+    out.append(f"<h4>Запросы {period}</h4>")
+    out += ([f"<p>{e(summary)}</p>", _html_table(("Модель", "Запросы", "Токены"), rows)]
+            if rows else ["<p>Запросов не было.</p>"])
+    out.append("<details><summary><b>Провайдеры</b></summary>" + _ul(
+        f"<b>{e(p.name)}</b> · <code>{e(p.shown_url)}</code> · "
+        f"{p.env}_API_KEY {_secret(p.api_key)} · таймаут {p.timeout:g} с"
+        for p in _llm_providers()
+    ) + "</details>")
+    out.append(f"<footer>{LLM_LEGEND}</footer>")
+    return [block for block in out if block]
 
 
 @dp.message(Command("status"))
 async def cmd_status(m: Message) -> None:
     if not await _admin_only(m):
         return
-    await m.answer(_clip(status_lines()), link_preview_options=NO_PREVIEW)
+    await _answer_rich(m, "".join(status_lines()))
 
 
 @dp.message(Command("llm"))
@@ -1893,7 +2049,7 @@ async def cmd_llm(m: Message, command: CommandObject) -> None:
     if not await _admin_only(m):
         return
     days = next((max(1, min(90, int(t))) for t in (command.args or "").split() if t.isdigit()), 1)
-    await m.answer(_clip(llm_lines(days)), link_preview_options=NO_PREVIEW)
+    await _answer_rich(m, "".join(llm_lines(days)))
 
 
 @dp.message(Command("logs"))
@@ -1934,8 +2090,9 @@ async def cmd_mail(m: Message, command: CommandObject) -> None:
             "либо с момента запуска не пришло ни одного письма с отслеживаемых форумов."
         )
         return
-    await m.answer(_clip([f"📬 <b>Последние письма ({len(lines)})</b>", "", *lines]),
-                   link_preview_options=NO_PREVIEW)
+    await _answer_rich(m, f"<h3>📬 Последние письма ({len(lines)})</h3>{_ul(lines)}"
+                          "<footer>✅ новая тема, передана в разбор · ➖ отсеяна до моделей, "
+                          "вместо темы — причина</footer>")
 
 
 @dp.message(Command("last"))
@@ -1970,16 +2127,25 @@ async def cmd_blocked(m: Message) -> None:
     if not rows:
         await m.answer("Никто не заблокирован. Блокируют кнопкой «🚫 Блок» на карточке заказа.")
         return
-    lines = [f"🚫 <b>Заблокированные авторы ({len(rows)})</b>", ""]
+    # Grouped by who blocked: with one or two admins that is said once, not
+    # on every line. Newest first within a group, the groups as they come.
+    groups: dict[str, list] = {}
     for r in rows:
-        at = _moment(r["at"])
-        lines.append(
-            f"• {html.escape(r['name'] or r['author'])} · <code>{html.escape(r['author'])}</code>"
-            f" · {html.escape(r['by_name'] or str(r['by']))}" + (f", {at}" if at else "")
-        )
-    lines += ["", "Разблокировать: /unblock &lt;ключ или имя&gt; — или кнопкой на карточке."]
-    for page in _pages(lines):
-        await m.answer(page, link_preview_options=NO_PREVIEW)
+        groups.setdefault(r["by_name"] or str(r["by"]), []).append(r)
+    out = [f"<h3>🚫 Заблокированные авторы ({len(rows)})</h3>"]
+    for by, blocked in groups.items():
+        out.append(f"<h4>Заблокировал(а) {html.escape(by)}</h4>")
+        out.append(_ul(
+            f"<b>{html.escape(r['name'] or r['author'])}</b>"
+            + (f" · {at}" if (at := _moment(r["at"])) else "")
+            + f"<br><code>{html.escape(r['author'])}</code>"
+            for r in blocked
+        ))
+    out.append("<footer>Разблокировать: /unblock &lt;ключ или имя&gt; — или кнопкой на карточке. "
+               "Тап по ключу копирует его.</footer>")
+    # ponytail: one message; past ~200 authors it outgrows a rich message's 500
+    # blocks and _send_rich falls back to paged plain text. Split it if that day comes.
+    await _answer_rich(m, "".join(out))
 
 
 def _handle_of(name: str) -> str:
@@ -2038,20 +2204,24 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
         # Counted from the feeds, not from the lines: a source is free to print
         # a header or a footnote of its own.
         count = sum(_platform(key) == name for key in titles)
-        messages.append([
-            f"<b>{html.escape(PLATFORM_NAMES.get(name, name))} ({count})</b>",
-            *(lines or ["— пусто"]), "", *legends.get(name, []),
-        ])
+        messages.append(
+            f"<h3>{PLATFORM_ICONS.get(name, '')} {html.escape(PLATFORM_NAMES.get(name, name))}"
+            f" ({count})</h3>"
+            + (_ul(lines) or "<p>— пусто</p>")
+            + "".join(f"<footer>{note}</footer>" for note in legends.get(name, []))
+        )
     if not wanted:
         targets = store.list_targets()
-        messages.append([f"<b>Ветки ({len(targets)})</b>", *([
-            f"• {html.escape(t['title'] or str(t['chat_id']))} · <code>{t['chat_id']}</code>"
-            + (f" / thread {t['thread_id']}" if t["thread_id"] else "")
-            for t in targets
-        ] or ["— пусто"])])
-        messages[-1].append(f"\n<b>Личные подписки:</b> {len(store.list_subscribers())}")
-    # And a platform that does not fit in one message gets several rather than
-    # one clipped: fifty subreddits alone are over Telegram's 4096 characters.
-    for lines in messages:
-        for page in _pages(lines):
-            await m.answer(page, link_preview_options=NO_PREVIEW)
+        messages.append(
+            f"<h3>Ветки ({len(targets)})</h3>"
+            + (_ul(
+                f"{html.escape(t['title'] or str(t['chat_id']))} · <code>{t['chat_id']}</code>"
+                + (f" · ветка {t['thread_id']}" if t["thread_id"] else "")
+                for t in targets
+            ) or "<p>— пусто</p>")
+            + f"<p><b>Личные подписки:</b> {len(store.list_subscribers())}</p>"
+        )
+    # One message per platform still: two hundred subreddits fit in one rich
+    # message, but put above the chats they would bury them.
+    for page in messages:
+        await _answer_rich(m, page)

@@ -157,7 +157,7 @@ with their bodies whole.
 
 Which subreddits are read is not configuration. They are added and removed from
 the bot, exactly like Telegram chats — `/add r/forhire`, `/remove r/forhire` (or
-the `reddit:forhire` key `/list` prints) — and kept in the `reddit_subs` table,
+its `reddit:forhire` key) — and kept in the `reddit_subs` table,
 so a change takes effect at the next poll without a restart and survives one. A
 fresh deployment reads nothing until the first `/add`, and says so at startup.
 
@@ -420,7 +420,7 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
 | `/blocked` | anywhere | admin | every author «Блок» was pressed on: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints or by the name (`@` and case do not matter) |
-| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform with its feeds and ids (`📬` = a forum mailbox feed, `👽` = a subreddit, `🟧` = an HN thread), then topics and subscriber count; with a name, that platform alone |
+| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then topics and subscriber count; with a name, that platform alone |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: every copy of the card shows who and when, and `/stats` counts it; tap again to take it back (yours, or anyone's if you are an admin) |
@@ -463,33 +463,47 @@ A non-admin running an admin command gets told so. It used to be a bare
 
 ## Is it running
 
-`/status` is the command that replaces ssh for the usual questions:
+`/status` is the command that replaces ssh for the usual questions. Like
+`/llm`, `/list`, `/blocked`, `/mail` and `/help` it is a rich message
+(`sendRichMessage` with rich HTML): headings, lists whose lines keep their
+indent when they wrap on a phone, a collapsed block for what changes once a
+month. On top, highlighted, `DRY_RUN` and any secret that is not set — the two
+settings that look exactly like a quiet day. Then:
 
 * one line per source — 🟢 running, 🔴 crashed and not back yet, 🟡 never
-  reported a cycle — with how long it has been up, how long ago its last
-  successful cycle was, how many times it has been restarted, and the last
-  error. Under it, what the source says about itself: Reddit how many
+  reported a cycle — with how long ago its last successful cycle was and,
+  under it, how many times it has been restarted and how long it has been up
+  since (only once it has been: before that it is the process's uptime), and
+  the last error. Then, what the source says about itself: Reddit how many
   subreddits it reads, how long ago everything was read up to (⚠️ past the
-  hour that is alerted) and today's polls, pages, errors by kind and losses; Hacker News
+  hour that is alerted) and today's polls, pages and new posts; Hacker News
   whether this month's thread was found for each of `HN_THREADS` (⚠️ from the
-  5th when it was not) and today's polls, errors and new posts; the mailbox when
+  5th when it was not) and today's polls and new posts; the mailbox when
   the last letter came, how long the last topic took from the forum's outbox to
-  a card, and today's cycles;
+  a card, and today's cycles. What is wrong — posts lost, the listing read
+  only up to too long ago, failed polls or cycles with their errors by kind —
+  comes first, a line each, marked ⚠️, and only when it happened;
 * process uptime and pipeline queue depth;
-* one line per model chain — roles on the same chain share it — with each
-  model marked 🟢 answering, 🟡 failing, ⏸ paused (calls go to the next one) or
-  ⛔ gone until someone fixes the key or `MODEL_*`;
-* the configuration that decides what you see: `SOURCES`, `DRY_RUN` (a bot that
+* per model chain — roles on the same chain share it — how many of its models
+  answer: 🟢 all of them, 🟡 some, 🔴 only the paid reserve or none; then every
+  model that is not answering, once, with what is wrong: 🟡 failing, ⏸ paused
+  (calls go to the next one) or ⛔ gone until someone fixes the key or
+  `MODEL_*`. The chains model by model are `/llm`'s;
+* the bindings and subscriptions;
+* collapsed, the configuration that decides what you see: `SOURCES`, `DRY_RUN` (a bot that
   works perfectly and sends nothing looks exactly like a quiet day), reply
   tiers, drop reasons, recap hour, and whether each secret is set — the bot
   token and every provider key a chain uses — never its value.
 
 `/llm [days]` is the same about the models, in full: each chain model by
-model, the reserve marked, when a paused one is asked again and when its
-provider said its limit resets, its failures in a row and the last error, and
-whether it was switched out of JSON mode; then each provider in use with its
-URL, whether its key is set and its timeout; then who answered how much over
-the period, with the tokens and the reserve's share.
+model under its short name (`kimi-k3 · nim`), the reserve marked, and whether
+it was switched out of JSON mode; then, once per model however many chains it
+is in, the ones with something wrong, under the whole link `MODEL_*` takes:
+when a paused one is asked again and when its provider said its limit resets,
+its failures in a row and the last error; then a table of who answered how
+much over the period, with the tokens and the reserve's share; then,
+collapsed, each provider in use with its URL, whether its key is set and its
+timeout.
 
 The heartbeat behind it is `registry.beat(name)`, called at the end of a cycle
 the source already runs: the reddit poll, the HN poll, the mailbox cycle, the
@@ -525,8 +539,8 @@ threw a message away for, what it kept and filed as an order, and whether the
 card reached anybody at all — a card that reaches no destination says so, and
 names `/bind`.
 
-`/mail [n]` prints the mailbox reader's own journal (`mail_log`): time, forum,
-sender, and either the topic title or what the letter was rejected as. It reads
+`/mail [n]` prints the mailbox reader's own journal (`mail_log`): the topic
+title — or what the letter was rejected as — then time, forum and sender. It reads
 the database and never the mailbox — a command that opened its own IMAP
 connection would add logins and fetches outside the schedule, and `imaplib` is
 not thread-safe next to the poll loop. Only letters from a watched forum are
@@ -642,9 +656,14 @@ unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week
 against an order that is no longer there. That horizon also means the top-stack
 line in a long `/stats` range only reflects orders still on disk.
 
-Each message of the report is sent with `sendRichMessage`: a heading, a summary
-line, a table, and a footer. If the server rejects it, delivery falls back to plain
-text with the same numbers.
+Each message of the report is sent with `sendRichMessage`: a heading, the
+totals — the funnel in one line, what stayed out of the feeds by design
+(reposts, blocked authors, the drop gate) in the next, and what may have been
+lost (no verdict, not delivered) marked ⚠️ in a third, when there is any — the tables,
+the reject reasons and the platform's own counters as two-column tables, the
+models collapsed under their total, and a footer. If the server rejects it,
+delivery falls back to plain text with the same numbers; so does every rich
+command, its lines recovered from the tags.
 
 ## The strict gate
 
@@ -1206,9 +1225,9 @@ weekly Jobicy pull as a list of companies to write to.
 ## Reading modes (Telegram)
 
 A chat is probed when added. Publicly readable chats are polled on a timer
-and the account never joins them (`🔵`). Chats that require membership are
-joined and consumed from the live update stream (`🔴`), with a periodic sweep
-covering disconnects. Private invite links are always `🔴` and count against
+and the account never joins them (`🕓`). Chats that require membership are
+joined and consumed from the live update stream (`⚡`), with a periodic sweep
+covering disconnects. Private invite links are always `⚡` and count against
 `MAX_JOINS_PER_DAY`; if the account is already a member, no join happens and
 the quota is untouched.
 

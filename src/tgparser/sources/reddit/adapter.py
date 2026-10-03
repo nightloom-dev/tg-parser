@@ -406,41 +406,47 @@ class RedditSource:
                 last = "ещё не опрашивался"
             else:
                 last = "с запуска не встречался"
-            lines.append(
-                f"👽 r/{sub} · <code>{NAME}:{sub}</code>"
-                f" · с {time.strftime('%d.%m', time.localtime(added_at))} · {last}"
-            )
+            # No `reddit:sub` key: it is r/sub with a prefix, and /remove and
+            # /stats take r/sub. No 👽 either: the heading says Reddit, and on
+            # two hundred lines it was a column of noise.
+            lines.append(f"r/{sub} · {last}"
+                         f" · добавлен {time.strftime('%d.%m', time.localtime(added_at))}")
         return lines
 
     def legend(self) -> list[str]:
-        return [f"👽 reddit через RSS, опрос раз в {INTERVAL:.0f}с — /add r/имя, /remove r/имя"]
+        return [(f"Через RSS, опрос раз в {registry.span(INTERVAL)}. "
+                 "Добавить — /add r/имя, убрать — /remove r/имя")]
 
     def vitals(self) -> list[str]:
-        """Under reddit's line in /status: how far the listing is read, and
-        today's requests."""
+        """Under reddit's line in /status: what is wrong first, a line each and
+        marked at its start; then how far the listing is read, and today's
+        requests. The failures only when there were any: "неудачных 0" was a
+        third of the line on every healthy day."""
         subs = reddit_store.subreddits()
-        head = f"сабреддитов {len(subs)} из {MAX_SUBS}"
+        warnings, head = [], f"сабреддитов {len(subs)} (лимит {MAX_SUBS})"
         if not subs:
             head += " — добавь: /add r/имя"
         elif (covered := reddit_store.covered()) is not None:
             # The one number that says whether posts are being missed: everything
             # written before it is read, and Reddit forgets past four hours or so.
             age = time.time() - covered
-            head += (f" · прочитано всё до {registry.span(age)} назад"
-                     f"{' ⚠️' if age > STALE_AFTER else ''}")
+            if age > STALE_AFTER:
+                warnings.append(f"⚠️ прочитано всё только до {registry.span(age)} назад")
+            else:
+                head += f" · прочитано всё до {registry.span(age)} назад"
         today = store.day()
         ops = store.platform_stats(today, today).get(NAME, {})
         errors = " · ".join(
             f"{kind[4:]}×{n}" for kind, n in sorted(ops.items()) if kind.startswith("err:")
         )
-        parts = [f"опросов {ops.get('poll', 0)}", f"страниц {ops.get('pages', 0)}",
-                 f"неудачных {ops.get('poll_fail', 0)}"]
-        if errors:
-            parts.append(f"ошибки: {html.escape(errors)}")
-        parts.append(f"новых постов {ops.get('fresh', 0)}")
         if ops.get("gap"):
-            parts.append(f"⚠️ потерь {ops['gap']}")
-        return [head, "сегодня: " + " · ".join(parts)]
+            warnings.append(f"⚠️ разрывов, посты потеряны: {ops['gap']}")
+        if ops.get("poll_fail") or errors:
+            warnings.append(f"⚠️ неудачных опросов: {ops.get('poll_fail', 0)}"
+                            + (f" ({html.escape(errors)})" if errors else ""))
+        today_line = (f"сегодня: опросов {ops.get('poll', 0)} · страниц {ops.get('pages', 0)}"
+                      f" · новых постов {ops.get('fresh', 0)}")
+        return [*warnings, head, today_line]
 
     def owns(self, ref: str) -> bool:
         """`r/x`, `/r/x`, a reddit URL or a `reddit:x` key from /list.
@@ -969,7 +975,8 @@ class RedditSource:
                 f"{expired} постов, написанных после {_when(cutoff)}, уже старше"
                 f" REDDIT_MAX_AGE ({registry.span(MAX_AGE)}) и пропущены."
             )
-        await self._tell("⚠️ <b>Reddit: часть постов потеряна</b>\n" + "\n".join(lines))
+        # 🚨 like a source that is down: a loss is never one too many.
+        await self._tell("🚨 <b>Reddit: часть постов потеряна</b>\n" + "\n".join(lines))
 
     async def _tell(self, text: str) -> None:
         try:

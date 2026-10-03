@@ -223,7 +223,7 @@ class HNSource:
         now = time.time()
         lines = []
         for thread in selected():
-            head = f"🟧 {html.escape(thread.label)} · <code>{NAME}:{thread.key}</code>"
+            head = f"{html.escape(thread.label)} · <code>{NAME}:{thread.key}</code>"
             stories = (self._stories or {}).get(thread.key, [])
             if self._stories is None:
                 lines.append(f"{head} · ещё не искали")
@@ -246,7 +246,7 @@ class HNSource:
         return lines
 
     def legend(self) -> list[str]:
-        return [f"🟧 Hacker News через hn.algolia.com, опрос раз в {INTERVAL:.0f}с. Треды"
+        return [f"Через hn.algolia.com, опрос раз в {registry.span(INTERVAL)}. Треды"
                 " находятся сами каждый месяц; какие читать — HN_THREADS в .env"]
 
     def vitals(self) -> list[str]:
@@ -271,11 +271,12 @@ class HNSource:
         errors = " · ".join(
             f"{kind[4:]}×{n}" for kind, n in sorted(ops.items()) if kind.startswith("err:")
         )
-        parts = [f"опросов {ops.get('poll', 0)}", f"неудачных {ops.get('poll_fail', 0)}"]
-        if errors:
-            parts.append(f"ошибки: {html.escape(errors)}")
-        parts.append(f"новых постов {ops.get('fresh', 0)}")
-        return ["треды: " + html.escape(" · ".join(found)), "сегодня: " + " · ".join(parts)]
+        # Failures first, a line of their own, and only when there were any.
+        warnings = [f"⚠️ неудачных опросов: {ops.get('poll_fail', 0)}"
+                    + (f" ({html.escape(errors)})" if errors else "")
+                    ] if ops.get("poll_fail") or errors else []
+        return [*warnings, "треды: " + html.escape(" · ".join(found)),
+                f"сегодня: опросов {ops.get('poll', 0)} · новых постов {ops.get('fresh', 0)}"]
 
     # --- reading ------------------------------------------------------------
 

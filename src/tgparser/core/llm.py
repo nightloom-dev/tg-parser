@@ -371,7 +371,8 @@ async def _health(exc: BaseException | None, gate: "_Gate", spec: str | None = N
     await notify.alert(
         f"🚨 <b>LLM не отвечает</b> · {html.escape(gate.model)}\n"
         f"{alarm.fails} ошибок подряд. {_what_waits(gate, spec)}\n\n"
-        f"<code>{html.escape(f'{type(exc).__name__}: {exc}')[:600]}</code>\n\n"
+        f"<blockquote expandable>{html.escape(f'{type(exc).__name__}: {exc}'[:600])}"
+        "</blockquote>\n\n"
         + _chain_note(spec)
         + f"Проверь ключ, подписку и {html.escape(_provider(gate).shown_url)}"
     )
@@ -423,8 +424,9 @@ def _chain_note(spec: str | None) -> str:
     chain = config.links(spec) if spec else ()
     if len(chain) < 2:
         return ""
-    return "Не отвечает ни одна модель по очереди: " + " → ".join(
-        html.escape(f"{one} ({_gate(one).error})" if _gate(one).error else str(one))
+    # A model a line: eight whole links in one ran across the whole screen.
+    return "Не отвечает ни одна модель, по очереди:\n" + "".join(
+        "• " + html.escape(f"{one} — {_gate(one).error}" if _gate(one).error else str(one)) + "\n"
         for one in chain
     ) + "\n"
 
@@ -443,7 +445,7 @@ async def _gone(gate: "_Gate", exc: openai.APIStatusError) -> None:
         f"🚨 <b>{html.escape(gate.model)}</b>: {what} ({exc.status_code}).\n"
         "Запросы идут к следующей модели, но эта сама не вернётся: поправь "
         f"{provider.env}_API_KEY или MODEL_* в .env.\n\n"
-        f"<code>{html.escape(str(exc))[:600]}</code>"
+        f"<blockquote expandable>{html.escape(str(exc)[:600])}</blockquote>"
     )
 
 
@@ -485,17 +487,19 @@ async def _billed(spec: str, chain: tuple[config.Link, ...], one: config.Link) -
     if _reserve["told"] or now - since < cfg.llm_fallback_alert_after:
         return
     _reserve["told"] = True
-    lines = dict.fromkeys(
-        " · ".join(
-            html.escape(f"{other} — {_gate(other).error or 'на паузе'}") for other in each[:-1]
-        ) + f" → {html.escape(str(each[-1]))}"
-        for each in (config.links(s) for s in _on_reserve)
-    )
+    # A model a line, and each once: the chains share most of their free
+    # models, and chain by chain the same ones were listed twice.
+    chains = [config.links(s) for s in _on_reserve]
+    free = dict.fromkeys(other for each in chains for other in each[:-1])
+    reserves = dict.fromkeys(str(each[-1]) for each in chains)
+    models = "".join(
+        "• " + html.escape(f"{other} — {_gate(other).error or 'на паузе'}") + "\n" for other in free
+    ) + "→ резерв: " + html.escape(", ".join(reserves))
     await notify.alert(
         f"🟡 <b>Бесплатные модели не отвечают {int((now - min(_on_reserve.values())) // 60)}"
-        " мин</b> — работаю на резерве, это платно.\n"
-        + "\n".join(lines)
-        + f"\nОтветов резерва за это время: {_reserve['answers']}. "
+        " мин</b> — работаю на резерве, это платно.\n\n"
+        + models
+        + f"\n\nОтветов резерва за это время: {_reserve['answers']}. "
         "Скажу, когда бесплатные вернутся."
     )
 
