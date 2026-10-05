@@ -1,7 +1,7 @@
 # План: вакансии из LinkedIn job alerts, через почту
 
-Статус: первая фаза (шаги 1–7, 9, 10) в коде, выключена (`MAIL_LINKEDIN=0`). Дальше —
-replay на VPS (шаг 8) и решение по «Вопросу». Источник данных — 26 писем LinkedIn за
+Статус: первая фаза (шаги 1–7, 9, 10) в коде и включена по умолчанию (`MAIL_LINKEDIN=0`
+выключает). Дальше — цифры replay или `/stats linkedin` (шаг 8) и решение по «Вопросу». Источник данных — 26 писем LinkedIn за
 30.09–05.10.2026 (19 подборок, 7 подтверждений), снятые `mailprobe.py` вместе с телами.
 Сам дамп в репозиторий не кладём: в нём имя и личный адрес владельца аккаунта, а в
 ссылках токены (`midToken`, `midSig`, `savedSearchAuthToken`). Всё, что нужно для кода и
@@ -11,7 +11,8 @@ replay на VPS (шаг 8) и решение по «Вопросу». Источ
 
 **Доставка.** Алерты настроены на личном аккаунте LinkedIn. Gmail этого аккаунта
 автоматически пересылает их в ящик `MAIL_USER`, тот же, что читает форумы. Значит, новое
-IMAP-соединение не нужно. Пока `MAIL_LINKEDIN=0`, все такие письма получают вердикт `foreign`.
+IMAP-соединение не нужно. До этой фазы все такие письма получали вердикт `foreign`, и
+получают его снова при `MAIL_LINKEDIN=0`.
 
 **Заголовки**, одинаковые у всех 26 писем:
 
@@ -133,7 +134,7 @@ Unsubscribe: https://www.linkedin.com/job-alert-email-unsubscribe?savedSearchId=
 1. **`sources/mail/linkedin.py`** — чистые функции, без IMAP: `is_alert`, `signed`,
    `parse(msg, text) -> (verdict, alert, jobs)`, `posts`, `role_key`.
 2. **`adapter.examine()`** возвращает `(verdict, feed, posts)`; сначала LinkedIn (по `From`),
-   потом форумы. Пока `MAIL_LINKEDIN=0`, письма LinkedIn — `foreign`.
+   потом форумы. При `MAIL_LINKEDIN=0` письма LinkedIn — `foreign`.
 3. **Фид на алерт** `mail:li:<savedSearchId>`, таблица `mail_feeds(source, title, last_at)`.
 4. **Пост на роль**, claim `mail:linkedin:<компания>|<должность>` в `mail_seen` с TTL
    (`unseen` + `claim_role`, `MAIL_LI_ROLE_TTL`, 30 дней от claim).
@@ -141,14 +142,16 @@ Unsubscribe: https://www.linkedin.com/job-alert-email-unsubscribe?savedSearchId=
    Счётчики `letters`, `jobs`, `seen`, `dupes`, `rej:li_*`; строка в `mail_log` «6 из 22: …».
 6. **Здоровье**: строка в `vitals()` и один алерт админам, если писем LinkedIn нет 36 часов.
 7. **`scripts/mailprobe.py`**: новые заголовки, LinkedIn в `--brief` и `-o`, `--save DIR`.
-8. **Replay до включения** — ещё не сделан:
-   `MAIL_LINKEDIN=1 mailprobe.py 300 --brief -o li.jsonl && replay.py run li.jsonl`.
+8. **Replay** — ещё не сделан. Включено сразу, без него:
+   `mailprobe.py 300 --brief -o li.jsonl && replay.py run li.jsonl`.
    Записать сюда, сколько ролей дошло до каждой стадии и сколько стало карточками: сначала
    на нынешних алертах, потом на контрактных.
 9. **Тесты** — `test_linkedin_*` в `test_pipeline.py`, helper `li_letter()`.
 10. **README** и `.env.example` (`MAIL_LINKEDIN`, `MAIL_LI_ROLE_TTL`).
 
 ### Отличия от исходного плана
+
+* **Включено по умолчанию**, а не после replay: `MAIL_LINKEDIN=0` выключает.
 
 * **Нет вердикта `li_no_alert`.** Письмо с вакансиями, но без id алерта, не отсеивается, а
   идёт под общим фидом `mail:li` с `WARNING` в логе: id нужен только для статистики по
