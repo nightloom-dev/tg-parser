@@ -178,6 +178,10 @@ REJECT_LABELS = {
     "not_a_post": "дайджест или служебное письмо",
     "ours": "наш собственный пост",
     "no_topic": "письмо без id темы",
+    "li_unsigned": "LinkedIn без подписи DKIM",
+    "li_template": "незнакомое письмо LinkedIn",
+    "li_empty": "алерт LinkedIn без вакансий",
+    "li_block": "вакансия LinkedIn, не прочитанная из письма",
 }
 
 
@@ -549,6 +553,9 @@ COUNTER_LABELS = (
     # Only the mailbox has these: every letter of a forum's, before its header
     # filter. `seen` is then what got past it.
     ("letters", "писем"),
+    # LinkedIn's: the job blocks in its letters, before a role in six cities
+    # is folded into one post.
+    ("jobs", "вакансий в письмах"),
     ("seen", "прочитано"),
     ("cheap", "в фильтр"),
     ("passed", "прошло фильтр"),
@@ -575,7 +582,8 @@ COUNTER_LABELS = (
 )
 # The report's own "Итого": the platform tables below it have the filter's
 # columns, so the totals skip the steps only some platforms take.
-OVERVIEW_LABELS = tuple(kv for kv in COUNTER_LABELS if kv[0] not in {"letters", "cheap", "passed"})
+OVERVIEW_LABELS = tuple(kv for kv in COUNTER_LABELS
+                        if kv[0] not in {"letters", "jobs", "cheap", "passed"})
 # The same funnel, in the words that fit each platform. Every platform goes
 # through the models, so every table has the filter spelled out; the mailbox
 # has one step in front of them — the letters its headers stopped — so its
@@ -609,9 +617,9 @@ PLATFORM_COLUMNS = {
         ("Дубли", "dupes"),
     ),
     "mail": (
-        ("Форум", None),
+        ("Форум или алерт", None),
         ("Писем", "letters"),
-        ("Новых тем", "seen"),
+        ("Новых тем и ролей", "seen"),
         ("Прошло фильтр", "passed"),
         ("Заказы", "orders"),
         ("Спорные", "maybe"),
@@ -2145,8 +2153,8 @@ async def cmd_mail(m: Message, command: CommandObject) -> None:
         )
         return
     await _answer_rich(m, f"<h3>📬 Последние письма ({len(lines)})</h3>{_ul(lines)}"
-                          "<footer>✅ новая тема, передана в разбор · ➖ отсеяна до моделей, "
-                          "вместо темы — причина</footer>")
+                          "<footer>✅ новая тема или алерт LinkedIn, переданы в разбор · ➖ отсеяно"
+                          " до моделей, вместо темы — причина</footer>")
 
 
 @dp.message(Command("last"))

@@ -1,8 +1,9 @@
 """The mailbox reader's own state, on the core's connection.
 
-A topic ledger and a pair of IMAP cursors: nothing else in the project has an
-opinion about either, which is why they are not in core.store. Declared by
-`install()`, called once when the adapter is built.
+A topic ledger, a pair of IMAP cursors and the LinkedIn alerts seen so far:
+nothing else in the project has an opinion about any of them, which is why
+they are not in core.store. Declared by `install()`, called once when the
+adapter is built.
 """
 
 from ...core import store
@@ -12,6 +13,8 @@ SCHEMA = """
 -- ('mail:n8n:4120': ids are per forum and both boards use the same range).
 -- Outside prune_seen on purpose: a row is a few bytes, and a letter
 -- redelivered months later must not turn into a second alert for the topic.
+-- LinkedIn roles live here too ('mail:linkedin:<company>|<title>'), and those
+-- expire: see unseen() and claim_role.
 CREATE TABLE IF NOT EXISTS mail_seen (
     topic_id TEXT PRIMARY KEY,
     at       INTEGER NOT NULL
@@ -37,6 +40,15 @@ CREATE TABLE IF NOT EXISTS mail_log (
     sender   TEXT,
     topic_id TEXT
 );
+
+-- LinkedIn alerts, a feed each ('mail:li:<savedSearchId>'). Not known in
+-- advance: an alert made on the site shows up as a letter, and this is where
+-- /list and /stats learn its name, restarts included.
+CREATE TABLE IF NOT EXISTS mail_feeds (
+    source  TEXT PRIMARY KEY,
+    title   TEXT NOT NULL,
+    last_at INTEGER NOT NULL
+) WITHOUT ROWID;
 """
 
 # Letters are personal data and a letter is not small. This is a recent-history
@@ -59,12 +71,37 @@ def claim_topic(topic_id: str) -> bool:
     return cur.rowcount > 0
 
 
-def release_topic(topic_id: str) -> None:
-    """Give a claim back when the alert did not go out after all, so the next
-    read of that letter can try again."""
+def unseen(key: str, ttl: int | None = None) -> bool:
+    """True if the ledger does not have `key`, or had it longer than `ttl`
+    seconds ago (None: a topic, had for good).
+
+    Asked before the sink, and the claim written after it: a crash between
+    the two then leaves a post queued and unclaimed, which the next read finds
+    in the sink's own claim. Claimed first, it would be claimed and never
+    queued — an order lost in silence.
+    """
+    row = store.conn().execute("SELECT at FROM mail_seen WHERE topic_id=?", (key,)).fetchone()
+    return row is None or (ttl is not None and row["at"] < store.now() - ttl)
+
+
+def claim_role(key: str, ttl: int) -> bool:
+    """claim_topic for a LinkedIn role, which comes back after `ttl` seconds.
+
+    A topic is one topic forever; a role is a company and a title, and the
+    company that opens it again in half a year is a new order, not a repeat.
+    The clock runs from the claim, not from the last sighting: an agency that
+    posts the same title for client after client is not silenced for as long
+    as it keeps posting.
+    """
     db = store.conn()
-    db.execute("DELETE FROM mail_seen WHERE topic_id=?", (topic_id,))
+    t = store.now()
+    cur = db.execute(
+        "INSERT INTO mail_seen (topic_id, at) VALUES (?,?)"
+        " ON CONFLICT(topic_id) DO UPDATE SET at = excluded.at WHERE mail_seen.at < ?",
+        (key, t, t - ttl),
+    )
     db.commit()
+    return cur.rowcount > 0
 
 
 def log_letter(
@@ -105,3 +142,22 @@ def set_state(key: str, value: str) -> None:
     db = store.conn()
     db.execute("INSERT OR REPLACE INTO mail_state (key, value) VALUES (?,?)", (key, value))
     db.commit()
+
+
+def touch_feed(source: str, title: str, rename: bool = True) -> None:
+    """A letter from this LinkedIn alert, now. The title is the letter's own,
+    so an alert renamed on the site is renamed here with its next letter —
+    unless `rename` is off: a letter whose head did not read must not turn a
+    good name into "? · ?"."""
+    db = store.conn()
+    db.execute(
+        "INSERT INTO mail_feeds (source, title, last_at) VALUES (?,?,?)"
+        " ON CONFLICT(source) DO UPDATE SET last_at = excluded.last_at,"
+        " title = CASE WHEN ? THEN excluded.title ELSE mail_feeds.title END",
+        (source, title, store.now(), rename),
+    )
+    db.commit()
+
+
+def feeds():
+    return store.conn().execute("SELECT * FROM mail_feeds ORDER BY title").fetchall()

@@ -58,8 +58,9 @@ both know about the core, the core knows about neither. Paths below are under
 | `sources/reddit/` | subreddits, read off Reddit's `new.rss` |
 | `sources/hn/` | Hacker News hiring threads, read off `hn.algolia.com`; `threads.py` is the list |
 | `sources/mail/` | forum job boards: IMAP reader, header filter, into the queue |
+| `sources/mail/linkedin.py` | LinkedIn job alerts in the same mailbox: signature check, letter → a post per role ([below](#linkedin-job-alerts-by-mail)) |
 | `__main__.py` | validation, wiring, one supervised task per source |
-| `scripts/mailprobe.py` | dump real forum letters, read-only, to check the filter; `-o` writes them as `replay.py` input |
+| `scripts/mailprobe.py` | dump real forum and LinkedIn letters, read-only, to check the filter; `-o` writes them as `replay.py` input, `--save` as `.eml` |
 | `scripts/hnprobe.py` | dump real HN threads, read-only, as `replay.py` input |
 | `scripts/dump_all.py` | on the VPS: every chat's last days, each message with what the pipeline did with it, plus the journal, `orders` and the counters — for testing the prompts; read-only on the database |
 | `scripts/eval.py` | how many real orders the two gates let through, on a labelled set: per stage, per model, per run — see [testing the gates](#testing-the-gates) |
@@ -1199,8 +1200,10 @@ and not a starting point.
 The cursor moves one letter at a time and only once that letter is queued, so
 nothing is ever walked past: a `FETCH` the server refuses, or a queue write that
 fails, ends the cycle with the cursor still behind the letter and the whole
-batch is read again a minute later. A claimed topic is given back when the queue
-did not take it, for the same reason. Once queued, a topic is the pipeline's: a
+batch is read again a minute later. A topic is written to `mail_seen` only once
+the queue has taken it, for the same reason: a queue write that fails, or a
+crash between the two, leaves it unclaimed for the next read, which then finds
+it in the sink's own claim if it got that far. Once queued, a topic is the pipeline's: a
 provider that is down, or a card Telegram will not take, holds it in `pending`
 and retries it there, like any other post — the mailbox has already moved on.
 
@@ -1235,6 +1238,106 @@ uv run python scripts/replay.py run mail.jsonl
 The monthly Hacker News threads are read now, through the model pipeline — see
 [Hacker News](#hacker-news). Later, and deliberately not in this version: a
 weekly Jobicy pull as a list of companies to write to.
+
+## LinkedIn job alerts, by mail
+
+Job alerts set up on a personal LinkedIn account arrive in the same mailbox:
+that account's Gmail forwards everything from `jobalerts-noreply@linkedin.com`
+to `MAIL_USER`. So it is not a source of its own but a second kind of letter in
+`sources/mail/` — one connection, one cursor, the same read-only guarantees,
+`/mail` and the same alerts. `MAIL_LINKEDIN=1` switches it on; until then those
+letters are `foreign`, like any other mail. Nothing here opens `linkedin.com`:
+not for a job's description, not for the jobs past the six a letter shows. The
+site's rules forbid it, the same as the forums'.
+
+A letter is a digest (`email_job_alert_digest_01`) or the confirmation a new
+alert sends (`email_job_alert_confirmation_01`); both carry real jobs and both
+are read the same way, by the line, out of the `text/plain` part. Two lines of
+head (`Your job alert for <query> in <place>` and the count, or `…has been
+created:`), then a block per job — title, company, location, up to two flag
+lines (`This company is actively hiring`, `Apply with resume & profile`, which
+are dropped) and `View job: <url>` — separated by rules of dashes. Everything
+from `See all jobs` on is the footer, with the account owner's name in it, and
+is cut before anything is read. There is no description, rate, format or date
+per job: remote and freelance are visible only where someone wrote them into
+the title.
+
+| Check | Verdict when it fails |
+|---|---|
+| top `Authentication-Results` is Gmail's (`mx.google.com`) and has `dkim=pass` for `linkedin.com` or a subdomain — without it a forged `From` would become an order | `li_unsigned`: nothing queued, its alert id not believed |
+| at least one job block in the letter | `li_empty` for a known template (the format changed — a `WARNING`), `li_template` for an unknown one |
+
+A block of anything but the three lines — a banner above the title, a new flag,
+a head that was not recognised and ran into the first job — is read as it
+stands and on its own: its lines are the text, it is keyed by its job id, and it
+has no company to merge it by or block it under. A guess would merge two
+companies' jobs into a role neither of them is, and key the next one under it.
+A block whose link has no job id is counted in `rej:li_block` and its letter
+journalled.
+
+The template is a hint, not a gate: a letter in a template this code does not
+know, whose body still reads as jobs, is delivered and the template is logged.
+A letter whose alert id cannot be found (`List-Unsubscribe`, `savedSearchId=`
+in a link, `ssid_` in the tracking) is delivered too, under `mail:li`. Both are
+bookkeeping, and bookkeeping is not worth an order. The three verdicts above go
+to the [journal](#the-journal) with the subject and the jobs made out, a line
+each — never the body, whose links carry tokens.
+
+Each alert is a feed, `mail:li:<savedSearchId>`, named `LinkedIn · <query> ·
+<place>` from the letter's head. Alerts are made on the site and not known in
+advance, so their names are kept in `mail_feeds` as the letters come, and `/list`
+and `/stats mail` know them after a restart. `/stats` counts `letters` per alert,
+`jobs` (the job blocks in them) and then `seen`, the posts that reached the
+models.
+
+A post is a **role**, not a job id: one company posts one role city by city
+under different ids (six for one ElevenLabs role in the sample), and alerts
+overlap. So inside a letter the same company and title — case and spacing
+aside — are one post with every location on it, and across letters the role is
+claimed in `mail_seen` as `mail:linkedin:<company>|<title>` for
+`MAIL_LI_ROLE_TTL` (30 days, counted from the claim). A role from a second
+alert in that time is a `dupe`, and journalled as `li_repeat` with the key it
+matched, since a role is a guess about two jobs being one; after it, it is a new order — a company that
+opens the role again in half a year is not a repeat. The cost of that key is
+one company posting the same title for different clients within the TTL,
+which reads as a repeat: an agency's `Freelance DevOps Engineer` twice in a
+month is one post.
+
+| `Post` field | From |
+|---|---|
+| `text` | title, company, then each location, a line each |
+| `url` | `https://www.linkedin.com/jobs/view/<id>/`, rebuilt from the id: the letter's own link carries tokens and is stored nowhere |
+| `author` / `author_id` | the company / `li/<company>`, so «Блок» silences an agency on every alert at once |
+| `created_at` | the letter's `Date`: the job's own is not in it |
+| `about` | which alert it came from, and that only the title, company and location are known |
+
+A letter is up to six posts, each handed over in turn and claimed once the
+queue has it, as forum topics are. A queue write that fails stops the cycle with
+the cursor still behind the letter; the next read finds the roles before it
+claimed (`dupes`) and goes on from the one that failed.
+
+The alerts come every day, so a day and a half without a letter that was read
+is the forwarding broken, or every letter refused — which from here would look
+like quiet. It is counted from the last letter read, or from when
+`MAIL_LINKEDIN` was switched on if none has been since, so a forward broken
+from day one counts and weeks of it being off do not. `/status` says how long
+ago the last one came, with a ⚠️ past 36 hours, and the admins get one message
+per silence.
+
+Before switching it on, see what the gates make of real letters — the whole
+point of the replay is the number of roles that get past each stage:
+
+```bash
+set -a && . ./.env && set +a
+MAIL_LINKEDIN=1 uv run python scripts/mailprobe.py 300 --brief -o li.jsonl
+uv run python scripts/replay.py run li.jsonl
+```
+
+`--save DIR` writes the letters themselves as `.eml`, for writing a test from a
+new kind of letter. They hold live tokens and the owner's name: `*.eml` is in
+`.gitignore`, and they stay on the machine. The plan, the numbers from the
+sample and the open question of what LinkedIn should feed are in
+[docs/linkedin-alerts-plan.md](docs/linkedin-alerts-plan.md).
 
 ## Reading modes (Telegram)
 
