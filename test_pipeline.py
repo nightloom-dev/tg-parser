@@ -929,9 +929,9 @@ def test_every_platform_names_whom_a_block_would_block():
 
     assert hn.normalize(HN_ORDER, HN_FREELANCER, HN_STORY["title"]).author_key == "hn:fnmnlmusic"
 
-    assert mail.examine(letter())[2].author_key == "mail:n8n/acme_ops"
-    assert mail.examine(letter(x_discourse_sender="ACME_Ops"))[2].author_key == "mail:n8n/acme_ops"
-    assert mail.examine(letter(x_discourse_sender=None))[2].author_key is None
+    assert mail.examine(letter())[2][0].author_key == "mail:n8n/acme_ops"
+    assert mail.examine(letter(x_discourse_sender="ACME_Ops"))[2][0].author_key == "mail:n8n/acme_ops"
+    assert mail.examine(letter(x_discourse_sender=None))[2][0].author_key is None
 
 
 def test_a_blocked_author_is_never_read():
@@ -4340,7 +4340,7 @@ def letter(body: str = N8N_BODY, **over) -> bytes:
 
 
 def test_mail_reads_a_new_job_topic():
-    verdict, forum, post = mail.examine(letter())
+    verdict, forum, [post] = mail.examine(letter())
     assert verdict == "ok" and forum is mail.FORUMS[0]
     assert post.source == "mail:n8n" and post.external_id == "12345"
     assert post.raw["title"] == "Need help moving the n8n queue to Redis", "tags are not the title"
@@ -4408,7 +4408,7 @@ def test_mail_needs_one_of_the_watched_sections():
 
 
 def test_mail_reads_the_make_board_too():
-    verdict, forum, item = mail.examine(letter(
+    verdict, forum, [item] = mail.examine(letter(
         subject="[Make Community] [Hire a Pro/Hire Help] Stripe webhook into a Make scenario",
         list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>",
         list_archive="<https://community.make.com/t/stripe-webhook/777>",
@@ -4425,17 +4425,17 @@ def test_mail_reads_the_make_board_too():
 def test_mail_subject_shape_is_not_a_gate():
     """The headers have already said what the letter is. A forum that changes
     its subject format must not quietly cost us orders."""
-    verdict, _, item = mail.examine(letter(subject="[n8n Community] Quick fix on a workflow"))
+    verdict, _, [item] = mail.examine(letter(subject="[n8n Community] Quick fix on a workflow"))
     assert verdict == "ok"
     assert item.raw["title"] == "Quick fix on a workflow", "leading tags are still stripped"
 
 
 def test_mail_falls_back_to_a_link_it_can_build():
-    _, _, item = mail.examine(letter(list_archive=None))
+    _, _, [item] = mail.examine(letter(list_archive=None))
     assert item.url == "https://community.n8n.io/t/12345", "/t/<id> is what Discourse redirects"
     # No List-Archive and a Message-Id where the topic id should be: the board,
     # never an empty link on the card.
-    _, _, item = mail.examine(letter(list_archive=None, x_discourse_topic_id=None))
+    _, _, [item] = mail.examine(letter(list_archive=None, x_discourse_topic_id=None))
     assert item.external_id == "<topic/12345/67890@community.n8n.io>"
     assert item.url == "https://community.n8n.io"
 
@@ -4447,7 +4447,7 @@ def test_mail_hands_the_models_the_whole_post():
     tail = "Stack: Postgres and Redis, self-hosted."
     long_post = ("We are a small agency looking for a long-term partner. " * 40 + tail
                  + "\n---\n[Visit Topic](https://x) or reply to this email.\n")
-    _, _, post = mail.examine(letter(body=long_post))
+    _, _, [post] = mail.examine(letter(body=long_post))
     assert post.text.endswith(tail), "the bottom of the post survives, the signature does not"
     assert len(post.text) > 2000, "no excerpt: the stages cut to their own windows"
 
@@ -4518,7 +4518,7 @@ def test_mail_topic_already_in_the_queue_is_not_queued_again():
     between them gave the ledger's back; the next read of the letter must find
     the post already queued, not queue a second copy of it."""
     raw = letter(x_discourse_topic_id="55601")
-    _, _, post = mail.examine(raw)
+    _, _, [post] = mail.examine(raw)
 
     async def go():
         drain()
@@ -4550,8 +4550,8 @@ def test_mail_topics_meet_the_same_gate_as_a_chat_message():
     async def fake_deliver(order_id, payload, links):
         cards.append((payload, links))
 
-    _, _, order = mail.examine(letter(x_discourse_topic_id="55701"))
-    _, _, promo = mail.examine(letter(
+    _, _, [order] = mail.examine(letter(x_discourse_topic_id="55701"))
+    _, _, [promo] = mail.examine(letter(
         x_discourse_topic_id="55702", subject="[n8n Community] [Jobs] Automation agency",
         body="Check out my services: 200 workflows shipped, DM me.\n",
     ))
@@ -4694,8 +4694,8 @@ def test_mail_connect_is_read_only_and_reads_the_uidvalidity():
 def test_mail_topic_ids_do_not_collide_between_the_two_boards():
     """Topic ids are per forum and both boards are in the same low range, so a
     bare id as the ledger key would let one board silence the other."""
-    _, _, n8n = mail.examine(letter(x_discourse_topic_id="4120"))
-    _, _, make = mail.examine(letter(
+    _, _, [n8n] = mail.examine(letter(x_discourse_topic_id="4120"))
+    _, _, [make] = mail.examine(letter(
         subject="[Make Community] [Hire a Pro/Hire Help] Airtable sync",
         list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>",
         x_discourse_category="Hire a Pro/Hire Help",
@@ -4744,7 +4744,7 @@ def test_mail_gives_the_claim_back_when_the_queue_fails():
     else:
         raise AssertionError("the failure has to reach the cycle, which keeps the cursor back")
 
-    _, _, post = mail.examine(raw)
+    _, _, [post] = mail.examine(raw)
     assert mail_store.claim_topic(mail.topic_key(post)), "the topic is free again for the next read"
 
 
@@ -4776,7 +4776,7 @@ def test_mail_without_a_sender_is_not_mistaken_for_our_own_post():
     saved = mail.SELF
     mail.SELF = ""
     try:
-        verdict, _, item = mail.examine(letter(x_discourse_sender=None))
+        verdict, _, [item] = mail.examine(letter(x_discourse_sender=None))
         assert verdict == "ok" and item.author is None
     finally:
         mail.SELF = saved
@@ -4805,7 +4805,7 @@ def test_mail_reads_a_letter_shaped_the_way_discourse_sends_them():
     raw = msg.as_bytes()
     assert b"=?utf-8?" in raw.lower(), "the subject really is RFC 2047 encoded"
 
-    verdict, forum, item = mail.examine(raw)
+    verdict, forum, [item] = mail.examine(raw)
     assert verdict == "ok" and forum is mail.FORUMS[0]
     assert item.raw["title"] == "Café API sur un n8n self-hosted", "encoded subjects decode"
     assert item.text == ("Café API sur un n8n self-hosted\n\n"
@@ -4826,7 +4826,7 @@ def test_mail_falls_back_to_the_html_part():
     msg["X-Discourse-Sender"] = "client"
     msg.set_content("<p>We need a <b>webhook</b> &amp; a queue worker.</p>", subtype="html")
 
-    _, _, item = mail.examine(msg.as_bytes())
+    _, _, [item] = mail.examine(msg.as_bytes())
     assert "webhook" in item.text and "<b>" not in item.text, "tags out, text kept"
     assert "&amp;" not in item.text and "&" in item.text, "entities are unescaped"
 
@@ -4893,6 +4893,446 @@ def test_mail_one_unreadable_letter_does_not_stop_the_feed_forever():
 
     assert [p.external_id for p in sent] == ["8101"], "the letter behind it finally gets through"
     assert mail_store.state("last_uid") == "51"
+
+
+# --- LinkedIn job alerts, by mail ---------------------------------------------
+
+# What a digest's links carry and its footer says. None of it may reach a post,
+# the journal or a log line.
+LI_SECRETS = ("SECRETMID", "SECRETSIG", "SECRETAUTH", "trackingId", "Ivan Petrov", "Nightloom CTO")
+LI_DIGEST = "email_job_alert_digest_01"
+LI_CREATED = "email_job_alert_confirmation_01"
+LI_JOBS = (
+    ("4474359728", "Automation Engineer - Influencers", "ElevenLabs", "Spain", ()),
+    ("4472881272", "Automation Engineer (Customer Service)", "Jobgether", "Netherlands",
+     ("This company is actively hiring", "Apply with resume & profile")),
+    ("4470000001", "Freelance AWS Engineer", "DiscoverIT Recruitment", "Germany", ()),
+    ("4470000002", "n8n Developer | Part-time, remote", "Data Pal", "European Union",
+     ("Apply with resume & profile",)),
+)
+LI_RULE = "\n---------------------------------------------------------\n\n\n"
+
+
+def li_letter(jobs=LI_JOBS, template: str = LI_DIGEST, signed: bool = True, *,
+              head: str | None = None, alert: str = "7712345", unsubscribe: bool = True,
+              **over) -> bytes:
+    """A LinkedIn job alert as it arrives forwarded: multipart/alternative, the
+    receiving Gmail's Authentication-Results on top, tokens in every link and
+    the owner's name in the footer. `jobs` is (job id, title, company, location,
+    flags) per block; `over` sets or (with None) drops headers."""
+    from email.message import EmailMessage
+
+    created = template == LI_CREATED
+    if head is None:
+        head = ("Your job alert has been created:  n8n in European Union.\n"
+                "You’ll receive notifications when new jobs are posted that match your"
+                " preferences." if created else
+                f"Your job alert for n8n in European Union\n{len(jobs) * 5} new jobs match"
+                " your preferences.")
+    track = (f"?alertAction=markasviewed&savedSearchId={alert}&savedSearchAuthToken=SECRETAUTH"
+             if created else
+             "?trackingId=abc%3D%3D&midToken=SECRETMID&midSig=SECRETSIG&trk=eml-{t}"
+             "-primary_job_list-0-jobcard_body_text_0_jobid_{j}_ssid_{a}_fmid_x")
+    blocks = []
+    for job_id, title, company, location, flags in jobs:
+        link = (f"https://www.linkedin.com/comm/jobs/view/{job_id}/"
+                + track.format(t=template, j=job_id, a=alert))
+        blocks.append("\n".join([title, company, location, *flags, f"View job: {link}"]))
+    body = (f"{head}\n\n" + LI_RULE.join(blocks) + LI_RULE
+            + "See all jobs on LinkedIn:  https://www.linkedin.com/comm/jobs/search-results/"
+            "?keywords=n8n&f_TPR=a&f_SAL=f_SA_id_227001&geoId=91000000&midToken=SECRETMID\n\n"
+            "This email was intended for Ivan Petrov (Nightloom CTO)\n"
+            f"Unsubscribe: https://www.linkedin.com/job-alert-email-unsubscribe?savedSearchId={alert}"
+            "&savedSearchAuthToken=SECRETAUTH\n")
+    msg = EmailMessage()
+    headers = {
+        "From": "LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>",
+        "To": "ivan.petrov@gmail.com",
+        "Subject": f"“n8n”: {jobs[0][2]} - {jobs[0][1]} posted on 10/1/26" if jobs else "“n8n”",
+        "Date": "Thu, 01 Oct 2026 07:10:00 +0000",
+        "Message-ID": f"<{alert}.{template}.{len(jobs)}@linkedin.com>",
+        "X-LinkedIn-Class": "SAVEDSEARCH",
+        "X-LinkedIn-Template": template,
+        "Authentication-Results": (
+            "mx.google.com; dkim=pass header.i=@linkedin.com header.s=d2048-201806 header.b=abc;"
+            " arc=pass (i=1 spf=pass dkim=pass dkdomain=linkedin.com); spf=pass"
+            if signed else
+            "mx.google.com; dkim=pass header.i=@evil.example header.s=s1 header.b=abc; spf=fail"
+        ),
+    }
+    if unsubscribe and not created:
+        headers["List-Unsubscribe"] = (
+            "<https://www.linkedin.com/job-alert-email-unsubscribe?savedSearchId="
+            f"{alert}&savedSearchAuthToken=SECRETAUTH>")
+    for key, value in over.items():
+        name = "-".join(word.capitalize() for word in key.split("_"))
+        if value is None:
+            headers.pop(name, None)
+        else:
+            headers[name] = value
+    for name, value in headers.items():
+        msg[name] = value
+    msg.set_content(body)
+    msg.add_alternative("<html><body>LinkedIn</body></html>", subtype="html")
+    return msg.as_bytes()
+
+
+@contextlib.contextmanager
+def linkedin_on(on: bool = True):
+    saved = mail.LINKEDIN
+    mail.LINKEDIN = on
+    try:
+        yield
+    finally:
+        mail.LINKEDIN = saved
+
+
+def li_examine(raw: bytes):
+    with linkedin_on():
+        return mail.examine(raw)
+
+
+def test_linkedin_digest_becomes_a_post_per_role():
+    verdict, alert, posts = li_examine(li_letter())
+    assert verdict == "ok" and alert.source == "mail:li:7712345"
+    assert alert.title == "LinkedIn · n8n · European Union"
+    assert (alert.new, alert.shown) == ("20", 4)
+    assert [p.external_id for p in posts] == ["4474359728", "4472881272", "4470000001", "4470000002"]
+    first = posts[0]
+    assert first.source == "mail:li:7712345"
+    assert first.text == "Automation Engineer - Influencers\nElevenLabs\nSpain"
+    assert first.url == "https://www.linkedin.com/jobs/view/4474359728/", "rebuilt, not the letter's"
+    assert first.author == "ElevenLabs" and first.author_key == "mail:li/elevenlabs"
+    assert first.created_at == 1790838600, "the letter's Date"
+    assert "“n8n” in European Union" in first.about and "not read" in first.about
+    assert first.raw == {"title": "Automation Engineer - Influencers",
+                         "job_ids": ["4474359728"], "alert": "7712345"}
+    assert posts[1].text == "Automation Engineer (Customer Service)\nJobgether\nNetherlands", \
+        "the flags under a job are LinkedIn's, not the job's"
+    for post in posts:
+        dumped = json.dumps(dataclasses_asdict(post), ensure_ascii=False)
+        for secret in (*LI_SECRETS, "See all jobs", "Unsubscribe", "View job"):
+            assert secret not in dumped, (secret, post.external_id)
+
+
+def dataclasses_asdict(post: Post) -> dict:
+    import dataclasses
+    return dataclasses.asdict(post)
+
+
+def test_linkedin_one_role_in_four_cities_is_one_post():
+    jobs = [(f"44800000{i}", "Automation Engineer - Influencers", "ElevenLabs ", city, ())
+            for i, city in enumerate(("Spain", "Germany", "Poland", "Spain"))]
+    jobs.insert(2, ("4480000099", "Sales Lead", "ElevenLabs", "Spain", ()))
+    jobs.append(("4480000098", "automation engineer -  influencers", "elevenlabs", "Italy", ()))
+    _, alert, posts = li_examine(li_letter(jobs))
+    assert alert.shown == 6 and len(posts) == 2, "case and spacing do not make another role"
+    role = posts[0]
+    assert role.text == "Automation Engineer - Influencers\nElevenLabs\nSpain\nGermany\nPoland\nItaly"
+    assert role.raw["job_ids"] == ["448000000", "448000001", "448000002", "448000003", "4480000098"]
+    assert role.external_id == "448000000"
+
+
+def test_linkedin_confirmation_is_read_like_a_digest():
+    verdict, alert, posts = li_examine(li_letter(template=LI_CREATED, alert="8800001"))
+    assert verdict == "ok" and alert.source == "mail:li:8800001", \
+        "no List-Unsubscribe: the id is in the links"
+    assert (alert.query, alert.place, alert.new) == ("n8n", "European Union", "")
+    assert len(posts) == 4 and all("SECRETAUTH" not in p.url for p in posts)
+
+
+def test_linkedin_heads_it_knows():
+    for head, query, place, new in (
+        ("Your job alert for devops in European Union\n1 new job matches your preferences.",
+         "devops", "European Union", "1"),
+        ("Your job alert for automation engineer in United States\n30+ new jobs match.",
+         "automation engineer", "United States", "30+"),
+        ('Your job alert for Integration Engineer OR "API Integration" in Europe\n7 new jobs match.',
+         'Integration Engineer OR "API Integration"', "Europe", "7"),
+        ("Your job alert for jobs in tech in Berlin\n2 new jobs match your preferences.",
+         "jobs in tech", "Berlin", "2"),
+    ):
+        verdict, alert, posts = li_examine(li_letter(head=head))
+        assert verdict == "ok" and (alert.query, alert.place, alert.new) == (query, place, new), head
+        assert posts[0].raw["title"] == "Automation Engineer - Influencers", \
+            "the head is two lines, the job starts after them"
+
+
+def test_linkedin_titles_are_read_by_the_line():
+    odd = (
+        ("4490000001", "Senior DevOps | AWS | Remote", "Order and Chaos - Carrière", "France", ()),
+        ("4490000002", "🤖 Consultant \"IA", "NTT DATA", "Spain", ("This company is actively hiring",)),
+        ("4490000003", "Backend / Integrations – contract", "Free-Work", "Belgium",
+         ("Apply with resume & profile", "This company is actively hiring")),
+    )
+    _, _, posts = li_examine(li_letter(odd))
+    assert [(p.raw["title"], p.author) for p in posts] == [
+        ("Senior DevOps | AWS | Remote", "Order and Chaos - Carrière"),
+        ("🤖 Consultant \"IA", "NTT DATA"),
+        ("Backend / Integrations – contract", "Free-Work"),
+    ]
+    assert all("hiring" not in p.text and "Apply with" not in p.text for p in posts)
+
+
+def test_linkedin_unsigned_letter_is_not_an_order():
+    """From says LinkedIn, the signature does not: anyone can write the first."""
+    forged = (
+        li_letter(signed=False),
+        # Gmail's own verdict is the top one; a pass further down came with the letter.
+        li_letter(authentication_results="mx.google.com; dkim=fail header.i=@linkedin.com"),
+        li_letter(authentication_results="mx.google.com; dkim=pass header.d=linkedin.com.evil.example"),
+        li_letter(authentication_results="evil.example; dkim=pass header.i=@linkedin.com"),
+        li_letter(authentication_results=None),
+    )
+    for raw in forged:
+        verdict, alert, posts = li_examine(raw)
+        assert (verdict, posts) == ("li_unsigned", []), raw[:400]
+        assert alert.source == "mail:li", "an unsigned letter's alert id is not believed"
+    raw = li_letter(authentication_results="mx.google.com; dkim=pass header.d=mail.linkedin.com")
+    assert li_examine(raw)[0] == "ok", "LinkedIn signs from subdomains too"
+
+    from email.message import EmailMessage
+    msg = EmailMessage()
+    msg["Authentication-Results"] = "mx.google.com; dkim=fail header.i=@linkedin.com"
+    msg["Authentication-Results"] = "mx.google.com; dkim=pass header.i=@linkedin.com"
+    assert not mail.linkedin.signed(msg), "only the topmost header is Gmail's"
+
+    async def go():
+        drain()
+        verdict = await mail._handle(li_letter(signed=False, alert="9900001"), 0, pipeline.sink)
+        return verdict, drain()
+
+    with linkedin_on():
+        verdict, queued = asyncio.run(go())
+    assert (verdict, queued) == ("li_unsigned", []), "nothing of it reaches the queue"
+    row = journalled("mail:li", "<9900001.email_job_alert_digest_01.4@linkedin.com>")
+    assert (row["outcome"], row["reason"]) == ("skipped", "li_unsigned")
+    assert "ElevenLabs" in row["post"]["text"], "the jobs it carried, to find it by"
+    assert not any(secret in json.dumps(row, ensure_ascii=False) for secret in LI_SECRETS)
+
+
+def test_linkedin_letters_it_cannot_read_are_journalled():
+    async def go(raw):
+        with linkedin_on():
+            return await mail._handle(raw, 0, collecting([]))
+
+    today = store.day()
+    before = store.stats_between(today, today).get("mail:li:9900002", {})
+    paused = li_letter((), template="email_job_alert_paused_01", alert="9900002")
+    assert asyncio.run(go(paused)) == "li_template"
+    row = journalled("mail:li:9900002", "<9900002.email_job_alert_paused_01.0@linkedin.com>")
+    assert (row["reason"], row["note"]) == ("li_template", "email_job_alert_paused_01")
+
+    empty = li_letter((), alert="9900002")
+    assert asyncio.run(go(empty)) == "li_empty", "a known template with no jobs: the format moved"
+    assert journalled("mail:li:9900002", "<9900002.email_job_alert_digest_01.0@linkedin.com>")
+    after = store.stats_between(today, today)["mail:li:9900002"]
+    assert after["rej:li_template"] - before.get("rej:li_template", 0) == 1
+    assert after["rej:li_empty"] - before.get("rej:li_empty", 0) == 1
+    assert after["letters"] - before.get("letters", 0) == 2
+
+
+def test_linkedin_reads_what_it_can_rather_than_lose_it():
+    """A renamed template, or a letter that names no alert, still carries jobs:
+    those are orders, and the template and the id are only bookkeeping."""
+    verdict, alert, posts = li_examine(li_letter(template="email_job_alert_digest_02"))
+    assert verdict == "ok" and len(posts) == 4
+    raw = li_letter(unsubscribe=False, alert="")
+    verdict, alert, posts = li_examine(raw.replace(b"ssid__fmid", b"_fmid"))
+    assert verdict == "ok" and alert.source == "mail:li" and len(posts) == 4
+
+
+def test_linkedin_role_in_two_alerts_is_read_once_until_it_expires():
+    role = (("4500000001", "Make.com Automation Consultant", "TwoAlerts GmbH", "Austria", ()),)
+    again = (("4500000002", "Make.com automation consultant", "TwoAlerts GmbH", "Vienna", ()),)
+    today = store.day()
+    before = store.stats_between(today, today).get("mail:li:5500002", {})
+
+    async def go(raw):
+        drain()
+        with linkedin_on():
+            verdict = await mail._handle(raw, 0, pipeline.sink)
+        return verdict, drain()
+
+    assert asyncio.run(go(li_letter(role, alert="5500001")))[0] == "queued"
+    verdict, queued = asyncio.run(go(li_letter(again, alert="5500002")))
+    assert (verdict, queued) == ("dupe", []), "the same role from another alert"
+    after = store.stats_between(today, today)["mail:li:5500002"]
+    assert after["dupes"] - before.get("dupes", 0) == 1
+    assert after["jobs"] - before.get("jobs", 0) == 1
+    row = journalled("mail:li:5500002", "4500000002")
+    assert (row["reason"], row["note"]) == (
+        "li_repeat", "mail:linkedin:twoalerts gmbh|make.com automation consultant"), \
+        "a role is a guess about two jobs being one, and the journal can show it wrong"
+
+    key = "mail:linkedin:twoalerts gmbh|make.com automation consultant"
+    store._db.execute("UPDATE mail_seen SET at = at - ? WHERE topic_id = ?",
+                      (mail.LI_ROLE_TTL + 1, key))
+    store._db.commit()
+    verdict, queued = asyncio.run(go(li_letter(again, alert="5500002")))
+    assert verdict == "queued" and [p.external_id for p in queued] == ["4500000002"], \
+        "a role opened again after the TTL is a new order"
+
+
+def test_linkedin_sink_failing_mid_letter_keeps_the_cursor_and_the_roles():
+    jobs = tuple((f"46000000{i}", f"Integration Engineer {i}", "MidLetter Ltd", "Remote", ())
+                 for i in range(3))
+    raw = li_letter(jobs, alert="5600001")
+    taken, calls = [], []
+
+    async def flaky(post):
+        calls.append(post.external_id)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("database is locked")
+        taken.append(post.external_id)
+        return True
+
+    def fetch(known_validity, last_uid):
+        return known_validity, last_uid, [(last_uid + 1, raw)]
+
+    store._db.execute("DELETE FROM mail_state")
+    mail_store.set_state("uidvalidity", "99")
+    mail_store.set_state("last_uid", "300")
+    saved = mail._fetch_new
+    mail._fetch_new = fetch
+    try:
+        with linkedin_on():
+            try:
+                asyncio.run(mail._cycle(flaky))
+            except sqlite3.OperationalError:
+                pass
+            else:
+                raise AssertionError("the failure has to reach the cycle")
+            assert mail_store.state("last_uid") == "300", "the cursor stays behind the letter"
+            assert taken == ["460000000"]
+            asyncio.run(mail._cycle(flaky))
+    finally:
+        mail._fetch_new = saved
+    assert taken == ["460000000", "460000001", "460000002"], \
+        "the role already queued is a repeat, the two after it are read"
+    assert mail_store.state("last_uid") == "301"
+
+
+def test_linkedin_is_foreign_until_switched_on():
+    with linkedin_on(False):
+        assert mail.examine(li_letter()) == ("foreign", None, [])
+
+
+def test_linkedin_alerts_are_feeds_after_a_restart():
+    async def go():
+        with linkedin_on():
+            await mail._handle(li_letter(alert="5700001"), 0, collecting([]))
+
+    asyncio.run(go())
+    fresh = mail.MailSource()  # what a restart builds: nothing in memory
+    assert fresh.titles()["mail:li:5700001"] == "LinkedIn · n8n · European Union"
+    assert fresh.titles()["mail:n8n"] == "n8n · Jobs"
+    assert any("mail:li:5700001" in line for line in fresh.describe())
+    row = mail_store.recent_letters(1)[0]
+    assert (row["forum"], row["subject"]) == (
+        "LinkedIn · n8n · European Union", "4 из 20: Automation Engineer - Influencers")
+
+
+def test_linkedin_silence_reaches_the_admins_once():
+    """Counted from the last letter that was read, or from the switch-on: a
+    forward broken from the first day is a silence too, and a day of letters
+    refused for their signature is as quiet, for orders, as no letters."""
+    sent = []
+
+    async def alert(text):
+        sent.append(text)
+
+    long_ago = str(store.now() - mail.LI_QUIET - 60)
+    store._db.execute("DELETE FROM mail_state WHERE key LIKE 'li_%'")
+    store._db.commit()
+    saved = notify.alert, mail._li_alerted
+    notify.alert, mail._li_alerted = alert, False
+    try:
+        with linkedin_on():
+            mail._li_arm()
+            assert mail._li_quiet() is None, "switched on just now"
+            mail_store.set_state(mail.LI_SINCE, long_ago)
+            asyncio.run(mail._li_health())
+            asyncio.run(mail._li_health())
+            assert len(sent) == 1 and "LinkedIn" in sent[0], "once per silence, from day one"
+            assert any("LinkedIn молчит" in line for line in mail.MailSource().vitals())
+
+            asyncio.run(mail._handle(li_letter(signed=False, alert="5800001"), 0, collecting([])))
+            assert mail._li_quiet() is not None, "a refused letter does not end the silence"
+            asyncio.run(mail._handle(li_letter(alert="5800001"), 0, collecting([])))
+            asyncio.run(mail._li_health())
+            assert mail._li_quiet() is None and mail._li_alerted is False, "a letter read ends it"
+
+            # Off for weeks and on again: the letters that came meanwhile are
+            # not a silence.
+            mail_store.set_state(mail.LI_LAST, long_ago)
+            mail_store.set_state(mail.LI_SINCE, long_ago)
+            with linkedin_on(False):
+                mail._li_arm()
+            mail._li_arm()
+            assert mail._li_quiet() is None
+    finally:
+        notify.alert, mail._li_alerted = saved
+
+
+def test_linkedin_block_it_cannot_place_is_read_alone():
+    """A line LinkedIn adds above a title shifts every field by one. Guessed,
+    two companies' jobs would merge under a role neither of them is, and that
+    role would swallow the next one for a month."""
+    promoted = (
+        ("4610000001", "Promoted\nDevOps Engineer", "Acme", "Spain", ()),
+        ("4610000002", "Promoted\nDevOps Engineer", "Globex", "Spain", ()),
+        ("4610000003", "Integrations Lead", "Initech", "Remote", ()),
+    )
+    verdict, alert, posts = li_examine(li_letter(promoted, alert="5900001",
+                                                 subject="“n8n”: Acme - DevOps Engineer"))
+    assert verdict == "ok" and alert.shown == 3
+    assert [p.external_id for p in posts] == ["4610000001", "4610000002", "4610000003"], \
+        "not merged: nobody knows which line is the company"
+    assert posts[0].text == "Promoted\nDevOps Engineer\nAcme\nSpain" and posts[0].author is None
+    assert mail.linkedin.role_key(posts[0]) == "mail:linkedin:job:4610000001"
+    assert posts[2].author == "Initech", "the usual three lines are read as before"
+
+    # No head it knows: its lines land in the first block, which is then read
+    # the same way rather than keyed under "22 new jobs match…".
+    verdict, alert, posts = li_examine(li_letter(head="Your job alert for n8n\n22 new jobs match.",
+                                                 alert="5900002"))
+    assert verdict == "ok" and len(posts) == 4 and posts[0].author is None
+    assert "Automation Engineer - Influencers" in posts[0].text
+
+
+def test_linkedin_footer_never_reaches_the_feed_name():
+    """Off an HTML part the head and the owner's name can share a line."""
+    raw = li_letter(head="Your job alert for n8n in EU See all jobs on LinkedIn Ivan Petrov",
+                    alert="5900003")
+    _, alert, _ = li_examine(raw)
+    assert alert.title == "LinkedIn · n8n · EU"
+
+
+def test_linkedin_alert_keeps_its_name_through_a_letter_without_a_head():
+    async def go(raw):
+        with linkedin_on():
+            await mail._handle(raw, 0, collecting([]))
+
+    asyncio.run(go(li_letter(alert="5900004")))
+    asyncio.run(go(li_letter((), head="", alert="5900004")))
+    assert mail.MailSource().titles()["mail:li:5900004"] == "LinkedIn · n8n · European Union"
+
+
+def test_linkedin_job_without_an_id_is_counted_and_journalled():
+    jobs = (("4620000001", "Zapier Specialist", "NoIdCo", "Remote", ()),
+            ("4620000002", "Make Specialist", "NoIdCo", "Remote", ()))
+    raw = li_letter(jobs, alert="5900005").replace(
+        b"/comm/jobs/view/4620000002/", b"/comm/jobs/redirect/")
+    today = store.day()
+    before = store.stats_between(today, today).get("mail:li:5900005", {})
+    with linkedin_on():
+        verdict = asyncio.run(mail._handle(raw, 0, collecting([])))
+    assert verdict == "queued"
+    after = store.stats_between(today, today)["mail:li:5900005"]
+    assert after["rej:li_block"] - before.get("rej:li_block", 0) == 1
+    row = journalled("mail:li:5900005", "<5900005.email_job_alert_digest_01.2@linkedin.com>")
+    assert row["reason"] == "li_block"
 
 
 # --- the operator's commands -------------------------------------------------

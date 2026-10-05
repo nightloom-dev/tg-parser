@@ -27,6 +27,10 @@ supervise() restarts it, /list and /stats name its feeds, and every first post
 goes to `sink`. On top of the sink's own claim it keeps a topic ledger that is
 never pruned (store.mail_seen): the sink forgets a claim after a week, and a
 letter redelivered months later must not become an order again.
+
+LinkedIn job alerts are the second kind of letter, read off the same
+connection (`MAIL_LINKEDIN=1`, see linkedin.py): a letter is up to six jobs,
+and each role in it becomes a post of its own.
 """
 
 import asyncio
@@ -47,6 +51,7 @@ from typing import NamedTuple
 from ...core import notify, pipeline, registry, store
 from ...core.models import Post
 from ...core.registry import Sink
+from . import linkedin
 from . import store as mail_store
 
 log = logging.getLogger(__name__)
@@ -74,6 +79,16 @@ RETRIES = max(1, int(os.environ.get("MAIL_RETRIES", "5")))
 SELF = os.environ.get("MAIL_SELF", "nightloom")
 ALERT_AFTER = int(os.environ.get("MAIL_ALERT_AFTER", "3"))
 ALERT_EVERY = float(os.environ.get("MAIL_ALERT_EVERY", "1800"))
+# LinkedIn job alerts, forwarded into this mailbox from a personal account.
+# Off by default: until then they are foreign letters like any other.
+LINKEDIN = os.environ.get("MAIL_LINKEDIN", "0") == "1"
+# How long one role (company + title) stays a repeat. Long enough to cover the
+# same role posted city by city, short enough that a role opened again later
+# is read again.
+LI_ROLE_TTL = max(1, int(os.environ.get("MAIL_LI_ROLE_TTL", str(30 * 86400))))
+# The alerts come daily. This long without one is the forwarding in the
+# personal Gmail broken, which from here looks exactly like a quiet day.
+LI_QUIET = 36 * 3600
 
 # --- what a forum letter looks like ------------------------------------------
 # Header names are Discourse's own. Check them against a real letter before
@@ -278,57 +293,79 @@ VERDICT_LABELS = {
     "self_promo": "исполнитель рекламирует себя",
     "ours": "наш собственный пост",
     "no_topic": "письмо без id темы",
+    "li_unsigned": "LinkedIn без подписи DKIM, не принято",
+    "li_template": "незнакомое письмо LinkedIn без вакансий",
+    "li_empty": "алерт LinkedIn без вакансий: формат поменялся?",
+    "li_block": "часть вакансий LinkedIn не прочитана",
 }
 
+# What examine() says a letter belongs to: a forum, or a LinkedIn alert. Both
+# have `.source` and `.title`, which is all the loop needs of either.
+Feed = Forum | linkedin.Alert
 
-def examine(raw: bytes) -> tuple[str, Forum | None, Post | None]:
-    """What to do with one letter: (verdict, forum, post).
 
-    Verdicts, in the order they are decided: `foreign` (not one of the watched
-    lists), `not_a_post` (a digest or forum admin mail), `reply` (a post inside
-    an existing topic), `self_promo` (a contractor advertising), `ours` (our own
-    account), `no_topic` (nothing to deduplicate on) and `ok`, the only one that
-    carries a post: the first post of a topic, as the pipeline will read it.
+def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
+    """What to do with one letter: (verdict, feed, posts).
+
+    A LinkedIn alert first, by its From — cheap, and its verdicts are
+    linkedin.parse's. Then the forums, whose verdicts are, in the order they
+    are decided: `foreign` (not one of the watched lists), `not_a_post` (a
+    digest or forum admin mail), `reply` (a post inside an existing topic),
+    `self_promo` (a contractor advertising), `ours` (our own account),
+    `no_topic` (nothing to deduplicate on) and `ok`, the only one that carries
+    posts: the first post of a topic, or a post per role in a LinkedIn letter,
+    as the pipeline will read them.
     """
     try:
         msg = email.message_from_bytes(raw, policy=email.policy.default)
     except Exception:
         log.exception("unparsable letter")
-        return "unparsable", None, None
+        return "unparsable", None, []
+
+    if LINKEDIN and linkedin.is_alert(msg):
+        verdict, alert, jobs = linkedin.parse(msg, body_text(msg))
+        if verdict != "ok":
+            return verdict, alert, []
+        return verdict, alert, linkedin.posts(alert, jobs, _sent_at(msg))
 
     forum = forum_of(msg)
     if forum is None:
-        return "foreign", None, None
+        return "foreign", None, []
     if reason := first_post(msg):
-        return reason, forum, None
+        return reason, forum, []
 
     subject = _get(msg, "Subject")
     if SELF_PROMO.search(subject):
-        return "self_promo", forum, None
+        return "self_promo", forum, []
     sender = _get(msg, H_SENDER)
     # `sender and` is not redundant: with MAIL_SELF left empty, comparing two
     # empty strings would call every letter our own and drop the lot.
     if sender and sender.strip().lower() == SELF.strip().lower():
-        return "ours", forum, None
+        return "ours", forum, []
 
     # Message-Id as a fallback key: without something stable to remember, a
     # re-delivered letter would be read twice.
     topic_id = _get(msg, H_TOPIC) or _get(msg, "Message-Id")
     if not topic_id:
-        return "no_topic", forum, None
-    return "ok", forum, _post(msg, forum, subject, sender, topic_id)
+        return "no_topic", forum, []
+    return "ok", forum, [_post(msg, forum, subject, sender, topic_id)]
+
+
+def _sent_at(msg: EmailMessage) -> int:
+    """The letter's Date, which is what stage 3 judges freshness by and
+    /status measures the lag from. 0 when the letter does not say."""
+    try:
+        sent = email.utils.parsedate_to_datetime(_get(msg, "Date"))
+        # "-0000" parses without a zone, which .timestamp() would read as the
+        # server's local time. RFC 5322 means UTC by it.
+        return int((sent if sent.tzinfo else sent.replace(tzinfo=UTC)).timestamp())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return 0
 
 
 def _post(msg: EmailMessage, forum: Forum, subject: str, sender: str, topic_id: str) -> Post:
     """The first post of a topic, as the pipeline will read it."""
     title = title_of(subject, forum)
-    try:
-        sent = email.utils.parsedate_to_datetime(_get(msg, "Date"))
-        # "-0000" parses without a zone, which .timestamp() would read as the
-        # server's local time. RFC 5322 means UTC by it.
-        sent_at = (sent if sent.tzinfo else sent.replace(tzinfo=UTC)).timestamp()
-    except (TypeError, ValueError, IndexError, OverflowError):
-        sent_at = 0.0
     return Post(
         source=forum.source,
         external_id=topic_id,
@@ -344,9 +381,8 @@ def _post(msg: EmailMessage, forum: Forum, subject: str, sender: str, topic_id: 
         # The handle is the forum's own, so the forum goes with it: the same
         # name on the n8n and the Make boards is two accounts, maybe two people.
         author_id=f"{forum.key}/{sender.strip().lower()}" if sender.strip() else None,
-        # When the forum mailed it, which is what stage 3 judges freshness by
-        # and /status measures the lag from. 0 when the letter does not say.
-        created_at=int(sent_at),
+        # When the forum mailed it.
+        created_at=_sent_at(msg),
         about=forum.about,
         # For /mail and the log. Nothing in core reads it.
         raw={"title": title},
@@ -513,82 +549,133 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
     global _last_letter, _last_lag
     _last_letter = time.time()
     store.bump_platform(NAME, "letters")
-    verdict, forum, post = examine(raw)
-    if forum is None:
+    verdict, feed, posts = examine(raw)
+    if feed is None:
         # Everything else in the inbox: password resets, digests, people writing
         # to the address. Not counted against a forum, because it is not theirs
         # — but counted, because a forum that changed its List-Id lands here and
         # would otherwise vanish from every report without a trace.
         store.bump_platform(NAME, "foreign")
         return verdict
+    alert = feed if isinstance(feed, linkedin.Alert) else None
+    if alert is not None:
+        # Before anything else: an alert is a feed from its first letter on.
+        mail_store.touch_feed(alert.source, alert.title, rename=bool(alert.query))
+        if verdict == "ok":
+            # Only a letter that was read: a day of letters refused for their
+            # signature or their shape is as quiet, for orders, as no letters.
+            mail_store.set_state(LI_LAST, str(store.now()))
     # The journal is written before anything can fail below, so a letter that
     # breaks the cycle still shows up in /mail — that is precisely the one the
     # operator is looking for. Titles are only known for `ok`: every other
     # verdict is decided before examine() gets that far.
+    first = posts[0] if posts else None
+    subject = first.raw["title"] if first else ""
+    if alert is not None and first:
+        subject = f"{alert.shown}{f' из {alert.new}' if alert.new else ''}: {subject}"
     mail_store.log_letter(
-        forum.title, verdict, uid,
-        subject=post.raw["title"] if post else "",
-        sender=post.author if post else None,
-        topic_id=post.external_id if post else None,
+        feed.title, verdict, uid, subject=subject,
+        sender=first.author if first else None,
+        topic_id=first.external_id if first else None,
     )
-    # Every letter of the forum's, whatever it turns out to be. Not `seen`: the
+    # Every letter of the feed's, whatever it turns out to be. Not `seen`: the
     # sink counts that one, for what reached the models, the same as for every
     # other feed — so the gap between the two is what the headers stopped.
     # Counted per read, not per letter: a cycle that fails part-way is read
     # again. Bounded by MAIL_RETRIES, and the alternative — counting only what
     # survives — would hide the letters that never do.
-    store.bump(forum.source, "letters")
-    if post is None:
+    store.bump(feed.source, "letters")
+    if alert is not None and alert.shown:
+        # The job blocks in the letter, before roles are merged: `seen` next to
+        # it is what was left to read.
+        store.bump(feed.source, "jobs", alert.shown)
+    if alert is not None and alert.dropped:
+        # Blocks that are jobs and could not be read: lost, so said out loud.
+        # A letter with nothing else in it is journalled for its verdict below.
+        store.bump(feed.source, "rej:li_block", alert.dropped)
+        if posts:
+            _journal(raw, uid, feed, "li_block")
+    if not posts:
         # Every verdict, not only self_promo: "forty letters, two orders" is a
         # question /stats can only answer if it can say the other thirty-eight
         # were replies. `self_promo` lands in the same bucket a freelancer
         # advertising in a Telegram chat does.
-        store.bump(forum.source, f"rej:{verdict}")
+        store.bump(feed.source, f"rej:{verdict}")
         if verdict in JOURNALLED:
-            _journal(raw, uid, forum, verdict)
+            _journal(raw, uid, feed, verdict)
         return verdict
-    key = topic_key(post)
-    if not mail_store.claim_topic(key):
-        store.bump(forum.source, "dupes")
-        return "dupe"
-    try:
+    queued = 0
+    for post in posts:
+        # A LinkedIn role is a repeat for a while, a forum topic for good.
+        key = linkedin.role_key(post) if alert is not None else topic_key(post)
+        if not mail_store.unseen(key, LI_ROLE_TTL if alert is not None else None):
+            store.bump(feed.source, "dupes")
+            if alert is not None:
+                # Unlike a topic, a role is a guess about two jobs being one,
+                # and the journal is where a wrong guess can be found.
+                pipeline.skipped(post, "li_repeat", key)
+            continue
+        # Claimed after the queue took it, not before (see mail_store.unseen).
+        # A sink that raises leaves nothing claimed for this post, and the
+        # next read of the letter tries it again; the posts before it in the
+        # same letter are claimed, and are dupes then.
         fresh = await sink(post)
-    except BaseException:
-        # The queue did not take it, or took it and failed after: either way the
-        # next read of the letter tries again, and the sink's own claim answers
-        # for a post it already has. A topic left claimed here would be an order
-        # lost in silence.
-        mail_store.release_topic(key)
-        raise
-    if not fresh:
-        # Claimed by the sink but not by the ledger: the second read of a letter
-        # whose first read failed after the queue already had it.
-        store.bump(forum.source, "dupes")
-        return "dupe"
-    if post.created_at:
-        _last_lag = time.time() - post.created_at
-    log.info("new topic %s · %s", key, post.raw["title"][:80])
-    return "queued"
+        if alert is not None:
+            mail_store.claim_role(key, LI_ROLE_TTL)
+        else:
+            mail_store.claim_topic(key)
+        if not fresh:
+            # Claimed by the sink but not by the ledger: the second read of a
+            # letter whose first read failed after the queue already had it.
+            store.bump(feed.source, "dupes")
+            continue
+        queued += 1
+        if post.created_at:
+            _last_lag = time.time() - post.created_at
+        log.info("new %s %s · %s", "role" if alert else "topic", key, post.raw["title"][:80])
+    return "queued" if queued else "dupe"
 
 
 # The verdicts that are a judgement about a first post, and so could be wrong
 # about an order: a subject that only reads like a contractor's, a topic
 # without the header that names it. Their whole text goes to the journal, so a
 # client the word list took for a freelancer can be found. Replies, digests and
-# our own posts are what the headers settle beyond doubt.
-JOURNALLED = frozenset({"self_promo", "no_topic"})
+# our own posts are what the headers settle beyond doubt. A LinkedIn letter
+# that was not read — unsigned, an unknown kind, or no jobs where there should
+# be some — is the same: the one to find by eye when the format changes.
+JOURNALLED = frozenset({"self_promo", "no_topic", "li_unsigned", "li_template", "li_empty"})
+# mail_state keys: when the last LinkedIn letter was read, and when reading
+# them was switched on — the silence is counted from the later of the two.
+LI_LAST, LI_SINCE = "li_last", "li_since"
 
 
-def _journal(raw: bytes, uid: int, forum: Forum, verdict: str) -> None:
+def _journal(raw: bytes, uid: int, feed: Feed, verdict: str) -> None:
     try:
         msg = email.message_from_bytes(raw, policy=email.policy.default)
         subject = _get(msg, "Subject")
-        topic_id = _get(msg, H_TOPIC) or _get(msg, "Message-Id") or f"uid:{uid}"
-        post = _post(msg, forum, subject, _get(msg, H_SENDER), topic_id)
+        if isinstance(feed, Forum):
+            topic_id = _get(msg, H_TOPIC) or _get(msg, "Message-Id") or f"uid:{uid}"
+            post, note = _post(msg, feed, subject, _get(msg, H_SENDER), topic_id), subject
+        else:
+            post, note = _li_skipped(msg, feed, subject, uid), _get(msg, "X-LinkedIn-Template")
     except Exception:
         log.warning("letter %s: could not be read for the journal", uid, exc_info=True)
         return
-    pipeline.skipped(post, verdict, subject)
+    pipeline.skipped(post, verdict, note)
+
+
+def _li_skipped(msg: EmailMessage, feed: linkedin.Alert, subject: str, uid: int) -> Post:
+    """A LinkedIn letter that was not read, as the journal keeps it: the
+    subject and whatever jobs could be made out, a line each. Never the body —
+    its links carry tokens and its footer the account owner's name."""
+    _, _, jobs = linkedin.parse(msg, body_text(msg))
+    return Post(
+        source=feed.source,
+        external_id=_get(msg, "Message-Id") or f"uid:{uid}",
+        text="\n".join([subject, *(f"{j.title} · {j.company} · {j.location}" for j in jobs)]),
+        url=f"https://www.linkedin.com/jobs/view/{jobs[0].job_id}/" if jobs else "",
+        created_at=_sent_at(msg),
+    )
 
 
 async def _cycle(sink: Sink) -> None:
@@ -626,6 +713,9 @@ _alerted_at: float | None = None
 # the wait is the pipeline's, and /status shows the queue for that.
 _last_letter = 0.0
 _last_lag: float | None = None
+# Whether the admins have been told LinkedIn went quiet. In memory: after a
+# restart a silence still going is worth one more message.
+_li_alerted = False
 
 
 def _mailbox_error(exc: BaseException) -> bool:
@@ -667,6 +757,44 @@ async def _health(exc: BaseException | None) -> None:
     )
 
 
+def _li_quiet() -> float | None:
+    """How long since a LinkedIn letter was last read, if that is too long.
+    Counted from the switch-on when none has been since: a forward broken
+    from the first day is the same silence."""
+    if not LINKEDIN:
+        return None
+    since = max(int(mail_store.state(key) or 0) for key in (LI_LAST, LI_SINCE))
+    if not since:
+        return None
+    quiet = time.time() - since
+    return quiet if quiet > LI_QUIET else None
+
+
+def _li_arm() -> None:
+    """Start the silence clock when LinkedIn reading is switched on, the first
+    time or again after a spell off: the letters that came while it was off
+    are not a silence, and none at all from the first day is one."""
+    was = mail_store.state("li_on") == "1"
+    if LINKEDIN and not was:
+        mail_store.set_state(LI_SINCE, str(store.now()))
+    if LINKEDIN != was:
+        mail_store.set_state("li_on", "1" if LINKEDIN else "0")
+
+
+async def _li_health() -> None:
+    """Silence from LinkedIn is the forwarding broken, and nobody asks /status
+    about a feed that is merely quiet. Once per silence, again after it."""
+    global _li_alerted
+    quiet = _li_quiet()
+    if quiet is not None and not _li_alerted:
+        await notify.alert(
+            f"🚨 <b>LinkedIn: ни одного прочитанного письма</b> {registry.span(quiet)}.\n"
+            "Алерты приходят каждый день — проверь пересылку из личного Gmail"
+            f" в {html.escape(USER)} и /mail: письма могут приходить и отсеиваться."
+        )
+    _li_alerted = quiet is not None
+
+
 class MailSource:
     name = NAME
 
@@ -681,16 +809,25 @@ class MailSource:
             raise SystemExit(f"MAIL_POLL {POLL} is too eager for one mailbox")
 
     def titles(self) -> dict[str, str]:
-        return {forum.source: forum.title for forum in FORUMS}
+        # The alerts whatever MAIL_LINKEDIN says now: their days in /stats
+        # still need a name after it is switched off.
+        return {
+            **{forum.source: forum.title for forum in FORUMS},
+            **{row["source"]: row["title"] for row in mail_store.feeds()},
+        }
 
     def describe(self) -> list[str]:
+        now = time.time()
         return [
-            f"{html.escape(forum.title)} · <code>{forum.source}</code>"
-            for forum in FORUMS
+            *(f"{html.escape(forum.title)} · <code>{forum.source}</code>" for forum in FORUMS),
+            *(f"{html.escape(row['title'])} · <code>{row['source']}</code>"
+              f" · письмо {registry.span(now - row['last_at'])} назад"
+              for row in mail_store.feeds()),
         ]
 
     def legend(self) -> list[str]:
-        return ["Письма с форумов: новые темы разбираются моделями, как сообщения из чатов"]
+        return [("Письма с форумов и алерты LinkedIn: новые темы и роли разбираются"
+                 " моделями, как сообщения из чатов")]
 
     def vitals(self) -> list[str]:
         """Under the mailbox's line in /status: the last letter and today's cycles."""
@@ -707,6 +844,12 @@ class MailSource:
         # Failures first, a line of their own, and only when there were any.
         warnings = ([f"⚠️ неудачных циклов: {ops['cycle_fail']}"]
                     if ops.get("cycle_fail") else [])
+        if (quiet := _li_quiet()) is not None:
+            warnings.append(f"⚠️ LinkedIn молчит {registry.span(quiet)}: проверь пересылку")
+        elif LINKEDIN:
+            last = int(mail_store.state(LI_LAST) or 0)
+            line += (f" · LinkedIn {registry.span(time.time() - last)} назад" if last
+                     else " · от LinkedIn писем ещё не было")
         return [*warnings, head, line]
 
     def letters(self, limit: int = 10) -> list[str]:
@@ -741,8 +884,8 @@ class MailSource:
 
     async def run(self, sink: Sink) -> None:
         """Read the mailbox forever, handing every new topic to `sink`."""
-        log.info("reading %s as %s every %ss · forums: %s", FOLDER, USER, POLL,
-                 ", ".join(forum.key for forum in FORUMS))
+        log.info("reading %s as %s every %ss · forums: %s · LinkedIn alerts %s", FOLDER, USER,
+                 POLL, ", ".join(forum.key for forum in FORUMS), "on" if LINKEDIN else "off")
         while True:
             try:
                 store.bump_platform(NAME, "cycle")
@@ -770,9 +913,11 @@ class MailSource:
                 # inbox is not a failure and must still read as alive.
                 registry.beat(NAME)
                 await _health(None)
+                await _li_health()
             await asyncio.sleep(POLL)
 
 
 def build() -> MailSource:
     mail_store.install()
+    _li_arm()
     return MailSource()
