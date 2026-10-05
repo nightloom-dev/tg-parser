@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS targets (
     thread_id INTEGER NOT NULL DEFAULT 0,
     title     TEXT,
     added_at  INTEGER NOT NULL,
+    kind      TEXT NOT NULL DEFAULT 'orders',  -- orders | vacancies
     PRIMARY KEY (chat_id, thread_id)
 );
 
@@ -138,7 +139,7 @@ CREATE TABLE IF NOT EXISTS stats (
                                 -- ('reddit': polls, errors — see bump_platform),
                                 -- or GLOBAL ('') for process-wide bookkeeping:
                                 -- the recap, and the models (see llm_stats)
-    kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe
+    kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe | vacancies
                                 -- | replies | pitched | dupes | dropped
                                 -- | unparsed | failed | blocked | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
@@ -326,6 +327,9 @@ def connect() -> sqlite3.Connection:
         ("pending", "fails", "INTEGER NOT NULL DEFAULT 0"),
         ("pending", "strikes", "INTEGER NOT NULL DEFAULT 0"),
         ("pending", "not_before", "REAL NOT NULL DEFAULT 0"),
+        # Every topic bound before vacancies had a feed of their own was an
+        # order feed.
+        ("targets", "kind", "TEXT NOT NULL DEFAULT 'orders'"),
     ):
         if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -558,10 +562,14 @@ def list_subscribers() -> list[int]:
     return [r["user_id"] for r in _db.execute("SELECT user_id FROM subscribers")]
 
 
-def add_target(chat_id: int, thread_id: int, title: str | None) -> bool:
+def add_target(chat_id: int, thread_id: int, title: str | None, kind: str = "orders") -> bool:
+    """Bind a topic to one feed, `orders` or `vacancies`. A topic carries one:
+    binding it to the other moves it. False when it was bound so already."""
     cur = _db.execute(
-        "INSERT OR IGNORE INTO targets (chat_id, thread_id, title, added_at) VALUES (?,?,?,?)",
-        (chat_id, thread_id, title, now()),
+        "INSERT INTO targets (chat_id, thread_id, title, added_at, kind) VALUES (?,?,?,?,?)"
+        " ON CONFLICT(chat_id, thread_id) DO UPDATE SET kind = excluded.kind,"
+        " title = excluded.title WHERE kind != excluded.kind",
+        (chat_id, thread_id, title, now(), kind),
     )
     _db.commit()
     return cur.rowcount > 0
@@ -573,8 +581,11 @@ def remove_target(chat_id: int, thread_id: int) -> bool:
     return cur.rowcount > 0
 
 
-def list_targets() -> list[sqlite3.Row]:
-    return _db.execute("SELECT * FROM targets").fetchall()
+def list_targets(kind: str | None = None) -> list[sqlite3.Row]:
+    """Every bound topic, or those of one feed."""
+    if kind is None:
+        return _db.execute("SELECT * FROM targets").fetchall()
+    return _db.execute("SELECT * FROM targets WHERE kind = ?", (kind,)).fetchall()
 
 
 # --- orders ------------------------------------------------------------------
@@ -586,24 +597,36 @@ _NOT_BLOCKED = ("IFNULL(json_extract(payload, '$.author.key'), '')"
                 " NOT IN (SELECT author FROM blocked)")
 
 
-def recent_orders(window: int, limit: int = 600) -> list[sqlite3.Row]:
+def _side(vacancy: bool | None) -> tuple[str, tuple]:
+    """Orders on one side of the vacancies' feed, as SQL: a vacancy and an order
+    share no destination, so one folded into the other's card is a card nobody
+    in its own feed ever sees. None is both sides."""
+    if vacancy is None:
+        return "", ()
+    return " AND (json_extract(payload, '$.tier') IS 'v') = ?", (int(vacancy),)
+
+
+def recent_orders(window: int, limit: int = 600, vacancy: bool | None = None
+                  ) -> list[sqlite3.Row]:
     """Dedup candidates, newest first — the most likely match is the most recent."""
+    side, args = _side(vacancy)
     return _db.execute(
-        f"SELECT id, norm, client FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}"
+        f"SELECT id, norm, client FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}{side}"
         " ORDER BY id DESC LIMIT ?",
-        (now() - window, limit),
+        (now() - window, *args, limit),
     ).fetchall()
 
 
-def order_by_hash(text_hash: str, window: int) -> int | None:
+def order_by_hash(text_hash: str, window: int, vacancy: bool | None = None) -> int | None:
     """The order this exact message already produced, if it is still in window
     and its author is not blocked."""
     if not text_hash:
         return None
+    side, args = _side(vacancy)
     row = _db.execute(
-        f"SELECT id FROM orders WHERE text_hash=? AND created_at > ? AND {_NOT_BLOCKED}"
+        f"SELECT id FROM orders WHERE text_hash=? AND created_at > ? AND {_NOT_BLOCKED}{side}"
         " ORDER BY id DESC LIMIT 1",
-        (text_hash, now() - window),
+        (text_hash, now() - window, *args),
     ).fetchone()
     return int(row["id"]) if row else None
 

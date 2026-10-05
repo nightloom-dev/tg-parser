@@ -12,10 +12,12 @@ share everything downstream of the read:
 one normalised post, one classifier, one strict gate, one dedup ledger, one feed.
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
-shaped through. Stage 2 is the strict gate: a clean order goes to the group feed
-and to DMs, a doubtful one goes to DMs only, and anything it rejects as not
-work we take (self-promo, ads, digests, bait, non-dev roles, in-house jobs) is
-counted in `/stats` but never delivered.
+shaped through, staff vacancies in IT included. Stage 2 is the strict gate: a
+clean order goes to the group feed and to DMs, a doubtful one goes to DMs only,
+a staff vacancy goes to a topic of its own — the team offers that employer a
+contractor instead of a hire — and anything it rejects as not work we take
+(self-promo, ads, digests, bait, non-dev roles) is counted in `/stats` but never
+delivered.
 
 Every order that survives all of that and turns out to be new also gets a
 drafted first message to the client, one button-tap away from the card, and a
@@ -415,7 +417,7 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 | `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
 | `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
 | `/last [n]` | anywhere | admin | redraw the newest order cards |
-| `/bind`, `/unbind` | inside the target topic | admin | post orders into this group topic |
+| `/bind [orders\|vacancies]`, `/unbind` | inside the target topic | admin | post orders into this group topic — or, with `vacancies`, staff vacancies instead |
 | `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
 | `/blocked` | anywhere | admin | every author «Блок» was pressed on: name, key, who blocked and when |
@@ -437,7 +439,9 @@ menu until they do, which is the same reason alerts cannot reach them either.
 `/bind` reads `chat_id` and `message_thread_id` off the message it is sent in,
 so there are no ids to look up by hand. In a group without topics it binds the
 group itself. It posts a probe first and only writes the binding down if that
-went through: "Привязано" means "checked", not "noted".
+went through: "Привязано" means "checked", not "noted". A topic carries one
+feed: `/bind vacancies` in an orders topic moves it to vacancies, and plain
+`/bind` moves it back; the answer says which feed stops arriving there.
 
 `/add` and `/remove` go to whichever source the argument belongs to: `r/…`,
 `/r/…`, a reddit URL or a `reddit:` key is Reddit's, anything else is a
@@ -565,6 +569,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `smart` | got a verdict from stage 2 on the expensive model |
 | `orders` | became a new tier-A order |
 | `maybe` | became a new tier-B card (DMs only) |
+| `vacancies` | became a new tier-V card: a staff vacancy, to the vacancies' topics only |
 | `replies` | got a drafted reply to the client |
 | `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
@@ -572,7 +577,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
 | `failed` | was an order, and the card never reached a destination — only the mailbox's old direct path counted this; kept so its history still reads |
-| `rej:<reason>` | why it was refused — stage 2's reason, or the mailbox's header verdict |
+| `rej:<reason>` | why it was refused — stage 2's reason, or the mailbox's header verdict; a vacancy delivered to its own feed is `vacancies`, not `rej:vacancy` |
 
 `failed` is deliberately not `dropped`: those above it were never orders, this
 one was and was lost on the way out, and counting the two together is how an
@@ -675,11 +680,11 @@ the criteria belong. It returns two extra fields:
   | Reason | What it catches |
   |---|---|
   | `not_dev` | SMM, ads, copywriting, SEO, mass-mailing, standalone/presentation design, marketplace managers, support — but building an automation *for* any of those (n8n, Make, Zapier) is development |
-  | `vacancy` | full-time in-house employment, even for a developer |
   | `ad` | course or channel promos, service offers, affiliate posts |
   | `self_promo` | a freelancer or studio advertising themselves, or a CV |
   | `digest` | several unrelated openings in one post — not one order |
   | `no_task` | money and urgency but no deliverable: the classic bait |
+  | `vacancy` | a hire onto the client's own staff — an open-ended salaried position, full-time or part-time, office or remote — even for a developer. Work for a set term or result (a project, N months, hourly or fixed-price, a contract, ГПХ, B2B, outstaffing) is an order whatever else it says, and when unsure it is an order. Last on purpose: it is the one reason delivered, so a digest of openings, a recruiter's ad or bait dressed as a job takes its own reason first |
 
 * `dev_evidence` — a fragment copied verbatim out of the message that names the
   thing to build or the stack to build it with.
@@ -689,13 +694,22 @@ the text the model was actually shown. That second half is the part a model
 cannot fake: an ad for WhatsApp-blasting work has no buildable deliverable to
 cite, so it lands in tier B however confidently it was written.
 
-Reasons in `DROP_REASONS` (default: all six) end delivery there — the counter
-still moves, no card is sent. `vacancy` used to stay deliverable as a tier-B card
-in DMs, on the grounds that an in-house dev role is still IT; every one of them
-scored 1/5, since the team takes orders and subcontracts, not jobs. Take it out
-of `DROP_REASONS` to get those cards back, or set the variable to nothing to
-deliver every reject as tier B. What is left in tier B by default is a card with
+Reasons in `DROP_REASONS` (default: all but `vacancy`) end delivery there —
+the counter still moves, no card is sent. Set the variable to nothing to
+deliver every reject as tier B, and `vacancy` as tier V. What is left in tier B by default is a card with
 no reject and no verbatim quote.
+
+`vacancy` is tier V instead: a staff role in IT — full-time, part-time, office
+or remote — is not work the team takes as it stands, but an employer looking
+for one is a client to offer a contractor. Its card opens with
+«💼 Вакансия» and goes to the topics bound with `/bind vacancies`, never to the
+orders' feed or a DM. It gets no score — the profile reads a staff role as 1/5
+— and no draft. With no such topic bound it is stored and counted and goes
+nowhere: `/status` says so, and the admins get a DM about it once a day. Putting `vacancy` back in `DROP_REASONS` turns
+stage 1's prompt back to what it was, vacancies always no, so stage 2 is not
+billed for them either. Dedup keeps to one side
+of that line: a vacancy repeats only a vacancy and an order only an order, since
+a repost folded into the other feed's card is one its own feed never sees.
 
 ## Models and providers
 
@@ -1432,7 +1446,7 @@ answers; `--runs` repeats it and flags the posts whose verdict moves;
 `--shuffle SEED` reorders the stage-1 batches, each post keeping its context;
 `--min-recall 0.95` exits 1 below that, or when nothing could be measured, for
 holding a prompt edit to a number. A reason label the configuration does not
-drop (`vacancy` taken out of `DROP_REASONS`) is expected as a tier-B card.
+drop is expected as a card: tier B, or tier V for `vacancy`.
 What an answer means for delivery is read through `pipeline.stage_2_outcome`,
 the same function the pipeline uses.
 

@@ -11,7 +11,8 @@ row of dump_all.py's journal.jsonl — plus:
           a reason     one of stage 2's rejects ("vacancy", "digest", ...): work,
                        but not work the team takes. Turned away when the reason
                        is in DROP_REASONS, delivered as tier B when it is not —
-                       the run expects whichever this configuration does
+                       tier V for "vacancy", to its own feed — the run expects
+                       whichever this configuration does
   accept  optional: other reasons that count as right for a reason label, where
           the prompt's own order of reasons makes either defensible
   note    optional: why it is labelled so
@@ -148,10 +149,14 @@ async def _run(posts, stages: set[int], args) -> list[dict]:
     return [{"stage1": a, "stage2": b} for a, b in zip(first, second, strict=True)]
 
 
-def _delivered(result: dict) -> bool | None:
+def _delivered(result: dict, label: str) -> bool | None:
     """Whether the bot would have sent a card: None when a stage it needed
     gave no verdict. A stage-1 "no" settles it whatever stage 2 did: the bot
-    never asks stage 2 about that post."""
+    never asks stage 2 about that post.
+
+    A post that should get a card gets one only in its own feed: an order read
+    as a vacancy reaches the vacancies' topics alone, and the other way round.
+    A post that should get none got one whatever the feed."""
     a, b = result["stage1"], result["stage2"]
     if a is not None:
         if a["passed"] is False:
@@ -161,7 +166,9 @@ def _delivered(result: dict) -> bool | None:
     if b is not None:
         if b["outcome"] == "error":
             return None
-        return b["outcome"] == "order"
+        if b["outcome"] != "order":
+            return False
+        return not _wanted(label) or (b["tier"] == "v") == (label == "vacancy")
     return True
 
 
@@ -172,7 +179,7 @@ def _summary(name: str, rows: list[dict], runs: list[list[dict]], stages: set[in
     for i, row in enumerate(rows):
         results = [run[i] for run in runs]
         positive = _wanted(row["label"])
-        seen = [_delivered(r) for r in results]
+        seen = [_delivered(r, row["label"]) for r in results]
         answered = [d for d in seen if d is not None]
         kind = "pos" if positive else "neg"
         stats[kind] += len(results)
@@ -215,7 +222,7 @@ def _summary(name: str, rows: list[dict], runs: list[list[dict]], stages: set[in
             print(f"  orders through stage 1       {pct('pos_s1_passed', 'pos_s1')}")
         if stats["pos_s2"]:
             print(f"  orders through stage 2       {pct('pos_s2_passed', 'pos_s2')}"
-                  f"   (tier a {stats['tier_a']}, b {stats['tier_b']})")
+                  f"   (tier a {stats['tier_a']}, b {stats['tier_b']}, v {stats['tier_v']})")
         if stages == {1, 2}:
             print(f"  orders delivered, end to end {pct('pos_delivered', 'pos_answered')}")
     if stats["neg"]:

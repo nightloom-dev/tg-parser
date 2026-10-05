@@ -213,11 +213,12 @@ class Config:
 
     # --- what stage 2's verdicts mean ---
     # Reasons that mean "not work we take": dropped outright, never delivered.
-    # `vacancy` included — the team takes orders and subcontracts, not jobs, and
-    # every in-house role that reached a private chat scored 1/5. Validated
-    # against llm.REJECT_REASONS at import of that module, which is where the
-    # list itself lives.
-    drop_reasons = frozenset(words("DROP_REASONS", "not_dev vacancy ad self_promo digest no_task"))
+    # Not `vacancy`: a staff role in IT goes to the topics bound with
+    # /bind vacancies, where the team offers to do the job as a contractor.
+    # Add it back to drop vacancies as before. Validated against
+    # llm.REJECT_REASONS at import of that module, which is where the list
+    # itself lives.
+    drop_reasons = frozenset(words("DROP_REASONS", "not_dev ad self_promo digest no_task"))
 
     # --- auto-drafted replies ---
     # Which tiers get a ready-to-send first message to the client. Empty turns

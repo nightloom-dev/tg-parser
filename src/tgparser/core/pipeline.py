@@ -1,7 +1,8 @@
 """Queue consumer: batch classify -> parse -> dedup -> score + draft -> notify.
 
 Stage 2 tiers what it parses: tier A is a clean order and goes everywhere, tier B
-is doubtful and goes to private chats only. Anything rejected for a reason in
+is doubtful and goes to private chats only, tier V is a staff vacancy and goes to
+the topics bound for vacancies only. Anything rejected for a reason in
 llm.DROP_REASONS is not delivered at all.
 
 Dedup runs twice, on purpose. The exact hash of the message is checked *before*
@@ -67,6 +68,10 @@ STRIKES = 3
 # bad day a provider fails at random, and a post that was only unlucky is
 # read on one of these, until the retention sweep gives it up after a week.
 STRUCK_OUT_EVERY = 6 * 3600
+
+
+# What a new order is counted as in `stats`, by its tier.
+TIER_COUNTERS = {"a": "orders", "b": "maybe", "v": "vacancies"}
 
 
 class NoVerdict(Exception):
@@ -247,9 +252,14 @@ async def _show_links(order_id: int, links: list[str] | None) -> None:
 
 
 async def _collapse(post: Post, text_hash: str) -> bool:
-    """Fold a verbatim repost into its original before stage 2 is billed for it."""
+    """Fold a verbatim repost into its original before stage 2 is billed for it.
+
+    Into an order only, never a vacancy: the same words posted elsewhere, with
+    other context around them, may read as an order this time, and folded into
+    the vacancy's card it would never reach the orders' feed. A vacancy repost
+    costs one stage-2 read and is folded after it (dedup.match)."""
     async with _publish_lock:
-        existing = store.order_by_hash(text_hash, cfg.dedup_window)
+        existing = store.order_by_hash(text_hash, cfg.dedup_window, vacancy=False)
         links = _fold(existing, post) if existing is not None else None
     if existing is None:
         return False
@@ -271,7 +281,7 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         _journal(post, "empty")
         return
     async with _publish_lock:
-        found = dedup.match(norm, text_hash, payload.get("client"))
+        found = dedup.match(norm, text_hash, payload.get("client"), payload.get("tier") == "v")
         existing = found[0] if found else None
         if found is not None:
             links = _fold(existing, post)
@@ -280,7 +290,7 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                 norm, payload, [post.url], text_hash, dedup.client_key(payload.get("client")),
                 post.text, pending_id=_current.get(),
             )
-            store.bump(post.source, "orders" if payload.get("tier") == "a" else "maybe")
+            store.bump(post.source, TIER_COUNTERS.get(str(payload.get("tier")), "maybe"))
     if found is not None:
         _journal(post, "dup", order_id=existing,
                  dup={"order": existing, "how": found[1], "ratio": found[2]})
@@ -376,10 +386,13 @@ async def _handle(post: Post) -> None:
         log.info("%s: not an offer of work", post.source)
         return
     if reason:
-        # Per-reason, so /stats can show what the strict gate is actually catching.
-        store.bump(post.source, f"rej:{reason}")
+        if outcome != "order" or reason != "vacancy":
+            # Per-reason, so /stats can show what the strict gate is actually
+            # catching. A vacancy on its way to its own feed is no catch: it is
+            # counted `vacancies` once it turns out to be new.
+            store.bump(post.source, f"rej:{reason}")
         if outcome == "rejected":
-            # Not work we take: self-promo, ads, digests, bait, non-dev roles, jobs.
+            # Not work we take: self-promo, ads, digests, bait, non-dev roles.
             # Counted, not delivered — nobody wants these in either feed.
             log.info("%s: rejected as %s, not delivered", post.source, reason)
             return

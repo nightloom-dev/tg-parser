@@ -214,6 +214,8 @@ def _quiet(payload: dict) -> bool:
 def _head(payload: dict) -> str:
     """The score and what the order is: the line a notification shows."""
     title = html.escape(_title(payload))
+    if payload.get("tier") == "v":
+        return f"💼 <b>Вакансия · {title}</b>"
     if score := payload.get("score"):
         n = score.get("n")
         # ⏳ next to the score it qualifies: at the end of a long title it
@@ -553,6 +555,8 @@ COUNTER_LABELS = (
     ("smart", "разобрано"),
     ("orders", "заказов"),
     ("maybe", "спорных"),
+    # Staff vacancies in IT, to their own topics: offered a contractor instead.
+    ("vacancies", "вакансий"),
     ("replies", "черновиков"),
     # Orders somebody pressed «Отписал» on, filed on the day the order came:
     # how many of this range's orders were worth writing to, not only found.
@@ -822,7 +826,8 @@ def _overview(
 
     blocks.append(
         InputRichBlockFooter(
-            text="Заказы уходят в привязанные ветки и в личку, спорные — только в личку. "
+            text="Заказы уходят в привязанные ветки и в личку, спорные — только в личку, "
+            "вакансии — только в ветки для вакансий. "
             "«Отписали» — заказы с нажатой «Отписал», по дню, когда заказ пришёл."
             + (f" {note}" if note else "")
         )
@@ -1012,8 +1017,12 @@ def _destinations(tier: str = "a") -> list[tuple[int, int]]:
     """(chat_id, thread_id) pairs. thread_id 0 means no topic.
 
     Tier B never reaches a bound group: those feeds are read by a whole team, and
-    a doubtful card there costs more attention than it saves."""
-    dests = [(t["chat_id"], t["thread_id"]) for t in store.list_targets()] if tier == "a" else []
+    a doubtful card there costs more attention than it saves. Tier V — a staff
+    vacancy — goes to the topics bound with /bind vacancies and nowhere else."""
+    if tier == "v":
+        return [(t["chat_id"], t["thread_id"]) for t in store.list_targets("vacancies")]
+    dests = ([(t["chat_id"], t["thread_id"]) for t in store.list_targets("orders")]
+             if tier == "a" else [])
     dests += [(uid, 0) for uid in store.list_subscribers()]
     return dests
 
@@ -1052,7 +1061,8 @@ async def _send(
                 f"⚠️ <b>Отвалилась доставка</b>\nTelegram отказал в отправке в "
                 f"<code>{where}</code>, привязка снята. Бота выгнали из группы, "
                 "удалили ветку или заблокировали в личке.\n\n"
-                "Вернуть: /bind внутри нужной ветки."
+                "Вернуть: /bind внутри нужной ветки, /bind vacancies — если это "
+                "была ветка вакансий."
             )
     except TelegramBadRequest:
         log.exception("send failed for %s/%s", chat_id, thread_id)
@@ -1141,9 +1151,30 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         # group feed by design, so an operator with no private /start gets
         # silence that looks exactly like "no orders today".
         log.warning(
-            "order %s (tier %s) reached no destination — /bind a topic or /start in private",
-            order_id, tier,
+            "order %s (tier %s) reached no destination — %s", order_id, tier,
+            "/bind vacancies in a topic" if tier == "v" else "/bind a topic or /start in private",
         )
+        if tier == "v":
+            await _vacancies_unbound()
+
+
+# The day the admins were last told vacancies have nowhere to go. In memory: a
+# restart may say it once more that day, which is cheaper than a column.
+_unbound_told: str | None = None
+
+
+async def _vacancies_unbound() -> None:
+    """A vacancy card that reached no topic, said to the admins once a day: the
+    log alone is nobody's, and every card after this one goes nowhere too."""
+    global _unbound_told
+    if _unbound_told == (today := store.day()):
+        return
+    _unbound_told = today
+    await alert(
+        "⚠️ <b>Вакансиям некуда идти</b>\nНи одна ветка не привязана через "
+        "/bind vacancies: карточки вакансий сохраняются, но никуда не уходят.\n\n"
+        "Привяжи ветку или верни vacancy в DROP_REASONS."
+    )
 
 
 # One redraw of an order's cards at a time. Two at once — a tap and the tap
@@ -1438,7 +1469,7 @@ ADMIN_COMMANDS = (
     ("remove", "@chat | id | r/sub — убрать источник"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя — разблокировать автора"),
-    ("bind", "привязать ветку (внутри ветки)"),
+    ("bind", "[vacancies] — привязать ветку к заказам или к вакансиям (внутри ветки)"),
     ("unbind", "отвязать ветку"),
 )
 
@@ -1451,7 +1482,8 @@ def help_text(admin: bool) -> str:
         "<h3>🤖 Что умеет бот</h3>",
         "<p>Бот ищет заказы в подключённых источниках и присылает карточки.</p>",
         "<p>Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
-        "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые.</p>",
+        "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые, "
+        "а вакансии в штат — только в ветки для вакансий.</p>",
     ]
     if cfg.score_tiers:
         out += [
@@ -1579,11 +1611,21 @@ async def cmd_stop(m: Message) -> None:
     await m.answer("Подписка выключена: заказы сюда больше не приходят. Включить снова — /start.")
 
 
+# What /bind takes, by feed: the word after it, and what the topic gets.
+BIND_FEEDS = {"": ("orders", "заказы"), "orders": ("orders", "заказы"),
+              "vacancies": ("vacancies", "вакансии")}
+
+
 @dp.message(Command("bind"))
-async def cmd_bind(m: Message) -> None:
-    """Run inside the target topic — chat and thread ids are read off the message."""
+async def cmd_bind(m: Message, command: CommandObject) -> None:
+    """Run inside the target topic — chat and thread ids are read off the message.
+    `/bind vacancies` makes it the vacancies' feed instead of the orders'."""
     if not await _admin_only(m):
         return
+    if (feed := BIND_FEEDS.get((command.args or "").strip().lower())) is None:
+        await m.answer("Ветка для заказов — /bind, для вакансий — /bind vacancies.")
+        return
+    kind, what = feed
     if m.chat.type == ChatType.PRIVATE:
         await m.answer("Отправь /bind внутри нужной ветки группы.")
         return
@@ -1595,15 +1637,23 @@ async def cmd_bind(m: Message) -> None:
     # Prove the bot can post here before promising that it will. "Привязано"
     # used to mean "written down": the first card then failed and _send dropped
     # the binding silently, so the feed simply never started.
-    if await _send(m.chat.id, thread_id, "Проверка связи — сюда пойдут заказы.") is None:
+    if await _send(m.chat.id, thread_id, f"Проверка связи — сюда пойдут {what}.") is None:
         await m.answer(
             f"Не привязано: не могу писать {into}. Дай боту право отправлять "
-            "сообщения в этой ветке и повтори /bind."
+            f"сообщения в этой ветке и повтори /bind{' vacancies' if kind == 'vacancies' else ''}."
         )
         return
     title = m.chat.title or str(m.chat.id)
-    added = store.add_target(m.chat.id, thread_id, title)
-    await m.answer(f"{'Привязано' if added else 'Уже привязано'}: {where}.")
+    # A topic carries one feed, so binding it to the other takes it off the
+    # first: said out loud, or an orders topic stops getting orders unannounced.
+    was = next((t["kind"] for t in store.list_targets()
+                if (t["chat_id"], t["thread_id"]) == (m.chat.id, thread_id)), None)
+    added = store.add_target(m.chat.id, thread_id, title, kind)
+    if added and was is not None:
+        gone = next(label for k, label in BIND_FEEDS.values() if k == was)
+        await m.answer(f"Перепривязано: {where} — теперь {what}, {gone} сюда больше не придут.")
+        return
+    await m.answer(f"{'Привязано' if added else 'Уже привязано'}: {where}, {what}.")
 
 
 @dp.message(Command("unbind"))
@@ -1904,7 +1954,11 @@ def status_lines() -> list[str]:
         # is ignored there, and showing it here would report a gate that is off.
         f"не доставляются: {e(', '.join(sorted(llm.DROP_REASONS))) or '—'}"
         + (f" · не понял: {e(', '.join(sorted(ignored)))}"
-           if (ignored := cfg.drop_reasons - llm.DROP_REASONS) else ""),
+           if (ignored := cfg.drop_reasons - llm.DROP_REASONS) else "")
+        # Delivered and bound nowhere: every one is stored, counted and sent to
+        # nobody, which otherwise only the log says.
+        + (" · ⚠️ вакансиям некуда идти: /bind vacancies в нужной ветке"
+           if "vacancy" not in llm.DROP_REASONS and not store.list_targets("vacancies") else ""),
         f"итоги дня в {cfg.recap_hour}:00 ({e(cfg.recap_tz)})",
         # Values, never secrets: this message lands in a chat that outlives it.
         "ключи: " + " · ".join(f"{name} {_secret(value)}" for name, value in _secrets()),
@@ -2217,6 +2271,7 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
             + (_ul(
                 f"{html.escape(t['title'] or str(t['chat_id']))} · <code>{t['chat_id']}</code>"
                 + (f" · ветка {t['thread_id']}" if t["thread_id"] else "")
+                + (" · вакансии" if t["kind"] == "vacancies" else "")
                 for t in targets
             ) or "<p>— пусто</p>")
             + f"<p><b>Личные подписки:</b> {len(store.list_subscribers())}</p>"

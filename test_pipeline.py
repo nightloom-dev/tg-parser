@@ -332,6 +332,8 @@ def test_tier_needs_a_quote_from_the_text():
 
     # A stated reason outranks any quote — that is the digest and vacancy case.
     assert llm.tier({"reject": "digest", "dev_evidence": "веб-дизайнер"}, REAL) == "b"
+    assert llm.tier({"reject": "vacancy", "dev_evidence": "телеграм-бот на python"}, REAL) == "v", \
+        "a staff vacancy is a feed of its own, quote or not"
     assert llm.tier(
         {"reject": "nonsense", "dev_evidence": "телеграм-бот на python"}, REAL
     ) == "a", "an unknown reason is not a reason"
@@ -369,8 +371,9 @@ def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
 
 
 def test_junk_is_never_delivered():
-    """Self-promo, ads, non-dev roles and in-house jobs are counted but never
-    sent anywhere. A doubtful card is left only for an order with no quote."""
+    """Self-promo, ads and non-dev roles are counted but never sent anywhere.
+    A doubtful card is left only for an order with no quote; a staff vacancy
+    goes on, to the vacancies' own feed."""
     sent = []
     orig_parse, orig_publish = llm.parse, pipeline._publish
 
@@ -391,7 +394,7 @@ def test_junk_is_never_delivered():
     finally:
         llm.parse, pipeline._publish = orig_parse, orig_publish
 
-    assert sent == [None], f"only an unquoted order passes through, got {sent}"
+    assert sent == ["vacancy", None], f"only a vacancy and an unquoted order pass, got {sent}"
 
 
 def test_exact_repost_never_reaches_the_expensive_model():
@@ -1492,7 +1495,7 @@ def test_score_reads_the_profile_and_distrusts_the_model():
             assert "STAGE 2 FLAG" not in user, "a clean order carries no flag"
 
             score(dict(SOLIDITY, tier="b", reject="vacancy"))
-            assert "in-house" in seen["user"], "what made stage 2 doubt it"
+            assert "own staff" in seen["user"], "what made stage 2 doubt it"
             assert "POSTED: unknown" in seen["user"]
             score(dict(SOLIDITY, tier="b", reject=None))
             assert "names the concrete thing" in seen["user"], "tier b without a reason: no quote"
@@ -3135,6 +3138,144 @@ def test_the_first_queue_is_migrated_not_crashed_on():
             assert [r["id"] for r in store.pending(10)] == [1], "still queued, at stage 0"
             assert store.due_past_stage_1(set()) == []
             assert store.next_due(stage=1) is None
+
+
+def test_vacancies_have_a_feed_of_their_own():
+    """A staff vacancy in IT goes to the topics bound with /bind vacancies and
+    nowhere else — not the orders' feed, not a DM — without a score or a draft:
+    the team offers that employer a contractor, and neither is written for it."""
+    import sqlite3
+    import tempfile
+
+    assert "vacancy" not in llm.DROP_REASONS, "delivered, out of the box"
+    assert "Also yes for a vacancy" in llm.CLASSIFY_PROMPT, "so stage 1 lets them through"
+    assert "вакансиям некуда идти" in "".join(bot.status_lines()), "bound nowhere: /status says"
+    store.add_target(-1006, 3, "Команда / Вакансии", "vacancies")
+    assert "вакансиям некуда идти" not in "".join(bot.status_lines())
+    store.add_target(-1005, 7, "Команда / Заказы")
+    store.add_subscriber(4243)
+    try:
+        assert bot._destinations("v") == [(-1006, 3)]
+        assert (-1006, 3) not in bot._destinations("a") + bot._destinations("b")
+        assert (-1005, 7) in bot._destinations("a")
+        assert store.add_target(-1006, 3, "Команда / Вакансии", "vacancies") is False, \
+            "bound so already"
+        assert store.add_target(-1006, 3, "Команда / Вакансии") is True, "moved to orders"
+        assert bot._destinations("v") == [] and (-1006, 3) in bot._destinations("a")
+        store.add_target(-1006, 3, "Команда / Вакансии", "vacancies")
+
+        card = bot.render(dict(ORDER, title="Python-разработчик в офис", tier="v",
+                               reject="vacancy"), [])
+        assert card.startswith("💼 <b>Вакансия · Python-разработчик в офис</b>"), card
+        assert "Спорное" not in card and "без оценки" not in card
+
+        source = "telegram:-1006"
+        sent, asked = [], []
+
+        async def fake_parse(context, candidate, about=""):
+            data = dict(ORDER, title="Go-разработчик в штат", reject="vacancy", is_order=True,
+                        description="Ищем Go-разработчика в штат, офис в Берлине, оклад.")
+            return dict(data, tier=llm.tier(data, candidate))
+
+        async def never(*a, **kw):
+            asked.append(a)
+
+        async def deliver(order_id, payload, links):
+            sent.append(payload)
+
+        saved = llm.parse, llm.score_order, llm.draft_reply, notify.deliver
+        llm.parse, llm.score_order, llm.draft_reply, notify.deliver = \
+            fake_parse, never, never, deliver
+        try:
+            asyncio.run(pipeline._handle(post(
+                source, "v1", "Hiring a Go developer, full-time, on-site in Berlin.", "l")))
+        finally:
+            llm.parse, llm.score_order, llm.draft_reply, notify.deliver = saved
+        assert [p["tier"] for p in sent] == ["v"] and asked == [], "no score, no draft"
+        today = store.day()
+        counted = store.stats_between(today, today)[source]
+        assert counted.get("vacancies") == 1 and "maybe" not in counted, counted
+        assert "rej:vacancy" not in counted, "delivered, so not among what the gate caught"
+
+        # The same words read as an order by stage 2 the next time round: a card
+        # of its own in the orders' feed, never a link on the vacancy's card,
+        # which nobody reading orders ever sees. A vacancy repost still folds.
+        text = "Hiring a Go developer, full-time, on-site in Berlin."
+        same = dict(ORDER, title="Go-разработчик в штат", is_order=True,
+                    description="Ищем Go-разработчика в штат, офис в Берлине, оклад.")
+        folded = []
+
+        async def refresh(order_id, payload, links):
+            folded.append(order_id)
+
+        saved = notify.deliver, notify.refresh
+        notify.deliver, notify.refresh = deliver, refresh
+        try:
+            for tier, n in (("a", "v2"), ("v", "v3")):
+                asyncio.run(pipeline._publish(
+                    dict(same, tier=tier, reject="vacancy" if tier == "v" else None),
+                    post(source, n, text, f"l{n}"), dedup.fingerprint(text)))
+        finally:
+            notify.deliver, notify.refresh = saved
+        assert [p["tier"] for p in sent] == ["v", "a"], "the order got a card of its own"
+        assert len(folded) == 1 and store.get_order(folded[0])["payload"].count('"v"'), \
+            "and the vacancy repost went onto the vacancy's card"
+
+        # Verbatim, from another chat, before stage 2 is asked: the repost check
+        # folds only into an order, so stage 2 reads it again.
+        words = "Ищем Rust-разработчика: штат, офис в Казани, оклад, ДМС."
+        reads = iter(["vacancy", None])
+
+        async def parse_by_turn(context, candidate, about=""):
+            reason = next(reads)
+            data = dict(ORDER, title="Rust-разработчик", reject=reason, is_order=True,
+                        description="Rust-разработчик в Казань, оклад и ДМС.",
+                        dev_evidence="Rust-разработчика", stack=["Rust"], client="@kazan_hr")
+            return dict(data, tier=llm.tier(data, candidate))
+
+        saved = llm.parse, llm.score_order, llm.draft_reply, notify.deliver, notify.refresh
+        llm.parse, llm.score_order, llm.draft_reply, notify.deliver, notify.refresh = \
+            parse_by_turn, never, never, deliver, refresh
+        try:
+            asyncio.run(pipeline._handle(post(source, "r1", words, "lr1")))
+            asyncio.run(pipeline._handle(post("telegram:-1007", "r2", words, "lr2")))
+        finally:
+            llm.parse, llm.score_order, llm.draft_reply, notify.deliver, notify.refresh = saved
+        assert [p["tier"] for p in sent[2:]] == ["v", "a"], \
+            "a verbatim copy read as an order is not folded into the vacancy before stage 2"
+
+        told = []
+
+        async def catch(text):
+            told.append(text)
+
+        saved = bot.alert, cfg.dry_run, bot._unbound_told
+        bot.alert, cfg.dry_run, bot._unbound_told = catch, False, None
+        store.remove_target(-1006, 3)
+        try:
+            for _ in range(2):
+                asyncio.run(bot.deliver(10**9, dict(ORDER, tier="v", reject="vacancy"), ["l"]))
+        finally:
+            bot.alert, cfg.dry_run, bot._unbound_told = saved
+        assert len(told) == 1 and "/bind vacancies" in told[0], \
+            "a vacancy that reaches no topic is said to the admins, once a day"
+    finally:
+        store.remove_target(-1006, 3)
+        store.remove_target(-1005, 7)
+        store.remove_subscriber(4243)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/old.db"
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE targets (chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL"
+                    " DEFAULT 0, title TEXT, added_at INTEGER NOT NULL,"
+                    " PRIMARY KEY (chat_id, thread_id))")
+        old.execute("INSERT INTO targets VALUES (-1009, 2, 'Старая', 1)")
+        old.commit()
+        old.close()
+        with other_database(path):
+            assert [t["chat_id"] for t in store.list_targets("orders")] == [-1009], \
+                "a topic bound before vacancies had a feed was an order feed"
 
 
 def test_tier_b_stays_out_of_group_feeds():
@@ -5257,15 +5398,27 @@ def test_bind_promises_only_what_it_can_deliver():
     saved = bot._send
     try:
         bot._send = no
-        asyncio.run(bot.cmd_bind(refused))
+        asyncio.run(bot.cmd_bind(refused, args("")))
         assert "Не привязано" in refused.replies[0]
         assert (-1002, 9) not in bot._destinations(), "nothing is written down on a refusal"
 
         bound = Msg(user_id=7, chat_id=-1002, chat_type="supergroup", thread_id=9, topic=True)
         bot._send = yes
-        asyncio.run(bot.cmd_bind(bound))
+        asyncio.run(bot.cmd_bind(bound, args("")))
         assert "Привязано" in bound.replies[0]
         assert (-1002, 9) in bot._destinations()
+
+        moved = Msg(user_id=7, chat_id=-1002, chat_type="supergroup", thread_id=9, topic=True)
+        asyncio.run(bot.cmd_bind(moved, args("Vacancies")))
+        assert "Перепривязано" in moved.replies[0] and "заказы сюда больше не придут" \
+            in moved.replies[0], "an orders topic never stops getting orders unannounced"
+        assert bot._destinations("v") == [(-1002, 9)], "a topic carries one feed: moved"
+        assert (-1002, 9) not in bot._destinations(), "and out of the orders' feed"
+
+        typo = Msg(user_id=7, chat_id=-1003, chat_type="supergroup", thread_id=4, topic=True)
+        asyncio.run(bot.cmd_bind(typo, args("vacancy")))
+        assert "/bind vacancies" in typo.replies[0], "a word it does not know: how to say it"
+        assert not store.list_targets() or all(t["chat_id"] != -1003 for t in store.list_targets())
     finally:
         bot._send = saved
         store.remove_target(-1002, 9)

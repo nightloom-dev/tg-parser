@@ -62,7 +62,7 @@ def client(provider: str = config.DEFAULT_PROVIDER) -> AsyncOpenAI:
     return made
 
 
-CLASSIFY_PROMPT = """\
+_CLASSIFY = """\
 You screen messages from freelance chats and job boards. Decide which ones are a \
 CLIENT LOOKING TO HIRE for IT work (development, design, devops, QA, data).
 
@@ -77,18 +77,31 @@ graphic design, marketplace and Avito managers, support, moderation, sales, \
 mass-mailing, account farming, cold calls, manual data entry.
 
 Say yes for: freelance orders/project work, "ищу разработчика", project \
-briefs, RFPs, and fragments that look like the start or continuation of one.
+briefs, RFPs, and fragments that look like the start or continuation of one.{yes}
 Say no, even when unsure, for: freelancers or studios advertising themselves, \
 portfolio and price-list posts, job-seeker CVs, course and channel ads, digests \
-of several openings, chatter, memes, and any non-IT role above. Also no for \
+of several openings, chatter, memes, and any non-IT role above{non_it}. Also no for \
 posts that promise money with no stated task ("лёгкий заработок", "подробности \
-в личке"). Full-time/office/in-house vacancies are ALWAYS no, even for a dev \
-role — only orders or project-based engagements qualify.
+в личке").{no}
 
 Within IT orders, recall matters more than precision: when a message might be a \
 development order, say yes. That leniency never extends to the categories above.
 
-Return JSON only: {"ids": [<id of every message that qualifies>]}"""
+Return JSON only: {{"ids": [<id of every message that qualifies>]}}"""
+
+# Stage 1's word on staff vacancies follows DROP_REASONS: an IT vacancy is let
+# through only while stage 2's `vacancy` is delivered (tier v), so a setup that
+# drops them does not pay stage 2 to drop every one. Dropped, the prompt is word
+# for word what it was before vacancies had a feed of their own.
+CLASSIFY_PROMPT = _CLASSIFY.format(**{
+    "yes": "", "non_it": "",
+    "no": " Full-time/office/in-house vacancies are ALWAYS no, even for a dev \
+role — only orders or project-based engagements qualify.",
+} if "vacancy" in cfg.drop_reasons else {
+    "yes": " Also yes for a vacancy in an IT role of any kind — employment on staff, \
+full-time or part-time, office or remote: we offer such employers a contractor instead.",
+    "non_it": " — a vacancy for one included", "no": "",
+})
 
 PARSE_PROMPT = """\
 Extract the client's order from the CANDIDATE message. The PRECEDING messages are \
@@ -100,7 +113,8 @@ Stage 1 was deliberately loose, so most of what reaches you is not an order. You
 are the strict gate: apply the criteria below literally, never stretch them to fit.
 
 QUALIFIES: a client with a concrete software task, looking to pay someone to build \
-it — freelance orders, project work, briefs, RFPs. Software development only: \
+it — freelance orders, project work, fixed-term contracts (hourly, monthly or \
+fixed-price, part-time or full-time), briefs, RFPs. Software development only: \
 backend, frontend, mobile, devops, QA, data, Telegram bots, game dev, embedded, \
 workflow automation and integrations (n8n, Make, Zapier, API and webhook glue). \
 UI/UX and product design count only when bundled with the frontend work they belong to.
@@ -111,8 +125,6 @@ copywriting, SEO, WhatsApp or Telegram mass-mailing, cold calls, account farming
 standalone graphic or presentation design, marketplace/Avito management, manual \
 data entry, moderation, support, sales. Building an automation or an integration \
 FOR any of these is development and does not take this reason.
-  "vacancy"    — full-time, in-house or office employment: monthly salary, \
-probation month, staff position, fixed schedule. Applies even to developer roles.
   "ad"         — advertising: a course or channel promo, a service offer, \
 a roundup of other channels, an affiliate or referral post.
   "self_promo" — a freelancer or studio advertising themselves, or a CV.
@@ -120,6 +132,15 @@ a roundup of other channels, an affiliate or referral post.
 not a single order, so it cannot be parsed as one, even if one entry looks like dev work.
   "no_task"    — money, urgency or secrecy but no stated deliverable: "лёгкий \
 заработок", "временная работа, высокая оплата", "подробности в личке". Classic bait.
+  "vacancy"    — a hire onto the client's own staff: an open-ended position paid \
+as a salary, full-time or part-time, office or remote, with a probation period, \
+benefits, an employment contract (трудоустройство, оформление по ТК) or a fixed \
+schedule. Applies even to developer roles. NOT a vacancy: work for a set term or a \
+set result — a project, an engagement of N weeks or months, hourly, per-task or \
+fixed-price pay, a contract, contractor, freelance, B2B, ГПХ, самозанятый or ИП, \
+outstaffing or subcontracting — even when it also says part-time, remote, monthly \
+pay or "join our team". When unsure whether it is a staff job or an order, it is \
+an order.
 Set "reject" to null only when none of them applies.
 
 "dev_evidence" must be a fragment copied VERBATIM out of the CANDIDATE or the \
@@ -131,7 +152,7 @@ this is not an order worth sending.
 Return JSON only, with exactly these keys:
 {
   "is_order":     true | false,
-  "reject":       null | "not_dev" | "vacancy" | "ad" | "self_promo" | "digest" | "no_task",
+  "reject":       null | "not_dev" | "ad" | "self_promo" | "digest" | "no_task" | "vacancy",
   "dev_evidence": "verbatim fragment, or null",
   "title":        "what the client wants built, 3-8 words, e.g. Лендинг для тренера с формой заявок",
   "stack":        ["technology", ...],
@@ -283,10 +304,11 @@ ORDER_FIELDS = ("title", "stack", "budget", "description", "red_flags")
 REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
 
 # What made stage 2 doubt an order, in the words stage 3 is shown. Every reason
-# is here, not only `vacancy`: which of them get delivered is DROP_REASONS.
+# is here: which of them get delivered is DROP_REASONS. `vacancy` goes unused
+# while it is tier v, which is never scored.
 STAGE2_FLAGS = {
     "not_dev": "the work may not be software development",
-    "vacancy": "full-time, in-house or office employment rather than an order",
+    "vacancy": "a hire onto the client's own staff rather than an order",
     "ad": "may be advertising rather than an order",
     "self_promo": "may be a freelancer or a studio advertising themselves",
     "digest": "several unrelated openings in one post",
@@ -295,8 +317,8 @@ STAGE2_FLAGS = {
 }
 
 # Reasons that mean "not work we take": dropped outright, never delivered — by
-# default every one of them, `vacancy` included. Override with DROP_REASONS in
-# the environment; the
+# default every one but `vacancy`, which is tier `v` and its own feed (see
+# tier). Override with DROP_REASONS in the environment; the
 # filtering happens here because this is where the reasons themselves are
 # defined, so a typo in the variable is ignored rather than silently disabling
 # a gate.
@@ -313,7 +335,10 @@ def _flat(text: str) -> str:
 
 
 def tier(data: dict, haystack: str) -> str:
-    """'a' for the clean feed, 'b' for everything doubtful.
+    """'a' for the clean feed, 'b' for everything doubtful, 'v' for a staff
+    vacancy: the topics bound with /bind vacancies and nowhere else — the team
+    offers that employer a contractor instead of a hire. Never scored or drafted
+    for: SCORE_TIERS and REPLY_TIERS take only 'a' and 'b'.
 
     Nothing is dropped here — stage 1 already runs recall-first, and a rejected
     message still goes to the operator's private chat. The verbatim quote is the
@@ -321,6 +346,8 @@ def tier(data: dict, haystack: str) -> str:
     buildable deliverable to cite, so it lands in b no matter how confident the
     wording was.
     """
+    if data.get("reject") == "vacancy":
+        return "v"
     if data.get("reject") in REJECT_REASONS:
         return "b"
     quote = _flat(str(data.get("dev_evidence") or ""))

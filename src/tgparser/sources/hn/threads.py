@@ -36,8 +36,8 @@ class Thread:
 
 THREADS = (
     # Posted by the whoishiring account on the first weekday of the month,
-    # ~15:00 UTC. Mostly full-time roles, which both model stages already turn
-    # away; the contract and part-time ones are why it is read.
+    # ~15:00 UTC. Mostly full-time roles: the IT ones go to the vacancies'
+    # feed, and the contract ones become orders.
     Thread(
         key="hiring",
         label="Who is hiring?",

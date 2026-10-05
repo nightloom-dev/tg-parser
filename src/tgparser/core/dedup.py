@@ -76,8 +76,8 @@ def find_duplicate(norm: str, text_hash: str = "", client: str | None = None) ->
     return found[0] if found else None
 
 
-def match(norm: str, text_hash: str = "", client: str | None = None
-          ) -> tuple[int, str, float] | None:
+def match(norm: str, text_hash: str = "", client: str | None = None,
+          vacancy: bool | None = None) -> tuple[int, str, float] | None:
     """The order this one repeats, how it was told — `hash` or `fuzzy` — and,
     for a fuzzy one, the ratio it cleared; None when it repeats nothing. The
     journal keeps the last two, so a wrong fold can be told from a right one.
@@ -95,14 +95,18 @@ def match(norm: str, text_hash: str = "", client: str | None = None
     ponytail: still a linear scan, now over a day's orders rather than half an
     hour's, capped by DEDUP_SCAN. Swap in embeddings + a vector index only if the
     window has to grow past that.
+
+    `vacancy` keeps to one side of the vacancies' feed (store._side): a vacancy
+    repeats only a vacancy, an order only an order. None compares with both.
     """
-    if text_hash and (hit := store.order_by_hash(text_hash, cfg.dedup_window)) is not None:
+    hit = store.order_by_hash(text_hash, cfg.dedup_window, vacancy) if text_hash else None
+    if hit is not None:
         return hit, "hash", 1.0
     who = client_key(client)
     marks = shingles(norm)
     # b is what SequenceMatcher indexes; set_seq1 per row reuses that index.
     matcher = SequenceMatcher(None, b=norm)
-    for row in store.recent_orders(cfg.dedup_window, cfg.dedup_scan):
+    for row in store.recent_orders(cfg.dedup_window, cfg.dedup_scan, vacancy):
         if overlap(marks, shingles(row["norm"])) < cfg.dedup_overlap:
             continue
         floor = cfg.dedup_ratio_client if who and who == row["client"] else cfg.dedup_ratio
