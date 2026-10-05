@@ -1245,8 +1245,9 @@ Job alerts set up on a personal LinkedIn account arrive in the same mailbox:
 that account's Gmail forwards everything from `jobalerts-noreply@linkedin.com`
 to `MAIL_USER`. So it is not a source of its own but a second kind of letter in
 `sources/mail/` — one connection, one cursor, the same read-only guarantees,
-`/mail` and the same alerts. `MAIL_LINKEDIN=1` switches it on; until then those
-letters are `foreign`, like any other mail. Nothing here opens `linkedin.com`:
+`/mail` and the same alerts. It is on whenever `mail` is in `SOURCES`;
+`MAIL_LINKEDIN=0` switches it off, and those letters are then `foreign`, like
+any other mail. Nothing here opens `linkedin.com`:
 not for a job's description, not for the jobs past the six a letter shows. The
 site's rules forbid it, the same as the forums'.
 
@@ -1319,17 +1320,18 @@ claimed (`dupes`) and goes on from the one that failed.
 The alerts come every day, so a day and a half without a letter that was read
 is the forwarding broken, or every letter refused — which from here would look
 like quiet. It is counted from the last letter read, or from when
-`MAIL_LINKEDIN` was switched on if none has been since, so a forward broken
+LinkedIn reading was switched on (the first start with it, or `MAIL_LINKEDIN`
+back from 0) if none has been since, so a forward broken
 from day one counts and weeks of it being off do not. `/status` says how long
 ago the last one came, with a ⚠️ past 36 hours, and the admins get one message
 per silence.
 
-Before switching it on, see what the gates make of real letters — the whole
-point of the replay is the number of roles that get past each stage:
+To see what the gates make of real letters without sending anything — the
+number of roles that get past each stage, say after a prompt change:
 
 ```bash
 set -a && . ./.env && set +a
-MAIL_LINKEDIN=1 uv run python scripts/mailprobe.py 300 --brief -o li.jsonl
+uv run python scripts/mailprobe.py 300 --brief -o li.jsonl
 uv run python scripts/replay.py run li.jsonl
 ```
 

@@ -29,7 +29,7 @@ never pruned (store.mail_seen): the sink forgets a claim after a week, and a
 letter redelivered months later must not become an order again.
 
 LinkedIn job alerts are the second kind of letter, read off the same
-connection (`MAIL_LINKEDIN=1`, see linkedin.py): a letter is up to six jobs,
+connection (on unless `MAIL_LINKEDIN=0`, see linkedin.py): a letter is up to six jobs,
 and each role in it becomes a post of its own.
 """
 
@@ -80,8 +80,8 @@ SELF = os.environ.get("MAIL_SELF", "nightloom")
 ALERT_AFTER = int(os.environ.get("MAIL_ALERT_AFTER", "3"))
 ALERT_EVERY = float(os.environ.get("MAIL_ALERT_EVERY", "1800"))
 # LinkedIn job alerts, forwarded into this mailbox from a personal account.
-# Off by default: until then they are foreign letters like any other.
-LINKEDIN = os.environ.get("MAIL_LINKEDIN", "0") == "1"
+# On by default; MAIL_LINKEDIN=0 leaves them foreign letters like any other.
+LINKEDIN = os.environ.get("MAIL_LINKEDIN", "1") != "0"
 # How long one role (company + title) stays a repeat. Long enough to cover the
 # same role posted city by city, short enough that a role opened again later
 # is read again.
