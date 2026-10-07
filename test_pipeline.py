@@ -3250,7 +3250,7 @@ def test_vacancies_have_a_feed_of_their_own():
             told.append(text)
 
         saved = bot.alert, cfg.dry_run, bot._unbound_told
-        bot.alert, cfg.dry_run, bot._unbound_told = catch, False, None
+        bot.alert, cfg.dry_run, bot._unbound_told = catch, False, {}
         store.remove_target(-1006, 3)
         try:
             for _ in range(2):
@@ -3276,6 +3276,78 @@ def test_vacancies_have_a_feed_of_their_own():
         with other_database(path):
             assert [t["chat_id"] for t in store.list_targets("orders")] == [-1009], \
                 "a topic bound before vacancies had a feed was an order feed"
+
+
+def test_vacancies_in_russia_or_belarus_go_to_private_chats_only():
+    """The team offers no contractor to an employer hiring in Russia or
+    Belarus: such a vacancy goes where tier b goes, marked with the country,
+    and never to the vacancies' topic. Kazakhstan and orders are untouched."""
+    answer = {}
+
+    async def fake_json_call(model, system, user, check=None):
+        return dict(answer)
+
+    def parsed(**fields) -> dict:
+        answer.clear()
+        answer.update({"is_order": True, "reject": "vacancy", "title": "Python-разработчик",
+                       **fields})
+        return asyncio.run(llm.parse((), "Ищем Python-разработчика в штат"))
+
+    saved = llm._json_call
+    llm._json_call = fake_json_call
+    try:
+        assert parsed(country="RU")["market"] == "РФ"
+        assert parsed(country=" by ")["market"] == "Беларусь"
+        for name in ("Россия", "RUS", ["KZ", "RU"]):
+            assert parsed(country=name)["market"] == "РФ", f"{name}: written as a model does"
+        assert "market" not in parsed(country="KZ", budget="$2000")
+        assert "market" not in parsed(country="DE", budget="€5000", market="Europe"), \
+            "a market of the model's own routes nothing"
+        for budget in ("€4000 за рубежом", "Ruby, $3000", "200к"):
+            assert "market" not in parsed(country=None, budget=budget), budget
+        for budget in ("200 000 руб.", "от 250 000 ₽ на руки", "3000 бел. рублей", "RUB 90k",
+                       "200000руб", "150000RUB", "100 000 RUR", "3000 BYN"):
+            assert parsed(country=None, budget=budget)["market"] == "в рублях", budget
+        assert "market" not in parsed(country="KZ", budget="300 000 ₽"), \
+            "rubles decide only when no country is named: Kazakhstan's go to the topic"
+        order = parsed(country="RU", reject=None, budget="30 000 ₽",
+                       dev_evidence="Ищем Python-разработчика")
+        assert order["tier"] == "a" and "market" not in order, "orders are not touched"
+    finally:
+        llm._json_call = saved
+
+    store.add_target(-1006, 3, "Команда / Вакансии", "vacancies")
+    store.add_subscriber(4243)
+    sent, told = [], []
+
+    async def fake_send(chat_id, thread_id, text, markup=None, silent=False):
+        sent.append((chat_id, text))
+        return type("M", (), {"message_id": len(sent)})()
+
+    async def catch(text):
+        told.append(text)
+
+    saved = bot._send, bot.alert, cfg.dry_run, store.list_subscribers, bot._unbound_told
+    bot._send, bot.alert, cfg.dry_run, bot._unbound_told = fake_send, catch, False, {}
+    try:
+        vacancy = dict(ORDER, title="Python-разработчик", tier="v", reject="vacancy")
+        asyncio.run(bot.deliver(10**9, dict(vacancy, market="РФ"), ["l"]))
+        chats = [c for c, _ in sent]
+        assert 4243 in chats and chats == store.list_subscribers(), "private chats only"
+        assert sent[0][1].startswith("💼 <b>Вакансия · РФ · Python-разработчик</b>"), sent[0][1]
+        del sent[:]
+        asyncio.run(bot.deliver(10**9 + 1, vacancy, ["l"]))
+        assert [c for c, _ in sent] == [-1006], "any other vacancy: the topic only"
+        store.list_subscribers = list
+        for n in (2, 3):
+            asyncio.run(bot.deliver(10**9 + n, dict(vacancy, market="Беларусь"), ["l"]))
+        assert len(sent) == 1, "nobody in private, and still never the topic"
+        assert len(told) == 1 and "/start" in told[0] and "/bind" not in told[0], \
+            "a vacancy that reaches nobody in private is said to the admins, once a day"
+    finally:
+        bot._send, bot.alert, cfg.dry_run, store.list_subscribers, bot._unbound_told = saved
+        store.remove_target(-1006, 3)
+        store.remove_subscriber(4243)
 
 
 def test_tier_b_stays_out_of_group_feeds():

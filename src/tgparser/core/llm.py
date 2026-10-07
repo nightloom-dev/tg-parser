@@ -159,7 +159,8 @@ Return JSON only, with exactly these keys:
   "budget":       "the stated amount cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс; null when no amount is stated",
   "description":  "2-3 sentences: what to build and what to hand over",
   "red_flags":    ["concerns: unrealistic deadline, unpaid test task, vague scope"],
-  "client":       "@username or null"
+  "client":       "@username or null",
+  "country":      "for a vacancy only: ISO code of the country it hires in, e.g. RU, BY, KZ; null for anything else, or when the vacancy does not say or hires worldwide"
 }
 Set is_order false only when the message is nobody trying to get work done at all: \
 chatter, memes, news, questions, a job seeker's CV. Anything that IS an offer of \
@@ -167,7 +168,13 @@ work but fails the criteria keeps is_order true and carries a "reject" instead.
 Write title, description and red_flags in Russian whatever the language of the \
 original: a Russian-speaking team reads them. Never invent a budget figure; when \
 the currency is neither rubles nor dollars, add the rough amount in dollars, e.g. \
-"₹10 000 (≈ $115)". A missing budget is not a red flag — the card shows it anyway."""
+"₹10 000 (≈ $115)". A missing budget is not a red flag — the card shows it anyway.
+For a vacancy, "country" is where the job is: the city of the office, the labour \
+law of the contract (ТК РФ, ТК РБ), the currency of the pay, the citizenship or \
+residency asked for — as the vacancy itself says, never another post among the \
+PRECEDING messages, and never the language it is written in: a foreign company \
+hiring remotely, posted in Russian, is not RU. A move away ("релокация из РФ") or \
+an exclusion ("кроме РФ") names the country it is not."""
 
 # The first message to the client, line for line. Operators own this block:
 # text outside <angle brackets> goes out word for word, each <slot> is filled
@@ -323,6 +330,34 @@ STAGE2_FLAGS = {
 # defined, so a typo in the variable is ignored rather than silently disabling
 # a gate.
 DROP_REASONS = frozenset(x for x in cfg.drop_reasons if x in REJECT_REASONS)
+
+# Staff vacancies the team does not offer a contractor to: hired in Russia or
+# Belarus. Their cards go to private chats only, never the vacancies' topics,
+# marked with the name here. Orders from these countries are not touched.
+PRIVATE_MARKETS = {"RU": "РФ", "BY": "Беларусь"}
+# What a model in the chain writes instead of the code it was asked for.
+_COUNTRY_NAMES = {"RUS": "RU", "RUSSIA": "RU", "РОССИЯ": "RU", "РФ": "RU",
+                  "BLR": "BY", "BELARUS": "BY", "БЕЛАРУСЬ": "BY", "РБ": "BY"}
+# A salary in rubles, Russian or Belarusian, right after the figure or apart
+# from it. Not "рубеж", as in "за рубежом", and not "Ruby".
+_RUBLES = re.compile(
+    r"₽|(?<![^\W\d_])(?:(?:RUB|RUR|BYN)(?![^\W\d_])|руб(?:\.|л|(?![^\W\d_])))", re.IGNORECASE)
+
+
+def _market(data: dict) -> str | None:
+    """Which of PRIVATE_MARKETS a vacancy is in, as the card names it, or None.
+
+    "country" is taken as a model writes it: a code, a name, a list of them. A
+    salary in rubles decides only when it names none: a vacancy in Almaty paid
+    in rubles is Kazakhstan's, and Kazakhstan's go to the topic."""
+    raw = data.get("country")
+    named = [str(c).strip().upper() for c in (raw if isinstance(raw, list) else [raw]) if c]
+    for code in named:
+        if market := PRIVATE_MARKETS.get(_COUNTRY_NAMES.get(code, code)):
+            return market
+    if not named and _RUBLES.search(str(data.get("budget") or "")):
+        return "в рублях"
+    return None
 
 _WORD = re.compile(r"\w+")
 
@@ -1245,6 +1280,11 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     # "found" outside the truncated window counts as not found — and without
     # the POSTED IN line, which is the same words on every post from a board.
     data["tier"] = tier(data, message)
+    # Ours to write, never the model's: a "market" of its own would route the
+    # card (notify.deliver) and head it.
+    data.pop("market", None)
+    if data["tier"] == "v" and (market := _market(data)):
+        data["market"] = market
     return data
 
 

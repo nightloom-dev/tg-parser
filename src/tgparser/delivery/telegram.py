@@ -220,7 +220,9 @@ def _head(payload: dict) -> str:
     """The score and what the order is: the line a notification shows."""
     title = html.escape(_title(payload))
     if payload.get("tier") == "v":
-        return f"💼 <b>Вакансия · {title}</b>"
+        # Why it came to a private chat and not the vacancies' topic.
+        market = f"{html.escape(str(m))} · " if (m := payload.get("market")) else ""
+        return f"💼 <b>Вакансия · {market}{title}</b>"
     if score := payload.get("score"):
         n = score.get("n")
         # ⏳ next to the score it qualifies: at the end of a long title it
@@ -1132,6 +1134,10 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     mark, ban = store.pitched(order_id), _ban(payload)
     text = render(payload, links, mark, ban)
     tier = payload.get("tier", "a")
+    # A vacancy in Russia or Belarus (llm.PRIVATE_MARKETS) goes where tier b
+    # goes, private chats only: the team offers it no contractor, and the
+    # vacancies' topic is read by all of it.
+    route = "b" if tier == "v" and payload.get("market") else tier
     markup = _keyboard(order_id, payload, links, mark, ban)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
@@ -1142,7 +1148,7 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     # A card finished after a restart (pipeline._resume) may already be in some
     # of these: they keep the one they have rather than get a second.
     already = {(r["chat_id"], r["thread_id"]) for r in store.list_deliveries(order_id)}
-    for chat_id, thread_id in _destinations(tier):
+    for chat_id, thread_id in _destinations(route):
         if (chat_id, thread_id) in already:
             continue
         msg = await _send(chat_id, thread_id, text, markup, _quiet(payload))
@@ -1162,24 +1168,32 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         # silence that looks exactly like "no orders today".
         log.warning(
             "order %s (tier %s) reached no destination — %s", order_id, tier,
-            "/bind vacancies in a topic" if tier == "v" else "/bind a topic or /start in private",
+            "/bind vacancies in a topic" if route == "v" else
+            "/start in private" if route == "b" else "/bind a topic or /start in private",
         )
         if tier == "v":
-            await _vacancies_unbound()
+            await _vacancies_unbound(private=route == "b")
 
 
-# The day the admins were last told vacancies have nowhere to go. In memory: a
-# restart may say it once more that day, which is cheaper than a column.
-_unbound_told: str | None = None
+# The day the admins were last told vacancies have nowhere to go, per kind:
+# the topic, or the private chats a vacancy in PRIVATE_MARKETS goes to. In
+# memory: a restart may say it once more that day, which is cheaper than a column.
+_unbound_told: dict[bool, str] = {}
 
 
-async def _vacancies_unbound() -> None:
-    """A vacancy card that reached no topic, said to the admins once a day: the
+async def _vacancies_unbound(private: bool = False) -> None:
+    """A vacancy card that reached nobody, said to the admins once a day: the
     log alone is nobody's, and every card after this one goes nowhere too."""
-    global _unbound_told
-    if _unbound_told == (today := store.day()):
+    if _unbound_told.get(private) == (today := store.day()):
         return
-    _unbound_told = today
+    _unbound_told[private] = today
+    if private:
+        await alert(
+            "⚠️ <b>Вакансиям РФ и Беларуси некуда идти</b>\nОни уходят только в личку, "
+            "а там никто не подписан: карточки сохраняются, но никуда не уходят.\n\n"
+            "Напиши боту /start в личке."
+        )
+        return
     await alert(
         "⚠️ <b>Вакансиям некуда идти</b>\nНи одна ветка не привязана через "
         "/bind vacancies: карточки вакансий сохраняются, но никуда не уходят.\n\n"

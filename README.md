@@ -712,6 +712,16 @@ billed for them either. Dedup keeps to one side
 of that line: a vacancy repeats only a vacancy and an order only an order, since
 a repost folded into the other feed's card is one its own feed never sees.
 
+A vacancy hired in Russia or Belarus is not one the team offers a contractor
+to: it goes to private chats only, the way tier B does, and its card says why —
+«💼 Вакансия · РФ», «· Беларусь», or «· в рублях». Stage 2 names the country of
+the job market in `country` (the office, the labour law, the currency, the
+citizenship asked for — never the language of the post); a salary in rubles in
+`budget` decides only when it names no country. The countries are
+`llm.PRIVATE_MARKETS`. Kazakhstan and orders from any country are not touched.
+With nobody subscribed in private such a card is stored and goes nowhere, and
+the admins get a DM about it once a day.
+
 ## Models and providers
 
 A provider is any OpenAI-compatible endpoint: `<NAME>_BASE_URL`,
