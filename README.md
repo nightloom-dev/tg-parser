@@ -609,7 +609,7 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `hn` | `fetched`, `fresh` | comments received, replies included, and new posts queued |
 | `hn` | `no_thread` | a thread in `HN_THREADS` with no story this month by the 5th; alerted once a month |
 | `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
-| `mail` | `letters`, `foreign` | every letter handled, and the ones from no watched forum |
+| `mail` | `letters`, `foreign`, `li_off` | every letter handled, the ones from no watched forum, and LinkedIn alerts left unread by `MAIL_LINKEDIN=0` |
 
 The models are counted the same way, under the process-wide key: an answer
 per model (`llm:<model>`, spelled as `MODEL_*` spells it), its tokens
@@ -1127,7 +1127,9 @@ The n8n and Make communities both post client work in one section — `Jobs` and
 rules say so and `robots.txt` closes the section feeds and the search. So
 nothing here touches either site. Instead the account is subscribed to those
 sections, the forum mails it on every new topic, and `sources/mail/` reads that
-mailbox. Same for Reddit, Skool and Discord: their rules say no, so they are not
+mailbox. n8n's `Questions` and `Help me Build my Workflow` are read the same
+way, but only for a topic that offers to pay: the rest there is free advice.
+Same for Reddit, Skool and Discord: their rules say no, so they are not
 read at all.
 
 Switch it on by adding `mail` to `SOURCES` and filling the `MAIL_*` block in
@@ -1147,13 +1149,15 @@ A letter goes to the models when all of this holds:
 | Check | Why |
 |---|---|
 | `X-Discourse-Post-Id` present, no `In-Reply-To` | the first post of a topic; replies carry the reference, digests carry no post id |
-| `List-ID` names a watched section | `jobs.community.n8n.io` or `hire-help.hire-a-pro.community.make.com`, with `X-Discourse-Category` as the fallback |
+| `List-ID` names a watched section | `jobs.community.n8n.io`, `hire-help.hire-a-pro.community.make.com`, `questions.community.n8n.io` or `help-me-build-my-workflow.community.n8n.io`, with `X-Discourse-Category` as the fallback when the forum's host is in `Message-Id` or `List-Archive` |
 | subject is not an advert | `[for hire]`, `[offer]`, `for hire`, `hire me` — contractors selling themselves, not clients buying |
 | `X-Discourse-Sender` is not us | `MAIL_SELF`, default `nightloom` |
-| `X-Discourse-Topic-Id` is new | claimed in `mail_seen`, which `prune_seen` never touches. The key names the forum too (`mail:n8n:4120`): topic ids are per forum and both boards are in the same range, so a bare id would let one board silence the other |
+| a question board's topic talks money | n8n `Questions` and `Help me Build my Workflow` only: an offer to pay, a budget or a sum, a hire, a freelancer (`PAID`). Most topics there are people after free advice; the rest are `unpaid`, counted and journalled |
+| `X-Discourse-Topic-Id` is new | claimed in `mail_seen`, which `prune_seen` never touches. The key names the feed too (`mail:n8n:4120`): topic ids are per forum and the boards are in the same range, so a bare id would let one board silence the other |
 
-The subject's shape (`[n8n Community] [Jobs] <title>`) is used to lift the title
-out, not to reject anything: the headers have already said what the letter is,
+The subject's shape (`n8n Community: <title>`, `📣 <title> — Make Community`,
+or Discourse's bracketed `[n8n Community] [Jobs] <title>`) is used to lift the
+title out, not to reject anything: the headers have already said what the letter is,
 and a forum changing its subject format must not quietly cost us orders. A
 subject that does not match is logged and read anyway.
 
@@ -1178,12 +1182,12 @@ topics it already sent are not sent again. Beside it the sink keeps its own
 claim, as for every feed, and forgets it after a week; the ledger is what stops
 a letter redelivered months later from becoming an order again.
 
-Both boards are feeds like any other (`📬` in `/list`, ids `mail:n8n` and
-`mail:make`), and `/stats mail` has the pipeline's columns with one in front:
+Every section is a feed like any other (`📬` in `/list`, ids `mail:n8n`,
+`mail:make`, `mail:n8n-questions` and `mail:n8n-build`), and `/stats mail` has the pipeline's columns with one in front:
 `letters`, every letter from that section, then `seen`, the new topics that
 reached the models, and on from there. The gap between the first two is what the
 headers stopped, and each of those letters lands in a `rej:<verdict>` bucket —
-`reply`, `not_a_post`, `self_promo`, `ours`, `no_topic` — next to stage 2's own
+`reply`, `not_a_post`, `self_promo`, `ours`, `unpaid`, `no_topic` — next to stage 2's own
 reasons, so "forty letters, two orders" is a question `/stats` answers rather
 than one that needs the log. `dupes` also counts a second letter about a topic
 already queued.
@@ -1246,8 +1250,8 @@ that account's Gmail forwards everything from `jobalerts-noreply@linkedin.com`
 to `MAIL_USER`. So it is not a source of its own but a second kind of letter in
 `sources/mail/` — one connection, one cursor, the same read-only guarantees,
 `/mail` and the same alerts. It is on whenever `mail` is in `SOURCES`;
-`MAIL_LINKEDIN=0` switches it off, and those letters are then `foreign`, like
-any other mail. Nothing here opens `linkedin.com`:
+`MAIL_LINKEDIN=0` switches it off, and those letters are then counted as
+`li_off` — not `foreign`, which is for mail from nowhere we watch. Nothing here opens `linkedin.com`:
 not for a job's description, not for the jobs past the six a letter shows. The
 site's rules forbid it, the same as the forums'.
 

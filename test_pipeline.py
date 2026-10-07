@@ -4397,14 +4397,24 @@ def test_mail_skips_our_own_posts():
 
 def test_mail_needs_one_of_the_watched_sections():
     _, forum, _ = mail.examine(letter(
-        list_id="n8n Community | Questions <questions.community.n8n.io>",
-        x_discourse_category="Questions",
+        list_id="n8n Community | Built with n8n <built-with-n8n.community.n8n.io>",
+        x_discourse_category="Built with n8n",
     ))
     assert forum is None, "the rest of the inbox is none of our business"
 
     # The category says the same thing, for the day List-ID is built differently.
     verdict, forum, _ = mail.examine(letter(list_id=None))
     assert (verdict, forum) == ("ok", mail.FORUMS[0])
+
+    # But only beside its own forum's host: a "Questions" section on the Make
+    # board is not the n8n one, and would be read as the wrong board's topic.
+    _, forum, _ = mail.examine(letter(
+        list_id="Make Community | Questions <questions.community.make.com>",
+        x_discourse_category="Questions",
+        message_id="<discourse/post/4242@community.make.com>",
+        list_archive="<https://community.make.com/t/a-question/4242>",
+    ))
+    assert forum is None, "a category name alone does not say which forum"
 
 
 def test_mail_reads_the_make_board_too():
@@ -4420,6 +4430,129 @@ def test_mail_reads_the_make_board_too():
     assert item.raw["title"] == "Stripe webhook into a Make scenario"
     assert item.url == "https://community.make.com/t/stripe-webhook/777"
     assert item.source == "mail:make" and "Make Community" in item.about
+
+
+def question(body: str, board: str = "Questions", topic: str = "319102", **over) -> bytes:
+    """A letter from one of the n8n question boards, as they really arrive."""
+    host = {"Questions": "questions", "Help me Build my Workflow": "help-me-build-my-workflow"}[board]
+    return letter(body, **{
+        "subject": "n8n Community: Best way to process presentation PDFs in n8n?",
+        "list_id": f"n8n Community | {board} <{host}.community.n8n.io>",
+        "list_archive": f"<https://community.n8n.io/t/best-way/{topic}>",
+        "message_id": "<discourse/post/595630@community.n8n.io>",
+        "x_discourse_category": board,
+        "x_discourse_topic_id": topic,
+        "x_discourse_post_number": None,
+        **over,
+    })
+
+
+def test_mail_reads_the_question_boards_only_when_they_pay():
+    """Questions and Help me Build my Workflow are people after free advice.
+    Only a topic that talks money is worth a model's time; the rest is counted
+    and journalled, so a paying one the word list missed can be found."""
+    free = "I want n8n to extract text from PDFs and summarise it. What would be the better workflow?"
+    for board in ("Questions", "Help me Build my Workflow"):
+        verdict, forum, posts = mail.examine(question(free, board))
+        assert (verdict, posts) == ("unpaid", []), board
+        assert forum is not None and forum.paid_only and forum.source != "mail:n8n", board
+
+    verdict, forum, [post] = mail.examine(question(
+        free + " Happy to pay someone to build it, budget around $200.",
+        "Help me Build my Workflow",
+    ))
+    assert verdict == "ok" and forum.source == "mail:n8n-build"
+    assert post.source == "mail:n8n-build" and post.external_id == "319102"
+    assert post.raw["title"] == "Best way to process presentation PDFs in n8n?"
+    assert post.about == forum.about and "free advice" in post.about, \
+        "stage 2 is told what the board is, so a question is not taken for an order"
+    verdict, forum, _ = mail.examine(question("Looking to hire a freelancer for this.", subject=None))
+    assert (verdict, forum.source) == ("ok", "mail:n8n-questions"), "the subject is not needed"
+
+    # The Jobs board is a hiring board: no money word is asked of it.
+    assert mail.examine(letter(body="We need a Redis queue for n8n."))[0] == "ok"
+
+
+def test_mail_paid_words_are_offers_to_pay_not_talk_of_payments():
+    paid = (
+        "Willing to pay for a working version.", "We can pay hourly.", "Budget: 300",
+        "Paid gig, two weeks.", "I'd like to hire someone.", "Is anyone freelancing on this?",
+        "$150 for the fix", "50 USD per workflow", "Bounty: EUR 100", "Compensation offered.",
+        "$1,500 fixed", "€1.200 for both", "$5k budget-wise", "100$ for it", "1.500 € total",
+        "I'll pay for your time.", "We’d pay for a solution", "Open to paying for help",
+        "Paying for a working solution.", "This is a paid request.",
+    )
+    free = (
+        "I'm on a paid plan and the webhook times out.", "A Stripe payment workflow fails.",
+        "Hitting the rate limit on the HubSpot node.", "Use {{ $json.total }} in the field.",
+        "Replace with $1 in the regex.", "Has anyone ever paid for a tool to catch this?",
+        "Support on billing is unresponsive, I was charged twice.",
+        "The API allows 500 calls per hour, how do I throttle?", "My workflow runs hourly.",
+        "Set {{ 5 $json.count }} as the limit.",
+    )
+    for text in paid:
+        assert mail.PAID.search(text), text
+    for text in free:
+        assert not mail.PAID.search(text), text
+
+    # A forum post is untrusted input: a long run of numbers must not stall
+    # the loop. Unbounded, this took seconds, growing with the square.
+    started = time.perf_counter()
+    assert not mail.PAID.search(",".join("7" for _ in range(20000)))
+    assert time.perf_counter() - started < 0.5, "PAID backtracks over digit runs"
+
+    # Searched with its whitespace folded: a hard-wrapped line or an &nbsp;
+    # from the HTML part is still one space.
+    for body in ("I am willing to\npay for this", "I am willing to\xa0pay for this"):
+        assert mail.examine(question(body))[0] == "ok", repr(body)
+
+
+def test_mail_unpaid_question_is_journalled_and_counted():
+    source = "mail:n8n-questions"
+    today = store.day()
+    before = store.stats_between(today, today).get(source, {})
+    sent = []
+    verdict = asyncio.run(mail._handle(question("How do I loop over items?", topic="319901"), 0,
+                                       collecting(sent)))
+    assert (verdict, sent) == ("unpaid", [])
+    after = store.stats_between(today, today)[source]
+    assert after.get("rej:unpaid", 0) - before.get("rej:unpaid", 0) == 1
+    assert after.get("letters", 0) - before.get("letters", 0) == 1, "a feed of its own in /stats"
+    row = journalled(source, "319901")
+    assert (row["outcome"], row["reason"]) == ("skipped", "unpaid")
+    assert "loop over items" in row["post"]["text"]
+    assert source in mail.MailSource().titles(), "and a name in the recap"
+
+
+def test_mail_author_is_one_account_across_a_forums_sections():
+    """One sign-up posts in Jobs and in the question boards alike, so «Блок»
+    on one of their cards has to hold in the others."""
+    _, _, [job] = mail.examine(letter(x_discourse_sender="Spammer"))
+    _, _, [asked] = mail.examine(question("Willing to pay $50.", x_discourse_sender="spammer"))
+    assert job.author_key == asked.author_key == "mail:n8n/spammer"
+    _, _, [make] = mail.examine(letter(
+        x_discourse_sender="spammer",
+        list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>",
+    ))
+    assert make.author_key == "mail:make/spammer", "the other forum is another account"
+
+
+def test_mail_lifts_the_title_out_of_the_subjects_the_boards_really_send():
+    """Both boards mail "n8n Community: <title>" and "📣 <title> — Make
+    Community", not the bracketed form. Unread, the board's name rode along
+    in front of every card's title."""
+    _, _, [item] = mail.examine(letter(subject="n8n Community: Need a HubSpot sync built"))
+    assert item.raw["title"] == "Need a HubSpot sync built"
+    _, _, [item] = mail.examine(letter(
+        subject="📣 Make.com Developer Needed – Karbon & RingCentral Integration — Make Community",
+        list_id="Make Community | Hire a Pro Hire Help <hire-help.hire-a-pro.community.make.com>",
+        x_discourse_category="Hire a Pro/Hire Help",
+    ))
+    assert item.raw["title"] == "Make.com Developer Needed – Karbon & RingCentral Integration", \
+        "a dash inside the title stays, the board's name after the last one goes"
+    # Neither shape: the subject is not the Make board's, the tags come off and
+    # it is logged, rather than read as a title with the board's name in it.
+    assert mail.title_of("[Make Community] Quick fix", mail.FORUMS[1]) == "Quick fix"
 
 
 def test_mail_subject_shape_is_not_a_gate():
@@ -5213,9 +5346,18 @@ def test_linkedin_sink_failing_mid_letter_keeps_the_cursor_and_the_roles():
     assert mail_store.state("last_uid") == "301"
 
 
-def test_linkedin_is_foreign_until_switched_on():
+def test_linkedin_switched_off_is_not_counted_as_foreign():
+    """Not read, and not "не с форумов" either: a day of alerts counted there
+    reads as new mail from somewhere nobody watches."""
     with linkedin_on(False):
-        assert mail.examine(li_letter()) == ("foreign", None, [])
+        assert mail.examine(li_letter()) == ("li_off", None, [])
+    today = store.day()
+    before = store.platform_stats(today, today).get("mail", {})
+    with linkedin_on(False):
+        asyncio.run(mail._handle(li_letter(), 0, collecting([])))
+    after = store.platform_stats(today, today)["mail"]
+    assert after.get("li_off", 0) - before.get("li_off", 0) == 1
+    assert after.get("foreign", 0) == before.get("foreign", 0), "LinkedIn is not a stranger"
 
 
 def test_linkedin_alerts_are_feeds_after_a_restart():

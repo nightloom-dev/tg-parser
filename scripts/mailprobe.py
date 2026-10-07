@@ -19,7 +19,7 @@ header this adapter does not know about yet.
 LinkedIn alert — as a row replay.py reads, which is how a prompt change is
 checked against real letters before it is deployed: nothing is claimed,
 nothing is sent. LinkedIn letters are read as LinkedIn unless
-MAIL_LINKEDIN=0, as in the bot; then they are `foreign`.
+MAIL_LINKEDIN=0, as in the bot; then they are `li_off`.
 
 `--save DIR` writes each letter as it came, `<uid>.eml`. Those hold the
 LinkedIn owner's name and live tokens in every link: they are for writing a

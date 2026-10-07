@@ -178,6 +178,7 @@ REJECT_LABELS = {
     "not_a_post": "дайджест или служебное письмо",
     "ours": "наш собственный пост",
     "no_topic": "письмо без id темы",
+    "unpaid": "вопрос без упоминания оплаты",
     "li_unsigned": "LinkedIn без подписи DKIM",
     "li_template": "незнакомое письмо LinkedIn",
     "li_empty": "алерт LinkedIn без вакансий",
@@ -660,6 +661,7 @@ OPS_LABELS = {
         ("cycle_fail", "неудачных"),
         ("letters", "писем"),
         ("foreign", "не с форумов"),
+        ("li_off", "LinkedIn, чтение выключено"),
     ),
 }
 ERROR_LABELS = {
@@ -1845,7 +1847,8 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
             store.stats_by_day(first, last, list(feeds)) if days > 1 else {}, note,
         )]
     elif needle:
-        picked = {
+        # A feed's own key first: `mail:n8n` is a substring of `mail:n8n-questions`.
+        picked = {low: data[low]} if low in data else {
             source: counters
             for source, counters in data.items()
             if low in source.lower() or low in (titles.get(source) or "").lower()

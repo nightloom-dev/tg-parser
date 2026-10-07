@@ -47,6 +47,7 @@ from collections import Counter
 from datetime import UTC
 from email.message import EmailMessage
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from ...core import notify, pipeline, registry, store
 from ...core.models import Post
@@ -80,7 +81,7 @@ SELF = os.environ.get("MAIL_SELF", "nightloom")
 ALERT_AFTER = int(os.environ.get("MAIL_ALERT_AFTER", "3"))
 ALERT_EVERY = float(os.environ.get("MAIL_ALERT_EVERY", "1800"))
 # LinkedIn job alerts, forwarded into this mailbox from a personal account.
-# On by default; MAIL_LINKEDIN=0 leaves them foreign letters like any other.
+# On by default; MAIL_LINKEDIN=0 leaves them unread, counted as `li_off`.
 LINKEDIN = os.environ.get("MAIL_LINKEDIN", "1") != "0"
 # How long one role (company + title) stays a repeat. Long enough to cover the
 # same role posted city by city, short enough that a role opened again later
@@ -107,7 +108,7 @@ class Forum(NamedTuple):
 
     `key` names the feed inside the platform, exactly as a chat id does for
     Telegram: statistics, /list and the topic ledger are all kept under
-    "mail:<key>", so the two boards are counted apart.
+    "mail:<key>", so every section is counted apart.
     """
 
     key: str
@@ -116,14 +117,32 @@ class Forum(NamedTuple):
     categories: tuple[str, ...]
     subject: re.Pattern[str]
     base: str
+    # Whose accounts post there. One sign-up covers every section of a forum,
+    # so a handle is "<site>/<name>", and «Блок» on one section holds in all.
+    site: str
     # Post.about: where it was posted, and so what a post there usually is,
     # the way a hiring thread's title goes with an HN comment.
     about: str
+    # A board for questions, not for hiring: a topic there reaches the models
+    # only when it talks money (PAID). Most of it is people after free advice.
+    paid_only: bool = False
 
     @property
     def source(self) -> str:
         return f"{NAME}:{self.key}"
 
+
+# Subjects as the boards send them: "n8n Community: <title>" and
+# "📣 <title> — Make Community". The bracketed "[n8n Community] [Jobs] <title>"
+# is Discourse's other format, kept for the day a board switches back.
+N8N_SUBJECT = re.compile(
+    r"^\s*(?:\[n8n community\]\s*\[[^\]]*\]|n8n community:)\s*(?P<title>.+)", re.IGNORECASE | re.DOTALL
+)
+MAKE_SUBJECT = re.compile(
+    r"^\s*(?:\[make community\]\s*\[[^\]]*\]\s*|(?:📣\s*)?(?=.+?\s[—–-]\s+make community\s*$))"
+    r"(?P<title>.+?)(?:\s+[—–-]\s+make community)?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
 
 FORUMS = (
     Forum(
@@ -131,8 +150,9 @@ FORUMS = (
         title="n8n · Jobs",
         list_id="jobs.community.n8n.io",
         categories=("jobs",),
-        subject=re.compile(r"^\s*\[n8n community\]\s*\[jobs\]\s*(?P<title>.+)", re.IGNORECASE | re.DOTALL),
+        subject=N8N_SUBJECT,
         base="https://community.n8n.io",
+        site="n8n",
         about="A new topic in the Jobs category of the n8n Community forum,"
               " where people hire for n8n work and offer it.",
     ),
@@ -141,14 +161,67 @@ FORUMS = (
         title="Make · Hire a Pro",
         list_id="hire-help.hire-a-pro.community.make.com",
         categories=("hire a pro/hire help", "hire help"),
-        subject=re.compile(
-            r"^\s*\[make community\]\s*\[hire a pro/hire help\]\s*(?P<title>.+)", re.IGNORECASE | re.DOTALL
-        ),
+        subject=MAKE_SUBJECT,
         base="https://community.make.com",
+        site="make",
         about="A new topic in the Hire a Pro / Hire Help category of the Make"
               " Community forum, where people hire for Make work and offer it.",
     ),
+    Forum(
+        key="n8n-questions",
+        title="n8n · Questions",
+        list_id="questions.community.n8n.io",
+        categories=("questions",),
+        subject=N8N_SUBJECT,
+        base="https://community.n8n.io",
+        site="n8n",
+        about="A new topic in the Questions category of the n8n Community forum,"
+              " where people ask how to do things in n8n and mostly want free advice."
+              " A word in it looked like money; it is an order only if the author"
+              " offers to pay someone to build it.",
+        paid_only=True,
+    ),
+    Forum(
+        key="n8n-build",
+        title="n8n · Help me Build my Workflow",
+        list_id="help-me-build-my-workflow.community.n8n.io",
+        categories=("help me build my workflow",),
+        subject=N8N_SUBJECT,
+        base="https://community.n8n.io",
+        site="n8n",
+        about="A new topic in the Help me Build my Workflow category of the n8n"
+              " Community forum, where people ask for help with a workflow and"
+              " mostly want free advice. A word in it looked like money; it is an"
+              " order only if the author offers to pay someone to build it.",
+        paid_only=True,
+    ),
 )
+
+# What makes a question a request for paid work: an offer to pay, a budget or
+# a sum, a hire. Only opens the door for a paid_only board's topic: the models
+# still judge it like any other post, and its `about` tells them the word may
+# be a false alarm ("token budget", "a new hire in BambooHR"). A paid plan, a
+# payment workflow, a rate limit, `$json` and `$1` are not in it. Searched over
+# text with its whitespace folded to single spaces (paid_text), hence the
+# literal spaces. Every digit run is bounded: a forum post is untrusted input,
+# and `[\d,.]*` after `\b` backtracks quadratically over a long "1,2,3,...".
+# ponytail: an English word list, blind to an order that never says money.
+# Widen it from the `unpaid` rows in the journal when one turns up there.
+PAID = re.compile(
+    r"\b(?:will(?:ing)?|happy|ready|able|open|can|could|would) (?:to )?pay(?:ing)?\b"
+    r"|['’](?:ll|d) pay\b|\bpaying (?:for|someone|somebody|you)\b"
+    r"|\bpay (?:someone|somebody|you|a (?:dev|developer|freelancer|consultant|expert|pro))\b"
+    r"|\bpaid (?:help|support|gig|job|work|project|task|engagement|request|opportunity"
+    r"|service|role|position|consult\w*)\b"
+    r"|\bbudget\b|\bcompensat\w*|\bbount(?:y|ies)\b|\bfreelanc\w*|\bcontractors?\b|\bhir(?:e|ing)\b"
+    # $150, $1,500, €1.500, $5k, $1.5k — and not $1, a regex group.
+    r"|[$€£] ?(?:\d{2,}|\d{1,3}(?:[.,]\d{3})+|\d{1,6}(?:[.,]\d{1,2})?k\b)"
+    # 50 USD, 2k EUR, 100$, 1.500 € — and not "5 $json".
+    r"|\b\d[\d,.]{0,15} ?k? ?(?:(?:usd|eur|gbp|dollars?|euros?|bucks)\b|[$€£](?!\w))"
+    r"|\b(?:usd|eur|gbp) ?\d",
+    re.IGNORECASE,
+)
+
 
 # Contractors advertising themselves, not clients with work. The tag is the
 # forums' own convention; the bare forms catch the ones who skip it.
@@ -197,10 +270,12 @@ def forum_of(msg: EmailMessage) -> Forum | None:
         if forum.list_id in list_id:
             return forum
     # Fallback: the same fact stated by another header, for the day a forum
-    # changes how it builds List-ID.
+    # changes how it builds List-ID. A category name is only a forum's own
+    # with that forum's host beside it: a name like "Questions" fits any board.
     category = _get(msg, H_CATEGORY).strip().lower()
+    where = f"{_get(msg, 'Message-Id')} {_get(msg, 'List-Archive')}".lower()
     for forum in FORUMS:
-        if category and category in forum.categories:
+        if category and category in forum.categories and urlsplit(forum.base).netloc in where:
             return forum
     return None
 
@@ -221,7 +296,7 @@ def first_post(msg: EmailMessage) -> str:
 
 
 def title_of(subject: str, forum: Forum) -> str:
-    """The topic's own title, out of '[n8n Community] [Jobs] <title>'.
+    """The topic's own title, out of 'n8n Community: <title>' and the like.
 
     A subject that does not match that shape is still delivered: the headers
     have already said what the letter is, and a forum changing its subject
@@ -268,6 +343,12 @@ def strip_footer(text: str) -> str:
     return _TRAILING_RULE.sub("", body).rstrip()
 
 
+def paid_text(subject: str, msg: EmailMessage) -> str:
+    """What PAID is searched over: the subject and the post, each run of
+    whitespace — a line break, a double space, an &nbsp; — one space."""
+    return " ".join(f"{subject}\n{strip_footer(body_text(msg))}".split())
+
+
 def link_of(msg: EmailMessage, forum: Forum, topic_id: str) -> str:
     """The topic's own page. List-Archive carries it; /t/<id> is what Discourse
     itself redirects from, so it works when the header is missing. The board
@@ -278,8 +359,8 @@ def link_of(msg: EmailMessage, forum: Forum, topic_id: str) -> str:
 
 
 def topic_key(post: Post) -> str:
-    """The key in the topic ledger. Topic ids are per forum and both boards are
-    in the same low range, so the key names the forum too — otherwise one
+    """The key in the topic ledger. Topic ids are per forum and the boards are
+    in the same low range, so the key names the feed too — otherwise one
     board's topic 4120 would suppress the other's forever."""
     return f"{post.source}:{post.external_id}"
 
@@ -293,6 +374,7 @@ VERDICT_LABELS = {
     "self_promo": "исполнитель рекламирует себя",
     "ours": "наш собственный пост",
     "no_topic": "письмо без id темы",
+    "unpaid": "вопрос без упоминания оплаты",
     "li_unsigned": "LinkedIn без подписи DKIM, не принято",
     "li_template": "незнакомое письмо LinkedIn без вакансий",
     "li_empty": "алерт LinkedIn без вакансий: формат поменялся?",
@@ -308,11 +390,13 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     """What to do with one letter: (verdict, feed, posts).
 
     A LinkedIn alert first, by its From — cheap, and its verdicts are
-    linkedin.parse's. Then the forums, whose verdicts are, in the order they
-    are decided: `foreign` (not one of the watched lists), `not_a_post` (a
-    digest or forum admin mail), `reply` (a post inside an existing topic),
-    `self_promo` (a contractor advertising), `ours` (our own account),
-    `no_topic` (nothing to deduplicate on) and `ok`, the only one that carries
+    linkedin.parse's, or `li_off` when reading them is switched off. Then the
+    forums, whose verdicts are, in the order they are decided: `foreign` (not
+    one of the watched lists), `not_a_post` (a digest or forum admin mail),
+    `reply` (a post inside an existing topic), `self_promo` (a contractor
+    advertising), `ours` (our own account), `unpaid` (a question board's topic
+    that never mentions pay), `no_topic` (nothing to deduplicate on) and `ok`,
+    the only one that carries
     posts: the first post of a topic, or a post per role in a LinkedIn letter,
     as the pipeline will read them.
     """
@@ -322,7 +406,11 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
         log.exception("unparsable letter")
         return "unparsable", None, []
 
-    if LINKEDIN and linkedin.is_alert(msg):
+    if linkedin.is_alert(msg):
+        if not LINKEDIN:
+            # Not read, and not a stranger either: counted apart, or a day of
+            # alerts would pass for new mail from somewhere nobody watches.
+            return "li_off", None, []
         verdict, alert, jobs = linkedin.parse(msg, body_text(msg))
         if verdict != "ok":
             return verdict, alert, []
@@ -342,6 +430,8 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     # empty strings would call every letter our own and drop the lot.
     if sender and sender.strip().lower() == SELF.strip().lower():
         return "ours", forum, []
+    if forum.paid_only and not PAID.search(paid_text(subject, msg)):
+        return "unpaid", forum, []
 
     # Message-Id as a fallback key: without something stable to remember, a
     # re-delivered letter would be read twice.
@@ -380,7 +470,8 @@ def _post(msg: EmailMessage, forum: Forum, subject: str, sender: str, topic_id: 
         author=sender or None,
         # The handle is the forum's own, so the forum goes with it: the same
         # name on the n8n and the Make boards is two accounts, maybe two people.
-        author_id=f"{forum.key}/{sender.strip().lower()}" if sender.strip() else None,
+        # Its site, not its section: one n8n account posts in all three.
+        author_id=f"{forum.site}/{sender.strip().lower()}" if sender.strip() else None,
         # When the forum mailed it.
         created_at=_sent_at(msg),
         about=forum.about,
@@ -554,8 +645,9 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
         # Everything else in the inbox: password resets, digests, people writing
         # to the address. Not counted against a forum, because it is not theirs
         # — but counted, because a forum that changed its List-Id lands here and
-        # would otherwise vanish from every report without a trace.
-        store.bump_platform(NAME, "foreign")
+        # would otherwise vanish from every report without a trace. LinkedIn
+        # with reading switched off is known mail, and kept out of that count.
+        store.bump_platform(NAME, "li_off" if verdict == "li_off" else "foreign")
         return verdict
     alert = feed if isinstance(feed, linkedin.Alert) else None
     if alert is not None:
@@ -637,13 +729,14 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
 
 
 # The verdicts that are a judgement about a first post, and so could be wrong
-# about an order: a subject that only reads like a contractor's, a topic
-# without the header that names it. Their whole text goes to the journal, so a
-# client the word list took for a freelancer can be found. Replies, digests and
+# about an order: a subject that only reads like a contractor's, a question
+# that pays in words PAID does not know, a topic without the header that names
+# it. Their whole text goes to the journal, so a client the word list took for
+# a freelancer, or for someone after free advice, can be found. Replies, digests and
 # our own posts are what the headers settle beyond doubt. A LinkedIn letter
 # that was not read — unsigned, an unknown kind, or no jobs where there should
 # be some — is the same: the one to find by eye when the format changes.
-JOURNALLED = frozenset({"self_promo", "no_topic", "li_unsigned", "li_template", "li_empty"})
+JOURNALLED = frozenset({"self_promo", "unpaid", "no_topic", "li_unsigned", "li_template", "li_empty"})
 # mail_state keys: when the last LinkedIn letter was read, and when reading
 # them was switched on — the silence is counted from the later of the two.
 LI_LAST, LI_SINCE = "li_last", "li_since"

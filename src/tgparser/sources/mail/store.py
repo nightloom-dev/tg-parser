@@ -10,7 +10,7 @@ from ...core import store
 
 SCHEMA = """
 -- Forum topics already alerted on, keyed by feed and topic id
--- ('mail:n8n:4120': ids are per forum and both boards use the same range).
+-- ('mail:n8n:4120': ids are per forum and the boards use the same range).
 -- Outside prune_seen on purpose: a row is a few bytes, and a letter
 -- redelivered months later must not turn into a second alert for the topic.
 -- LinkedIn roles live here too ('mail:linkedin:<company>|<title>'), and those
