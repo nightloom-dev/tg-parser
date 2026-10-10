@@ -439,7 +439,7 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 | `/bind [orders\|vacancies]`, `/unbind` | inside the target topic | admin | post orders into this group topic — or, with `vacancies`, staff vacancies instead |
 | `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
-| `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by spaces, commas or newlines, blocked all together or not at all |
+| `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
 | `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then topics and subscriber count; with a name, that platform alone |
@@ -1051,15 +1051,17 @@ order knows its author carries a **🚫 Блок** button next to «Отписа
   person at a glance. It takes the key, a Telegram id, or a handle, case
   aside: `@name` is a Telegram username and nothing else, `u/name` a Reddit
   account, a bare number a Telegram id, a bare word any of these or an id or
-  forum handle elsewhere. Never a display name: those are not unique, and the
-  list is split on spaces, so «Анна Смирнова» would be two entries, the first
-  of them whoever goes by plain «Анна» — and a LinkedIn company, whose key has
-  spaces, is blocked from its card. For the same reason a list is blocked whole
-  or not at all: one entry that names nobody, or several authors, is
-  answered with what each entry would block, and nobody is. A key typed
-  whole wins over a namesake — Hacker News handles keep their case. Any card
-  of theirs still on disk is redrawn as the button would, and `/unblock`
-  takes the same id or handle back.
+  forum handle elsewhere. Never a display name: those are not unique, and
+  plain «Анна» is not the «Анна Смирнова» somebody meant. Entries are parted
+  by commas and newlines, and by spaces only between words that each say
+  what they are — `@a @b telegram:123` — so bare words side by side stay one
+  name: «John Smith» matches nobody, rather than `john` on Hacker News and
+  `smith` on Reddit, and `mail:li/acme corp` is the LinkedIn company it
+  names. A list is blocked whole or not at all: one entry that names nobody,
+  or several authors, is answered with what each entry would block, and
+  nobody is. A key typed whole wins over a namesake — Hacker News handles
+  keep their case. Any card of theirs still on disk is redrawn as the button
+  would, and `/unblock` takes the same id or handle back.
 * `/block` looks names up in the journal: with `JOURNAL_DAYS=0` it has
   nothing to look in and says so; the button still works.
 

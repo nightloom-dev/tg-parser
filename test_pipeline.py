@@ -1284,7 +1284,8 @@ def test_block_command_finds_an_author_with_no_card():
     a display name — and a list is blocked whole or not at all."""
     keys = ("telegram:55501", "reddit:cmdtrainer", "mail:make/cmdforum", "mail:n8n/cmdforum",
             "telegram:55502", "telegram:55503", "hn:cmdspambot", "reddit:55598",
-            "hn:CmdCase", "hn:cmdcase")
+            "hn:CmdCase", "hn:cmdcase", "telegram:55505", "hn:cmdjohn", "reddit:cmdsmith",
+            "mail:li/cmdacme cmdcorp", "mail:li/cmdacme", "hn:cmdcorp")
     chat = "telegram:-1005550001"
     rows: list[tuple[str, str]] = []
 
@@ -1317,6 +1318,13 @@ def test_block_command_finds_an_author_with_no_card():
     wrote("hn:blockcmd", "case1", "CmdCase", "CmdCase")
     for i in range(3):
         wrote("hn:blockcmd", f"case{i + 2}", "cmdcase", "cmdcase")
+    # Every word of a name with a space in it is somebody's handle elsewhere.
+    wrote(chat, "john", "Cmdjohn Cmdsmith", "55505")
+    wrote("hn:blockcmd", "john", "cmdjohn", "cmdjohn")
+    wrote("reddit:blockcmd", "smith", "u/cmdsmith", "cmdsmith")
+    wrote("mail:li", "acme1", "Cmdacme Cmdcorp", "li/cmdacme cmdcorp")
+    wrote("mail:li", "acme2", "Cmdacme", "li/cmdacme")
+    wrote("hn:blockcmd", "corp", "cmdcorp", "cmdcorp")
     store.conn().commit()
     card = store.insert_order(
         "block command card", dict(SHOP_ORDER, source="reddit:blockcmd",
@@ -1352,7 +1360,7 @@ def test_block_command_finds_an_author_with_no_card():
             ("@CmdFlooder", 7, "Admin & Co", None), "as the button stores it, with no card"
         assert balanced(text) and "/unblock" in text
 
-        text = block("Анна Смирнова u/CMDTRAINER reddit:u/CmdTrainer")
+        text = block("Анна, Смирнова\nu/CMDTRAINER reddit:u/CmdTrainer")
         assert blocked() == {"telegram:55501"}, "one entry that names nobody, nobody is blocked"
         assert "<code>Анна</code>" in text and "<code>Смирнова</code>" in text \
             and "Никого не заблокировал" in text, "a display name is no handle"
@@ -1369,15 +1377,24 @@ def test_block_command_finds_an_author_with_no_card():
             and "нескольких" in text, "a handle on two forums names both keys"
         assert "нескольких" in block("cmdcase") and blocked() == {"telegram:55501"}
         assert balanced(text)
+        text = block("Cmdjohn Cmdsmith")
+        assert "<code>Cmdjohn Cmdsmith</code>" in text and "запятыми" in text, \
+            "bare words side by side are one name, not cmdjohn on HN and cmdsmith on Reddit"
+        assert blocked() == {"telegram:55501"}
 
-        text = block("u/CMDTRAINER, mail:make/cmdforum\nhn:CmdCase cmdspambot u/55598 @CmdFlooder")
+        text = block("u/CMDTRAINER, mail:make/cmdforum\nhn:CmdCase u/55598 @CmdFlooder,"
+                     " cmdspambot, mail:li/cmdacme cmdcorp")
         assert blocked() == {"telegram:55501", "reddit:cmdtrainer", "mail:make/cmdforum",
-                             "hn:CmdCase", "hn:cmdspambot", "reddit:55598"}, \
-            "a key picks one forum, and a key typed whole the one whose case it has"
+                             "hn:CmdCase", "hn:cmdspambot", "reddit:55598",
+                             "mail:li/cmdacme cmdcorp"}, \
+            "a key picks one forum, a key typed whole the one whose case it has, and a" \
+            " LinkedIn key keeps its space"
         assert store.blocked("reddit:cmdtrainer")["name"] == "u/CmdTrainer"
         assert redrawn == [card], "a card of theirs still on disk says so, as the button's would"
         assert "уже в блоке — заблокировал(а) Admin &amp; Co" in text
         assert balanced(text)
+        text = block("@CmdFlooder telegram:55501")
+        assert text.count("<code>telegram:55501</code>") == 1, "one author, one line"
 
         def unblock(arg: str) -> str:
             m = Msg()
@@ -1400,6 +1417,8 @@ def test_block_command_finds_an_author_with_no_card():
         for key in keys:
             store.block(key, None)
         store.conn().executemany("DELETE FROM journal WHERE source = ? AND external_id = ?", rows)
+        # Out of every later check's way.
+        store.conn().execute("UPDATE orders SET norm = 'x' WHERE id = ?", (card,))
         store.conn().commit()
 
 

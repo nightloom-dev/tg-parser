@@ -2233,6 +2233,31 @@ def _wanted(ref: str) -> _Wanted:
     return _Wanted(platform, rest.removeprefix("@").lower(), rest.startswith("@"), key)
 
 
+def _marked(word: str) -> bool:
+    """A word of a /block list that says what it is: `@name`, `u/name`, a
+    `platform:` key or a Telegram id."""
+    prefix, sep, _ = word.partition(":")
+    return (word.startswith(("@", "u/", "/u/")) or _SENDER_ID.fullmatch(word) is not None
+            or bool(sep) and prefix.lower() in PLATFORM_NAMES)
+
+
+def _block_refs(args: str) -> list[str]:
+    """The entries of a /block list. Commas and newlines part them, and so do
+    spaces between words that each say what they are, as in a pasted
+    `@a @b telegram:123`. A bare word next to another keeps them together:
+    «John Smith» is one name, which matches nobody, rather than `john` on
+    Hacker News and `smith` on Reddit; and `mail:li/acme corp` is the
+    LinkedIn company it names, not `mail:li/acme` and a `corp` elsewhere."""
+    refs = []
+    for chunk in re.split(r"[,\n]+", args):
+        words = chunk.split()
+        if all(map(_marked, words)):
+            refs += words
+        elif words:
+            refs.append(" ".join(words))
+    return list(dict.fromkeys(refs))
+
+
 def _ids_of(key: str) -> set[str]:
     """What an author is typed as by id, lowercased: the id itself, and a
     forum's handle without its `<forum>/`."""
@@ -2269,15 +2294,15 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
     """
     if not await _admin_only(m):
         return
-    # Split like /add's list. Nothing /block matches by has a space in it.
-    refs = list(dict.fromkeys(r for r in re.split(r"[\s,]+", command.args or "") if r))
+    refs = _block_refs(command.args or "")
     if not refs:
         await m.answer(
             "Использование: /block &lt;ключ, id или юзернейм&gt; — заблокировать автора без "
             "карточки, если бот видел его посты.\n"
             "/block @spambot — Telegram-юзернейм; u/name — Reddit; ник на HN или форуме\n"
             "/block telegram:123456789 — ключ, как в /blocked; в Telegram можно просто id\n"
-            "/block @a @b reddit:c — несколько сразу: через пробел, запятую или с новой строки"
+            "/block @a @b reddit:c — несколько сразу: через пробел, запятую или с новой строки; "
+            "слова без @, u/ или ключа — только через запятую или с новой строки"
         )
         return
     if not cfg.journal_days:
@@ -2306,7 +2331,9 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
                 lines.append(f"• и ещё {len(hits) - BLOCK_CHOICES}")
         else:
             lines.append(f"{shown}: за {cfg.journal_days} дн. постов от такого автора нет. "
-                         "По имени ищутся @юзернеймы и ники, не отображаемые имена.")
+                         "По имени ищутся @юзернеймы и ники, не отображаемые имена."
+                         + (" Если это несколько авторов — раздели их запятыми."
+                            if " " in ref else ""))
     if lines:
         lines += [f"{html.escape(ref)} → <code>{html.escape(a['key'])}</code>"
                   f" · постов: {a['posts']}" for ref, a in found.items()]
@@ -2314,8 +2341,12 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
         for page in _pages(lines):
             await m.answer(page, link_preview_options=NO_PREVIEW)
         return
-    who, blocked = m.from_user, []
+    who, blocked, done = m.from_user, [], set()
     for ref, a in found.items():
+        # Two entries for one author, `@bot telegram:<its id>`: one line.
+        if a["key"] in done:
+            continue
+        done.add(a["key"])
         shown = (f"{html.escape(a['name'])} · " if a["name"] else "") + \
             f"<code>{html.escape(a['key'])}</code>"
         if ban := store.blocked(a["key"]):
