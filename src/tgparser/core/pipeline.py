@@ -315,11 +315,12 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
     # at once. Neither needs the other, so they run side by side and the card
     # waits for the slower of the two, not for both in a row.
     tier = payload.get("tier", "a")
+    asks = {"score": tier in cfg.score_tiers and "score" not in payload,
+            "reply": tier in cfg.reply_tiers and "reply" not in payload}
     score, draft = await asyncio.gather(
-        llm.score_order(payload, post.text, post.created_at)
-        if tier in cfg.score_tiers and "score" not in payload else _nothing(),
-        llm.draft_reply(payload, post.text)
-        if tier in cfg.reply_tiers and "reply" not in payload else _nothing(),
+        _answered(llm.score_order(payload, post.text, post.created_at))
+        if asks["score"] else _nothing(),
+        _answered(llm.draft_reply(payload, post.text)) if asks["reply"] else _nothing(),
         return_exceptions=True,
     )
     # Both promise never to raise. One that breaks the promise anyway costs its
@@ -329,8 +330,15 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
     for what, result in (("score", score), ("draft", draft)):
         if isinstance(result, BaseException):
             log.error("order %s: %s failed", order_id, what, exc_info=result)
-    score = None if isinstance(score, BaseException) else score
-    draft = None if isinstance(draft, BaseException) else draft
+    (score, scored), (draft, drafted) = (
+        (None, None) if isinstance(r, BaseException) or r is None else r for r in (score, draft))
+    # Whoever answered and under which prompt, the answer as given: a score
+    # nobody can trace back to a model is a score nobody can test.
+    if asks["score"]:
+        _journal(post, None, score={**_by(scored), "answer": (scored or {}).get("data"),
+                                    "result": score})
+    if asks["reply"]:
+        _journal(post, None, reply={**_by(drafted), "text": draft})
     if score:
         payload["score"] = score
     if draft:
@@ -343,11 +351,39 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
     # now, not only the one it started with.
     row = store.get_order(order_id)
     await notify.deliver(order_id, payload, json.loads(row["links"]) if row else [post.url])
+    _carded(post, order_id)
 
 
 async def _nothing() -> None:
     """The half of the gather above that a tier is not configured for."""
     return None
+
+
+async def _answered(call) -> tuple[object, dict | None]:
+    """`call`'s result, and the llm.last_answer behind it. gather runs each
+    call in a task of its own, and a context variable set there never reaches
+    the caller's."""
+    llm.last_answer.set(None)
+    result = await call
+    return result, llm.last_answer.get()
+
+
+def _by(answer: dict | None) -> dict:
+    return {"model": (answer or {}).get("model"), "prompt": (answer or {}).get("prompt")}
+
+
+def _carded(post: Post, order_id: int) -> None:
+    """Where the card went, to the journal: topics and DMs that have it. None
+    of either and no DRY_RUN is a card nobody saw. Never raises."""
+    try:
+        chats = [r["chat_id"] for r in store.list_deliveries(order_id)]
+        card = {"topics": sum(c < 0 for c in chats), "dms": sum(c > 0 for c in chats)}
+        if cfg.dry_run:
+            card["dry_run"] = True
+    except Exception:
+        log.warning("journal: could not count where order %s went", order_id, exc_info=True)
+        return
+    _journal(post, None, card=card)
 
 
 async def _handle(post: Post) -> None:
@@ -518,6 +554,7 @@ async def _resume(order_id: int, post: Post) -> None:
         # Some chats have the card already, as it was: the rest get the same
         # one, without asking for a score or a draft it never had.
         await notify.deliver(order_id, payload, json.loads(row["links"]))
+        _carded(post, order_id)
         return
     log.info("order %s: finishing a card that did not go out", order_id)
     await _complete(order_id, payload, post)

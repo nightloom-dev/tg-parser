@@ -42,8 +42,9 @@ log = logging.getLogger(__name__)
 _clients: dict[str, AsyncOpenAI] = {}
 
 # The last answer a _json_call got in this task: {"model": who served it,
-# "data": the object, as the caller goes on to shape it}. The journal reads it
-# after classify and parse, which return only what the pipeline acts on. Per
+# "data": the object, as the caller goes on to shape it, "prompt": the version
+# of the system prompt it answered}. The journal reads it after classify,
+# parse, the score and the draft, which return only what the pipeline acts on. Per
 # task, so two posts at stage 2 at once never read each other's; set to None
 # by whoever reads it before the call, so a call that got no answer leaves
 # nothing behind to be mistaken for one.
@@ -298,6 +299,28 @@ def _version(prompt: str) -> str:
 # Which wording of each gate a verdict was given under, for the journal: the
 # same post read before and after a prompt edit is the edit's whole test.
 PROMPTS = {"classify": _version(CLASSIFY_PROMPT), "parse": _version(PARSE_PROMPT)}
+# Versions whose text is in store.prompts already, once a process; and the
+# ones that could not be written yet, said once and tried again on each call.
+_remembered: set[str] = set()
+_unkept: set[str] = set()
+
+
+def _remember(system: str) -> str:
+    """The version of `system`, its text kept for the journal. Never raises:
+    bookkeeping, and the answer it is called after is already in. A write
+    that fails is tried again on the next call — a version the journal names
+    whose text is lost cannot be rebuilt once profile/ has moved on."""
+    version = _version(system)
+    if version not in _remembered:
+        try:
+            store.remember_prompt(version, system)
+            _remembered.add(version)
+        except Exception:
+            if version not in _unkept:
+                _unkept.add(version)
+                log.warning("prompt %s could not be kept, will try again", version,
+                            exc_info=True)
+    return version
 
 SCORE_LEVELS = range(1, 6)
 # Whatever the model put in "score", a stale order is never read as worth answering.
@@ -1193,7 +1216,7 @@ async def _json_call(
         gate.answered += 1
         gate.refusals = 0
         _answered[spec] = _answered.get(spec, 0) + 1
-        last_answer.set({"model": served_by, "data": data})
+        last_answer.set({"model": served_by, "data": data, "prompt": _remember(system)})
         await _health(None, gate, spec)
         await _billed(spec, chain, one)
         return data
@@ -1288,6 +1311,31 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     return data
 
 
+def reply_prompt() -> str:
+    """The draft's system prompt, as it goes out now."""
+    return REPLY_PROMPT.format(
+        template=REPLY_TEMPLATE,
+        portfolio=profile.portfolio() or "(empty: leave the optional line out)",
+        max_chars=cfg.reply_max_chars,
+    )
+
+
+def score_prompt() -> str:
+    """Stage 3's system prompt, as it goes out now. The same string on every
+    call as long as the profile is unchanged, and it goes first: a provider
+    that caches prompt prefixes bills it once."""
+    return SCORE_PROMPT.format(
+        team=profile.team() or "(empty)",
+        portfolio=profile.portfolio() or "(empty: judge by TEAM alone)",
+    )
+
+
+def prompts() -> dict[str, str]:
+    """Every system prompt as this process would send it now, by name."""
+    return {"classify": CLASSIFY_PROMPT, "parse": PARSE_PROMPT, "score": score_prompt(),
+            "reply": reply_prompt()}
+
+
 async def draft_reply(payload: dict, text: str) -> str | None:
     """A ready-to-send first message to the client, or None.
 
@@ -1308,14 +1356,10 @@ async def draft_reply(payload: dict, text: str) -> str | None:
         f"ORDER (parsed):\n{json.dumps(order, ensure_ascii=False, indent=1)}\n\n"
         f"ORIGINAL MESSAGE:\n{text[:4000]}"
     )
-    prompt = REPLY_PROMPT.format(
-        template=REPLY_TEMPLATE,
-        portfolio=profile.portfolio() or "(empty: leave the optional line out)",
-        max_chars=cfg.reply_max_chars,
-    )
     try:
         data = await asyncio.wait_for(
-            _json_call(cfg.model_reply, prompt, user, budget=cfg.reply_timeout), cfg.reply_timeout
+            _json_call(cfg.model_reply, reply_prompt(), user, budget=cfg.reply_timeout),
+            cfg.reply_timeout,
         )
     except TimeoutError:
         # Delivery waits on this call, so a hung provider must not hold the card.
@@ -1408,13 +1452,7 @@ async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
         + f"\n\nORDER (parsed):\n{json.dumps(order, ensure_ascii=False, indent=1)}\n\n"
         f"ORIGINAL MESSAGE:\n{text[:4000]}"
     )
-    # The same string on every call as long as the profile is unchanged, and it
-    # goes first: a provider that caches prompt prefixes bills it once.
-    prompt = SCORE_PROMPT.format(
-        team=profile.team() or "(empty)",
-        portfolio=profile.portfolio() or "(empty: judge by TEAM alone)",
-    )
-    data = await _json_call(cfg.model_score, prompt, user, budget=cfg.score_timeout)
+    data = await _json_call(cfg.model_score, score_prompt(), user, budget=cfg.score_timeout)
     n = _level(data.get("score"))
     if n is None:
         log.warning("score is not 1..5: %.100r", data.get("score"))

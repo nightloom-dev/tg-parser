@@ -4,18 +4,21 @@ Order-hunting aggregator. Several platforms are read in parallel, a two-stage
 LLM pipeline picks out real client orders, and a Telegram bot delivers each one
 to a group topic and to team members' DMs.
 
-Three sources ship with the full pipeline — Telegram chats over MTProto,
-subreddits off Reddit's own Atom feed, and the monthly Hacker News hiring
-threads off Algolia's search API. The chats and subreddits are managed from the
-bot with `/add` and `/remove`; the HN threads find themselves every month. They
-share everything downstream of the read:
+Four sources share the full pipeline — Telegram chats over MTProto,
+subreddits off Reddit's own Atom feed, the monthly Hacker News hiring threads
+off Algolia's search API, and a mailbox: the n8n and Make community job boards
+and LinkedIn job alerts, read out of the letters rather than off the sites. The
+chats and subreddits are managed from the bot with `/add` and `/remove`; the HN
+threads find themselves every month; the mailbox reads whatever the account is
+subscribed to. They share everything downstream of the read:
 one normalised post, one classifier, one strict gate, one dedup ledger, one feed.
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
 shaped through, staff vacancies in IT included. Stage 2 is the strict gate: a
 clean order goes to the group feed and to DMs, a doubtful one goes to DMs only,
 a staff vacancy goes to a topic of its own — the team offers that employer a
-contractor instead of a hire — and anything it rejects as not work we take
+contractor instead of a hire; one hired in Russia or Belarus goes to DMs
+only — and anything it rejects as not work we take
 (self-promo, ads, digests, bait, non-dev roles) is counted in `/stats` but never
 delivered.
 
@@ -29,12 +32,11 @@ counts per feed how many orders the team actually went for. A card that is a
 bot's gets [«Блок»](#блок-authors-whose-posts-are-not-read) from an admin, and
 nothing its author posts on that platform is read again.
 
-One more source rides alongside them: the n8n and Make community job boards,
-read out of a mailbox rather than off the sites. Its headers settle which
-letters are new topics, and each of those goes through the same two stages as a
-message from a chat. See [forum job boards](#forum-job-boards-by-mail).
-
-See [PROJECT.md](PROJECT.md) for scope and rationale.
+In the mailbox, the headers settle which letters are new forum topics and a
+DKIM check which are real LinkedIn alerts; each topic, and each role in an
+alert, then goes through the same stages as a message from a chat. See
+[forum job boards](#forum-job-boards-by-mail) and
+[LinkedIn job alerts](#linkedin-job-alerts-by-mail).
 
 ## Layout
 
@@ -53,13 +55,18 @@ both know about the core, the core knows about neither. Paths below are under
 | `core/pipeline.py` | the sink, batching, dedup, scoring and drafting, publish |
 | `core/registry.py` | the `Source` protocol, loading by name, the supervisor |
 | `core/notify.py` | the three hooks the core reaches the outside world through |
+| `core/logs.py` | the log line rules and the ring buffer `/logs` reads |
 | `delivery/telegram.py` | the bot: commands, rendering, delivery, recap |
+| `sources/*/store.py` | each platform's own tables — chat list, subreddits, cursors, ledgers — on the core's connection |
 | `sources/telegram/` | MTProto reader: live events + history polling |
-| `sources/reddit/` | subreddits, read off Reddit's `new.rss` |
-| `sources/hn/` | Hacker News hiring threads, read off `hn.algolia.com`; `threads.py` is the list |
+| `sources/reddit/` | subreddits, read off Reddit's `new.rss`; `rss.py` is the client and the Atom parser |
+| `sources/hn/` | Hacker News hiring threads, read off `hn.algolia.com`; `api.py` is the client, `threads.py` the list |
 | `sources/mail/` | forum job boards: IMAP reader, header filter, into the queue |
 | `sources/mail/linkedin.py` | LinkedIn job alerts in the same mailbox: signature check, letter → a post per role ([below](#linkedin-job-alerts-by-mail)) |
 | `__main__.py` | validation, wiring, one supervised task per source |
+| `scripts/login.py` | mint `TG_SESSION`, once, on your own machine |
+| `scripts/replay.py` | `dump` a Telegram chat's messages to a capture; `run` a capture through the real pipeline — always into `replay.db` (or `REPLAY_DB`) with `DRY_RUN` on, so the production `.env` is safe to source |
+| `scripts/deploy.sh`, `deploy/tgparser.service.in` | the deploy on the VPS and the systemd unit it renders — see [deployment](#deployment) (repo root) |
 | `scripts/mailprobe.py` | dump real forum and LinkedIn letters, read-only, to check the filter; `-o` writes them as `replay.py` input, `--save` as `.eml` |
 | `scripts/hnprobe.py` | dump real HN threads, read-only, as `replay.py` input |
 | `scripts/dump_all.py` | on the VPS: every chat's last days, each message with what the pipeline did with it, plus the journal, `orders` and the counters — for testing the prompts; read-only on the database |
@@ -68,9 +75,13 @@ both know about the core, the core knows about neither. Paths below are under
 | `evals/` | labelled sets for `eval.py`; `hard_cases.jsonl` is the edge cases the gates are most likely to get wrong (repo root) |
 | `scripts/llmprobe.py` | try every model the chains name: listed, JSON mode, latency, rate-limit headers, `--burst` for the real limit |
 | `profile/` | `team.md` and `portfolio.md`: who we are, for the score (repo root) |
+| `docs/` | the design plans behind the bigger features, with the numbers they were decided on (repo root) |
+| `.github/workflows/` | `test.yml` runs the self-check on every push, `deploy.yml` deploys every push to `main` (repo root) |
 | `test_pipeline.py` | self-check, no framework (repo root) |
 
 ## Setup
+
+Python 3.13 or newer and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
@@ -86,7 +97,14 @@ set -a && . ./.env && set +a && uv run python -m src.tgparser
 
 `SOURCES` decides what is read — `telegram` alone by default. Each source
 validates its own environment at startup, so a deployment that reads only
-Reddit never has to invent a `TG_SESSION`.
+Reddit never has to invent a `TG_SESSION`. Always required: `BOT_TOKEN`,
+`ADMIN_IDS` and a key for every provider the model chains name.
+`.env.example` is the full list of settings, each with a comment; this README
+covers the ones whose behaviour needs more than a line.
+
+`DRY_RUN=1` (any value but empty, `0` or `false`) is shadow mode: everything is
+read, judged and stored, but cards, card edits, the recap and alerts go to the
+log instead of Telegram. Commands still answer, and `/status` shows it on top.
 
 The models are `MODEL_CHEAP`, `MODEL_SMART` and, optionally, `MODEL_SCORE` and
 `MODEL_REPLY`. Each is one model on `LLM_BASE_URL`, as it always was, or a
@@ -565,6 +583,7 @@ platforms sit in one report and each chat still keeps its own row:
 | Metric | Meaning |
 |---|---|
 | `letters` | mail only: every letter from that forum, before the header filter |
+| `jobs` | LinkedIn alerts only: the job blocks in that alert's letters, before they are merged into roles |
 | `seen` | claimed off the source and queued |
 | `cheap` → `passed` | went through the stage-1 classifier / survived it |
 | `smart` | got a verdict from stage 2 on the expensive model |
@@ -1139,8 +1158,8 @@ nothing here touches either site. Instead the account is subscribed to those
 sections, the forum mails it on every new topic, and `sources/mail/` reads that
 mailbox. n8n's `Questions` and `Help me Build my Workflow` are read the same
 way, but only for a topic that offers to pay: the rest there is free advice.
-Same for Reddit, Skool and Discord: their rules say no, so they are not
-read at all.
+Their Skool and Discord communities are not read at all: the rules there say no
+as well. Subreddits are another matter — see [Reddit](#reddit).
 
 Switch it on by adding `mail` to `SOURCES` and filling the `MAIL_*` block in
 `.env.example` (Gmail: IMAP enabled in settings, 2FA on, an **app password** —
@@ -1249,9 +1268,8 @@ uv run python scripts/mailprobe.py 300 --brief -o mail.jsonl
 uv run python scripts/replay.py run mail.jsonl
 ```
 
-The monthly Hacker News threads are read now, through the model pipeline — see
-[Hacker News](#hacker-news). Later, and deliberately not in this version: a
-weekly Jobicy pull as a list of companies to write to.
+Later, and deliberately not in this version: a weekly Jobicy pull as a list of
+companies to write to.
 
 ## LinkedIn job alerts, by mail
 
@@ -1356,6 +1374,14 @@ sample and the open question of what LinkedIn should feed are in
 [docs/linkedin-alerts-plan.md](docs/linkedin-alerts-plan.md).
 
 ## Reading modes (Telegram)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TG_API_ID`, `TG_API_HASH` | — | the reader account's app credentials, from my.telegram.org |
+| `TG_SESSION` | — | the reader's session string, minted by `scripts/login.py` |
+| `POLL_INTERVAL` | `75` | seconds between polls of the `🕓` chats |
+| `SWEEP_INTERVAL` | `180` | seconds between sweeps of the `⚡` chats, for what the live stream missed |
+| `MAX_JOINS_PER_DAY` | `3` | joins a day, so the account does not look like a spammer |
 
 A chat is probed when added. Publicly readable chats are polled on a timer
 and the account never joins them (`🕓`). Chats that require membership are
@@ -1511,6 +1537,8 @@ The `journal` table keeps one row per post, whatever became of it:
 | `stage1` | the model that answered, the prompt's version, which batch, its size and the post's place in it; `fallback` when stage 1 could not answer and passed the batch through, `struck_out` when it kept failing on this post alone |
 | `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `reject`, the verbatim `dev_evidence`, the tier and the fields |
 | `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
+| `score`, `reply` | a new order's score and draft as asked: the model, the prompt's version, the answer (the score's as the model gave it and as the card shows it, the draft's text) — all null when the call got no answer, and no key at all when the tier is not scored or drafted |
+| `card` | where the card went: how many group topics and DMs have it, and `dry_run`. `order` says the order was stored; none of either is a card nobody saw |
 | `tries`, `note` | attempts without a verdict, and the last error |
 
 | Outcome | Meaning |
@@ -1531,12 +1559,18 @@ A post handed to the pipeline ends in one of `stage1` … `unreadable` (`blocked
 still in `pending`; the self-check holds the pipeline to that through a
 provider that fails at random and three restarts. The prompt's version is a
 hash of its text, so the same post read before and after an edit says what
-the edit did. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
+the edit did; the `prompts` table keeps the text behind every version a model
+has answered under — stage 1's depends on `DROP_REASONS`, the score's and the
+draft's on `profile/`, so the repo alone cannot say. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
 claim is kept 7 — and `0` keeps none; a row is never swept while its post is
 still queued. A write the database will not take is logged and costs the post
 nothing.
 
-`scripts/dump_all.py` writes the whole of it to `journal.jsonl`; on the box,
+`scripts/dump_all.py` writes the whole of it to `journal.jsonl`, the prompts
+to `prompts.json`, and with `--hn`, `--mail` and `--reddit` checks those
+feeds the way it checks every chat: each post the platform shows now, with
+what production did with it — `missed` is one nobody read (the script's
+docstring has the rest). On the box,
 `sqlite3 tgparser.db "SELECT outcome, reason, COUNT(*) FROM journal GROUP BY 1, 2"`
 is the funnel with names on it.
 

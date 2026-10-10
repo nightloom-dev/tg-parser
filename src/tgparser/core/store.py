@@ -170,9 +170,25 @@ CREATE TABLE IF NOT EXISTS journal (
     order_id    INTEGER,
     dup         TEXT,               -- json: the order it was folded into, how, ratio
     tries       INTEGER NOT NULL DEFAULT 0,  -- attempts that ended without a verdict
+    -- An order's own, after the verdict: the score and the draft as asked
+    -- (model, prompt, the answer — null when the call gave none), and where
+    -- the card went. `order` says the order was stored, not that anybody saw it.
+    score       TEXT,               -- json: model, prompt, answer, result
+    reply       TEXT,               -- json: model, prompt, text
+    card        TEXT,               -- json: topics, dms, dry_run
     UNIQUE (source, external_id)
 );
 CREATE INDEX IF NOT EXISTS journal_updated ON journal (updated);
+
+-- The text behind every prompt version the journal names (llm._version). Not
+-- in the repo alone: stage 1's depends on DROP_REASONS, the score's and the
+-- draft's on profile/. A row per version, written the first time a model
+-- answers under it; never pruned, there are a handful.
+CREATE TABLE IF NOT EXISTS prompts (
+    version TEXT PRIMARY KEY,
+    text    TEXT NOT NULL,
+    at      INTEGER NOT NULL
+) WITHOUT ROWID;
 """
 
 # Every value `journal.outcome` takes. A post the pipeline was handed ends in
@@ -187,8 +203,8 @@ JOURNAL_FINAL = frozenset({
 })
 # The columns journal() writes, and which of them hold JSON.
 _JOURNAL_FIELDS = frozenset({"reason", "note", "post", "stage1", "stage2", "order_id", "dup",
-                             "tries"})
-_JOURNAL_JSON = frozenset({"stage1", "stage2", "dup"})
+                             "tries", "score", "reply", "card"})
+_JOURNAL_JSON = frozenset({"stage1", "stage2", "dup", "score", "reply", "card"})
 
 _db: sqlite3.Connection
 
@@ -330,6 +346,9 @@ def connect() -> sqlite3.Connection:
         # Every topic bound before vacancies had a feed of their own was an
         # order feed.
         ("targets", "kind", "TEXT NOT NULL DEFAULT 'orders'"),
+        ("journal", "score", "TEXT"),
+        ("journal", "reply", "TEXT"),
+        ("journal", "card", "TEXT"),
     ):
         if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -941,7 +960,7 @@ def journal_open(source: str, external_id: str, post: str) -> None:
         " ON CONFLICT(source, external_id) DO UPDATE SET at = excluded.at,"
         " updated = excluded.updated, outcome = 'queued', post = excluded.post,"
         " reason = NULL, note = NULL, stage1 = NULL, stage2 = NULL, order_id = NULL,"
-        " dup = NULL, tries = 0",
+        " dup = NULL, tries = 0, score = NULL, reply = NULL, card = NULL",
         (source, external_id, t, t, post),
     )
     _db.commit()
@@ -1005,6 +1024,13 @@ def journal_skip(source: str, external_id: str, post: str, reason: str,
 def journal_given_up(source: str, external_id: str, fails: int) -> None:
     journal(source, external_id, "gave_up", note=f"a week in the queue, {fails} tries"
             " without a verdict")
+
+
+def remember_prompt(version: str, text: str) -> None:
+    """The text of a prompt version, the first time it is answered under."""
+    _db.execute("INSERT OR IGNORE INTO prompts (version, text, at) VALUES (?,?,?)",
+                (version, text, now()))
+    _db.commit()
 
 
 def journal_row(source: str, external_id: str) -> sqlite3.Row | None:

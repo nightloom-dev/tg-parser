@@ -3208,15 +3208,17 @@ def test_vacancies_have_a_feed_of_their_own():
         async def refresh(order_id, payload, links):
             folded.append(order_id)
 
-        saved = notify.deliver, notify.refresh
-        notify.deliver, notify.refresh = deliver, refresh
+        # The order's card asks for a score and a draft: not of a real provider.
+        saved = notify.deliver, notify.refresh, llm.score_order, llm.draft_reply
+        notify.deliver, notify.refresh, llm.score_order, llm.draft_reply = \
+            deliver, refresh, never, never
         try:
             for tier, n in (("a", "v2"), ("v", "v3")):
                 asyncio.run(pipeline._publish(
                     dict(same, tier=tier, reject="vacancy" if tier == "v" else None),
                     post(source, n, text, f"l{n}"), dedup.fingerprint(text)))
         finally:
-            notify.deliver, notify.refresh = saved
+            notify.deliver, notify.refresh, llm.score_order, llm.draft_reply = saved
         assert [p["tier"] for p in sent] == ["v", "a"], "the order got a card of its own"
         assert len(folded) == 1 and store.get_order(folded[0])["payload"].count('"v"'), \
             "and the vacancy repost went onto the vacancy's card"
@@ -8117,7 +8119,7 @@ def journalled(source: str, external_id: str) -> dict:
     row = store.journal_row(source, external_id)
     assert row is not None, f"no journal row for {source}/{external_id}"
     out = dict(row)
-    for key in ("post", "stage1", "stage2", "dup"):
+    for key in ("post", "stage1", "stage2", "dup", "score", "reply", "card"):
         if out[key]:
             out[key] = json.loads(out[key])
     return out
@@ -8231,6 +8233,66 @@ def test_the_journal_says_what_became_of_every_post():
                                     "ratio": 1.0, "before_stage_2": True}
     assert got["repost"]["stage2"] is None, "folded before stage 2 was asked"
     assert got["chatter"]["post"]["text"] == texts["chatter"] and "raw" not in got["chatter"]["post"]
+
+
+def test_an_order_keeps_its_score_its_draft_and_where_its_card_went():
+    """The score and the draft as asked — model, prompt, answer — and the
+    topics and DMs the card reached: `order` alone says it was stored, not
+    that anybody saw it. Every prompt answered under keeps its text."""
+    feed = "journal:card"
+    texts = {"good": "нужен " + gibberish(301), "mute": "нужен " + gibberish(302)}
+    sent = []
+
+    async def create(**kw):
+        system, user = kw["messages"][0]["content"], kw["messages"][1]["content"]
+        if system in (llm.CLASSIFY_PROMPT, llm.PARSE_PROMPT):
+            return judge(kw)
+        if gibberish(302) in user:
+            return answered("no JSON here")
+        if system == llm.score_prompt():
+            return answered(json.dumps({"fit": ["Python"], "gaps": [], "cases": [],
+                                        "stale": False, "score": 4}))
+        return answered(json.dumps({"reply": "Hi! Fixed price first."}))
+
+    async def deliver(order_id, payload, links):
+        sent.append(order_id)
+        store.record_delivery(order_id, -100500, 3, 1)
+        store.record_delivery(order_id, 4244, 0, 2)
+
+    async def go():
+        drain()
+        for key, text in texts.items():
+            assert await pipeline.sink(post(feed, key, text, f"https://t.me/c/42/{key}"))
+        worker = asyncio.create_task(pipeline.run())
+        await _settle(lambda: not queued(feed))
+        await _restart(worker)
+
+    llm._remembered.clear()
+    saved = notify.deliver, notify.refresh, cfg.score_tiers, cfg.reply_tiers, cfg.dry_run
+    notify.deliver, cfg.score_tiers, cfg.reply_tiers, cfg.dry_run = \
+        deliver, frozenset({"a"}), frozenset({"a"}), False
+    try:
+        with provider(create), quick_pipeline():
+            asyncio.run(go())
+    finally:
+        notify.deliver, notify.refresh, cfg.score_tiers, cfg.reply_tiers, cfg.dry_run = saved
+
+    good, mute = journalled(feed, "good"), journalled(feed, "mute")
+    assert good["outcome"] == mute["outcome"] == "order" and len(sent) == 2
+    score = good["score"]
+    assert score["model"] == cfg.model_score and score["prompt"] == llm._version(llm.score_prompt())
+    assert score["answer"]["score"] == 4 and score["result"]["n"] == 4, score
+    assert good["reply"] == {"model": cfg.model_reply, "prompt": llm._version(llm.reply_prompt()),
+                             "text": "Hi! Fixed price first."}, good["reply"]
+    assert good["card"] == {"topics": 1, "dms": 1}, good["card"]
+    assert mute["score"] == {"model": None, "prompt": None, "answer": None, "result": None}, \
+        "asked and never answered: said so, not left out"
+    assert mute["reply"]["text"] is None and mute["card"] == {"topics": 1, "dms": 1}, \
+        "the card went out without either"
+    kept = dict(store.conn().execute("SELECT version, text FROM prompts").fetchall())
+    for name, text in llm.prompts().items():
+        assert kept.get(llm._version(text)) == text, f"the {name} prompt's text is kept"
+    assert llm.PROMPTS["classify"] in kept and llm.PROMPTS["parse"] in kept
 
 
 def test_a_fuzzy_repost_says_which_order_and_how_close():
@@ -8635,6 +8697,99 @@ def test_a_run_of_messages_with_nothing_to_read_does_not_stall_a_chat():
         "SELECT COUNT(*) n, MAX(updated) - MIN(at) span FROM journal WHERE source = ?",
         (reader.source_key(tg_id),)).fetchone()
     assert skipped["n"] == 75, "each picture journalled, the join notices not"
+
+
+def test_the_dump_tells_a_lost_post_from_one_the_bot_read():
+    """scripts/dump_all.py is what says no order was lost, so the worst bug it
+    can have is calling a post read that nobody judged: given up, a row left
+    at `passed`, a Reddit post skipped as too old. And a mailbox that drops
+    the connection keeps what was read; a renumbered one reads as missed."""
+    import imaplib
+    import importlib.util
+    import types
+
+    spec = importlib.util.spec_from_file_location(
+        "dump_all", pathlib.Path(__file__).parent / "scripts" / "dump_all.py")
+    dump = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dump)
+    from src.tgparser.sources.mail import adapter as mail
+
+    now = int(time.time())
+    known = dump.Known(
+        orders={"u/o": (5, "b"), "u/board": (9, "a")}, tiers={5: "b", 9: "a", 7: "a"},
+        seen={"s": {"seen"}}, queued={"s": {"q"}}, horizon=now - 86400,
+        journal={("s", "j"): ("stage1", None, None), ("s", "sk"): ("skipped", "before_added", None),
+                 ("s", "old"): ("skipped", "too_old", None), ("s", "gu"): ("gave_up", None, None),
+                 ("s", "st"): ("passed", None, None), ("s", "q"): ("passed", None, None),
+                 ("s", "o2"): ("dup", None, 7), ("s", "b2"): ("stage1", None, None)})
+
+    def prod(ext, url="u/x", at=now, floor=0, unread=False):
+        return dump._prod(known, "s", ext, url, at, floor, unread)["prod"]
+
+    assert prod("x", "u/o") == "order" and prod("o2") == "order" and prod("q") == "queued"
+    assert prod("old") == prod("gu") == prod("st") == "lost", "never judged is not rejected"
+    assert prod("sk") == "skipped" and prod("j", at=0) == "rejected" and prod("seen") == "rejected"
+    assert prod("b2", "u/board") == "rejected", "its own row beats a link other posts share"
+    assert prod("new", at=now - 2 * 86400) is None and prod("new", floor=now + 1) is None
+    assert prod("new", unread=True) == "unread" and prod("new") == "missed"
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE mail_state (key TEXT, value TEXT)")
+    db.executemany("INSERT INTO mail_state VALUES (?,?)",
+                   [("last_uid", "10"), ("uidvalidity", "1"), (mail.LI_SINCE, str(now))])
+    db.execute("CREATE TABLE stats (day TEXT, source TEXT, kind TEXT, n INT)")
+    db.execute("INSERT INTO stats VALUES ('2000-01-01', 'mail:n8n', 'letters', 1)")
+    feed = types.SimpleNamespace(source="mail:n8n")
+
+    def topic(ext):
+        return Post(source="mail:n8n", external_id=ext, text="t", url=f"https://f/t/{ext}",
+                    created_at=now - 60)
+
+    letters = {5: ("ok", feed, [topic("41")]), 6: ("reply", feed, []), 7: ("foreign", None, []),
+               11: ("ok", feed, [topic("42")]), 12: None}
+    validity = [b"1"]
+
+    class Box:
+        def __init__(self, *a, **kw):
+            pass
+
+        def login(self, *a):
+            pass
+
+        def select(self, *a, **kw):
+            return "OK", [b"5"]
+
+        def response(self, name):
+            return name, list(validity)
+
+        def uid(self, cmd, *a):
+            if cmd == "SEARCH":
+                return "OK", [b" ".join(str(u).encode() for u in letters)]
+            if letters[int(a[0])] is None:
+                raise imaplib.IMAP4.abort("socket error: EOF")
+            return "OK", [(b"x", a[0].encode())]
+
+        def logout(self):
+            pass
+
+    def read():
+        report, rows = dump._mail(dump.Known(horizon=now - 86400), db,
+                                  types.SimpleNamespace(days=7))
+        return report, {r.get("external_id") or r["verdict"]: r["prod"] for r in rows}
+
+    saved = imaplib.IMAP4_SSL, mail.examine, mail.USER, mail.PASSWORD
+    imaplib.IMAP4_SSL, mail.USER, mail.PASSWORD = Box, "u", "p"
+    mail.examine = lambda raw: letters[int(raw)]
+    try:
+        report, got = read()
+        assert got == {"41": "missed", "reply": "headers", "42": "unread"}, got
+        assert "at uid 12" in report["error"], "a dropped connection keeps the letters before it"
+        validity[0] = b"2"
+        report, got = read()
+        assert report["renumbered"] and got["42"] == "missed", "renumbered: never to be read"
+    finally:
+        imaplib.IMAP4_SSL, mail.examine, mail.USER, mail.PASSWORD = saved
 
 
 def test_journal_refuses_what_it_has_no_column_for():
