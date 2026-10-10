@@ -8792,6 +8792,79 @@ def test_the_dump_tells_a_lost_post_from_one_the_bot_read():
         imaplib.IMAP4_SSL, mail.examine, mail.USER, mail.PASSWORD = saved
 
 
+def test_the_dump_reads_every_subreddit_back_a_week_under_the_floor():
+    """Reddit serves a listing a thousand entries deep, and two hundred
+    subreddits in one URL are hours of it: the check reads them in groups, and
+    a group that hits the floor before the week is split until every one
+    reaches it. A post of the week nobody read is missed, whichever it was."""
+    import importlib.util
+    import tempfile
+    import types
+
+    spec = importlib.util.spec_from_file_location(
+        "dump_all", pathlib.Path(__file__).parent / "scripts" / "dump_all.py")
+    dump = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dump)
+    from src.tgparser.sources.reddit import adapter as rd
+    from src.tgparser.sources.reddit import rss
+
+    now = int(time.time())
+    # Two busy subreddits, a post every 12 minutes for 8 days, and ten quiet ones.
+    names = ["a1", "a2"] + [f"q{i}" for i in range(10)]
+    posts = {name: [now - k * (720 if name.startswith("a") else 86400 // 2)
+                    for k in range(960 if name.startswith("a") else 16)] for name in names}
+    asked = []
+
+    class Listing:
+        def __init__(self, subs, **kw):
+            self.subreddits = tuple(subs)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def entries(self, after=""):
+            asked.append(len(self.subreddits))
+            rows = sorted(((at, f"t3_{name}{k}", name) for name in self.subreddits
+                           for k, at in enumerate(posts[name])), reverse=True)[:1000]
+            ids = [row[1] for row in rows]
+            start = ids.index(after) + 1 if after else 0
+            return [{"id": i, "title": "t", "body": "b", "subreddit": name,
+                     "created_utc": datetime.fromtimestamp(at, UTC).isoformat(),
+                     "author": "/u/x", "permalink": f"/r/{name}/comments/{i[3:]}/"}
+                    for at, i, name in rows[start:start + 100]]
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE reddit_subs (name TEXT, added_at INT)")
+    db.executemany("INSERT INTO reddit_subs VALUES (?, ?)", [(n, now - 30 * 86400) for n in names])
+    db.execute("CREATE TABLE seen (source TEXT, external_id TEXT, at INT)")
+    db.execute("CREATE TABLE reddit_read (id INT, at INT)")
+    db.execute("INSERT INTO reddit_read VALUES (1, ?)", (now - 600,))
+    # The bot read everything but one busy post four days ago.
+    known = dump.Known(seen={f"reddit:{n}": {f"{n}{k}" for k in range(len(posts[n]))
+                                             if (n, k) != ("a2", 480)} for n in names},
+                       horizon=now - 6 * 86400, made=now)
+    saved = rss.Reddit, rd.REQUEST_GAP, dump.GROUP_POSTS
+    # Every subreddit packed into one group, as a bot with no claims would guess.
+    rss.Reddit, rd.REQUEST_GAP, dump.GROUP_POSTS = Listing, 0, 10**6
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            args = types.SimpleNamespace(days=7, reddit_pages=15, reddit_sub=None)
+            with contextlib.redirect_stdout(None):
+                report = asyncio.run(dump._reddit(known, db, args, pathlib.Path(tmp)))
+            rows = [json.loads(line) for line in open(f"{tmp}/reddit.jsonl")]
+    finally:
+        rss.Reddit, rd.REQUEST_GAP, dump.GROUP_POSTS = saved
+    week = sum(at >= now - 7 * 86400 for times in posts.values() for at in times)
+    assert len(rows) == week and report["incomplete"] == [], report
+    missed = [r for r in rows if r["prod"] == "missed"]
+    assert [r["external_id"] for r in missed] == ["a2480"], missed
+    assert max(asked) == len(names) and min(asked) == 1, "split down to the busy ones alone"
+
+
 def test_journal_refuses_what_it_has_no_column_for():
     """A typo in an outcome or a field is a bug to hear about at once, not a
     row quietly written wrong."""

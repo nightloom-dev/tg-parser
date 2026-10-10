@@ -21,14 +21,16 @@ one file to copy off the box.
   mail.jsonl      --mail: every letter of a watched forum or LinkedIn in the
                   last --days, over IMAP with EXAMINE and BODY.PEEK, each post
                   it makes plus `prod`; a letter with none is its verdict alone
-  reddit.jsonl    --reddit: the subreddits' listing, newest first, up to
-                  --reddit-pages pages back — plus `prod`. Not from the VPS:
-                  the bot spends the host's whole anonymous budget, and a dump
-                  beside it gets both of them 429s. Run it from another machine
-                  on a copy of the database (--db), --no-telegram, soon after
-                  the copy: ten pages of two hundred subreddits are hours, not
-                  days. The copy with `sqlite3 tgparser.db ".backup copy.db"`,
-                  never `cp`: a live WAL database copied by hand can be torn
+  reddit.jsonl    --reddit: every post of the last --days in every subreddit
+                  the bot reads — plus `prod`. Read in groups small enough for
+                  each listing to reach the whole week under Reddit's floor (a
+                  group that hits it is split), a page every 75s: hours for two
+                  hundred subreddits, and resumable with the same -o. Not from
+                  the VPS: the bot spends the host's whole anonymous budget, and
+                  a dump beside it gets both of them 429s. Run it from another
+                  machine on a copy of the database (--db), --no-telegram. The
+                  copy with `sqlite3 tgparser.db ".backup copy.db"`, never `cp`:
+                  a live WAL database copied by hand can be torn
   journal.jsonl   the `journal` table, every source: each post's text, what
                   each stage made of it, which model said so, under which
                   prompt — the rejected ones included — and for an order its
@@ -157,6 +159,9 @@ class Known:
         default_factory=dict)
     mail_seen: dict[str, int] = field(default_factory=dict)           # ledger key -> claimed at
     horizon: float = 0.0
+    # When the database was last written: now for the live one, the moment of
+    # the copy for a backup read later — what "the last --days" counts back from.
+    made: float = 0.0
 
 
 def _open(path: Path) -> sqlite3.Connection:
@@ -174,7 +179,12 @@ def _tables(db: sqlite3.Connection) -> set[str]:
 
 
 def _known(db: sqlite3.Connection) -> Known:
-    known = Known(horizon=time.time() - HORIZON)
+    tables = _tables(db)
+    last = [db.execute("SELECT MAX(at) FROM seen").fetchone()[0]]
+    if "journal" in tables:
+        last.append(db.execute("SELECT MAX(updated) FROM journal").fetchone()[0])
+    made = min(time.time(), max((x for x in last if x), default=time.time()))
+    known = Known(horizon=made - HORIZON, made=made)
     for row in db.execute("SELECT id, payload, links FROM orders"):
         tier = json.loads(row["payload"]).get("tier", "a")
         known.tiers[row["id"]] = tier
@@ -184,7 +194,6 @@ def _known(db: sqlite3.Connection) -> Known:
         known.seen.setdefault(row["source"], set()).add(row["external_id"])
     for row in db.execute("SELECT source, external_id FROM pending"):
         known.queued.setdefault(row["source"], set()).add(row["external_id"])
-    tables = _tables(db)
     if "journal" in tables:
         for row in db.execute("SELECT source, external_id, outcome, reason, order_id"
                               " FROM journal"):
@@ -537,11 +546,38 @@ def _mail(known: Known, db: sqlite3.Connection, args) -> tuple[dict, list[dict]]
     return report, rows
 
 
+# A multireddit's week of posts, at most, for its listing to reach that far back
+# before Reddit's floor (a thousand entries; rd.FLOOR_AT is where an end counts
+# as the floor) — and subreddits in one URL, at most.
+GROUP_POSTS = 300
+GROUP_SUBS = 50
+
+
+def _pack(volumes: dict[str, int]) -> list[list[str]]:
+    """Subreddits into multireddits whose week fits under the floor: first fit,
+    busiest first — so a run cut short has checked the busiest. A guess, from
+    the bot's own claims; a group that hits the floor anyway is split."""
+    groups: list[tuple[int, list[str]]] = []
+    for sub, n in sorted(volumes.items(), key=lambda kv: (-kv[1], kv[0])):
+        for i, (total, members) in enumerate(groups):
+            if total + n <= GROUP_POSTS and len(members) < GROUP_SUBS:
+                groups[i] = (total + n, [*members, sub])
+                break
+        else:
+            groups.append((n, [sub]))
+    return [members for _, members in groups]
+
+
 async def _reddit(known: Known, db: sqlite3.Connection, args, out: Path) -> dict:
-    """The subreddits' listing, newest first, a page every REQUEST_GAP as the
-    bot reads it, until --days back or --reddit-pages. On a copy read hours
-    later, a post the bot found late — approved by a moderator, or by the
-    hourly sweep — after the copy was made shows as missed: look it up."""
+    """Every post of the last --days in every subreddit the bot reads.
+
+    The bot's own listing — all of them in one URL — reaches a few hours back
+    before Reddit's floor, so the check reads them in groups small enough to
+    reach the whole week, a page every REQUEST_GAP as the bot asks: hours for
+    two hundred subreddits. Resumable: run it again with the same -o and the
+    groups already read are skipped. On a copy read later, a post the bot
+    found late — approved by a moderator, or by its hourly sweep — after the
+    copy was made shows as missed: look it up before calling it lost."""
     from src.tgparser.sources.reddit import adapter as rd
     from src.tgparser.sources.reddit.rss import Reddit, RedditError, RedditFatal
 
@@ -550,73 +586,147 @@ async def _reddit(known: Known, db: sqlite3.Connection, args, out: Path) -> dict
         return {"error": "no reddit_subs table: this database has never read Reddit"}
     subs = {row["name"]: int(row["added_at"]) for row in
             db.execute("SELECT name, added_at FROM reddit_subs ORDER BY added_at, name")}
+    if args.reddit_sub:
+        subs = {k: v for k, v in subs.items() if k in {x.lower().removeprefix("r/")
+                                                       for x in args.reddit_sub}}
     mark = db.execute("SELECT at FROM reddit_read WHERE id = 1").fetchone() \
         if "reddit_read" in tables else None
     # Since the last complete poll began, less the slack the next one reads
     # back over: not necessarily read yet.
-    covered = int(mark["at"]) if mark else 0
-    since = time.time() - args.days * 86400
-    report: dict = {"subreddits": len(subs), "covered": covered, "pages": 0}
-    rows: list[dict] = []
-    ids: set[str] = set()
-    oldest = None
+    unread_from = (int(mark["at"]) if mark else 0) - rd.SLACK
+    since = known.made - args.days * 86400
+    volumes = dict.fromkeys(subs, 0)
+    for row in db.execute("SELECT source, COUNT(*) n FROM seen WHERE source LIKE 'reddit:%'"
+                          " AND at >= ? GROUP BY source", (since,)):
+        if (name := row["source"].split(":", 1)[1]) in volumes:
+            volumes[name] = row["n"]
+    done_file, rows_file = out / "reddit-done.json", out / "reddit.jsonl"
+    done = set(json.loads(done_file.read_text())) if done_file.exists() else set()
+    queue = _pack({k: v for k, v in volumes.items() if k not in done})
+    asks = sum(-(-sum(volumes[s] for s in g) // 100) + 1 for g in queue)
+    print(f"    {len(subs)} subreddits, {len(done)} done before, {len(queue)} group(s),"
+          f" ~{asks} requests, ~{asks * rd.REQUEST_GAP / 3600:.1f}h", flush=True)
+    report: dict = {"subreddits": len(subs), "since": int(since), "groups": [],
+                    "incomplete": [], "short": []}
+    last = [float("-inf")]
+    # Groups whose listing ended short of the week once: an end under the floor
+    # can be Reddit having a moment (the bot reads it so), asked once more.
+    retried: set[tuple[str, ...]] = set()
+    failures = 0
+
+    async def pace() -> None:
+        wait = last[0] + rd.REQUEST_GAP - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        last[0] = time.monotonic()
+
     # retries=0, and a failed page is a request of its own REQUEST_GAP later, as
     # the bot asks: a retry inside Reddit's window is how a 429 becomes a 403.
-    async with Reddit(tuple(subs), user_agent=rd.USER_AGENT, retries=0) as api:
-        after, spare, tries, asked = "", [], 0, 0
-        stopped = "pages"
-        while report["pages"] < args.reddit_pages:
-            if oldest is not None and oldest < since:
-                stopped = "days"
-                break
-            if asked:
-                await asyncio.sleep(rd.REQUEST_GAP)
-            asked += 1
-            try:
-                batch = await api.entries(after)
-            except RedditFatal as exc:
-                report["error"], stopped = f"page {report['pages'] + 1}: {exc}", "error"
-                break
-            except RedditError as exc:
-                tries += 1
-                if tries < 3:
-                    print(f"    page {report['pages'] + 1} failed, asking again: {exc}", flush=True)
-                    continue
-                report["error"], stopped = f"page {report['pages'] + 1}: {exc}", "error"
-                break
-            tries = 0
-            new = [entry for entry in batch if entry.get("id") and entry["id"] not in ids]
-            if not new:
-                if after and spare:
-                    # Empty after an entry that has left the listing since, as
-                    # Reddit answers the end too: one further up tells them apart.
-                    after = spare.pop()
-                    continue
-                stopped = "end"
-                break
-            report["pages"] += 1
-            print(f"    page {report['pages']}: {len(new)} entries", flush=True)
-            for entry in new:
-                ids.add(entry["id"])
-                post = rd.normalize(entry)
-                if post is None or post.source.split(":", 1)[1] not in subs:
-                    continue
-                created = post.created_at
-                if created:
-                    oldest = created if oldest is None else min(oldest, created)
-                rows.append({**_lean(post), **_prod(
-                    known, post.source, post.external_id, post.url, created,
-                    subs[post.source.split(":", 1)[1]], created >= covered - rd.SLACK)})
-            spare = [entry["id"] for entry in new[-1 - rd.SPARE:-1]]
-            after = new[-1]["id"]
-        else:
-            if oldest is not None and oldest < since:
-                stopped = "days"
-    _write(out / "reddit.jsonl", rows)
-    # "days": reached --days back. Anything else — the page cap, the end of the
-    # listing, an error — and the posts older than `reached` were not checked.
-    report.update(posts=len(rows), reached=oldest, stopped=stopped, prod=_tally(rows))
+    async with Reddit((), user_agent=rd.USER_AGENT, retries=0) as api:
+        while queue:
+            group = queue.pop(0)
+            api.subreddits = tuple(group)
+            rows: list[dict] = []
+            ids: set[str] = set()
+            after, spare, tries, pages, oldest, stopped = "", [], 0, 0, None, "pages"
+            while pages < args.reddit_pages:
+                if oldest is not None and oldest < since:
+                    stopped = "since"
+                    break
+                await pace()
+                try:
+                    batch = await api.entries(after)
+                except RedditFatal as exc:
+                    stopped = f"fatal: {exc}"
+                    break
+                except RedditError as exc:
+                    tries += 1
+                    if tries < 3:
+                        continue
+                    stopped = f"error: {exc}"
+                    break
+                tries = 0
+                new = [entry for entry in batch if entry.get("id") and entry["id"] not in ids]
+                if not new:
+                    if after and spare:
+                        # Empty after an entry that has left the listing since, as
+                        # Reddit answers the end too: one further up tells them apart.
+                        after = spare.pop()
+                        continue
+                    stopped = "end"
+                    break
+                pages += 1
+                for entry in new:
+                    ids.add(entry["id"])
+                    post = rd.normalize(entry)
+                    if post is None or post.source.split(":", 1)[1] not in subs:
+                        continue
+                    created = post.created_at
+                    if created:
+                        oldest = created if oldest is None else min(oldest, created)
+                    if created and created < since:
+                        continue
+                    rows.append({**_lean(post), **_prod(
+                        known, post.source, post.external_id, post.url, created,
+                        subs[post.source.split(":", 1)[1]], created >= unread_from)})
+                spare = [entry["id"] for entry in new[-1 - rd.SPARE:-1]]
+                after = new[-1]["id"]
+            else:
+                if oldest is not None and oldest < since:
+                    stopped = "since"
+            # The floor, or a refusal of the whole URL: read the halves instead.
+            floored = (stopped == "pages" or stopped.startswith("fatal")
+                       or (stopped == "end" and len(ids) >= rd.FLOOR_AT))
+            if floored and len(group) > 1:
+                half = len(group) // 2
+                queue[:0] = [group[:half], group[half:]]
+                print(f"    {len(group)} subreddits reach only {_ago(oldest)} back:"
+                      " split in two", flush=True)
+                continue
+            if stopped.startswith("error"):
+                # Not done, nothing written: the next run with the same -o reads
+                # the group again. Three in a row is Reddit refusing this address.
+                report["incomplete"] += [{"sub": sub, "stopped": stopped} for sub in group]
+                failures += 1
+                print(f"    r/{group[0]}: {stopped}", flush=True)
+                if failures >= 3:
+                    report["error"] = (f"three groups in a row failed ({stopped}); run again"
+                                       " later with the same -o to go on")
+                    break
+                continue
+            failures = 0
+            short = stopped == "end" and len(ids) < rd.FLOOR_AT
+            if short and tuple(group) not in retried:
+                retried.add(tuple(group))
+                queue.append(group)
+                continue
+            report["groups"].append({"subs": len(group), "first": group[0], "pages": pages,
+                                     "entries": len(ids), "oldest": oldest, "stopped": stopped})
+            if short:
+                # Ended twice before the week with fewer entries than the floor:
+                # a subreddit that young or that quiet, most likely. Worth a look.
+                report["short"] += [{"sub": sub, "reached": oldest} for sub in group]
+            elif stopped != "since":
+                # The floor with one subreddit in the URL, or a refusal of it:
+                # what lay deeper than `oldest` was not checked.
+                report["incomplete"] += [{"sub": sub, "reached": oldest, "stopped": stopped}
+                                         for sub in group]
+            with rows_file.open("a", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+            done.update(group)
+            done_file.write_text(json.dumps(sorted(done)))
+            print(f"    r/{group[0]}{f' +{len(group) - 1}' if len(group) > 1 else ''}:"
+                  f" {len(rows)} posts, {pages} page(s), {stopped} · {len(queue)} group(s) left",
+                  flush=True)
+    every = [json.loads(line) for line in rows_file.open(encoding="utf-8")] \
+        if rows_file.exists() else []
+    report.update(posts=len(every), prod=_tally(every))
     return report
+
+
+def _ago(at: float | None) -> str:
+    return "nothing" if at is None else f"{(time.time() - at) / 3600:.0f}h"
 
 
 def _write(path: Path, rows: list[dict]) -> None:
@@ -750,8 +860,10 @@ def main() -> None:
     ap.add_argument("--mail", action="store_true", help="the mailbox too, over IMAP, read-only")
     ap.add_argument("--reddit", action="store_true",
                     help="the subreddits' listing too — not from the bot's own host")
-    ap.add_argument("--reddit-pages", type=int, default=10,
-                    help="pages of 100 back at most, one per 75s (default 10)")
+    ap.add_argument("--reddit-pages", type=int, default=15,
+                    help="pages of 100 per group of subreddits at most (default 15)")
+    ap.add_argument("--reddit-sub", action="append",
+                    help="only this subreddit; repeatable")
     args = ap.parse_args()
 
     # Other people's messages: nobody else on the box reads them.
