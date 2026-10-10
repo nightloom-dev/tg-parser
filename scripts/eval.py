@@ -25,8 +25,8 @@ does not hide what stage 2 would have said: stage 1 in batches the size the
 bot sends them, stage 2 one post at a time with its context, the way the
 pipeline does. A post reaches a card only when both let it through, and that
 end-to-end number is the one that counts. What stage 2's answer means —
-dropped, delivered, empty — is read through pipeline.stage_2_outcome, so it is
-what the bot itself would do with it.
+dropped or delivered — is read through pipeline.stage_2_outcome, so it is what
+the bot itself would do with it.
 
 No verdict is kept apart from a "no": a call that errs, times out (--deadline)
 or finds the model down, and a stage-1 batch the model never answered and the

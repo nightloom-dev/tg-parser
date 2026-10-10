@@ -590,6 +590,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `orders` | became a new tier-A order |
 | `maybe` | became a new tier-B card (DMs only) |
 | `vacancies` | became a new tier-V card: a staff vacancy, to the vacancies' topics only |
+| `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](#the-strict-gate)) |
 | `replies` | got a drafted reply to the client |
 | `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
@@ -716,6 +717,16 @@ did see an offer of work, and the reason is what counts: a vacancy answered
 `false` and `vacancy` at once still gets its card. A verbatim quote with no
 reason does not count the same way — a question names the technology it asks
 about too.
+
+An answer with no title, stack and description — a LinkedIn listing that is
+only a role, a company and a place reads that way to some models — is still
+delivered: the card's title is the post's first line with a word in it (cut at
+100 characters), and its description is the post itself. Such a card is
+folded only by the hash of its text, never by the fuzzy pass: three lines of a
+listing are mostly its role, and two employers hiring for one role would read
+to it as one repost. `/stats` counts these `empty`, so a prompt that quietly
+stops filling the fields shows up there; they used to be dropped, and counted
+as `rej:vacancy`, which read as the gate working.
 
 A card reaches tier A only when `reject` is null **and** the quote is found in
 the text the model was actually shown. That second half is the part a model
@@ -1561,7 +1572,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `stage1` | stage 1 said no |
 | `not_order` | stage 2: nobody offering work at all |
 | `rejected` | stage 2: a reason in `DROP_REASONS` |
-| `empty` | stage 2 called it an order and filled in nothing to identify it by |
+| `empty` | older rows only: stage 2 called it an order and filled in nothing to identify it by, and the post was dropped. Such a post is an `order` (or a `dup`) now, its card made of its own text, and `note` says so |
 | `unparsed` | stage 2 struck out on it; still tried every 6 hours |
 | `dup` | folded into an order already sent |
 | `order` | a new order; `order_id`, and the tier in `stage2` |

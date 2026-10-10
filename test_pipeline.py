@@ -8263,7 +8263,7 @@ def test_the_journal_says_what_became_of_every_post():
         "chatter": "погода сегодня отличная",             # stage 1 says no
         "smm": "нужен SMM для кофейни",                   # stage 2 rejects it
         "nothing": "нужен совет, просто спрашиваю",       # not an offer of work
-        "empty": "нужен пустой ответ модели",             # an order with no fields
+        "empty": "нужен пустой ответ модели",             # an order with no fields: still a card
     }
     sent, refreshed = [], []
 
@@ -8288,8 +8288,9 @@ def test_the_journal_says_what_became_of_every_post():
     assert {k: (v["outcome"], v["reason"]) for k, v in got.items()} == {
         "order": ("order", None), "repost": ("dup", None), "chatter": ("stage1", None),
         "smm": ("rejected", "not_dev"), "nothing": ("not_order", None),
-        "empty": ("empty", None),
+        "empty": ("order", None),
     }, got
+    assert got["empty"]["note"] == pipeline.FROM_TEXT_NOTE, "and the journal says how it was made"
     first = got["chatter"]["stage1"]
     assert first["model"] == cfg.model_cheap and first["prompt"] == llm.PROMPTS["classify"]
     assert first["size"] == 5 and sorted(v["stage1"]["pos"] for k, v in got.items()
@@ -8301,11 +8302,105 @@ def test_the_journal_says_what_became_of_every_post():
     assert got["nothing"]["stage2"]["answer"]["is_order"] is False, \
         "a post that is no order at all keeps the answer that said so"
     assert got["order"]["stage2"]["answer"]["tier"] == "a"
-    assert got["order"]["order_id"] and sent == [got["order"]["order_id"]]
+    assert got["order"]["order_id"] and got["empty"]["order_id"]
+    assert sorted(sent) == sorted([got["order"]["order_id"], got["empty"]["order_id"]]), sent
     assert got["repost"]["dup"] == {"order": got["order"]["order_id"], "how": "hash",
                                     "ratio": 1.0, "before_stage_2": True}
     assert got["repost"]["stage2"] is None, "folded before stage 2 was asked"
     assert got["chatter"]["post"]["text"] == texts["chatter"] and "raw" not in got["chatter"]["post"]
+
+
+def test_a_parse_with_nothing_in_it_still_makes_a_card():
+    """Stage 2 named a vacancy and filled in no title, stack or description —
+    a LinkedIn listing that is only a role, a company and a place, or a Hacker
+    News post with several roles. That was dropped as `empty`, and counted in
+    /stats as `rej:vacancy`, which reads as the gate doing its job. The card is
+    made of the post's own words instead, and counted `empty` on its own."""
+    feed = "journal:hollow"
+    long_line = "Нужен бот " + gibberish(401, 30)
+    no_space = "🔥 " + "x" * 150
+    acme, globex = "Acme Widgets", "Globex Corp"
+    listings = {
+        "role": ("Senior Widget Engineer\nAcme Widgets\nBerlin, Germany", acme),
+        "repost": ("Senior Widget Engineer\nAcme Widgets\nBerlin, Germany", acme),
+        "rival": ("Senior Widget Engineer\nGlobex Corp\nBerlin, Germany", globex),
+        "junior": ("Junior Widget Engineer\nAcme Widgets\nBerlin, Germany", acme),
+    }
+    orders = {
+        "long": "🔥🔥🔥\n________\n" + long_line + "\nОплата сразу.",
+        "hard": no_space,
+        "bare": "🔥🔥🔥",
+        "bare2": "👍👍",
+    }
+    vacancy = {"is_order": True, "reject": "vacancy", "title": None, "description": "",
+               "stack": []}
+    order = {"is_order": True, "reject": None, "dev_evidence": None, "title": "", "stack": [],
+             "description": None}
+
+    async def fake_json_call(model, system, user, check=None):
+        candidate = user.split("CANDIDATE:\n", 1)[1]
+        return dict(vacancy if any(t == candidate for t, _ in listings.values()) else order)
+
+    assert pipeline.stage_2_outcome(dict(vacancy, tier="v")) == ("order", "vacancy")
+    assert pipeline.stage_2_outcome(dict(order, tier="b")) == ("order", None), \
+        "an answer with nothing in it is delivered, so eval measures it as delivered"
+    posts = {key: post(feed, key, text, f"https://t.me/c/43/{key}", author)
+             for key, (text, author) in listings.items()}
+    posts.update({key: post(feed, key, text, f"https://t.me/c/43/{key}")
+                  for key, text in orders.items()})
+    sent: list[int] = []
+    saved = llm._json_call
+    llm._json_call = fake_json_call
+    try:
+        with wired(sent):
+            for one in posts.values():
+                asyncio.run(pipeline._handle(one))
+    finally:
+        llm._json_call = saved
+
+    got = {key: journalled(feed, key) for key in posts}
+    assert {k: v["outcome"] for k, v in got.items()} == dict.fromkeys(posts, "order") | {
+        "repost": "dup"}, "two employers hiring for one role, or one for two, are two cards"
+    assert all(v["note"] == pipeline.FROM_TEXT_NOTE for v in got.values()), \
+        "the journal says the card is the post's own text"
+    assert got["repost"]["dup"] == {"order": got["role"]["order_id"], "how": "hash",
+                                    "ratio": 1.0}, "the same words are still folded"
+    cards = {k: json.loads(store.get_order(k_id)["payload"])
+             for k, k_id in ((k, v["order_id"]) for k, v in got.items() if k != "repost")}
+    assert sorted(sent) == sorted(got[k]["order_id"] for k in cards), sent
+    assert all(c["from_text"] for c in cards.values())
+
+    role = cards["role"]
+    assert role["tier"] == "v" and role["title"] == "Senior Widget Engineer", role
+    assert role["description"] == listings["role"][0]
+    card = bot.render(role, ["https://t.me/c/43/role"])
+    assert card.startswith("💼 <b>Вакансия · Senior Widget Engineer</b>"), card
+    assert "Acme Widgets" in card, "the company and the place are on the card"
+
+    title = cards["long"]["title"]
+    assert cards["long"]["tier"] == "b", "no quote: a doubtful card, not a lost one"
+    assert title.endswith("…") and len(title) <= pipeline.TITLE_FROM_TEXT + 1, title
+    assert long_line.startswith(title[:-1]), \
+        "the first line with a letter in it, not a rule of underscores, cut at a word"
+    assert cards["hard"]["title"] == no_space[:pipeline.TITLE_FROM_TEXT] + "…", \
+        "a line with no space to cut at past the first word is cut where it has to be"
+    assert cards["bare"]["title"] == cards["bare2"]["title"] == "Заказ", \
+        "no word to take: named for what it is"
+
+    today = store.day()
+    counted = store.stats_between(today, today)[feed]
+    assert counted.get("empty") == 8 and counted.get("vacancies") == 3, counted
+    assert counted.get("maybe") == 4 and counted.get("dupes") == 1, counted
+    assert "rej:vacancy" not in counted, "delivered, so not among what the gate caught"
+    assert ("empty", "пустых разборов") in bot.OVERVIEW_LABELS, "and /stats shows it"
+
+    # A send Telegram refused writes its error over the note; the card's
+    # second try writes the note back.
+    store.journal(feed, "role", None, note="TelegramBadRequest: message thread not found")
+    with wired(sent):
+        asyncio.run(pipeline._resume(got["role"]["order_id"], posts["role"]))
+    assert journalled(feed, "role")["note"] == pipeline.FROM_TEXT_NOTE
+    assert store.stats_between(today, today)[feed]["empty"] == 8, "and counts nothing again"
 
 
 def test_an_order_keeps_its_score_its_draft_and_where_its_card_went():
