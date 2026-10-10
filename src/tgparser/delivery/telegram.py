@@ -1491,6 +1491,7 @@ ADMIN_COMMANDS = (
     ("last", "[n] — перерисовать последние заказы"),
     ("add", "@chat | r/sub … — добавить источники, можно списком"),
     ("remove", "@chat | id | r/sub — убрать источник"),
+    ("block", "ключ | id | @имя … — заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя — разблокировать автора"),
     ("bind", "[vacancies] — привязать ветку к заказам или к вакансиям (внутри ветки)"),
@@ -1532,7 +1533,8 @@ def help_text(admin: bool) -> str:
             "откуда мы реально пытались взять. Нажал(а) по ошибке — нажми ещё раз",
             "<b>🚫 Блок</b> — автор заказа бот или спамер: его посты больше не "
             "читаются ни в одном чате платформы, а его карточки получат отметку. "
-            "Блокируют админы; снять — «Разблокировать» на карточке или /unblock",
+            "Блокируют админы; бота без карточек — /block, снять — «Разблокировать» "
+            "на карточке или /unblock",
         ]),
         f"<p>Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.</p>",
         "<h4>Команды</h4>",
@@ -2196,15 +2198,119 @@ async def cmd_last(m: Message, command: CommandObject) -> None:
         )
 
 
+# A bare number is a Telegram sender id: the one platform whose authors are
+# numbered. A channel posting into a chat as itself has a negative one.
+_SENDER_ID = re.compile(r"-?[0-9]{1,20}")
+# Authors offered when one name stands for several: past a handful the name
+# is no help, and the admin needs the key from somewhere else anyway.
+BLOCK_CHOICES = 5
+
+
+def _block_one(ref: str, who) -> tuple[str, str | None]:
+    """One author of a /block: (the line that answers for it, the key it
+    blocked — None when it blocked nobody).
+
+    `ref` is a key as /blocked prints it, a Telegram id, or a name as a card
+    shows it, with or without its `@` or `u/`. Whoever the journal saw post
+    under it is who gets blocked, so a typo blocks nobody rather than a
+    stranger; a name two authors share is answered with their keys. A Telegram
+    id is the one thing taken on trust: it can name nobody else, and a bot
+    that has not posted yet can be blocked before it does.
+    """
+    shown = f"<code>{html.escape(ref)}</code>"
+    prefix, sep, ident = ref.partition(":")
+    platform = prefix.lower() if sep and prefix.lower() in PLATFORM_NAMES else ""
+    if not platform:
+        ident = ref
+    sender = platform in ("", "telegram") and _SENDER_ID.fullmatch(ident) is not None
+    if sender:
+        platform = "telegram"
+    typed = f"{platform}:{ident}" if platform else None
+    handle = ident.removeprefix("@").removeprefix("/u/").removeprefix("u/")
+    if not handle:
+        return f"{shown}: не понял, кого блокировать.", None
+    seen = [a for a in store.authors_seen((f"@{handle}", handle, f"u/{handle}"), (ident, handle))
+            if not platform or a["key"].startswith(f"{platform}:")]
+    exact = [a for a in seen if typed and a["key"].lower() == typed.lower()]
+    # A key the journal knows, or a Telegram id, is that author and nobody
+    # else: a display name that happens to be the same digits does not get
+    # to stand in for it.
+    if exact:
+        author = exact[0]
+    elif sender:
+        author = {"key": typed, "name": None, "posts": 0}
+    elif len(seen) == 1:
+        author = seen[0]
+    elif seen:
+        lines = [f"{shown}: под этим именем несколько авторов — укажи ключ:"] + [
+            f"• <code>{html.escape(a['key'])}</code> {html.escape(a['name'] or '')}"
+            f" · постов: {a['posts']}" for a in seen[:BLOCK_CHOICES]]
+        if len(seen) > BLOCK_CHOICES:
+            lines.append(f"• и ещё {len(seen) - BLOCK_CHOICES}")
+        return "\n".join(lines), None
+    else:
+        return (f"{shown}: такого автора нет в журнале за {cfg.journal_days} дн. "
+                "Блокируют того, чьи посты бот уже видел, — или Telegram id."), None
+    key, name = author["key"], author["name"]
+    if ban := store.blocked(key):
+        by = html.escape(ban["by_name"] or str(ban["by"]))
+        line = f"{shown}: уже в блоке — заблокировал(а) {by}"
+        return line + (f" · {at}" if (at := _moment(ban["at"])) else ""), None
+    store.block(key, {"name": name[:200] if name else None, "by": who.id,
+                      "by_name": who.full_name[:64], "at": store.now()})
+    log.info("blocked %s by %s with /block", key, who.id)
+    posts = (f"постов за {cfg.journal_days} дн.: {author['posts']}" if author["posts"]
+             else "постов от него бот ещё не видел — проверь id")
+    shown = (f"{html.escape(name)} · " if name else "") + f"<code>{html.escape(key)}</code>"
+    return f"🚫 {shown} — в блоке; {posts}.", key
+
+
+@dp.message(Command("block"))
+async def cmd_block(m: Message, command: CommandObject) -> None:
+    """«Блок» without a card: the authors who cost the most never get one.
+
+    A bot that floods a chat with thousands of posts a week, every one thrown
+    out by stage 1, is a bill and a pile of rejects in /stats with no card to
+    press «Блок» on. Same block as the button's (store.block): its posts stop
+    at the sink, and any card of theirs still on disk is redrawn with it.
+    """
+    if not await _admin_only(m):
+        return
+    # Split like /add's list: no key, id or handle has a space or a comma.
+    refs = list(dict.fromkeys(r for r in re.split(r"[\s,]+", command.args or "") if r))
+    if not refs:
+        await m.answer(
+            "Использование: /block &lt;ключ, id или имя&gt; — заблокировать автора без карточки.\n"
+            "/block @spambot — по имени, под которым его видел бот\n"
+            "/block telegram:123456789 — по ключу, как в /blocked; в Telegram можно просто id\n"
+            "/block @a @b reddit:c — несколько сразу: через пробел, запятую или с новой строки"
+        )
+        return
+    lines, blocked = [], []
+    for ref in refs:
+        line, key = _block_one(ref, m.from_user)
+        lines.append(line)
+        if key:
+            blocked.append(key)
+    lines.append("\nСнять — /unblock &lt;ключ или имя&gt;, список — /blocked.")
+    for page in _pages(lines):
+        await m.answer(page, link_preview_options=NO_PREVIEW)
+    # After the answer: the block holds already, and a redraw is Telegram's
+    # time, a card per edit.
+    for key in blocked:
+        await _redraw_author(key)
+
+
 @dp.message(Command("blocked"))
 async def cmd_blocked(m: Message) -> None:
-    """Everybody «Блок» was pressed on, newest first: the one place a block can
-    be found once the card it was pressed on is gone."""
+    """Everybody blocked — with «Блок» or /block — newest first: the one place
+    a block can be found once the card it was pressed on is gone."""
     if not await _admin_only(m):
         return
     rows = store.list_blocked()
     if not rows:
-        await m.answer("Никто не заблокирован. Блокируют кнопкой «🚫 Блок» на карточке заказа.")
+        await m.answer("Никто не заблокирован. Блокируют кнопкой «🚫 Блок» на карточке заказа "
+                       "или командой /block.")
         return
     # Grouped by who blocked: with one or two admins that is said once, not
     # on every line. Newest first within a group, the groups as they come.

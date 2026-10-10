@@ -1278,6 +1278,98 @@ def test_blocked_lists_every_block_and_unblock_lifts_one():
             store.block(key, None)
 
 
+def test_block_command_finds_an_author_with_no_card():
+    """/block: the bots that cost the most never get a card to press «Блок»
+    on. Found in the journal by the name they posted under, by their key, or —
+    Telegram only — by a bare id; a name two authors share blocks neither."""
+    keys = ("telegram:55501", "reddit:cmdtrainer", "mail:make/cmdforum", "mail:n8n/cmdforum",
+            "telegram:55502", "telegram:55503", "telegram:55504", "telegram:55598",
+            "telegram:55599")
+    chat = "telegram:-1005550001"
+    rows: list[tuple[str, str]] = []
+
+    def wrote(source: str, ext: str, author: str, author_id: str | None) -> None:
+        ext = f"blockcmd-{ext}"
+        rows.append((source, ext))
+        pipeline._journal(Post(source=source, external_id=ext, text="спам", url="l",
+                               author=author, author_id=author_id), "stage1")
+
+    for i in range(3):
+        wrote(chat, f"flood{i}", "@CmdFlooder", "55501")
+    # A picture with no caption: journalled with the name and no id, which is
+    # no key — not one more of the flooder's posts.
+    rows.append((chat, "blockcmd-pic"))
+    pipeline.skipped(Post(source=chat, external_id="blockcmd-pic", text="", url="l",
+                          author="@CmdFlooder"), "no_text")
+    wrote("reddit:blockcmd", "t1", "u/CmdTrainer", "cmdtrainer")
+    wrote("mail:n8n", "m1", "CmdForum", "n8n/cmdforum")
+    wrote("mail:make", "m2", "CmdForum", "make/cmdforum")
+    wrote(chat, "twin1", "Близнец", "55502")
+    wrote(chat, "twin2", "Близнец", "55503")
+    wrote(chat, "digits", "55598", "55504")
+    card = store.insert_order(
+        "block command card", dict(SHOP_ORDER, source="reddit:blockcmd",
+                                   author={"key": "reddit:cmdtrainer", "name": "u/CmdTrainer"}),
+        ["l"])
+    redrawn = []
+
+    async def refresh(order_id, payload, links, *_, **__):
+        redrawn.append(order_id)
+
+    def block(arg: str | None, user_id: int = 7) -> str:
+        m = Msg(user_id=user_id)
+        m.from_user.full_name = "Admin & Co"
+        asyncio.run(bot.cmd_block(m, args(arg)))
+        return "\n".join(m.replies)
+
+    saved, bot.refresh = bot.refresh, refresh
+    try:
+        assert "только для админов" in block("@CmdFlooder", user_id=999)
+        assert store.blocked("telegram:55501") is None, "a stranger blocks nobody"
+        assert "Использование" in block("") and "&lt;" in block(None)
+
+        text = block("@cmdflooder")
+        assert "@CmdFlooder" in text and "<code>telegram:55501</code>" in text, \
+            "by the name it posted under, whatever its case: the key is the sender id"
+        assert f"постов за {cfg.journal_days} дн.: 3" in text, "the picture had no key"
+        ban = store.blocked("telegram:55501")
+        assert (ban["name"], ban["by"], ban["by_name"], ban["order_id"]) == \
+            ("@CmdFlooder", 7, "Admin & Co", None), "as the button stores it, with no card"
+        assert balanced(text) and "/unblock" in text
+
+        text = block("u/CMDTRAINER, Близнец\nmail:make/cmdforum 55599 nobody_at_all @CmdFlooder")
+        assert store.blocked("reddit:cmdtrainer")["name"] == "u/CmdTrainer"
+        assert redrawn == [card], "a card of theirs still on disk says so, as the button's would"
+        assert "<code>telegram:55502</code>" in text and "<code>telegram:55503</code>" in text \
+            and "несколько" in text, "a display name two people share names both keys"
+        assert store.blocked("telegram:55502") is None and store.blocked("telegram:55503") is None
+        assert store.blocked("mail:make/cmdforum") is not None, "a key picks one forum's handle"
+        assert store.blocked("mail:n8n/cmdforum") is None
+        assert store.blocked("telegram:55599") is not None and "ещё не видел" in text, \
+            "a Telegram id is taken on trust: a bot can be blocked before it posts"
+        assert "нет в журнале" in text and "<code>nobody_at_all</code>" in text
+        assert "уже в блоке — заблокировал(а) Admin &amp; Co" in text
+        assert balanced(text)
+
+        assert "<code>telegram:55598</code>" in block("55598") and \
+            store.blocked("telegram:55504") is None, \
+            "an id is that sender, not whoever goes by those digits"
+        assert "несколько" in block("cmdforum"), "two forums' handles"
+        assert "нет в журнале" in block("reddit:cmdflooder"), "a platform narrows the search"
+
+        m = Msg()
+        asyncio.run(bot.cmd_unblock(m, args("@CmdFlooder")))
+        assert "Разблокирован" in m.replies[0] and store.blocked("telegram:55501") is None, \
+            "and /unblock lifts it by the same name"
+    finally:
+        bot.refresh = saved
+        for key in keys:
+            store.block(key, None)
+        store.conn().executemany("DELETE FROM journal WHERE source = ? AND external_id = ?", rows)
+        store.conn().execute("UPDATE orders SET norm = 'x' WHERE id = ?", (card,))
+        store.conn().commit()
+
+
 def test_draft_is_rendered_as_a_copy_block():
     text = bot.render_draft({"role": "Верстальщик", "reply": "Привет!\n1. <b>Макет</b>?"})
     assert "<pre>" in text and "Верстальщик" in text

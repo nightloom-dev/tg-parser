@@ -439,7 +439,8 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 | `/bind [orders\|vacancies]`, `/unbind` | inside the target topic | admin | post orders into this group topic — or, with `vacancies`, staff vacancies instead |
 | `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
-| `/blocked` | anywhere | admin | every author «Блок» was pressed on: name, key, who blocked and when |
+| `/block <key\|id\|name> …` | anywhere | admin | block an author who has no card to press «Блок» on: by the key `/blocked` prints, a bare Telegram id, or the name the bot saw them post under (`@` and case do not matter); several at once separated by spaces, commas or newlines |
+| `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints or by the name (`@` and case do not matter) |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then topics and subscriber count; with a name, that platform alone |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
@@ -1041,6 +1042,19 @@ order knows its author carries a **🚫 Блок** button next to «Отписа
   copy drawn before the last change only brings that copy up to date.
 * Blocks live in the `blocked` table and are never pruned. `/blocked` lists
   them, `/unblock <key|name>` lifts one once its cards are gone.
+* `/block` is the same block for an author with no card to press it on —
+  and those cost the most: a chat-activity bot posts thousands of messages a
+  week, stage 1 throws every one out, and not one becomes a card. It takes
+  the key, a bare Telegram id, or a name, and finds the author in the
+  journal: whoever posted under that name or id in the last `JOURNAL_DAYS`,
+  case aside, with or without `@` or `u/`. A typo then blocks nobody rather
+  than a stranger, and a name two authors share — a display name, a handle on
+  two forums — is answered with their keys to pick from. A Telegram id is the
+  one thing taken on trust, seen or not: it can name nobody else, and a bot
+  can be blocked before its first post. The answer says how many posts the
+  journal holds from each author it blocked, which tells a spam bot from a
+  person at a glance; any card of theirs still on disk is redrawn as the
+  button would.
 
 The author is whoever wrote the post the order was read from — the pipeline
 writes it into the payload as `author: {key, name}`, over anything stage 2's
