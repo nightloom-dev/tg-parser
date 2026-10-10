@@ -910,7 +910,12 @@ The first pass is the one that pays for itself: an exact repost is folded into
 its original without the expensive model ever seeing it again. It hashes word
 characters only, so an added emoji, a swapped dash or re-flowed whitespace is
 still the same message; an appended "UP, ещё актуально" is not, and falls
-through to the fuzzy passes.
+through to the fuzzy passes. Reddit closes every post in its feed with
+"submitted by /u/… to r/… [link] [comments]", the one line that differs when
+the same post goes up in several subreddits; the reader cuts it off
+(`rss.unsigned`), so the copies hash as one and are folded before stage 2.
+A crosspost made with Reddit's own button can arrive with no body, only its
+title, and the hash does not match that to the original.
 
 The middle pass exists because `SequenceMatcher`'s own cheap bound is useless
 here — it compares character counts, and two unrelated Russian orders of similar

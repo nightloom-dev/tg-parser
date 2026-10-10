@@ -24,6 +24,7 @@ import asyncio  # noqa: E402
 import contextlib  # noqa: E402
 import email.utils  # noqa: E402
 import functools  # noqa: E402
+import html  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
 import pathlib  # noqa: E402
@@ -3998,6 +3999,48 @@ def test_reddit_keeps_the_budget_a_client_typed_as_less_than():
     "<$500, need >" whole and delivered a shorter post that read as normal."""
     body = rss.plain('<div class="md"><p>Budget &lt;$500, need &gt;2 yrs, R&amp;D.</p></div>')
     assert body == "Budget <$500, need >2 yrs, R&D.", body
+
+
+def test_reddit_cuts_its_own_signature_off_a_post():
+    """Reddit closes every entry with who posted it and to which subreddit. A
+    post a client puts up in several subreddits differs only in that line, so
+    with it in the text the hash that folds a verbatim repost before stage 2
+    never matched: each copy was billed again and sent as a card of its own."""
+    def entry(sub: str, post_id: str, user: str, body: str) -> str:
+        thread = f"https://www.reddit.com/r/{sub}/comments/{post_id}/telegram_bot/"
+        content = (
+            f'{body} &#32; submitted by &#32; <a href="https://www.reddit.com/user/{user}">'
+            f' /u/{user} </a> &#32; to &#32; <a href="https://www.reddit.com/r/{sub}/">'
+            f' r/{sub} </a> <br/> <span><a href="{thread}">[link]</a></span> &#32;'
+            f' <span><a href="{thread}">[comments]</a></span>')
+        return (f'<entry><author><name>/u/{user}</name></author>'
+                f'<category term="{sub}" label="r/{sub}"/>'
+                f'<content type="html">{html.escape(content)}</content>'
+                f'<id>t3_{post_id}</id><link href="{thread}"/>'
+                f'<published>2026-09-19T08:30:00+00:00</published>'
+                f'<title>[Hiring] Telegram bot with payments</title></entry>')
+
+    body = ('<!-- SC_OFF --><div class="md"><p>Need a Telegram bot with payments.'
+            ' Budget $300.</p></div><!-- SC_ON -->')
+    feed = ('<feed xmlns="http://www.w3.org/2005/Atom">'
+            + entry("forhire", "1sig001", "someclient", body)
+            + entry("slavelabour", "1sig002", "reposter", body)
+            + entry("forhire", "1sig003", "linker", "")
+            + "</feed>")
+    first, copy, link_only = (reddit.normalize(row) for row in rss.parse(feed))
+    assert first.text.endswith("Budget $300."), first.text
+    assert "submitted by" not in first.text and "[comments]" not in copy.text
+    assert first.author == "u/someclient", "who posted it is kept where it belongs"
+    assert first.source != copy.source
+    assert dedup.fingerprint(first.text) == dedup.fingerprint(copy.text), \
+        "the same post in another subreddit is the same message, and hashes as one"
+    assert link_only.text == "[Hiring] Telegram bot with payments", \
+        "a post with no body of its own is its title"
+
+    quoted = "I was submitted by /u/x to r/y once.\nStill need a bot."
+    assert rss.unsigned(quoted) == quoted, "only the closing line is Reddit's"
+    assert rss.unsigned("Need a bot.\n\nsubmitted by    /u/[deleted]\n[link]   [comments]") \
+        == "Need a bot.", "a deleted account, and a feed of one subreddit with no `to r/…`"
 
 
 def test_reddit_takes_the_thread_link_not_a_media_one():
