@@ -371,6 +371,36 @@ def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
         llm._json_call, cfg.context_size = saved
 
 
+def test_a_reason_outweighs_is_order_false():
+    """The prompt keeps is_order true for anything that fails the criteria, so
+    a model that answers false and a reason at once has still named one. Read
+    as "no offer of work at all", a vacancy answered that way lost its card."""
+    answer = {}
+
+    async def fake_json_call(model, system, user, check=None):
+        return dict(answer)
+
+    def parsed(**fields) -> dict | None:
+        answer.clear()
+        answer.update(fields)
+        return asyncio.run(llm.parse((), "Tech Lead, process automation\nAcme\nRemote"))
+
+    saved = llm._json_call
+    llm._json_call = fake_json_call
+    try:
+        vacancy = parsed(is_order=False, reject="vacancy", title="Техлид по автоматизации")
+        assert vacancy is not None and vacancy["tier"] == "v", vacancy
+        assert pipeline.stage_2_outcome(vacancy) == ("order", "vacancy")
+        assert pipeline.stage_2_outcome(parsed(is_order="false", reject="digest")) == \
+            ("rejected", "digest"), "turned away for its reason, not as no offer of work"
+        assert parsed(is_order=False, reject=None) is None
+        assert parsed(is_order=False, reject="Vacancy") is None, "not a reason it knows"
+        assert parsed(is_order=False, reject=None, dev_evidence="process automation") is None, \
+            "a quote is no reason: a question names the technology it asks about too"
+    finally:
+        llm._json_call = saved
+
+
 def test_junk_is_never_delivered():
     """Self-promo, ads and non-dev roles are counted but never sent anywhere.
     A doubtful card is left only for an order with no quote; a staff vacancy

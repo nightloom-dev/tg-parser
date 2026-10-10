@@ -709,6 +709,14 @@ the criteria belong. It returns two extra fields:
 * `dev_evidence` — a fragment copied verbatim out of the message that names the
   thing to build or the stack to build it with.
 
+`is_order: false` means nobody is offering work at all, and the post ends
+there — unless the same answer names a reason. The prompt keeps `is_order`
+true for anything that fails the criteria, so a reason is the model saying it
+did see an offer of work, and the reason is what counts: a vacancy answered
+`false` and `vacancy` at once still gets its card. A verbatim quote with no
+reason does not count the same way — a question names the technology it asks
+about too.
+
 A card reaches tier A only when `reject` is null **and** the quote is found in
 the text the model was actually shown. That second half is the part a model
 cannot fake: an ad for WhatsApp-blasting work has no buildable deliverable to
