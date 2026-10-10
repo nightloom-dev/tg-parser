@@ -803,33 +803,43 @@ def list_blocked() -> list[sqlite3.Row]:
 
 
 def authors_seen(names: Iterable[str], ids: Iterable[str]) -> list[dict]:
-    """Who the journal saw post under one of `names` — as a card shows them:
-    `@bot`, `u/name`, a forum handle — or with one of `ids` as their
-    Post.author_id, case aside either way: [{key, name, posts, last}], the
-    busiest first.
+    """Every author the journal saw post under one of `names`, or with one of
+    `ids` as their Post.author_id — whole, or a forum's handle without its
+    `<forum>/` — case aside as SQLite sets it aside, for ASCII only:
+    [{key, names, name, posts, last}], the busiest first.
 
     What /block finds an author by when no card of theirs is there to press:
     a bot whose every post stage 1 throws out never gets one, and in Telegram
     the key is a sender id nobody knows by heart. As far back as JOURNAL_DAYS,
-    and only posts that carry an id: a name alone is no key. `name` is the one
-    the newest of those posts went by — SQLite takes a bare column from the
-    row MAX() picked.
+    and only posts that carry an id: a name alone is no key. An author is
+    counted whole, under every name they went by — a bot renames itself —
+    and `name` is the one their newest post had.
     """
     names, ids = list(names), list(ids)
     if not names and not ids:
         return []
     named, numbered = ",".join("?" * len(names)) or "NULL", ",".join("?" * len(ids)) or "NULL"
     rows = _db.execute(
-        "SELECT substr(source, 1, instr(source, ':') - 1) || ':'"
-        " || json_extract(post, '$.author_id') AS key,"
-        " json_extract(post, '$.author') AS name, COUNT(*) AS posts, MAX(at) AS last"
-        " FROM journal WHERE json_extract(post, '$.author_id') IS NOT NULL"
-        f" AND (json_extract(post, '$.author') COLLATE NOCASE IN ({named})"
-        f" OR json_extract(post, '$.author_id') COLLATE NOCASE IN ({numbered}))"
-        " GROUP BY key ORDER BY posts DESC, last DESC",
-        (*names, *ids),
+        "WITH a AS (SELECT substr(source, 1, instr(source, ':') - 1) || ':'"
+        " || json_extract(post, '$.author_id') AS key, json_extract(post, '$.author_id') AS id,"
+        " json_extract(post, '$.author') AS name, at FROM journal"
+        " WHERE json_extract(post, '$.author_id') IS NOT NULL)"
+        " SELECT key, name, COUNT(*) AS posts, MAX(at) AS last FROM a"
+        f" WHERE key IN (SELECT key FROM a WHERE name COLLATE NOCASE IN ({named})"
+        f" OR id COLLATE NOCASE IN ({numbered})"
+        f" OR substr(id, instr(id, '/') + 1) COLLATE NOCASE IN ({numbered}))"
+        " GROUP BY key, name",
+        (*names, *ids, *ids),
     )
-    return [dict(r) for r in rows]
+    authors: dict[str, dict] = {}
+    for r in rows:
+        a = authors.setdefault(r["key"], {"key": r["key"], "names": [], "name": None,
+                                          "posts": 0, "last": -1})
+        a["names"].append(r["name"])
+        a["posts"] += r["posts"]
+        if r["last"] > a["last"]:
+            a["name"], a["last"] = r["name"], r["last"]
+    return sorted(authors.values(), key=lambda a: (-a["posts"], -a["last"]))
 
 
 def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int) -> None:

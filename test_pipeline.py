@@ -1280,20 +1280,24 @@ def test_blocked_lists_every_block_and_unblock_lifts_one():
 
 def test_block_command_finds_an_author_with_no_card():
     """/block: the bots that cost the most never get a card to press «Блок»
-    on. Found in the journal by the name they posted under, by their key, or —
-    Telegram only — by a bare id; a name two authors share blocks neither."""
+    on. Only an author the journal saw post, by key, id or handle — never by
+    a display name — and a list is blocked whole or not at all."""
     keys = ("telegram:55501", "reddit:cmdtrainer", "mail:make/cmdforum", "mail:n8n/cmdforum",
-            "telegram:55502", "telegram:55503", "telegram:55504", "telegram:55598",
-            "telegram:55599")
+            "telegram:55502", "telegram:55503", "hn:cmdspambot", "reddit:55598",
+            "hn:CmdCase", "hn:cmdcase")
     chat = "telegram:-1005550001"
     rows: list[tuple[str, str]] = []
 
-    def wrote(source: str, ext: str, author: str, author_id: str | None) -> None:
+    def wrote(source: str, ext: str, author: str, author_id: str | None, ago: int = 0) -> None:
         ext = f"blockcmd-{ext}"
         rows.append((source, ext))
         pipeline._journal(Post(source=source, external_id=ext, text="спам", url="l",
                                author=author, author_id=author_id), "stage1")
+        store.conn().execute("UPDATE journal SET at = at - ? WHERE source = ? AND external_id = ?",
+                             (ago, source, ext))
 
+    # A bot that renamed itself: one author, counted whole, under its new name.
+    wrote(chat, "old", "@CmdOldName", "55501", ago=600)
     for i in range(3):
         wrote(chat, f"flood{i}", "@CmdFlooder", "55501")
     # A picture with no caption: journalled with the name and no id, which is
@@ -1304,9 +1308,16 @@ def test_block_command_finds_an_author_with_no_card():
     wrote("reddit:blockcmd", "t1", "u/CmdTrainer", "cmdtrainer")
     wrote("mail:n8n", "m1", "CmdForum", "n8n/cmdforum")
     wrote("mail:make", "m2", "CmdForum", "make/cmdforum")
-    wrote(chat, "twin1", "Близнец", "55502")
-    wrote(chat, "twin2", "Близнец", "55503")
-    wrote(chat, "digits", "55598", "55504")
+    # Display names: «Анна Смирнова» typed is two entries, and a stranger is
+    # plain «Анна».
+    wrote(chat, "anna1", "Анна Смирнова", "55502")
+    wrote(chat, "anna2", "Анна", "55503")
+    wrote("hn:blockcmd", "h1", "cmdspambot", "cmdspambot")
+    wrote("reddit:blockcmd", "digits", "u/55598", "55598")
+    wrote("hn:blockcmd", "case1", "CmdCase", "CmdCase")
+    for i in range(3):
+        wrote("hn:blockcmd", f"case{i + 2}", "cmdcase", "cmdcase")
+    store.conn().commit()
     card = store.insert_order(
         "block command card", dict(SHOP_ORDER, source="reddit:blockcmd",
                                    author={"key": "reddit:cmdtrainer", "name": "u/CmdTrainer"}),
@@ -1322,51 +1333,73 @@ def test_block_command_finds_an_author_with_no_card():
         asyncio.run(bot.cmd_block(m, args(arg)))
         return "\n".join(m.replies)
 
+    def blocked() -> set[str]:
+        return {r["author"] for r in store.list_blocked()}
+
     saved, bot.refresh = bot.refresh, refresh
     try:
         assert "только для админов" in block("@CmdFlooder", user_id=999)
-        assert store.blocked("telegram:55501") is None, "a stranger blocks nobody"
+        assert blocked() == set(), "a stranger blocks nobody"
         assert "Использование" in block("") and "&lt;" in block(None)
 
         text = block("@cmdflooder")
         assert "@CmdFlooder" in text and "<code>telegram:55501</code>" in text, \
-            "by the name it posted under, whatever its case: the key is the sender id"
-        assert f"постов за {cfg.journal_days} дн.: 3" in text, "the picture had no key"
+            "by its username, whatever its case: the key is the sender id"
+        assert f"постов за {cfg.journal_days} дн.: 4" in text, \
+            "every post under either name, and not the picture, which had no key"
         ban = store.blocked("telegram:55501")
         assert (ban["name"], ban["by"], ban["by_name"], ban["order_id"]) == \
             ("@CmdFlooder", 7, "Admin & Co", None), "as the button stores it, with no card"
         assert balanced(text) and "/unblock" in text
 
-        text = block("u/CMDTRAINER, Близнец\nmail:make/cmdforum 55599 nobody_at_all @CmdFlooder")
+        text = block("Анна Смирнова u/CMDTRAINER reddit:u/CmdTrainer")
+        assert blocked() == {"telegram:55501"}, "one entry that names nobody, nobody is blocked"
+        assert "<code>Анна</code>" in text and "<code>Смирнова</code>" in text \
+            and "Никого не заблокировал" in text, "a display name is no handle"
+        assert "u/CMDTRAINER → <code>reddit:cmdtrainer</code>" in text, "what it would have blocked"
+        assert "reddit:u/CmdTrainer → <code>reddit:cmdtrainer</code>" in text
+        assert "Никого не заблокировал" in block("@cmdspambot"), \
+            "an @name is a Telegram username, not a namesake on Hacker News"
+        assert "Никого не заблокировал" in block("55598"), "a bare number is a Telegram id"
+        assert "Никого не заблокировал" in block("999999999"), \
+            "and one nobody posted under is no one"
+        text = block("cmdforum")
+        assert "<code>mail:n8n/cmdforum</code>" in text \
+            and "<code>mail:make/cmdforum</code>" in text \
+            and "нескольких" in text, "a handle on two forums names both keys"
+        assert "нескольких" in block("cmdcase") and blocked() == {"telegram:55501"}
+        assert balanced(text)
+
+        text = block("u/CMDTRAINER, mail:make/cmdforum\nhn:CmdCase cmdspambot u/55598 @CmdFlooder")
+        assert blocked() == {"telegram:55501", "reddit:cmdtrainer", "mail:make/cmdforum",
+                             "hn:CmdCase", "hn:cmdspambot", "reddit:55598"}, \
+            "a key picks one forum, and a key typed whole the one whose case it has"
         assert store.blocked("reddit:cmdtrainer")["name"] == "u/CmdTrainer"
         assert redrawn == [card], "a card of theirs still on disk says so, as the button's would"
-        assert "<code>telegram:55502</code>" in text and "<code>telegram:55503</code>" in text \
-            and "несколько" in text, "a display name two people share names both keys"
-        assert store.blocked("telegram:55502") is None and store.blocked("telegram:55503") is None
-        assert store.blocked("mail:make/cmdforum") is not None, "a key picks one forum's handle"
-        assert store.blocked("mail:n8n/cmdforum") is None
-        assert store.blocked("telegram:55599") is not None and "ещё не видел" in text, \
-            "a Telegram id is taken on trust: a bot can be blocked before it posts"
-        assert "нет в журнале" in text and "<code>nobody_at_all</code>" in text
         assert "уже в блоке — заблокировал(а) Admin &amp; Co" in text
         assert balanced(text)
 
-        assert "<code>telegram:55598</code>" in block("55598") and \
-            store.blocked("telegram:55504") is None, \
-            "an id is that sender, not whoever goes by those digits"
-        assert "несколько" in block("cmdforum"), "two forums' handles"
-        assert "нет в журнале" in block("reddit:cmdflooder"), "a platform narrows the search"
+        def unblock(arg: str) -> str:
+            m = Msg()
+            asyncio.run(bot.cmd_unblock(m, args(arg)))
+            return m.replies[0]
 
-        m = Msg()
-        asyncio.run(bot.cmd_unblock(m, args("@CmdFlooder")))
-        assert "Разблокирован" in m.replies[0] and store.blocked("telegram:55501") is None, \
-            "and /unblock lifts it by the same name"
+        assert "Разблокирован" in unblock("CmdTrainer") \
+            and store.blocked("reddit:cmdtrainer") is None, \
+            "/unblock takes back by the id what /block blocked by it"
+        assert "Разблокирован" in unblock("@CmdFlooder") and store.blocked("telegram:55501") is None
+
+        saved_days, cfg.journal_days = cfg.journal_days, 0
+        try:
+            assert "Журнал выключен" in block("@CmdFlooder")
+            assert store.blocked("telegram:55501") is None
+        finally:
+            cfg.journal_days = saved_days
     finally:
         bot.refresh = saved
         for key in keys:
             store.block(key, None)
         store.conn().executemany("DELETE FROM journal WHERE source = ? AND external_id = ?", rows)
-        store.conn().execute("UPDATE orders SET norm = 'x' WHERE id = ?", (card,))
         store.conn().commit()
 
 

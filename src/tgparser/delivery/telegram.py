@@ -40,6 +40,7 @@ import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
@@ -1491,7 +1492,7 @@ ADMIN_COMMANDS = (
     ("last", "[n] — перерисовать последние заказы"),
     ("add", "@chat | r/sub … — добавить источники, можно списком"),
     ("remove", "@chat | id | r/sub — убрать источник"),
-    ("block", "ключ | id | @имя … — заблокировать автора без карточки, можно списком"),
+    ("block", "ключ | id | @юзернейм … — заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя — разблокировать автора"),
     ("bind", "[vacancies] — привязать ветку к заказам или к вакансиям (внутри ветки)"),
@@ -2206,63 +2207,49 @@ _SENDER_ID = re.compile(r"-?[0-9]{1,20}")
 BLOCK_CHOICES = 5
 
 
-def _block_one(ref: str, who) -> tuple[str, str | None]:
-    """One author of a /block: (the line that answers for it, the key it
-    blocked — None when it blocked nobody).
+class _Wanted(NamedTuple):
+    """One entry of a /block list, as typed."""
 
-    `ref` is a key as /blocked prints it, a Telegram id, or a name as a card
-    shows it, with or without its `@` or `u/`. Whoever the journal saw post
-    under it is who gets blocked, so a typo blocks nobody rather than a
-    stranger; a name two authors share is answered with their keys. A Telegram
-    id is the one thing taken on trust: it can name nobody else, and a bot
-    that has not posted yet can be blocked before it does.
-    """
-    shown = f"<code>{html.escape(ref)}</code>"
-    prefix, sep, ident = ref.partition(":")
+    platform: str     # the platform it is limited to, "" for any
+    handle: str       # what is left to look for, lowercased as the adapters do
+    named: bool       # an `@name`: a Telegram username, and nothing else
+    key: str | None   # the whole key, when it was typed as one
+
+
+def _wanted(ref: str) -> _Wanted:
+    """`telegram:123456789`, `@bot`, `u/name`, `reddit:name`, a bare id or
+    handle. A prefix says where to look: `@` is a Telegram username, `u/` a
+    Reddit account, a bare number a Telegram id, and an `@bot` that has not
+    posted lately must not turn up as a namesake on Hacker News."""
+    prefix, sep, rest = ref.partition(":")
     platform = prefix.lower() if sep and prefix.lower() in PLATFORM_NAMES else ""
+    key = ref if platform else None
     if not platform:
-        ident = ref
-    sender = platform in ("", "telegram") and _SENDER_ID.fullmatch(ident) is not None
-    if sender:
-        platform = "telegram"
-    typed = f"{platform}:{ident}" if platform else None
-    handle = ident.removeprefix("@").removeprefix("/u/").removeprefix("u/")
-    if not handle:
-        return f"{shown}: не понял, кого блокировать.", None
-    seen = [a for a in store.authors_seen((f"@{handle}", handle, f"u/{handle}"), (ident, handle))
-            if not platform or a["key"].startswith(f"{platform}:")]
-    exact = [a for a in seen if typed and a["key"].lower() == typed.lower()]
-    # A key the journal knows, or a Telegram id, is that author and nobody
-    # else: a display name that happens to be the same digits does not get
-    # to stand in for it.
-    if exact:
-        author = exact[0]
-    elif sender:
-        author = {"key": typed, "name": None, "posts": 0}
-    elif len(seen) == 1:
-        author = seen[0]
-    elif seen:
-        lines = [f"{shown}: под этим именем несколько авторов — укажи ключ:"] + [
-            f"• <code>{html.escape(a['key'])}</code> {html.escape(a['name'] or '')}"
-            f" · постов: {a['posts']}" for a in seen[:BLOCK_CHOICES]]
-        if len(seen) > BLOCK_CHOICES:
-            lines.append(f"• и ещё {len(seen) - BLOCK_CHOICES}")
-        return "\n".join(lines), None
-    else:
-        return (f"{shown}: такого автора нет в журнале за {cfg.journal_days} дн. "
-                "Блокируют того, чьи посты бот уже видел, — или Telegram id."), None
-    key, name = author["key"], author["name"]
-    if ban := store.blocked(key):
-        by = html.escape(ban["by_name"] or str(ban["by"]))
-        line = f"{shown}: уже в блоке — заблокировал(а) {by}"
-        return line + (f" · {at}" if (at := _moment(ban["at"])) else ""), None
-    store.block(key, {"name": name[:200] if name else None, "by": who.id,
-                      "by_name": who.full_name[:64], "at": store.now()})
-    log.info("blocked %s by %s with /block", key, who.id)
-    posts = (f"постов за {cfg.journal_days} дн.: {author['posts']}" if author["posts"]
-             else "постов от него бот ещё не видел — проверь id")
-    shown = (f"{html.escape(name)} · " if name else "") + f"<code>{html.escape(key)}</code>"
-    return f"🚫 {shown} — в блоке; {posts}.", key
+        rest = ref
+        if _SENDER_ID.fullmatch(rest):
+            platform = "telegram"
+    if platform in ("", "reddit") and rest.startswith(("u/", "/u/")):
+        platform, rest = "reddit", rest.split("u/", 1)[1]
+    return _Wanted(platform, rest.removeprefix("@").lower(), rest.startswith("@"), key)
+
+
+def _ids_of(key: str) -> set[str]:
+    """What an author is typed as by id, lowercased: the id itself, and a
+    forum's handle without its `<forum>/`."""
+    ident = key.partition(":")[2].lower()
+    return {ident, ident.rpartition("/")[2]}
+
+
+def _is_wanted(author: dict, wanted: _Wanted) -> bool:
+    """Whether `author` (store.authors_seen) is who `wanted` names. By id, or
+    by a Telegram @username — never by a display name: those are not unique,
+    and «Анна Смирнова» typed into a list split on spaces is two entries, the
+    first of which would block whoever goes by plain «Анна»."""
+    if wanted.platform and not author["key"].startswith(f"{wanted.platform}:"):
+        return False
+    if any(n and n.lower() == f"@{wanted.handle}" for n in author["names"]):
+        return True
+    return not wanted.named and wanted.handle in _ids_of(author["key"])
 
 
 @dp.message(Command("block"))
@@ -2273,25 +2260,75 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
     out by stage 1, is a bill and a pile of rejects in /stats with no card to
     press «Блок» on. Same block as the button's (store.block): its posts stop
     at the sink, and any card of theirs still on disk is redrawn with it.
+
+    Only an author the journal saw post is blocked, so a typo blocks nobody
+    rather than a stranger, and the answer says how many posts each one left
+    there — what tells a spam bot from a person. And all of a list or none of
+    it: one entry that names nobody, or several, may be what is left of a
+    name that had a space in it, and the rest of it is then no list to trust.
     """
     if not await _admin_only(m):
         return
-    # Split like /add's list: no key, id or handle has a space or a comma.
+    # Split like /add's list. Nothing /block matches by has a space in it.
     refs = list(dict.fromkeys(r for r in re.split(r"[\s,]+", command.args or "") if r))
     if not refs:
         await m.answer(
-            "Использование: /block &lt;ключ, id или имя&gt; — заблокировать автора без карточки.\n"
-            "/block @spambot — по имени, под которым его видел бот\n"
-            "/block telegram:123456789 — по ключу, как в /blocked; в Telegram можно просто id\n"
+            "Использование: /block &lt;ключ, id или юзернейм&gt; — заблокировать автора без "
+            "карточки, если бот видел его посты.\n"
+            "/block @spambot — Telegram-юзернейм; u/name — Reddit; ник на HN или форуме\n"
+            "/block telegram:123456789 — ключ, как в /blocked; в Telegram можно просто id\n"
             "/block @a @b reddit:c — несколько сразу: через пробел, запятую или с новой строки"
         )
         return
-    lines, blocked = [], []
-    for ref in refs:
-        line, key = _block_one(ref, m.from_user)
-        lines.append(line)
-        if key:
-            blocked.append(key)
+    if not cfg.journal_days:
+        await m.answer("Журнал выключен (JOURNAL_DAYS=0), а /block ищет авторов в нём. "
+                       "Остаётся кнопка «🚫 Блок» на карточке.")
+        return
+    wanted = {ref: _wanted(ref) for ref in refs}
+    handles = {w.handle for w in wanted.values() if w.handle}
+    # One look through the journal for the whole list: it is tens of thousands
+    # of rows, read on the loop every chat and the pipeline share.
+    authors = store.authors_seen([f"@{h}" for h in handles], handles)
+    found: dict[str, dict] = {}
+    lines = []
+    for ref, w in wanted.items():
+        shown = f"<code>{html.escape(ref)}</code>"
+        hits = [a for a in authors if w.handle and _is_wanted(a, w)]
+        # HN's handles keep their case: a key typed whole is that one.
+        exact = [a for a in hits if a["key"] == w.key]
+        if exact or len(hits) == 1:
+            found[ref] = (exact or hits)[0]
+        elif hits:
+            lines.append(f"{shown}: так зовут нескольких авторов — укажи ключ:")
+            lines += [f"• <code>{html.escape(a['key'])}</code> {html.escape(a['name'] or '')}"
+                      f" · постов: {a['posts']}" for a in hits[:BLOCK_CHOICES]]
+            if len(hits) > BLOCK_CHOICES:
+                lines.append(f"• и ещё {len(hits) - BLOCK_CHOICES}")
+        else:
+            lines.append(f"{shown}: за {cfg.journal_days} дн. постов от такого автора нет. "
+                         "По имени ищутся @юзернеймы и ники, не отображаемые имена.")
+    if lines:
+        lines += [f"{html.escape(ref)} → <code>{html.escape(a['key'])}</code>"
+                  f" · постов: {a['posts']}" for ref, a in found.items()]
+        lines.append("\nНикого не заблокировал: поправь список и пришли его заново.")
+        for page in _pages(lines):
+            await m.answer(page, link_preview_options=NO_PREVIEW)
+        return
+    who, blocked = m.from_user, []
+    for ref, a in found.items():
+        shown = (f"{html.escape(a['name'])} · " if a["name"] else "") + \
+            f"<code>{html.escape(a['key'])}</code>"
+        if ban := store.blocked(a["key"]):
+            by = html.escape(ban["by_name"] or str(ban["by"]))
+            line = f"{shown}: уже в блоке — заблокировал(а) {by}"
+            lines.append(line + (f" · {at}" if (at := _moment(ban["at"])) else ""))
+            continue
+        name = a["name"][:200] if a["name"] else None
+        store.block(a["key"], {"name": name, "by": who.id, "by_name": who.full_name[:64],
+                               "at": store.now()})
+        log.info("blocked %s by %s with /block", a["key"], who.id)
+        blocked.append(a["key"])
+        lines.append(f"🚫 {shown} — в блоке; постов за {cfg.journal_days} дн.: {a['posts']}.")
     lines.append("\nСнять — /unblock &lt;ключ или имя&gt;, список — /blocked.")
     for page in _pages(lines):
         await m.answer(page, link_preview_options=NO_PREVIEW)
@@ -2347,9 +2384,12 @@ async def cmd_unblock(m: Message, command: CommandObject) -> None:
         await m.answer("Использование: /unblock &lt;ключ или имя&gt; — список в /blocked.")
         return
     rows = store.list_blocked()
+    # The key, then the name the block was stored under, then the id: what
+    # /block finds an author by, so `/unblock CmdTrainer` lifts the u/CmdTrainer
+    # that `/block CmdTrainer` blocked.
     hits = [r for r in rows if r["author"] == wanted] or [
         r for r in rows if r["name"] and _handle_of(r["name"]) == _handle_of(wanted)
-    ]
+    ] or [r for r in rows if _handle_of(wanted) in _ids_of(r["author"])]
     if not hits:
         await m.answer(f"«{html.escape(wanted)}» не в блоке. Список — /blocked.")
         return
