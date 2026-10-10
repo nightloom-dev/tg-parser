@@ -5222,6 +5222,15 @@ def test_linkedin_digest_becomes_a_post_per_role():
             assert secret not in dumped, (secret, post.external_id)
 
 
+def test_linkedin_post_tells_stage_2_it_is_title_only():
+    """Stage 2 judges a listing of only a title by that title, never as
+    no_task, and tells one from its POSTED IN line. Reworded on one side
+    alone, the rule matches nothing and such roles go back to being dropped."""
+    _, _, posts = li_examine(li_letter())
+    assert posts and all("job alert" in p.about for p in posts)
+    assert "POSTED IN says it came from a job alert" in llm.PARSE_PROMPT
+
+
 def dataclasses_asdict(post: Post) -> dict:
     import dataclasses
     return dataclasses.asdict(post)
