@@ -700,14 +700,24 @@ the criteria belong. It returns two extra fields:
   | Reason | What it catches |
   |---|---|
   | `not_dev` | SMM, ads, copywriting, SEO, mass-mailing, standalone/presentation design, marketplace managers, support — but building an automation *for* any of those (n8n, Make, Zapier) is development |
-  | `ad` | course or channel promos, service offers, affiliate posts |
+  | `ad` | course or channel promos, service offers, affiliate posts, and mass recruiting for AI-training, data-annotation or "remote tasks" platforms, whatever role it names |
   | `self_promo` | a freelancer or studio advertising themselves, or a CV |
-  | `digest` | several unrelated openings in one post — not one order |
-  | `no_task` | money and urgency but no deliverable: the classic bait |
+  | `digest` | several unrelated openings from different employers or clients in one post — not one order. One company hiring for several roles is not a digest |
+  | `no_task` | money and urgency but no stated kind of work: the classic bait. A post that names the IT role or the technology it hires for is not bait however short it is |
   | `vacancy` | a hire onto the client's own staff — an open-ended salaried position, full-time or part-time, office or remote — even for a developer. Work for a set term or result (a project, N months, hourly or fixed-price, a contract, ГПХ, B2B, outstaffing) is an order whatever else it says, and when unsure it is an order. Last on purpose: it is the one reason delivered, so a digest of openings, a recruiter's ad or bait dressed as a job takes its own reason first |
 
 * `dev_evidence` — a fragment copied verbatim out of the message that names the
   thing to build or the stack to build it with.
+
+A message nobody is trying to get work done with — chatter, news, a question, a
+CV — is not an order at all and gets no reason. A business owner asking whom to
+hire, or which agency or freelancer to pick, to build or fix their own site, app
+or bot is not that kind of question. Stage 1 says yes to it as a client with a
+task, and stage 2 sets `is_order` true for an owner asking how or whom to hire
+to build their own product, so it is judged by the reasons like any other offer
+of work. Stage 1 also lets through a request that bundles SEO or marketing with
+building or rebuilding the site, for the build; stage 2 then weighs it like any
+other.
 
 A card reaches tier A only when `reject` is null **and** the quote is found in
 the text the model was actually shown. That second half is the part a model
@@ -726,8 +736,8 @@ for one is a client to offer a contractor. Its card opens with
 orders' feed or a DM. It gets no score — the profile reads a staff role as 1/5
 — and no draft. With no such topic bound it is stored and counted and goes
 nowhere: `/status` says so, and the admins get a DM about it once a day. Putting `vacancy` back in `DROP_REASONS` turns
-stage 1's prompt back to what it was, vacancies always no, so stage 2 is not
-billed for them either. Dedup keeps to one side
+what stage 1's prompt says of vacancies back to what it was — always no — so
+stage 2 is not billed for them either. Dedup keeps to one side
 of that line: a vacancy repeats only a vacancy and an order only an order, since
 a repost folded into the other feed's card is one its own feed never sees.
 
@@ -1294,6 +1304,14 @@ from `See all jobs` on is the footer, with the account owner's name in it, and
 is cut before anything is read. There is no description, rate, format or date
 per job: remote and freelance are visible only where someone wrote them into
 the title.
+
+So both gates judge such a post by its title. Stage 1 does not see the `about`
+line, and its prompt says it outright: a listing of only a title, a company and
+a place is judged by the title alone. Stage 2 reads a contract, freelance,
+day-rate or fixed-term title as an order and any other IT title as a vacancy,
+never takes the missing description for `no_task` or for a reason to set
+`is_order` false, and writes the card's title and description from the title,
+the company and the place.
 
 | Check | Verdict when it fails |
 |---|---|
