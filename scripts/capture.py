@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.tgparser.core.config import cfg  # noqa: E402
 from src.tgparser.core.models import Post  # noqa: E402
+from src.tgparser.sources.mail import linkedin  # noqa: E402
 from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
 
 # What a normalised row may carry. `raw` is the row itself.
@@ -56,6 +57,12 @@ def posts(rows: list[dict]) -> list[Post]:
             # read without a line here.
             data = {k: row[k] for k in _POST_FIELDS if k in row}
             data["external_id"] = str(data["external_id"])
+            if "title_only" not in data:
+                # A row written before posts said so: a LinkedIn alert's post
+                # was only a title then too, and the pipeline now reads it so.
+                source = str(data["source"])
+                data["title_only"] = source == linkedin.SOURCE or source.startswith(
+                    f"{linkedin.SOURCE}:")
             data["context"] = tuple(data.get("context") or ())
             out.append(Post(**data, raw=row))
             continue

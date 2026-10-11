@@ -205,10 +205,10 @@ STACK_SHOWN = 5
 DESC_UNITS = 1000
 # Tier b with no reject reason: stage 2 found nothing to quote as the task.
 NO_QUOTE = "в тексте не нашлось конкретной задачи"
-# In place of the description, on a card whose post is only a title, a company
-# and a place: whatever stage 2 wrote there is the title again or a guess.
-TITLE_ONLY_NOTE = ("📭 <i>В объявлении только должность, компания и город:"
-                   " задача — по кнопке «Пост»</i>")
+# Under the description of a card whose post is only a title, a company and a
+# place: that description is those lines (pipeline._publish), and the task is
+# in the posting behind «🔗 Пост», not in the letter.
+TITLE_ONLY_NOTE = "📭 <i>В письме больше ничего нет: описание задачи — по кнопке «Пост»</i>"
 
 
 def _title(payload: dict) -> str:
@@ -365,10 +365,10 @@ def render(
             body.append(f"📁 {label}: {e('; '.join(cases))}")
         if flags := payload.get("red_flags"):
             body.append("⚠️ " + e(" · ".join(map(str, flags))))
-        if payload.get("title_only"):
-            quote = [TITLE_ONLY_NOTE]
-        elif desc := payload.get("description"):
+        if desc := payload.get("description"):
             quote = [f"<blockquote expandable>{e(_cut_units(str(desc), DESC_UNITS))}</blockquote>"]
+        if payload.get("title_only"):
+            quote.append(TITLE_ONLY_NOTE)
     # The marks before the links: _clip drops lines from the end, and a card
     # with a long run of reposts must lose links before it loses who wrote.
     foot = [_footer(payload), _pitched(mark), _banned(ban)]

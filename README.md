@@ -733,10 +733,11 @@ An answer with no title, stack and description — a Hacker News post that
 hires for several roles, or a LinkedIn contract that is only a role, a company
 and a place, reads that way to some models — is still delivered: the card's
 title is the post's first line with a word in it (cut at 100 characters), and
-its description is the post itself. Such a card is
-folded only by the hash of its text, never by the fuzzy pass: three lines of a
-listing are mostly its role, and two employers hiring for one role would read
-to it as one repost. `/stats` counts these `empty`, so a prompt that quietly
+its description is the post itself (a LinkedIn contract's card adds the note
+in [LinkedIn job alerts](#linkedin-job-alerts-by-mail)). Such a card
+is folded only by the hash of its text, never by the fuzzy pass: three lines
+of a listing are mostly its role, and two employers hiring for one role would
+read to it as one repost. `/stats` counts these `empty`, so a prompt that quietly
 stops filling the fields shows up there; they used to be dropped, and counted
 as `rej:vacancy`, which read as the gate working.
 
@@ -747,7 +748,8 @@ cite, so it lands in tier B however confidently it was written.
 
 Reasons in `DROP_REASONS` (default: all but `vacancy`) end delivery there —
 the counter still moves, no card is sent. Set the variable to nothing to
-deliver every reject as tier B, and `vacancy` as tier V. What is left in tier B by default is a card with
+deliver every reject as tier B, and `vacancy` as tier V (but for a vacancy that
+is only a title, below). What is left in tier B by default is a card with
 no reject and no verbatim quote.
 
 `vacancy` is tier V instead: a staff role in IT — full-time, part-time, office
@@ -767,11 +769,14 @@ a LinkedIn alert's listing, see [LinkedIn job alerts](#linkedin-job-alerts-by-ma
 is not delivered at all. Its card would say who hires and for what role and
 nothing of the work: the letter has no description, and linkedin.com is not
 read. From 5 to 10 October, LinkedIn's first days, that was 211 of the 217
-cards its alerts made (about fifty a day), a digest's six at a time, and the
-description stage 2 wrote for them was the title again or a guess. `pipeline.stage_2_outcome` rejects it as `title_only`:
-counted in `rej:title_only` («вакансия без описания»), journalled as
-`rejected` with stage 2's own answer beside it. (With `vacancy` in
-`DROP_REASONS` it is dropped as `vacancy`, like any other.)
+cards its alerts made (46 to 63 on each full day), a digest's six at a time,
+and the description stage 2 wrote for them was the title again or a guess.
+`pipeline.stage_2_outcome` rejects it as `title_only`: counted in
+`rej:title_only` («вакансия без описания: только должность и компания»),
+journalled as `rejected` with stage 2's own answer beside it. (With `vacancy`
+in `DROP_REASONS` it is dropped as `vacancy`, like any other.) Both stages are
+still asked about it, since stage 2 is what tells a vacancy from a contract:
+the drop saves the topic, not the model calls.
 
 A vacancy hired in Russia or Belarus is not one the team offers a contractor
 to: it goes to private chats only, the way tier B does, and its card says why —
@@ -1374,11 +1379,17 @@ the company and the place.
 
 Every such post is `title_only`, and what that means is the pipeline's to
 decide. A staff vacancy from it is not sent (see [The strict
-gate](#the-strict-gate)): six cards a letter that named a role and no task.
-A contract, freelance or fixed-term title still makes a card — the title alone
-says there is paid work, and there are few of them — but the card shows, in
-place of the description stage 2 wrote from three lines,
-«📭 В объявлении только должность, компания и город: задача — по кнопке «Пост»».
+gate](#the-strict-gate)): it made six cards a letter, each naming a role and no
+task. A contract, freelance or fixed-term title still makes a card, since the
+title alone says there is paid work, and there are few of them. What stage 2
+wrote as its description from three lines is the title again or a guess, so
+the listing's own lines replace it: the score and the draft read them, and the
+card quotes them with this line under them:
+
+> 📭 _В письме больше ничего нет: описание задачи — по кнопке «Пост»_
+
+Such a card is folded only by the hash of its text, as a card made of the text
+is: the role is folded across letters by `mail_seen` already.
 
 | Check | Verdict when it fails |
 |---|---|
@@ -1685,8 +1696,11 @@ answers; `--runs` repeats it and flags the posts whose verdict moves;
 `--shuffle SEED` reorders the stage-1 batches, each post keeping its context;
 `--min-recall 0.95` exits 1 below that, or when nothing could be measured, for
 holding a prompt edit to a number. A reason label the configuration does not
-drop is expected as a card: tier B, or tier V for `vacancy` — except a
-`vacancy` whose row is `title_only`, which the pipeline never sends.
+drop is expected as a card: tier B, or tier V for `vacancy` — except, when
+stage 2 is run, a `vacancy` whose post is `title_only`, which the pipeline
+never sends. A LinkedIn row written before posts carried that key is read as
+`title_only` all the same (`capture.posts`), so a week's journal replays the
+way the bot reads it now.
 What an answer means for delivery is read through `pipeline.stage_2_outcome`,
 the same function the pipeline uses.
 

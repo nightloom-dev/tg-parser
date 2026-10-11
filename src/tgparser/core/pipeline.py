@@ -337,6 +337,17 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         _from_text(payload, post.text)
         log.warning("%s: stage 2 filled in nothing for %s, its card is the post's text",
                     post.source, post.url)
+    if post.title_only:
+        # A listing of only a title, a company and a place. What stage 2 wrote
+        # as its description is the title again or a guess, and the score and
+        # the draft would take the guess for the task: they read the listing's
+        # own lines instead, and the card quotes them and says the task is
+        # behind the link.
+        # Folded by the hash of its text alone, like a card made of the text:
+        # two employers hiring for one role read to the fuzzy pass as one
+        # repost, and the source folds a role across its letters already.
+        payload["description"] = post.text
+        norm = ""
     async with _publish_lock:
         found = dedup.match(norm, text_hash, payload.get("client"), payload.get("tier") == "v")
         existing = found[0] if found else None

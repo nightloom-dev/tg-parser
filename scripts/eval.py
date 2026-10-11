@@ -178,13 +178,15 @@ def _delivered(result: dict, label: str, title_only: bool = False) -> bool | Non
     return True
 
 
-def _summary(name: str, rows: list[dict], runs: list[list[dict]], stages: set[int]) -> dict:
+def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
+             stages: set[int]) -> dict:
     """Recall and the rest over every run of one configuration."""
     stats = Counter()
     misses, flaky, wrong = [], [], []
     for i, row in enumerate(rows):
         results = [run[i] for run in runs]
-        title_only = bool(row.get("title_only"))
+        # What the pipeline drops after stage 2, a run of stage 1 alone cannot.
+        title_only = posts[i].title_only and 2 in stages
         positive = _wanted(row["label"], title_only)
         seen = [_delivered(r, row["label"], title_only) for r in results]
         answered = [d for d in seen if d is not None]
@@ -357,7 +359,7 @@ def main() -> None:
     # and hold connections that belong to the loop they were opened in.
     every_run = asyncio.run(_evaluate(configs, posts, stages, args))
     for (name, _, _), runs in zip(configs, every_run, strict=True):
-        summary = _summary(name, rows, runs, stages)
+        summary = _summary(name, rows, posts, runs, stages)
         summary["runs"] = runs
         report["configs"].append(summary)
         if summary["recall"] is None:
