@@ -24,6 +24,7 @@ import asyncio  # noqa: E402
 import contextlib  # noqa: E402
 import email.utils  # noqa: E402
 import functools  # noqa: E402
+import html  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
 import pathlib  # noqa: E402
@@ -368,6 +369,36 @@ def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
         assert "POSTED IN" not in sent[1], "nothing to say where, nothing said"
     finally:
         llm._json_call, cfg.context_size = saved
+
+
+def test_a_reason_outweighs_is_order_false():
+    """The prompt keeps is_order true for anything that fails the criteria, so
+    a model that answers false and a reason at once has still named one. Read
+    as "no offer of work at all", a vacancy answered that way lost its card."""
+    answer = {}
+
+    async def fake_json_call(model, system, user, check=None):
+        return dict(answer)
+
+    def parsed(**fields) -> dict | None:
+        answer.clear()
+        answer.update(fields)
+        return asyncio.run(llm.parse((), "Tech Lead, process automation\nAcme\nRemote"))
+
+    saved = llm._json_call
+    llm._json_call = fake_json_call
+    try:
+        vacancy = parsed(is_order=False, reject="vacancy", title="Техлид по автоматизации")
+        assert vacancy is not None and vacancy["tier"] == "v", vacancy
+        assert pipeline.stage_2_outcome(vacancy) == ("order", "vacancy")
+        assert pipeline.stage_2_outcome(parsed(is_order="false", reject="digest")) == \
+            ("rejected", "digest"), "turned away for its reason, not as no offer of work"
+        assert parsed(is_order=False, reject=None) is None
+        assert parsed(is_order=False, reject="Vacancy") is None, "not a reason it knows"
+        assert parsed(is_order=False, reject=None, dev_evidence="process automation") is None, \
+            "a quote is no reason: a question names the technology it asks about too"
+    finally:
+        llm._json_call = saved
 
 
 def test_junk_is_never_delivered():
@@ -3998,6 +4029,48 @@ def test_reddit_keeps_the_budget_a_client_typed_as_less_than():
     "<$500, need >" whole and delivered a shorter post that read as normal."""
     body = rss.plain('<div class="md"><p>Budget &lt;$500, need &gt;2 yrs, R&amp;D.</p></div>')
     assert body == "Budget <$500, need >2 yrs, R&D.", body
+
+
+def test_reddit_cuts_its_own_signature_off_a_post():
+    """Reddit closes every entry with who posted it and to which subreddit. A
+    post a client puts up in several subreddits differs only in that line, so
+    with it in the text the hash that folds a verbatim repost before stage 2
+    never matched: each copy was billed again and sent as a card of its own."""
+    def entry(sub: str, post_id: str, user: str, body: str) -> str:
+        thread = f"https://www.reddit.com/r/{sub}/comments/{post_id}/telegram_bot/"
+        content = (
+            f'{body} &#32; submitted by &#32; <a href="https://www.reddit.com/user/{user}">'
+            f' /u/{user} </a> &#32; to &#32; <a href="https://www.reddit.com/r/{sub}/">'
+            f' r/{sub} </a> <br/> <span><a href="{thread}">[link]</a></span> &#32;'
+            f' <span><a href="{thread}">[comments]</a></span>')
+        return (f'<entry><author><name>/u/{user}</name></author>'
+                f'<category term="{sub}" label="r/{sub}"/>'
+                f'<content type="html">{html.escape(content)}</content>'
+                f'<id>t3_{post_id}</id><link href="{thread}"/>'
+                f'<published>2026-09-19T08:30:00+00:00</published>'
+                f'<title>[Hiring] Telegram bot with payments</title></entry>')
+
+    body = ('<!-- SC_OFF --><div class="md"><p>Need a Telegram bot with payments.'
+            ' Budget $300.</p></div><!-- SC_ON -->')
+    feed = ('<feed xmlns="http://www.w3.org/2005/Atom">'
+            + entry("forhire", "1sig001", "someclient", body)
+            + entry("slavelabour", "1sig002", "reposter", body)
+            + entry("forhire", "1sig003", "linker", "")
+            + "</feed>")
+    first, copy, link_only = (reddit.normalize(row) for row in rss.parse(feed))
+    assert first.text.endswith("Budget $300."), first.text
+    assert "submitted by" not in first.text and "[comments]" not in copy.text
+    assert first.author == "u/someclient", "who posted it is kept where it belongs"
+    assert first.source != copy.source
+    assert dedup.fingerprint(first.text) == dedup.fingerprint(copy.text), \
+        "the same post in another subreddit is the same message, and hashes as one"
+    assert link_only.text == "[Hiring] Telegram bot with payments", \
+        "a post with no body of its own is its title"
+
+    quoted = "I was submitted by /u/x to r/y once.\nStill need a bot."
+    assert rss.unsigned(quoted) == quoted, "only the closing line is Reddit's"
+    assert rss.unsigned("Need a bot.\n\nsubmitted by    /u/[deleted]\n[link]   [comments]") \
+        == "Need a bot.", "a deleted account, and a feed of one subreddit with no `to r/…`"
 
 
 def test_reddit_takes_the_thread_link_not_a_media_one():
@@ -8199,7 +8272,7 @@ def test_the_journal_says_what_became_of_every_post():
         "chatter": "погода сегодня отличная",             # stage 1 says no
         "smm": "нужен SMM для кофейни",                   # stage 2 rejects it
         "nothing": "нужен совет, просто спрашиваю",       # not an offer of work
-        "empty": "нужен пустой ответ модели",             # an order with no fields
+        "empty": "нужен пустой ответ модели",             # an order with no fields: still a card
     }
     sent, refreshed = [], []
 
@@ -8224,8 +8297,9 @@ def test_the_journal_says_what_became_of_every_post():
     assert {k: (v["outcome"], v["reason"]) for k, v in got.items()} == {
         "order": ("order", None), "repost": ("dup", None), "chatter": ("stage1", None),
         "smm": ("rejected", "not_dev"), "nothing": ("not_order", None),
-        "empty": ("empty", None),
+        "empty": ("order", None),
     }, got
+    assert got["empty"]["note"] == pipeline.FROM_TEXT_NOTE, "and the journal says how it was made"
     first = got["chatter"]["stage1"]
     assert first["model"] == cfg.model_cheap and first["prompt"] == llm.PROMPTS["classify"]
     assert first["size"] == 5 and sorted(v["stage1"]["pos"] for k, v in got.items()
@@ -8237,11 +8311,105 @@ def test_the_journal_says_what_became_of_every_post():
     assert got["nothing"]["stage2"]["answer"]["is_order"] is False, \
         "a post that is no order at all keeps the answer that said so"
     assert got["order"]["stage2"]["answer"]["tier"] == "a"
-    assert got["order"]["order_id"] and sent == [got["order"]["order_id"]]
+    assert got["order"]["order_id"] and got["empty"]["order_id"]
+    assert sorted(sent) == sorted([got["order"]["order_id"], got["empty"]["order_id"]]), sent
     assert got["repost"]["dup"] == {"order": got["order"]["order_id"], "how": "hash",
                                     "ratio": 1.0, "before_stage_2": True}
     assert got["repost"]["stage2"] is None, "folded before stage 2 was asked"
     assert got["chatter"]["post"]["text"] == texts["chatter"] and "raw" not in got["chatter"]["post"]
+
+
+def test_a_parse_with_nothing_in_it_still_makes_a_card():
+    """Stage 2 named a vacancy and filled in no title, stack or description —
+    a LinkedIn listing that is only a role, a company and a place, or a Hacker
+    News post with several roles. That was dropped as `empty`, and counted in
+    /stats as `rej:vacancy`, which reads as the gate doing its job. The card is
+    made of the post's own words instead, and counted `empty` on its own."""
+    feed = "journal:hollow"
+    long_line = "Нужен бот " + gibberish(401, 30)
+    no_space = "🔥 " + "x" * 150
+    acme, globex = "Acme Widgets", "Globex Corp"
+    listings = {
+        "role": ("Senior Widget Engineer\nAcme Widgets\nBerlin, Germany", acme),
+        "repost": ("Senior Widget Engineer\nAcme Widgets\nBerlin, Germany", acme),
+        "rival": ("Senior Widget Engineer\nGlobex Corp\nBerlin, Germany", globex),
+        "junior": ("Junior Widget Engineer\nAcme Widgets\nBerlin, Germany", acme),
+    }
+    orders = {
+        "long": "🔥🔥🔥\n________\n" + long_line + "\nОплата сразу.",
+        "hard": no_space,
+        "bare": "🔥🔥🔥",
+        "bare2": "👍👍",
+    }
+    vacancy = {"is_order": True, "reject": "vacancy", "title": None, "description": "",
+               "stack": []}
+    order = {"is_order": True, "reject": None, "dev_evidence": None, "title": "", "stack": [],
+             "description": None}
+
+    async def fake_json_call(model, system, user, check=None):
+        candidate = user.split("CANDIDATE:\n", 1)[1]
+        return dict(vacancy if any(t == candidate for t, _ in listings.values()) else order)
+
+    assert pipeline.stage_2_outcome(dict(vacancy, tier="v")) == ("order", "vacancy")
+    assert pipeline.stage_2_outcome(dict(order, tier="b")) == ("order", None), \
+        "an answer with nothing in it is delivered, so eval measures it as delivered"
+    posts = {key: post(feed, key, text, f"https://t.me/c/43/{key}", author)
+             for key, (text, author) in listings.items()}
+    posts.update({key: post(feed, key, text, f"https://t.me/c/43/{key}")
+                  for key, text in orders.items()})
+    sent: list[int] = []
+    saved = llm._json_call
+    llm._json_call = fake_json_call
+    try:
+        with wired(sent):
+            for one in posts.values():
+                asyncio.run(pipeline._handle(one))
+    finally:
+        llm._json_call = saved
+
+    got = {key: journalled(feed, key) for key in posts}
+    assert {k: v["outcome"] for k, v in got.items()} == dict.fromkeys(posts, "order") | {
+        "repost": "dup"}, "two employers hiring for one role, or one for two, are two cards"
+    assert all(v["note"] == pipeline.FROM_TEXT_NOTE for v in got.values()), \
+        "the journal says the card is the post's own text"
+    assert got["repost"]["dup"] == {"order": got["role"]["order_id"], "how": "hash",
+                                    "ratio": 1.0}, "the same words are still folded"
+    cards = {k: json.loads(store.get_order(k_id)["payload"])
+             for k, k_id in ((k, v["order_id"]) for k, v in got.items() if k != "repost")}
+    assert sorted(sent) == sorted(got[k]["order_id"] for k in cards), sent
+    assert all(c["from_text"] for c in cards.values())
+
+    role = cards["role"]
+    assert role["tier"] == "v" and role["title"] == "Senior Widget Engineer", role
+    assert role["description"] == listings["role"][0]
+    card = bot.render(role, ["https://t.me/c/43/role"])
+    assert card.startswith("💼 <b>Вакансия · Senior Widget Engineer</b>"), card
+    assert "Acme Widgets" in card, "the company and the place are on the card"
+
+    title = cards["long"]["title"]
+    assert cards["long"]["tier"] == "b", "no quote: a doubtful card, not a lost one"
+    assert title.endswith("…") and len(title) <= pipeline.TITLE_FROM_TEXT + 1, title
+    assert long_line.startswith(title[:-1]), \
+        "the first line with a letter in it, not a rule of underscores, cut at a word"
+    assert cards["hard"]["title"] == no_space[:pipeline.TITLE_FROM_TEXT] + "…", \
+        "a line with no space to cut at past the first word is cut where it has to be"
+    assert cards["bare"]["title"] == cards["bare2"]["title"] == "Заказ", \
+        "no word to take: named for what it is"
+
+    today = store.day()
+    counted = store.stats_between(today, today)[feed]
+    assert counted.get("empty") == 8 and counted.get("vacancies") == 3, counted
+    assert counted.get("maybe") == 4 and counted.get("dupes") == 1, counted
+    assert "rej:vacancy" not in counted, "delivered, so not among what the gate caught"
+    assert ("empty", "пустых разборов") in bot.OVERVIEW_LABELS, "and /stats shows it"
+
+    # A send Telegram refused writes its error over the note; the card's
+    # second try writes the note back.
+    store.journal(feed, "role", None, note="TelegramBadRequest: message thread not found")
+    with wired(sent):
+        asyncio.run(pipeline._resume(got["role"]["order_id"], posts["role"]))
+    assert journalled(feed, "role")["note"] == pipeline.FROM_TEXT_NOTE
+    assert store.stats_between(today, today)[feed]["empty"] == 8, "and counts nothing again"
 
 
 def test_an_order_keeps_its_score_its_draft_and_where_its_card_went():

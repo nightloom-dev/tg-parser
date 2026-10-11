@@ -1311,7 +1311,11 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     message = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
     user = f"POSTED IN: {about}\n\n{message}" if about else message
     data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=_verdict)
-    if data.get("is_order") in (False, "false"):
+    # A reason says the model took it for an offer of work, whatever is_order
+    # says: the prompt keeps is_order true for anything that fails the
+    # criteria, and a model that answers false and "vacancy" at once has named
+    # the vacancy. Read as None, it lost the vacancy's card.
+    if data.get("is_order") in (False, "false") and data.get("reject") not in REJECT_REASONS:
         return None
     if data.get("reject") not in REJECT_REASONS:
         data["reject"] = None

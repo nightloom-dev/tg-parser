@@ -125,6 +125,23 @@ def plain(markup: str) -> str:
     return _BLANK_RUN.sub("\n\n", text).strip()
 
 
+# The line Reddit closes every entry's content with: who posted it, to which
+# subreddit, and two links. It is not the client's words, and it is the one
+# part that differs when a client posts the same text to several subreddits —
+# so with it in the text, the hash that folds a verbatim repost before stage 2
+# (pipeline._collapse) never matched, and every copy was billed and sent as a
+# card of its own. Only at the very end, so a body that quotes the words keeps
+# them.
+_SIGNATURE = re.compile(
+    r"submitted by\s+/?u/\S+(?:\s+to\s+/?r/\S+)?\s*(?:\[link\]\s*)?(?:\[comments\]\s*)?")
+
+
+def unsigned(text: str) -> str:
+    """The body without Reddit's "submitted by /u/… to r/… [link] [comments]"."""
+    at = text.rfind("submitted by")
+    return text[:at].rstrip() if at >= 0 and _SIGNATURE.fullmatch(text, at) else text
+
+
 def _text(entry: ET.Element, path: str) -> str:
     found = entry.find(path)
     return (found.text or "").strip() if found is not None else ""
@@ -144,7 +161,7 @@ def _row(entry: ET.Element) -> dict:
         "id": _text(entry, f"{ATOM}id"),
         "title": _text(entry, f"{ATOM}title"),
         # The selftext whole, not the truncated preview a listing API returns.
-        "body": plain(_text(entry, f"{ATOM}content")),
+        "body": unsigned(plain(_text(entry, f"{ATOM}content"))),
         # `published` is when the post was written. `updated` moves when it is
         # edited, and an edit is not a new order.
         "created_utc": _text(entry, f"{ATOM}published"),
