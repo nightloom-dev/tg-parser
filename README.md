@@ -439,8 +439,9 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 | `/bind [orders\|vacancies]`, `/unbind` | inside the target topic | admin | post orders into this group topic — or, with `vacancies`, staff vacancies instead |
 | `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
-| `/blocked` | anywhere | admin | every author «Блок» was pressed on: name, key, who blocked and when |
-| `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints or by the name (`@` and case do not matter) |
+| `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
+| `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
+| `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then topics and subscriber count; with a name, that platform alone |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
@@ -594,7 +595,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `replies` | got a drafted reply to the client |
 | `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
-| `blocked` | its author was blocked with «Блок»: never read — stopped at the sink, or dropped on its way through the pipeline if it was queued before the block |
+| `blocked` | its author was blocked with «Блок» or `/block`: never read — stopped at the sink, or dropped on its way through the pipeline if it was queued before the block |
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
 | `failed` | was an order, and the card never reached a destination — only the mailbox's old direct path counted this; kept so its history still reads |
@@ -1065,6 +1066,28 @@ order knows its author carries a **🚫 Блок** button next to «Отписа
   copy drawn before the last change only brings that copy up to date.
 * Blocks live in the `blocked` table and are never pruned. `/blocked` lists
   them, `/unblock <key|name>` lifts one once its cards are gone.
+* `/block` is the same block for an author with no card to press it on —
+  and those cost the most: a chat-activity bot posts thousands of messages a
+  week, stage 1 throws every one out, and not one becomes a card. It finds
+  the author in the journal, so it blocks only someone who posted in the
+  last `JOURNAL_DAYS` — a typo blocks nobody rather than a stranger — and
+  says how many posts each one left there, which tells a spam bot from a
+  person at a glance. It takes the key, a Telegram id, or a handle, case
+  aside: `@name` is a Telegram username and nothing else, `u/name` a Reddit
+  account, a bare number a Telegram id, a bare word any of these or an id or
+  forum handle elsewhere. Never a display name: those are not unique, and
+  plain «Анна» is not the «Анна Смирнова» somebody meant. Entries are parted
+  by commas and newlines, and by spaces only between words that each say
+  what they are — `@a @b telegram:123` — so bare words side by side stay one
+  name: «John Smith» matches nobody, rather than `john` on Hacker News and
+  `smith` on Reddit, and `mail:li/acme corp` is the LinkedIn company it
+  names. A list is blocked whole or not at all: one entry that names nobody,
+  or several authors, is answered with what each entry would block, and
+  nobody is. A key typed whole wins over a namesake — Hacker News handles
+  keep their case. Any card of theirs still on disk is redrawn as the button
+  would, and `/unblock` takes the same id or handle back.
+* `/block` looks names up in the journal: with `JOURNAL_DAYS=0` it has
+  nothing to look in and says so; the button still works.
 
 The author is whoever wrote the post the order was read from — the pipeline
 writes it into the payload as `author: {key, name}`, over anything stage 2's
@@ -1576,7 +1599,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `unparsed` | stage 2 struck out on it; still tried every 6 hours |
 | `dup` | folded into an order already sent |
 | `order` | a new order; `order_id`, and the tier in `stage2` |
-| `blocked` | its author was blocked with «Блок»: stopped at the sink, or dropped on its way through the pipeline; the key in `note` |
+| `blocked` | its author was blocked with «Блок» or `/block`: stopped at the sink, or dropped on its way through the pipeline; the key in `note` |
 | `gave_up`, `unreadable` | a week in the queue without a verdict, or a queued row that could not be read back |
 
 A post handed to the pipeline ends in one of `stage1` … `unreadable` (`blocked` among them), or is

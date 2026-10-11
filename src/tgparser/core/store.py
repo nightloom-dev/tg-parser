@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS blocked (
     by       INTEGER NOT NULL,   -- who blocked it: a Telegram user id
     by_name  TEXT,
     at       INTEGER NOT NULL,
-    order_id INTEGER             -- the card it was blocked from
+    order_id INTEGER             -- the card it was blocked from; NULL from /block
 );
 
 -- Per-source, per-day counters. Long format (one row per metric) so a new
@@ -802,6 +802,46 @@ def blocked(author: str | None) -> dict | None:
 def list_blocked() -> list[sqlite3.Row]:
     """Every block, newest first."""
     return _db.execute("SELECT * FROM blocked ORDER BY at DESC, author").fetchall()
+
+
+def authors_seen(names: Iterable[str], ids: Iterable[str]) -> list[dict]:
+    """Every author the journal saw post under one of `names`, or with one of
+    `ids` as their Post.author_id — whole, or a forum's handle without its
+    `<forum>/` — case aside as SQLite sets it aside, for ASCII only:
+    [{key, names, name, posts, last}], the busiest first.
+
+    What /block finds an author by when no card of theirs is there to press:
+    a bot whose every post stage 1 throws out never gets one, and in Telegram
+    the key is a sender id nobody knows by heart. As far back as JOURNAL_DAYS,
+    and only posts that carry an id: a name alone is no key. An author is
+    counted whole, under every name they went by — a bot renames itself —
+    and `name` is the one their newest post had.
+    """
+    names, ids = list(names), list(ids)
+    if not names and not ids:
+        return []
+    named, numbered = ",".join("?" * len(names)) or "NULL", ",".join("?" * len(ids)) or "NULL"
+    rows = _db.execute(
+        "WITH a AS (SELECT substr(source, 1, instr(source, ':') - 1) || ':'"
+        " || json_extract(post, '$.author_id') AS key, json_extract(post, '$.author_id') AS id,"
+        " json_extract(post, '$.author') AS name, at FROM journal"
+        " WHERE json_extract(post, '$.author_id') IS NOT NULL)"
+        " SELECT key, name, COUNT(*) AS posts, MAX(at) AS last FROM a"
+        f" WHERE key IN (SELECT key FROM a WHERE name COLLATE NOCASE IN ({named})"
+        f" OR id COLLATE NOCASE IN ({numbered})"
+        f" OR substr(id, instr(id, '/') + 1) COLLATE NOCASE IN ({numbered}))"
+        " GROUP BY key, name",
+        (*names, *ids, *ids),
+    )
+    authors: dict[str, dict] = {}
+    for r in rows:
+        a = authors.setdefault(r["key"], {"key": r["key"], "names": [], "name": None,
+                                          "posts": 0, "last": -1})
+        a["names"].append(r["name"])
+        a["posts"] += r["posts"]
+        if r["last"] > a["last"]:
+            a["name"], a["last"] = r["name"], r["last"]
+    return sorted(authors.values(), key=lambda a: (-a["posts"], -a["last"]))
 
 
 def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int) -> None:
