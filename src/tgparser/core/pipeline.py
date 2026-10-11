@@ -26,6 +26,7 @@ import contextvars
 import dataclasses
 import json
 import logging
+import re
 import time
 from collections import Counter
 
@@ -131,18 +132,52 @@ def skipped(post: Post, reason: str, note: str | None = None) -> None:
 def stage_2_outcome(payload: dict | None) -> tuple[str, str | None]:
     """What stage 2's answer means for delivery: (outcome, reject reason).
 
-    `order` goes on to dedup and a card; `not_order`, `rejected` and `empty`
-    end there. scripts/eval.py reads answers through this too, so what it
-    measures is what the bot does.
+    `order` goes on to dedup and a card — an answer with no title, stack or
+    description too, whose card is then built from the post's own text
+    (_from_text); `not_order` and `rejected` end there. scripts/eval.py reads
+    answers through this too, so what it measures is what the bot does.
     """
     if payload is None:
         return "not_order", None
     reason = payload.get("reject")
     if reason in llm.DROP_REASONS:
         return "rejected", reason
-    if not dedup.normalize(payload):
-        return "empty", reason
     return "order", reason
+
+
+# The journal's note on a post whose card stage 2 gave nothing to fill.
+FROM_TEXT_NOTE = ("stage 2 filled in no title, stack or description:"
+                  " the card is the post's own text")
+# How much of the post's first line a card built from it takes as its title.
+TITLE_FROM_TEXT = 100
+# A letter or a digit: a line of "____" or of emoji is no title.
+_WORD = re.compile(r"[^\W_]")
+
+
+def _from_text(payload: dict, text: str) -> None:
+    """A title and a description for an answer that has neither, out of the
+    post itself: its first line with a word in it, and the whole of it.
+
+    In the post's own language, not the Russian the prompt asks for — but a
+    card in English beats no card. A LinkedIn listing's first line is the role
+    and a Hacker News post's the company and the role, which is what the
+    title would have said anyway."""
+    line = next((s.strip() for s in text.splitlines() if _WORD.search(s)), "")
+    if len(line) > TITLE_FROM_TEXT:
+        # At a word, unless the last space is so early that the title would be
+        # a word or two of a long line.
+        cut = line[:TITLE_FROM_TEXT]
+        space = cut.rfind(" ")
+        line = (cut[:space] if space > TITLE_FROM_TEXT // 2 else cut).rstrip() + "…"
+    payload["title"] = line or ("Вакансия" if payload.get("tier") == "v" else "Заказ")
+    payload["description"] = text.strip()
+    payload["from_text"] = True
+
+
+def _noted(payload: dict) -> dict:
+    """The journal's note for an order whose card _from_text made. Written with
+    every outcome, since a failed send writes its error over the note."""
+    return {"note": FROM_TEXT_NOTE} if payload.get("from_text") else {}
 
 
 async def sink(post: Post) -> bool:
@@ -273,13 +308,20 @@ async def _collapse(post: Post, text_hash: str) -> bool:
 async def _publish(payload: dict, post: Post, text_hash: str) -> None:
     norm = dedup.normalize(payload)
     if not norm:
-        # Stage 2 called this an order and filled in no title, stack or
-        # description, so dedup has nothing to fingerprint and the card would be
-        # empty. Dropped — silently until now, which is how a prompt that quietly
-        # stopped filling those fields would read as a feed gone quiet.
-        log.warning("%s: parsed order has nothing to identify it by, dropped", post.source)
-        _journal(post, "empty")
-        return
+        # Stage 2 called this an order or a vacancy and filled in no title,
+        # stack or description, so dedup had nothing to fingerprint and the
+        # card nothing to say. Dropping it lost a week's worth of vacancies
+        # that were only a title, a company and a place: the post's own words
+        # make the card instead. Counted `empty` and noted in the journal, so a
+        # prompt that quietly stops filling those fields shows in /stats.
+        #
+        # `norm` stays empty: such a card is matched by the hash of its text
+        # alone, and leaves nothing for the fuzzy pass to match others against.
+        # Three lines of a LinkedIn listing are mostly the role, and two
+        # employers hiring for one role read to that pass as one repost.
+        _from_text(payload, post.text)
+        log.warning("%s: stage 2 filled in nothing for %s, its card is the post's text",
+                    post.source, post.url)
     async with _publish_lock:
         found = dedup.match(norm, text_hash, payload.get("client"), payload.get("tier") == "v")
         existing = found[0] if found else None
@@ -291,14 +333,19 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                 post.text, pending_id=_current.get(),
             )
             store.bump(post.source, TIER_COUNTERS.get(str(payload.get("tier")), "maybe"))
+        # After the order or the fold, not before: a crash in between reads the
+        # post again from stage 2. A link the order has already is the same
+        # message read twice, and was counted the first time.
+        if payload.get("from_text") and (found is None or links is not None):
+            store.bump(post.source, "empty")
     if found is not None:
         _journal(post, "dup", order_id=existing,
-                 dup={"order": existing, "how": found[1], "ratio": found[2]})
+                 dup={"order": existing, "how": found[1], "ratio": found[2]}, **_noted(payload))
         log.info("%s: repeats order %s, %d link(s) on it now",
                  post.source, existing, len(links or []))
         await _show_links(existing, links)
         return
-    _journal(post, "order", order_id=order_id, reason=payload.get("reject"))
+    _journal(post, "order", order_id=order_id, reason=payload.get("reject"), **_noted(payload))
     log.info("order %s from %s · tier %s · %s", order_id, post.source,
              payload.get("tier", "a"), str(payload.get("title") or payload.get("role") or "?")[:60])
     await _complete(order_id, payload, post)
@@ -546,10 +593,10 @@ async def _resume(order_id: int, post: Post) -> None:
         _journal(post, "gave_up", order_id=order_id,
                  note=f"order {order_id} was gone before its card went out")
         return
+    payload = json.loads(row["payload"])
     # Said again here: the post may have been queued before the journal, or
     # stopped between its order and the line that records it.
-    _journal(post, "order", order_id=order_id)
-    payload = json.loads(row["payload"])
+    _journal(post, "order", order_id=order_id, **_noted(payload))
     if store.list_deliveries(order_id):
         # Some chats have the card already, as it was: the rest get the same
         # one, without asking for a score or a draft it never had.

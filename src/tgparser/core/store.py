@@ -140,7 +140,7 @@ CREATE TABLE IF NOT EXISTS stats (
                                 -- or GLOBAL ('') for process-wide bookkeeping:
                                 -- the recap, and the models (see llm_stats)
     kind   TEXT NOT NULL,       -- seen | cheap | passed | smart | orders | maybe | vacancies
-                                -- | replies | pitched | dupes | dropped
+                                -- | empty | replies | pitched | dupes | dropped
                                 -- | unparsed | failed | blocked | rej:<reason>
     n      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, source, kind)
@@ -193,6 +193,8 @@ CREATE TABLE IF NOT EXISTS prompts (
 
 # Every value `journal.outcome` takes. A post the pipeline was handed ends in
 # one of FINAL, or is still in `pending`; one a source turned away is `skipped`.
+# `empty` is no longer written — such a post makes a card now — and stays for
+# the rows written before.
 JOURNAL_OUTCOMES = (
     "skipped", "queued", "stage1", "passed", "not_order", "rejected", "empty",
     "unparsed", "dup", "order", "blocked", "gave_up", "unreadable",

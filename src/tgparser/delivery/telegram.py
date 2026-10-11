@@ -568,6 +568,11 @@ COUNTER_LABELS = (
     ("maybe", "спорных"),
     # Staff vacancies in IT, to their own topics: offered a contractor instead.
     ("vacancies", "вакансий"),
+    # Cards stage 2 filled in no title, stack or description for, made of the
+    # post's own text instead (pipeline._from_text). Each is counted where its
+    # card went too, or as a duplicate; a number that grows says the prompt
+    # stopped filling those fields.
+    ("empty", "пустых разборов"),
     ("replies", "черновиков"),
     # Orders somebody pressed «Отписал» on, filed on the day the order came:
     # how many of this range's orders were worth writing to, not only found.
