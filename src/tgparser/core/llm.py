@@ -78,7 +78,12 @@ graphic design, marketplace and Avito managers, support, moderation, sales, \
 mass-mailing, account farming, cold calls, manual data entry.
 
 Say yes for: freelance orders/project work, "ищу разработчика", project \
-briefs, RFPs, and fragments that look like the start or continuation of one.{yes}
+briefs, RFPs, and fragments that look like the start or continuation of one. \
+Also yes for a business owner or founder asking whom to hire, or which agency or \
+freelancer to pick, to build or fix their own site, app or bot — a question \
+like that is a client with a task, not chatter. A request that bundles SEO or \
+marketing with building or rebuilding the site is yes for the build. A job \
+listing of only a title, a company and a place is judged by the title alone.{yes}
 Say no, even when unsure, for: freelancers or studios advertising themselves, \
 portfolio and price-list posts, job-seeker CVs, course and channel ads, digests \
 of several openings, chatter, memes, and any non-IT role above{non_it}. Also no for \
@@ -92,8 +97,9 @@ Return JSON only: {{"ids": [<id of every message that qualifies>]}}"""
 
 # Stage 1's word on staff vacancies follows DROP_REASONS: an IT vacancy is let
 # through only while stage 2's `vacancy` is delivered (tier v), so a setup that
-# drops them does not pay stage 2 to drop every one. Dropped, the prompt is word
-# for word what it was before vacancies had a feed of their own.
+# drops them does not pay stage 2 to drop every one. Dropped, what the prompt
+# says of vacancies is word for word what it said before they had a feed of
+# their own.
 CLASSIFY_PROMPT = _CLASSIFY.format(**{
     "yes": "", "non_it": "",
     "no": " Full-time/office/in-house vacancies are ALWAYS no, even for a dev \
@@ -127,12 +133,20 @@ standalone graphic or presentation design, marketplace/Avito management, manual 
 data entry, moderation, support, sales. Building an automation or an integration \
 FOR any of these is development and does not take this reason.
   "ad"         — advertising: a course or channel promo, a service offer, \
-a roundup of other channels, an affiliate or referral post.
+a roundup of other channels, an affiliate or referral post, and mass recruiting \
+for AI-training, data-annotation or "remote tasks" platforms, whatever role it \
+names ("Python developers wanted for AI Training, $50/hr").
   "self_promo" — a freelancer or studio advertising themselves, or a CV.
-  "digest"     — several unrelated openings or offers bundled into one post. It is \
-not a single order, so it cannot be parsed as one, even if one entry looks like dev work.
-  "no_task"    — money, urgency or secrecy but no stated deliverable: "лёгкий \
-заработок", "временная работа, высокая оплата", "подробности в личке". Classic bait.
+  "digest"     — several unrelated openings or offers from different employers \
+or clients bundled into one post. It is not a single order, so it cannot be parsed \
+as one, even if one entry looks like dev work. One company hiring for several \
+roles is not a digest.
+  "no_task"    — money, urgency or secrecy but no stated kind of work: "лёгкий \
+заработок", "временная работа, высокая оплата", "подробности в личке". Classic bait. \
+A post that names the IT role or the technology it hires for ("need a web \
+developer, paid", "Go/Python freelance, remote", "Data Engineer, 12 months, \
+$30/h") is not no_task however short it is: judge it by the other reasons, and \
+when none applies it qualifies.
   "vacancy"    — a hire onto the client's own staff: an open-ended position paid \
 as a salary, full-time or part-time, office or remote, with a probation period, \
 benefits, an employment contract (трудоустройство, оформление по ТК) or a fixed \
@@ -165,7 +179,14 @@ Return JSON only, with exactly these keys:
 }
 Set is_order false only when the message is nobody trying to get work done at all: \
 chatter, memes, news, questions, a job seeker's CV. Anything that IS an offer of \
-work but fails the criteria keeps is_order true and carries a "reject" instead.
+work but fails the criteria keeps is_order true and carries a "reject" instead. \
+A business owner asking how or whom to hire to build their own product is a \
+client, not a question: is_order true.
+A job listing of only a title, a company and a place (POSTED IN says it came \
+from a job alert) is judged by its title: a contract, freelance, day-rate or \
+fixed-term title is an order, any other IT title a vacancy. Its missing \
+description is never "no_task" and never makes is_order false; title and \
+description are then written from the title, the company and the place.
 Write title, description and red_flags in Russian whatever the language of the \
 original: a Russian-speaking team reads them. Never invent a budget figure; when \
 the currency is neither rubles nor dollars, add the rough amount in dollars, e.g. \
