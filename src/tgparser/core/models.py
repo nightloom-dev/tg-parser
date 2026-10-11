@@ -48,6 +48,11 @@ class Post:
     # Telegram users can share a display name, and a bot changes its own.
     # None where nobody can be told apart, and then the card has no «Блок».
     author_id: str | None = None
+    # Only a title, a company and a place, as a job alert lists a job: what the
+    # work is about is behind the link, which the source does not read. The
+    # source says so, since only it knows; what such a post is worth is the
+    # pipeline's call (pipeline.stage_2_outcome).
+    title_only: bool = False
 
     @property
     def platform(self) -> str:

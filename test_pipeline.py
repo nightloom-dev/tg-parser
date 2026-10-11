@@ -5446,6 +5446,111 @@ def test_linkedin_post_tells_stage_2_it_is_title_only():
     _, _, posts = li_examine(li_letter())
     assert posts and all("job alert" in p.about for p in posts)
     assert "POSTED IN says it came from a job alert" in llm.PARSE_PROMPT
+    assert all(p.title_only for p in posts), "and the pipeline that there is nothing else"
+    assert not post("telegram:-1", "1", "нужен бот", "l").title_only, "which no other post is"
+
+
+def test_linkedin_staff_vacancy_with_only_a_title_makes_no_card():
+    """A digest's six staff vacancies became six cards that said who hires and
+    for what role, and nothing of the work: the letter has no description, and
+    linkedin.com is not read. Such a vacancy is rejected as `title_only`,
+    counted and journalled, and leaves the queue. A contract title still makes
+    a card, which says where the task is instead of what stage 2 guessed. A
+    vacancy from anywhere else keeps its feed."""
+    jobs = (
+        ("4610000001", "Automation Engineer", "Acme Robotics", "London, United Kingdom", ()),
+        ("4610000002", "n8n Developer", "Globex", "United Kingdom",
+         ("This company is actively hiring",)),
+        ("4610000003", "Contract n8n Developer – 6 months", "Initech", "United Kingdom", ()),
+    )
+    verdict, alert, listings = li_examine(li_letter(jobs, alert="6100001"))
+    assert verdict == "ok" and len(listings) == 3
+    source, elsewhere = alert.source, "telegram:-1006100"
+    staff = post(elsewhere, "go", "нужен Go-разработчик в штат, офис в Берлине", "https://t.me/c/61/1")
+    guessed = "Настроить сценарии n8n для CRM и сдать их с документацией."
+
+    async def create(**kw):
+        system, user = kw["messages"][0]["content"], kw["messages"][1]["content"]
+        if system == llm.CLASSIFY_PROMPT:
+            return stage_1_answers_all(kw)
+        text = user.split("CANDIDATE:\n", 1)[1]
+        if text.startswith("Contract"):
+            return answered(json.dumps({
+                "is_order": True, "reject": None, "dev_evidence": "Contract n8n Developer",
+                "title": "n8n-разработчик на контракт", "stack": ["n8n"],
+                "description": guessed, "red_flags": []}))
+        return answered(json.dumps({
+            "is_order": True, "reject": "vacancy", "dev_evidence": None,
+            "title": "Разработчик в штат", "stack": [], "red_flags": [],
+            "description": "Компания ищет разработчика в штат."}))
+
+    vacancy = {"is_order": True, "reject": "vacancy", "tier": "v"}
+    assert pipeline.stage_2_outcome(vacancy, title_only=True) == ("rejected", pipeline.TITLE_ONLY)
+    assert pipeline.stage_2_outcome(vacancy) == ("order", "vacancy")
+    assert pipeline.stage_2_outcome({"reject": None, "tier": "a"}, True) == ("order", None)
+    assert pipeline.stage_2_outcome(None, True) == ("not_order", None)
+
+    sent: list[int] = []
+
+    async def go():
+        drain()
+        for one in (*listings, staff):
+            assert await pipeline.sink(one)
+        worker = asyncio.create_task(pipeline.run())
+        await _settle(lambda: not queued(source) and not queued(elsewhere))
+        await _restart(worker)
+
+    with provider(create), quick_pipeline(), wired(sent):
+        asyncio.run(go())
+
+    got = {p.external_id: journalled(source, p.external_id) for p in listings}
+    vacancies, contract = (got["4610000001"], got["4610000002"]), got["4610000003"]
+    for row in vacancies:
+        assert (row["outcome"], row["reason"]) == ("rejected", "title_only"), row
+        assert row["stage2"]["answer"]["reject"] == "vacancy", "the model's answer as it gave it"
+        assert row["order_id"] is None
+    assert contract["outcome"] == "order" and contract["order_id"], contract
+    other = journalled(elsewhere, "go")
+    assert other["outcome"] == "order" and other["order_id"], other
+    assert sorted(sent) == sorted([contract["order_id"], other["order_id"]]), sent
+
+    today = store.day()
+    counted = store.stats_between(today, today)
+    assert counted[source].get("rej:title_only") == 2 and "vacancies" not in counted[source], \
+        counted[source]
+    assert counted[source].get("orders") == 1, counted[source]
+    assert counted[elsewhere].get("vacancies") == 1 and "rej:title_only" not in counted[elsewhere]
+    assert ("вакансия без описания: только должность и компания", 2) in bot._rejects(
+        counted[source]), "and /stats says what they were"
+
+    card = json.loads(store.get_order(contract["order_id"])["payload"])
+    assert card["title_only"] is True and card["tier"] == "a", card
+    shown = bot.render(card, ["https://www.linkedin.com/jobs/view/4610000003/"])
+    assert bot.TITLE_ONLY_NOTE in shown and guessed not in shown, shown
+    assert shown.startswith("<b>n8n-разработчик на контракт</b>"), shown
+    kept = json.loads(store.get_order(other["order_id"])["payload"])
+    assert "title_only" not in kept and kept["tier"] == "v", kept
+    assert "Компания ищет разработчика в штат." in bot.render(kept, ["https://t.me/c/61/1"]), \
+        "a vacancy with words of its own keeps them on its card"
+
+    # An answer that brings the flag itself does not hide anybody's description.
+    data = {"is_order": True, "reject": None, "title": "Бот", "description": "Сделать бота.",
+            "stack": [], "title_only": True, "tier": "a"}
+    sent.clear()
+    with wired(sent):
+        payload = dict(data)
+
+        async def parse(context, candidate, about=""):
+            return payload
+
+        saved = llm.parse
+        llm.parse = parse
+        try:
+            asyncio.run(pipeline._handle(post(elsewhere, "flag", "нужен бот " + gibberish(611),
+                                              "https://t.me/c/61/2")))
+        finally:
+            llm.parse = saved
+    assert sent and "title_only" not in payload, payload
 
 
 def dataclasses_asdict(post: Post) -> dict:

@@ -129,19 +129,34 @@ def skipped(post: Post, reason: str, note: str | None = None) -> None:
                     post.external_id, exc_info=True)
 
 
-def stage_2_outcome(payload: dict | None) -> tuple[str, str | None]:
+# Why a staff vacancy from a post that is only a title is not delivered: the
+# reason it is rejected with, in the journal and in /stats.
+TITLE_ONLY = "title_only"
+
+
+def stage_2_outcome(payload: dict | None, title_only: bool = False) -> tuple[str, str | None]:
     """What stage 2's answer means for delivery: (outcome, reject reason).
 
     `order` goes on to dedup and a card — an answer with no title, stack or
     description too, whose card is then built from the post's own text
     (_from_text); `not_order` and `rejected` end there. scripts/eval.py reads
     answers through this too, so what it measures is what the bot does.
+
+    A staff vacancy from a post that is only a title (Post.title_only) is
+    rejected as TITLE_ONLY. Such a card says who hires and for what role, and
+    nothing of the work: from 5 to 10 October, LinkedIn's first days, that
+    was 211 of the 217 cards its alerts made, a digest's six at a time, and
+    the description stage 2 wrote for one was the title again or a guess. A
+    contract or freelance title still makes a card: the title itself says
+    there is paid work, and there are few of them.
     """
     if payload is None:
         return "not_order", None
     reason = payload.get("reject")
     if reason in llm.DROP_REASONS:
         return "rejected", reason
+    if title_only and reason == "vacancy":
+        return "rejected", TITLE_ONLY
     return "order", reason
 
 
@@ -455,7 +470,7 @@ async def _handle(post: Post) -> None:
         # Once the verdict is in, not before a call that may wait out a night.
         store.bump(post.source, "smart")
     answer = llm.last_answer.get() or {}
-    outcome, reason = stage_2_outcome(payload)
+    outcome, reason = stage_2_outcome(payload, post.title_only)
     # The whole answer, the tier and the verbatim quote included: "why did this
     # not come through" is answered here or nowhere.
     _journal(post, outcome if outcome != "order" else None, reason=reason,
@@ -475,8 +490,9 @@ async def _handle(post: Post) -> None:
             # counted `vacancies` once it turns out to be new.
             store.bump(post.source, f"rej:{reason}")
         if outcome == "rejected":
-            # Not work we take: self-promo, ads, digests, bait, non-dev roles.
-            # Counted, not delivered — nobody wants these in either feed.
+            # Not work we take: self-promo, ads, digests, bait, non-dev roles,
+            # staff vacancies with nothing but a title. Counted, not delivered
+            # — nobody wants these in either feed.
             log.info("%s: rejected as %s, not delivered", post.source, reason)
             return
     payload.setdefault("client", None)
@@ -485,6 +501,12 @@ async def _handle(post: Post) -> None:
     # not when the card arrives, for a feed read late or with a lag.
     payload["source"] = post.source
     payload["posted_at"] = post.created_at
+    # A contract that is only a title: its card says the task is behind the
+    # link, rather than show a description stage 2 could only have guessed.
+    # Ours to write, never the answer's: it decides what the card hides.
+    payload.pop("title_only", None)
+    if post.title_only:
+        payload["title_only"] = True
     # Whom the card's «Блок» blocks: the post's author, whoever `client` names.
     # Stage 2 may have read a contact out of the text, and a bot advertises
     # somebody else's handle as often as its own. Always written over: an
