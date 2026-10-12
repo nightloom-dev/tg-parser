@@ -1011,9 +1011,10 @@ the same post goes up in several subreddits; the reader cuts it off
 (`rss.unsigned`), so the copies hash as one and are folded before stage 2.
 
 A post short enough to be a bare title — under 12 words, with no handle,
-link, address or phone in it — is folded by its words only into its own
-author's order, or, where nobody is named, as in a channel's own posts, into
-one from the same feed (`dedup.faceless`). Two recruiters post the same
+link, address or phone (with its country code, or a Russian one from 8) in
+it — is folded by its words only into its own author's order, or, where
+nobody is named, as in a channel's own posts, into one from the same feed
+(`dedup.faceless`). Two recruiters post the same
 "[Hiring] Backend Engineer" for two jobs, and stage 2 makes the same title of
 both, so the fuzzy pass holds such a post to the same rule. A short order
 forwarded into another chat names its client, and is folded whoever forwarded
@@ -1031,9 +1032,13 @@ when both orders name the same client: one person reposting their own task
 rewrites more of it than a copy-paste between two chats does. It folds nothing
 the posts themselves tell apart (`dedup.vetoed`): a number where the other
 has another (a budget, a salary, years of experience), links to two different
-places, or two known stacks with nothing in common. A template that a client,
-a recruiter or an exchange's feed fills in twice reads alike to the ratio,
-and those are what its blanks are filled with.
+places, or two known stacks with nothing in common (`dedup.apart`). A template
+that a client, a recruiter or an exchange's feed fills in twice reads alike to
+the ratio, and those are what its blanks are filled with. Numbers and links
+are read as what they say: "15 000 ₽", "15000 руб" and "15k" are one budget,
+a date or a time is no number (a repost bumped the next morning changes it),
+and a link is the same without its scheme, `www.`, `utm_` tags or anchor — but
+not without the rest of its query, where an exchange keeps its project's id.
 
 The last two passes are about the author, by the account (`Post.author_key`),
 never by `client` or a display name, and never for a post that has no author
@@ -1048,10 +1053,13 @@ never by `client` or a display name, and never for a post that has no author
   would take goes to neither.
 * **`text`** — the author's own post again: both 300 characters or longer,
   alike word for word at 0.9 or more (on Reddit without the title, which is
-  what a crosspost changes), no link of one missing from the other, and no
-  number replaced. A short template whose one line changes is never this, and
-  neither is a recruiter's second role on the same template with another
-  salary.
+  what a crosspost changes), no link of one missing from the other, and none
+  of the fuzzy pass's tells: their parses share words as that pass asks, and
+  the posts are not `apart` — title included, since a salary in the title is
+  the role. A short template whose one line changes is never this, nor a
+  recruiter's second role on the same template with another salary or stack,
+  nor two orders a group's bot posts above the same long footer. A client who
+  raises the rate in the title gets a second card.
 
 A fold keeps the card that went out first — unless the post folded in makes a
 better one (`pipeline._better`): the post with a body, for the card its bare
@@ -1061,7 +1069,13 @@ went to private chats alone (tier b). That post **takes the order over**
 score and the draft the order's tier is due, its card goes wherever that tier
 goes and it has not been yet, and the copies already out are drawn again from
 it, with every link and the «Отписал» they had. A score or a draft the first
-copy was still waiting on lands on nothing (`update_payload(..., text=)`).
+copy was still waiting on lands on nothing (`update_payload(..., text=)`
+holds it to that copy's text and tier). A bare title never takes over a post
+with a body, and a post that stage 2 doubted does not take over its title's
+clean card. One task sends an order's card at a time (`pipeline._sending`),
+so the first copy's card and the one taking it over never both reach a chat;
+and a retry after the better copy's card failed draws again the copies the
+first card had reached.
 
 What each pass catches and what it must not fold is a table in the
 self-check, `DEDUP_CASES`: pairs of posts in the shapes a real week had, one

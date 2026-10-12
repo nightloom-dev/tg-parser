@@ -28,6 +28,7 @@ import json
 import logging
 import re
 import time
+import weakref
 from collections import Counter
 
 from . import dedup, llm, notify, store
@@ -38,6 +39,10 @@ log = logging.getLogger(__name__)
 
 _parse_slots = asyncio.Semaphore(5)
 _publish_lock = asyncio.Lock()
+# One task sends an order's card at a time. A better copy that takes an order
+# over (_better) finishes the card while the first copy may still be finishing
+# it, and two sends side by side would each find no chat that has it yet.
+_sending: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
 
 # The `pending` row of the post the current task is working on, so the order it
 # becomes can be written against it (store.insert_order) without threading an
@@ -404,10 +409,15 @@ def _better(how: str, order_id: int, payload: dict, post: Post) -> bool:
     row = store.get_order(order_id)
     if row is None:
         return False
-    if how == "title" and dedup.bare(row["text"] or "") and not dedup.bare(post.text):
-        return True
-    theirs = json.loads(row["payload"]).get("tier", "a")
-    return _RANK.get(str(payload.get("tier", "a")), 0) > _RANK.get(str(theirs), 2)
+    mine = str(payload.get("tier") or "a")
+    theirs = str(json.loads(row["payload"]).get("tier") or "a")
+    if dedup.bare(post.text) != dedup.bare(row["text"] or ""):
+        # A title never draws the card of a post with a body, however stage 2
+        # read the two; the post draws its crosspost's, unless stage 2 doubted
+        # the post and not the title.
+        return how == "title" and not dedup.bare(post.text) and not (
+            mine == "b" and theirs != "b")
+    return _RANK.get(mine, 0) > _RANK.get(theirs, 2)
 
 
 async def _complete(order_id: int, payload: dict, post: Post) -> None:
@@ -454,13 +464,14 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
         store.update_payload(order_id, payload, text=post.text)
     # Reposts folded in while those two were on their way already tried to
     # refresh a card that did not exist yet: send it with every link it has by
-    # now, not only the one it started with.
-    row = store.get_order(order_id)
-    if row and row["text"] not in (None, post.text):
-        # A better copy took the order over meanwhile (_better): the card is
-        # that copy's, and the score and draft it is getting go on it.
-        payload = json.loads(row["payload"])
-    await notify.deliver(order_id, payload, json.loads(row["links"]) if row else [post.url])
+    # now, not only the one it started with. And as the store has it: a better
+    # copy may have taken the order over meanwhile (_better), and then the card
+    # is that copy's, with the score and the draft it is getting.
+    async with _sending.setdefault(order_id, asyncio.Lock()):
+        row = store.get_order(order_id)
+        if row:
+            payload = json.loads(row["payload"])
+        await notify.deliver(order_id, payload, json.loads(row["links"]) if row else [post.url])
     _carded(post, order_id)
 
 
@@ -670,7 +681,12 @@ async def _resume(order_id: int, post: Post) -> None:
     if store.list_deliveries(order_id):
         # Some chats have the card already, as it was: the rest get the same
         # one, without asking for a score or a draft it never had.
-        await notify.deliver(order_id, payload, json.loads(row["links"]))
+        async with _sending.setdefault(order_id, asyncio.Lock()):
+            row = store.get_order(order_id) or row
+            await notify.deliver(order_id, json.loads(row["payload"]), json.loads(row["links"]))
+        # Those that have it may have a worse copy's card: a better one took the
+        # order over and failed on its own card before it drew theirs again.
+        await _show_links(order_id, json.loads(row["links"]))
         _carded(post, order_id)
         return
     log.info("order %s: finishing a card that did not go out", order_id)

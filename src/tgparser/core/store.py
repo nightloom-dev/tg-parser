@@ -359,6 +359,9 @@ def connect() -> sqlite3.Connection:
     # an already-existing table has only just grown.
     _db.execute("CREATE INDEX IF NOT EXISTS orders_recent ON orders (created_at)")
     _db.execute("CREATE INDEX IF NOT EXISTS orders_hash ON orders (text_hash)")
+    # What dedup.same_author asks of every post with an author.
+    _db.execute("CREATE INDEX IF NOT EXISTS orders_author"
+                " ON orders (json_extract(payload, '$.author.key'), created_at)")
     _db.commit()
     return _db
 
@@ -668,8 +671,9 @@ def recent_by_author(author: str, window: int, limit: int = 50) -> list[sqlite3.
     """One author's orders in window, newest first, either side of the
     vacancies' feed: `vacancy` says which. What dedup.same_author compares."""
     return _db.execute(
-        "SELECT id, text, json_extract(payload, '$.tier') IS 'v' AS vacancy FROM orders"
-        f" WHERE json_extract(payload, '$.author.key') IS ? AND created_at > ? AND {_NOT_BLOCKED}"
+        "SELECT id, text, norm, json_extract(payload, '$.stack') AS stack,"
+        " json_extract(payload, '$.tier') IS 'v' AS vacancy FROM orders"
+        f" WHERE json_extract(payload, '$.author.key') = ? AND created_at > ? AND {_NOT_BLOCKED}"
         " ORDER BY id DESC LIMIT ?",
         (author, now() - window, limit),
     ).fetchall()
@@ -697,14 +701,19 @@ def insert_order(
 
 def update_payload(order_id: int, payload: dict, text: str | None = None) -> bool:
     """Rewrite the parsed fields of an order — used when a score or a draft lands.
-    With `text`, only while the order is still that post's: a fuller copy may
-    have taken it over in the meantime (take_over), and its fields stay."""
+    With `text`, only while the order is still that copy's, its text and its
+    tier: a better copy may have taken it over in the meantime (take_over), and
+    its fields stay. The tier tells the copies apart when one message posted in
+    two chats was read as doubtful in one and as clean in the other."""
     if text is None:
         cur = _db.execute("UPDATE orders SET payload=? WHERE id=?",
                           (json.dumps(payload, ensure_ascii=False), order_id))
     else:
-        cur = _db.execute("UPDATE orders SET payload=? WHERE id=? AND IFNULL(text, ?) = ?",
-                          (json.dumps(payload, ensure_ascii=False), order_id, text, text))
+        cur = _db.execute(
+            "UPDATE orders SET payload=? WHERE id=? AND IFNULL(text, ?) = ?"
+            " AND IFNULL(json_extract(payload, '$.tier'), 'a') = ?",
+            (json.dumps(payload, ensure_ascii=False), order_id, text, text,
+             str(payload.get("tier") or "a")))
     _db.commit()
     return cur.rowcount > 0
 

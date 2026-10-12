@@ -23,9 +23,18 @@ _JUNK = re.compile(r"[^\w\s]+", re.UNICODE)
 _SPACE = re.compile(r"\s+")
 _WORD = re.compile(r"\w+", re.UNICODE)
 _LINK = re.compile(r"https?://\S+")
+_SCHEME = re.compile(r"^https?://(?:www\.)?", re.IGNORECASE)
 # What a post that is an order gives to be reached by: a handle, a link, an
-# address, a phone written with its country code.
-_CONTACT = re.compile(r"@\w{3,}|https?://|\bt\.me/|[\w.+-]+@[\w-]+\.\w+|\+\d[\d\s()-]{9,}\d")
+# address, a phone written with its country code or as a Russian one from 8.
+_CONTACT = re.compile(r"@\w{3,}|https?://|\bt\.me/|[\w.+-]+@[\w-]+\.\w+|\+\d[\d\s()-]{9,}\d"
+                      r"|\b8\s?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}\b")
+# A date or a time: a repost bumped the next day changes it, and is the post
+# it was.
+_WHEN = re.compile(r"\b\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?\b|\b\d{1,2}:\d{2}\b")
+# One number written in groups of three: "15 000", "1,500", "1.500".
+_GROUPED = re.compile(r"(?<=\d)[\s,.](?=\d{3}(?!\d))")
+# Thousands written short: "110k", "200к", "200 тыс".
+_THOUSANDS = re.compile(r"(\d+(?:[.,]\d+)?)(?:\s?тыс\.?|[kк])(?!\w)", re.IGNORECASE)
 # The tags a Reddit title opens with: "[Hiring]", "[HIRING][Remote]", "(Paid)".
 _TAGS = re.compile(r"^\s*(?:\[[^\]]*\]\s*|\([^)]*\)\s*)+")
 
@@ -107,22 +116,56 @@ def title(text: str) -> str:
 
 
 def links(text: str) -> frozenset[str]:
-    """The links a post gives, as one address each: an escape, a query string
-    and a closing bracket or dot do not make a link another one."""
-    return frozenset(link.replace("\\", "").split("?")[0].rstrip(".,)!/").lower()
-                     for link in _LINK.findall(text))
+    """The links a post gives, as one address each: the scheme, a `www.`, an
+    escape, a tracking tag, an anchor and the bracket, quote or dot the link
+    is closed with do not make a link another one. The rest of a query string
+    does: an exchange's projects differ in their `?id=` alone."""
+    found = set()
+    for link in _LINK.findall(text):
+        link = _SCHEME.sub("", link.replace("\\", "").rstrip(".,;:!?)]}>»\"'*"))
+        path, _, query = link.partition("#")[0].partition("?")
+        query = "&".join(p for p in query.split("&") if p and not p.lower().startswith("utm_"))
+        found.add((path.rstrip("/") + ("?" + query if query else "")).lower())
+    return frozenset(found)
+
+
+def _numbered(text: str) -> list[str]:
+    """A post's words with each number written one way, and no dates or times."""
+    text = _GROUPED.sub("", _WHEN.sub(" ", text.lower()))
+    text = _THOUSANDS.sub(lambda m: str(round(float(m[1].replace(",", ".")) * 1000)), text)
+    return _WORD.findall(text)
 
 
 def renumbered(a: str, b: str) -> bool:
     """A number in one post stands where the other has a different one: a
     salary, a budget, years of experience. A repost adds a number or drops
-    one; two roles on one template change one."""
-    one, two = _WORD.findall(a.lower()), _WORD.findall(b.lower())
+    one, or writes it another way ("15 000 ₽", "15000 руб", "15k"); two roles
+    on one template change one."""
+    one, two = _numbered(a), _numbered(b)
     for op, i1, i2, j1, j2 in SequenceMatcher(None, one, two, autojunk=False).get_opcodes():
-        if op == "replace" and any(w.isdigit() for w in one[i1:i2]) \
-                and any(w.isdigit() for w in two[j1:j2]):
+        if op != "replace":
+            continue
+        mine = {w for w in one[i1:i2] if w.isdigit()}
+        theirs = {w for w in two[j1:j2] if w.isdigit()}
+        if mine and theirs and mine != theirs:
             return True
     return False
+
+
+def apart(text: str, theirs: str, stack: list | None, their_stack: list | None) -> bool:
+    """Two posts that say they are two orders, however alike the rest: a number
+    one has where the other has another (a budget, a salary, years), links to
+    two different places, or two stacks with nothing in common. A template a
+    client, a recruiter or an exchange's feed fills in twice reads alike, and
+    these are what its blanks are filled with."""
+    mine_links, their_links = links(text), links(theirs)
+    if mine_links and their_links and not mine_links & their_links:
+        return True
+    mine_stack = {str(s).lower() for s in stack or []}
+    their_stack = {str(s).lower() for s in their_stack or []}
+    if mine_stack and their_stack and not mine_stack & their_stack:
+        return True
+    return renumbered(text, theirs)
 
 
 def by_hash(text_hash: str, vacancy: bool | None = None, text: str = "",
@@ -198,30 +241,19 @@ def match(norm: str, text_hash: str = "", client: str | None = None,
         if (ratio := matcher.ratio()) >= floor and not (text and vetoed(int(row["id"]), text,
                                                                         stack)):
             return int(row["id"]), "fuzzy", round(ratio, 3)
-    return same_author(text, author, vacancy) if text and author else None
+    return same_author(text, author, vacancy, norm, stack) if text and author else None
 
 
 def vetoed(order_id: int, text: str, stack: list | None) -> bool:
-    """Two orders whose retellings read alike, told apart by the posts: a number
-    one has where the other has another (a budget, a salary, years), links to
-    two different places, or two stacks with nothing in common. A template a
-    client, a recruiter or an exchange's feed fills in twice reads alike to the
-    ratio, and these are what its blanks are filled with."""
+    """Two orders whose retellings read alike to the ratio, told apart by the
+    posts (apart())."""
     row = store.get_order(order_id)
     theirs = (row["text"] or "") if row else ""
-    if not theirs:
-        return False
-    mine_links, their_links = links(text), links(theirs)
-    if mine_links and their_links and not mine_links & their_links:
-        return True
-    their_stack = {str(s).lower() for s in json.loads(row["payload"]).get("stack") or []}
-    my_stack = {str(s).lower() for s in stack or []}
-    if my_stack and their_stack and not my_stack & their_stack:
-        return True
-    return renumbered(text, theirs)
+    return bool(theirs) and apart(text, theirs, stack, json.loads(row["payload"]).get("stack"))
 
 
-def same_author(text: str, author: str, vacancy: bool | None) -> tuple[int, str, float] | None:
+def same_author(text: str, author: str, vacancy: bool | None, norm: str = "",
+                stack: list | None = None) -> tuple[int, str, float] | None:
     """The order this author posted that this post repeats, as only its own
     author repeats a post. Two ways, newest order first:
 
@@ -233,12 +265,18 @@ def same_author(text: str, author: str, vacancy: bool | None) -> tuple[int, str,
       `text` — the same author's post again with a line changed, or under
         another title: both long, alike word for word at _NEAR_RATIO or more,
         no link of one missing from the other, no number replaced. Reddit's
-        title is left out, since that is what a crosspost changes.
+        title is left out of the likeness, since that is what a crosspost
+        changes, and kept for the guards: a salary in the title is the role.
+        The two parses have to share some words (`norm`, as the fuzzy pass
+        asks), and the posts must not be apart(): one group bot's orders under
+        one long footer are alike by the footer, and one recruiter's two roles
+        by the template.
 
     By the account, never by `client` or a display name: two channels' own
     posts have no author, and a recruiter's posts name somebody else."""
     reddit = author.startswith("reddit:")
     mine_bare, mine_title = bare(text), title(text) if reddit else ""
+    marks = shingles(norm)
     titled: list[int] = []
     for row in store.recent_by_author(author, cfg.dedup_window):
         theirs = row["text"] or ""
@@ -249,6 +287,10 @@ def same_author(text: str, author: str, vacancy: bool | None) -> tuple[int, str,
                 titled.append(int(row["id"]))
             continue
         if vacancy is not None and vacancy != their_side:
+            continue
+        if marks and row["norm"] and overlap(marks, shingles(row["norm"])) < cfg.dedup_overlap:
+            continue
+        if apart(text, theirs, stack, json.loads(row["stack"] or "null")):
             continue
         if (ratio := near_copy(text, theirs, reddit)) is not None:
             return int(row["id"]), "text", round(ratio, 3)
@@ -266,6 +308,6 @@ def near_copy(a: str, b: str, reddit: bool = False) -> float | None:
         a, b = a.partition("\n")[2], b.partition("\n")[2]
     if renumbered(a, b):
         return None
-    words = [" ".join(_WORD.findall(x.lower()))[:2000] for x in (a, b)]
+    words = [" ".join(_WORD.findall(x.lower()))[:2000].split() for x in (a, b)]
     ratio = SequenceMatcher(None, *words, autojunk=False).ratio()
     return ratio if ratio >= _NEAR_RATIO else None

@@ -8998,11 +8998,10 @@ def test_a_fuzzy_repost_says_which_order_and_how_close():
 # others. A case of two orders that is kept apart must stay apart: that
 # fold leaves the second order as one more link on the first one's card, with
 # nothing on the card about it, where a missed repost costs one more card.
-# The cases of two orders whose posts share a header, a boilerplate or a title
-# differ today only in what stage 2 made of them; they are there for a rule
-# that reads the posts' own text too. `card`, where it is given, is the tier
-# the first card ends with: the tier decides where a card goes, and a fold
-# never moves it.
+# The cases of two orders whose posts share a header, a boilerplate, a footer
+# or a title are what the rules that read the posts' own text are held to.
+# `card`, where it is given, is the tier the first card ends with: the tier
+# decides where a card goes, and only a copy that takes the card over moves it.
 DEDUP_BOOKING = (
     "Looking for a dev to build a booking site for a physio clinic",
     ("We run two physio clinics and book everything by phone. Need a small site where"
@@ -9077,6 +9076,49 @@ DEDUP_SHOPIFY = (
     " subscription box rebuilt. Fixed price preferred, and we would like it done before"
     " the holiday season starts in November."
 )
+DEDUP_FRONTEND = """#вакансия #frontend #удаленно
+Ищем frontend-разработчика ({fw}) в продуктовую команду онлайн-школы.
+Задачи
+- Разработка личного кабинета ученика и панели преподавателя
+- Перенос старых страниц на новый дизайн
+- Код-ревью и работа с дизайнерами
+Требования
+- Коммерческий опыт с {fw} от 3 лет
+- Опыт с {extra}
+- REST API и WebSocket
+Условия: удалённо, оформление по ТК, зарплата до 250 000 ₽.
+Резюме: @hr_maria"""
+DEDUP_PAYMENTS = (
+    "We are a payments startup building reconciliation tools for marketplaces. You will work"
+    " on our Python services: Django, Celery, Postgres, and a fair amount of data plumbing"
+    " between bank feeds and our ledger. Fully remote within US time zones, async-first, a"
+    " four-day work week in summer. Apply with a GitHub link or a few lines about something"
+    " you built."
+)
+# What a group's bot adds under every order it posts for somebody.
+DEDUP_RULES = (
+    "\n\n— — —\nПравила биржи: заказчик публикует задачу бесплатно, исполнитель пишет"
+    " заказчику напрямую и сам договаривается о сроках и оплате. Предоплата не больше трети,"
+    " остальное после сдачи работы. Споры решает модератор чата, жалобы отправляйте боту"
+    " с номером заказа и скриншотами переписки. Запрещено публиковать один заказ чаще раза"
+    " в сутки, рекламу курсов, вакансии в штат и просьбы сделать работу бесплатно. Нарушители"
+    " получают бан без предупреждения. Чат исполнителей, отзывы о заказчиках и правила"
+    " оформления заказа лежат в закреплённом сообщении, читайте их до того, как писать"
+    " заказчику."
+)
+DEDUP_AGENCY = (
+    "Northwind Talent is hiring a backend engineer for a fintech client: Go services,"
+    " PostgreSQL and Kafka, on-call one week in eight. Fully remote across Europe, a"
+    " contract of six months with a likely extension, paid monthly in euros. The team is"
+    " small and ships weekly; you would own two services end to end. Apply here: "
+)
+DEDUP_CAFE = (
+    "Сеть кофеен «Зерно» ищет разработчика мобильного приложения: меню, предзаказ к"
+    " времени, бонусная программа и пуш-уведомления об акциях. Есть дизайн в Figma и"
+    " бэкенд на Django, нужно приложение под iOS и Android на Flutter и связь с нашим"
+    " API. Работаем по договору, оплата этапами после сдачи каждого экрана. Пишите"
+    " @zerno_dev, расскажите о похожих проектах."
+)
 
 
 def _copy(source: str, author: str, text: str, answer: dict, after: int = 0,
@@ -9132,6 +9174,54 @@ DEDUP_CASES = [
                {"title": "Лендинг для кондитерской", "stack": [],
                 "description": "Одностраничный сайт для кондитерской, бюджет 20 000 ₽."},
                after=2400, client="@lena_cakes")]},
+    # The guards read numbers, links and dates as what they say, not as they
+    # are written: a repost that writes them another way is the same order.
+    {"name": "a repost that writes its budget another way",
+     "same": True, "folds": True, "how": "fuzzy",
+     "copies": [
+         _copy("telegram:-1021", "@barber_kirill",
+               "Нужен телеграм-бот для записи в барбершоп: выбор мастера, слоты, напоминания."
+               " Бюджет 15000 руб, пишите @barber_kirill",
+               {"title": "Telegram-бот записи в барбершоп", "stack": ["Telegram Bot API"],
+                "description": "Бот записи к мастерам барбершопа со слотами и напоминаниями,"
+                               " бюджет 15 000 ₽."}, client="@barber_kirill"),
+         _copy("telegram:-1022", "@barber_kirill",
+               "Нужен телеграм-бот для записи в барбершоп: выбор мастера, свободные слоты и"
+               " напоминания. Бюджет 15 000 ₽, пишите @barber_kirill",
+               {"title": "Telegram-бот записи в барбершоп", "stack": ["Telegram Bot API"],
+                "description": "Бот записи к мастерам барбершопа: свободные слоты и"
+                               " напоминания, бюджет 15 000 ₽."}, after=1800,
+               client="@barber_kirill")]},
+    {"name": "a repost whose link lost its www",
+     "same": True, "folds": True, "how": "fuzzy",
+     "copies": [
+         _copy("telegram:-1023", "@bakery_lane",
+               "Ищу разработчика: доработать сайт пекарни https://www.bakery-lane.example —"
+               " добавить онлайн-заказ тортов и оплату картой. Пишите @bakery_lane",
+               {"title": "Онлайн-заказ тортов на сайте пекарни", "stack": [],
+                "description": "Добавить на сайт пекарни онлайн-заказ тортов и оплату"
+                               " картой."}, client="@bakery_lane"),
+         _copy("telegram:-1024", "@bakery_lane",
+               "Ищу разработчика доработать сайт пекарни (https://bakery-lane.example):"
+               " онлайн-заказ тортов и оплата картой. Пишите @bakery_lane",
+               {"title": "Онлайн-заказ тортов на сайте пекарни", "stack": [],
+                "description": "Доработать сайт пекарни: онлайн-заказ тортов и оплата"
+                               " картой."}, after=2400, client="@bakery_lane")]},
+    {"name": "a repost bumped the next morning with that day's date",
+     "same": True, "folds": True, "how": "fuzzy",
+     "copies": [
+         _copy("telegram:-1025", "@ozon_seller",
+               "Актуально на 12.10: нужен скрипт выгрузки заказов из Ozon в Google Таблицы,"
+               " оплата после сдачи, пишите @ozon_seller",
+               {"title": "Выгрузка заказов Ozon в Google Таблицы", "stack": ["Google Sheets"],
+                "description": "Скрипт выгрузки заказов из Ozon в Google Таблицы."},
+               client="@ozon_seller"),
+         _copy("telegram:-1025", "@ozon_seller",
+               "Актуально на 13.10: нужен скрипт выгрузки заказов из Ozon в Google Таблицы,"
+               " оплата после сдачи, пишите @ozon_seller",
+               {"title": "Выгрузка заказов Ozon в Google Таблицы", "stack": ["Google Sheets"],
+                "description": "Скрипт выгрузки заказов из Ozon в Google Таблицы."},
+               after=20 * 3600, client="@ozon_seller")]},
     # The first copy has nothing stage 2 can quote as a deliverable, so its card
     # went to private chats alone. The full copy takes the card over: it is drawn
     # again from that copy, and goes to the orders' topic as well.
@@ -9271,6 +9361,8 @@ DEDUP_CASES = [
                {"title": "Тест-кейсы для бенчмарка безопасности ИИ", "stack": [],
                 "description": "Написание тест-кейсов для бенчмарка безопасности ИИ."},
                after=7200)]},
+    # Then a bare crosspost of that title: two cards would take it, so it goes
+    # into neither and makes its own.
     {"name": "one recruiter, one title, two clients",
      "same": False, "folds": False,
      "copies": [
@@ -9286,7 +9378,10 @@ DEDUP_CASES = [
                " appointments and invoices, three months.",
                {"title": "Python: CRM на Django для стоматологий", "stack": ["Python", "Django"],
                 "description": "CRM на Django для сети стоматологий: записи и счета."},
-               after=1800)]},
+               after=1800),
+         _copy("reddit:remotepython", "u/agency_recruit", "[Hiring] Python Developer",
+               {"title": "Python-разработчик", "stack": ["Python"], "description": ""},
+               after=600)]},
     # Stage 2 guesses the same task for both from the title alone, so only the
     # rule that a title-only listing folds by its text keeps them apart.
     {"name": "one role at two employers, a listing that is only a title",
@@ -9410,6 +9505,87 @@ DEDUP_CASES = [
                {"title": "Доработка сайта на WordPress", "stack": ["WordPress"],
                 "description": "Доработка существующего сайта на WordPress, бюджет 8 000 ₽."},
                after=900, author_id=None)]},
+    # One author's long template, two roles: nothing but the framework and its
+    # libraries apart, and stage 2's two stacks share nothing.
+    {"name": "one recruiter's long template, a React and a Vue role",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("telegram:-1026", "@hr_maria",
+               DEDUP_FRONTEND.format(fw="React", extra="Redux и React Router"),
+               {"title": "Frontend-разработчик (React) в онлайн-школу",
+                "stack": ["React", "Redux"],
+                "description": "Онлайн-школа ищет frontend-разработчика: личный кабинет"
+                               " ученика, панель преподавателя, перенос страниц на новый"
+                               " дизайн. Удалённо, до 250 000 ₽."}, tier="v"),
+         _copy("telegram:-1026", "@hr_maria",
+               DEDUP_FRONTEND.format(fw="Vue", extra="Pinia и Vue Router"),
+               {"title": "Frontend-разработчик (Vue) в онлайн-школу", "stack": ["Vue", "Pinia"],
+                "description": "Онлайн-школа ищет frontend-разработчика: личный кабинет"
+                               " ученика, панель преподавателя, перенос страниц на новый"
+                               " дизайн. Удалённо, до 250 000 ₽."}, after=600, tier="v")]},
+    # One body under two titles, which is all a crosspost changes; the titles
+    # name two roles and two salaries.
+    {"name": "one Reddit account, one body under a junior and a staff title",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("reddit:pythonjobs", "u/dispatch_hr",
+               "[Hiring] Junior Python developer, $70,000\n\n" + DEDUP_PAYMENTS,
+               {"title": "Junior Python-разработчик в платёжный стартап",
+                "stack": ["Python", "Django", "Celery", "PostgreSQL"],
+                "description": "Платёжный стартап ищет junior Python-разработчика: сервисы на"
+                               " Django и Celery, сверка банковских выписок. Удалённо, $70 000."},
+               tier="v"),
+         _copy("reddit:remotepython", "u/dispatch_hr",
+               "[Hiring] Staff Python developer, $190,000\n\n" + DEDUP_PAYMENTS,
+               {"title": "Staff Python-разработчик в платёжный стартап",
+                "stack": ["Python", "Django", "Celery", "PostgreSQL"],
+                "description": "Платёжный стартап ищет staff Python-разработчика: сервисы на"
+                               " Django и Celery, сверка банковских выписок. Удалённо,"
+                               " $190 000."}, after=300, tier="v")]},
+    # A group's bot posts orders for people under its rules, which are most of
+    # each post: alike by the rules, and nothing alike in what is ordered.
+    {"name": "a group bot's two orders above one long footer",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("telegram:-1019", "@birzha_helper_bot",
+               "Заказ: сайт студии йоги с записью на занятия. Контакт: @yoga_lena" + DEDUP_RULES,
+               {"title": "Сайт студии йоги с записью", "stack": [],
+                "description": "Сайт для студии йоги с расписанием и записью на занятия."},
+               client="@yoga_lena"),
+         _copy("telegram:-1019", "@birzha_helper_bot",
+               "Заказ: отчёты по продажам из 1С для магазина. Контакт: @shop_oleg" + DEDUP_RULES,
+               {"title": "Автоматизация отчётов по продажам из 1С", "stack": ["1С"],
+                "description": "Автоматические отчёты по продажам из 1С для магазина"
+                               " одежды."}, after=1800, client="@shop_oleg")]},
+    # An exchange's feed names its projects by the id in the link's query.
+    {"name": "an exchange feed's two projects, only the link's id apart",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("telegram:-1020", "@freelance_feed_two",
+               "Новый проект: доработка сайта на WordPress\n"
+               "https://freelance.example/project?p=k3j9x",
+               {"title": "Доработка сайта на WordPress", "stack": ["WordPress"],
+                "description": "Доработка существующего сайта на WordPress."}, author_id=None),
+         _copy("telegram:-1020", "@freelance_feed_two",
+               "Новый проект: доработка сайта на WordPress\n"
+               "https://freelance.example/project?p=p8q2m",
+               {"title": "Доработка сайта на WordPress", "stack": ["WordPress"],
+                "description": "Доработка существующего сайта на WordPress."},
+               after=900, author_id=None)]},
+    # An agency's two openings, one text: the link to apply is the role.
+    {"name": "one agency's long post twice, two links to apply",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("telegram:-1027", "@northwind_talent",
+               DEDUP_AGENCY + "https://jobs.northwind.example/apply/payments-backend",
+               {"title": "Backend-инженер (Go) в финтех", "stack": ["Go", "PostgreSQL", "Kafka"],
+                "description": "Контракт на 6 месяцев: сервисы на Go, PostgreSQL и Kafka,"
+                               " удалённо по Европе."}),
+         _copy("telegram:-1027", "@northwind_talent",
+               DEDUP_AGENCY + "https://jobs.northwind.example/apply/billing-backend",
+               {"title": "Backend-инженер (Go) в финтех", "stack": ["Go", "PostgreSQL", "Kafka"],
+                "description": "Контракт на 6 месяцев: сервисы на Go, PostgreSQL и Kafka,"
+                               " удалённо по Европе."}, after=1200)]},
     # Two orders on one card: nothing in the posts tells them apart.
     # Two roles at one employer, two lines and no number apart. The team still
     # reaches the right employer, but the card names one role of the two.
@@ -9480,6 +9656,22 @@ DEDUP_CASES = [
                                " SQL (оконные функции), Python, pandas, желателен опыт"
                                " A/B-тестов. До 260 000 ₽, РФ и РБ."},
                after=3600, tier="v")]},
+    # Stage 2 read one copy as an order and the other as a vacancy, and a fold
+    # across the line would take the repost out of its own feed.
+    {"name": "one long post again, read once as an order and once as a vacancy",
+     "same": True, "folds": False,
+     "copies": [
+         _copy("telegram:-1028", "@zerno_dev", DEDUP_CAFE,
+               {"title": "Мобильное приложение для сети кофеен на Flutter",
+                "stack": ["Flutter", "Django"],
+                "description": "Приложение для кофеен: меню, предзаказ, бонусы и пуши; iOS и"
+                               " Android на Flutter, связь с API на Django."}),
+         _copy("telegram:-1028", "@zerno_dev",
+               DEDUP_CAFE.replace("Работаем по договору, оплата этапами после сдачи каждого"
+                                  " экрана.", "Работаем по договору, оплата этапами."),
+               {"title": "Flutter-разработчик в сеть кофеен", "stack": ["Flutter", "Django"],
+                "description": "Сеть кофеен ищет Flutter-разработчика для приложения: меню,"
+                               " предзаказ, бонусы и пуши."}, after=3600, tier="v")]},
     # Nothing short of reading both says these are one order.
     {"name": "the same order rewritten from scratch by its author",
      "same": True, "folds": False,
@@ -9644,6 +9836,117 @@ def test_a_better_copy_takes_its_card_over():
                 "order": order_id, "how": "hash", "ratio": 1.0, "before_stage_2": True}
     finally:
         llm.parse, cfg.reply_tiers = saved
+
+
+def test_a_take_over_sends_each_card_once_and_never_for_a_worse_copy():
+    """What can go wrong around a take-over. The crosspost's own card is still
+    on its way when the post takes it over, and each chat gets one card all the
+    same. A retry after the post's card failed draws again the copies the
+    crosspost's card had reached. A bare title never takes over the post, and
+    a copy read as doubtful never writes its late score over the clean one."""
+    bare, full = DEDUP_BOOKING[0], "\n\n".join(DEDUP_BOOKING)
+    answers = {bare: dict(DEDUP_BOOKING_TITLE_ANSWER, tier="b"),
+               full: dict(DEDUP_BOOKING_ANSWER, tier="a")}
+    topic, dm = -100701, 4701
+    sends, redrawn, failing = [], [], set()
+    gate = {}
+
+    async def fake_parse(context, candidate, about=""):
+        return dict(answers[candidate], is_order=True, reject=None, dev_evidence=None,
+                    client=None)
+
+    async def fake_score(payload, text, posted_at=0):
+        if text == bare and "scored" in gate:
+            # The crosspost's score comes back only once the post's card is
+            # on its way, and its own card follows straight after.
+            gate["scoring"].set()
+            await gate["scored"].wait()
+        return {"n": 4, "summary": "", "cases": [], "stale": False}
+
+    async def fake_draft(payload, text):
+        return f"черновик: {payload['title']}"
+
+    async def fake_send(chat_id, thread_id, text, markup=None, silent=False):
+        if chat_id in failing:
+            failing.discard(chat_id)
+            raise ConnectionError("Telegram did not answer")
+        sends.append(chat_id)
+        if "scored" in gate:
+            gate["scored"].set()
+        # Time for another send of the same card to start, if one could.
+        for _ in range(20):
+            await asyncio.sleep(0)
+        return type("M", (), {"message_id": 100 + len(sends)})()
+
+    async def fake_refresh(order_id, payload, links):
+        redrawn.append(order_id)
+
+    def reddit(n: str, text: str) -> Post:
+        return Post(source=f"reddit:sub{n}", external_id=n, text=text,
+                    url=f"https://example.org/once/{n}", author="u/physio_six",
+                    author_id="physio_six")
+
+    saved = (llm.parse, llm.score_order, llm.draft_reply, notify.deliver, notify.refresh,
+             bot._send, bot._destinations, cfg.dry_run, cfg.score_tiers, cfg.reply_tiers)
+    llm.parse, llm.score_order, llm.draft_reply = fake_parse, fake_score, fake_draft
+    notify.deliver, notify.refresh, bot._send = bot.deliver, fake_refresh, fake_send
+    bot._destinations = lambda tier="a": ([(topic, 0)] if tier == "a" else []) + [(dm, 0)]
+    cfg.dry_run, cfg.score_tiers, cfg.reply_tiers = False, frozenset("ab"), frozenset("a")
+    try:
+        with other_database(":memory:"):
+            async def side_by_side():
+                gate.update(scoring=asyncio.Event(), scored=asyncio.Event())
+                first = asyncio.create_task(pipeline._handle(reddit("1", bare)))
+                await gate["scoring"].wait()
+                await pipeline._handle(reddit("2", full))
+                await first
+            asyncio.run(side_by_side())
+            order_id = journalled("reddit:sub1", "1")["order_id"]
+            assert journalled("reddit:sub2", "2")["dup"]["took_over"] is True
+            assert sorted(sends) == sorted([topic, dm]), "one card in each chat"
+            assert json.loads(store.get_order(order_id)["payload"])["tier"] == "a"
+
+        with other_database(":memory:"):
+            gate.clear()
+            sends.clear()
+            redrawn.clear()
+            asyncio.run(pipeline._handle(reddit("3", bare)))
+            order_id = journalled("reddit:sub3", "3")["order_id"]
+            assert sends == [dm]
+            failing.add(topic)
+            post = reddit("4", full)
+            try:
+                asyncio.run(pipeline._handle(post))
+            except ConnectionError:
+                pass
+            else:
+                raise AssertionError("the post's card failed, and the post is tried again")
+            assert redrawn == [], "the private chat still has the crosspost's card"
+            asyncio.run(pipeline._resume(order_id, post))
+            assert sends == [dm, topic] and redrawn == [order_id], (sends, redrawn)
+
+        with other_database(":memory:"), wired([]):
+            answers[full], answers[bare] = dict(answers[full], tier="b"), dict(answers[bare],
+                                                                               tier="a")
+            asyncio.run(pipeline._handle(reddit("5", full)))
+            asyncio.run(pipeline._handle(reddit("6", bare)))
+            order_id = journalled("reddit:sub5", "5")["order_id"]
+            assert journalled("reddit:sub6", "6")["dup"] == {
+                "order": order_id, "how": "title", "ratio": 1.0}
+            row = store.get_order(order_id)
+            assert row["text"] == full and json.loads(row["payload"])["tier"] == "b"
+
+        with other_database(":memory:"):
+            doubtful = dict(DEDUP_BOOKING_ANSWER, tier="b")
+            order_id = store.insert_order("n", doubtful, ["https://t.me/a/1"], "h", None, full)
+            store.take_over(order_id, "n", dict(doubtful, tier="a"), "h", None, full)
+            late = dict(doubtful, score={"n": 1})
+            assert store.update_payload(order_id, late, text=full) is False
+            card = json.loads(store.get_order(order_id)["payload"])
+            assert card["tier"] == "a" and "score" not in card, card
+    finally:
+        (llm.parse, llm.score_order, llm.draft_reply, notify.deliver, notify.refresh,
+         bot._send, bot._destinations, cfg.dry_run, cfg.score_tiers, cfg.reply_tiers) = saved
 
 
 def test_no_post_is_lost_to_a_flaky_provider_and_restarts():
