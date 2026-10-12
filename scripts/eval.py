@@ -88,8 +88,11 @@ def _labelled(rows: list[dict]) -> list[int]:
     return measured
 
 
-def _wanted(label: str) -> bool:
-    """Whether the bot, as configured, should deliver a post labelled so."""
+def _wanted(label: str, title_only: bool = False) -> bool:
+    """Whether the bot, as configured, should deliver a post labelled so. A
+    staff vacancy that is only a title it never delivers (pipeline.TITLE_ONLY)."""
+    if label == "vacancy" and title_only:
+        return False
     return label == "order" or (label in llm.REJECT_REASONS and label not in llm.DROP_REASONS)
 
 
@@ -132,9 +135,12 @@ async def _stage_2(posts, deadline: float) -> list[dict]:
                 # set it aside and asked again. Reported apart from the misses.
                 return {"outcome": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
             said = llm.last_answer.get() or {}
-            outcome, reason = pipeline.stage_2_outcome(payload)
+            outcome, reason = pipeline.stage_2_outcome(payload, post.title_only)
             return {
                 "outcome": outcome, "reason": reason, "model": said.get("model"),
+                # The model's own reason, which `reason` is not for a vacancy
+                # that is only a title: what "reject reason as labelled" counts.
+                "reject": (payload or {}).get("reject"),
                 "tier": (payload or {}).get("tier"),
                 "evidence": (payload or {}).get("dev_evidence"),
                 "title": (payload or {}).get("title"),
@@ -149,7 +155,7 @@ async def _run(posts, stages: set[int], args) -> list[dict]:
     return [{"stage1": a, "stage2": b} for a, b in zip(first, second, strict=True)]
 
 
-def _delivered(result: dict, label: str) -> bool | None:
+def _delivered(result: dict, label: str, title_only: bool = False) -> bool | None:
     """Whether the bot would have sent a card: None when a stage it needed
     gave no verdict. A stage-1 "no" settles it whatever stage 2 did: the bot
     never asks stage 2 about that post.
@@ -168,18 +174,21 @@ def _delivered(result: dict, label: str) -> bool | None:
             return None
         if b["outcome"] != "order":
             return False
-        return not _wanted(label) or (b["tier"] == "v") == (label == "vacancy")
+        return not _wanted(label, title_only) or (b["tier"] == "v") == (label == "vacancy")
     return True
 
 
-def _summary(name: str, rows: list[dict], runs: list[list[dict]], stages: set[int]) -> dict:
+def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
+             stages: set[int]) -> dict:
     """Recall and the rest over every run of one configuration."""
     stats = Counter()
     misses, flaky, wrong = [], [], []
     for i, row in enumerate(rows):
         results = [run[i] for run in runs]
-        positive = _wanted(row["label"])
-        seen = [_delivered(r, row["label"]) for r in results]
+        # What the pipeline drops after stage 2, a run of stage 1 alone cannot.
+        title_only = posts[i].title_only and 2 in stages
+        positive = _wanted(row["label"], title_only)
+        seen = [_delivered(r, row["label"], title_only) for r in results]
         answered = [d for d in seen if d is not None]
         kind = "pos" if positive else "neg"
         stats[kind] += len(results)
@@ -203,7 +212,7 @@ def _summary(name: str, rows: list[dict], runs: list[list[dict]], stages: set[in
                         stats[f"tier_{b['tier']}"] += 1
                     if row["label"] in llm.REJECT_REASONS:
                         stats["reason_asked"] += 1
-                        stats["reason_right"] += b.get("reason") in (
+                        stats["reason_right"] += b.get("reject") in (
                             row["label"], *row.get("accept", ()))
         if len(set(answered)) > 1:
             flaky.append(i)
@@ -350,7 +359,7 @@ def main() -> None:
     # and hold connections that belong to the loop they were opened in.
     every_run = asyncio.run(_evaluate(configs, posts, stages, args))
     for (name, _, _), runs in zip(configs, every_run, strict=True):
-        summary = _summary(name, rows, runs, stages)
+        summary = _summary(name, rows, posts, runs, stages)
         summary["runs"] = runs
         report["configs"].append(summary)
         if summary["recall"] is None:

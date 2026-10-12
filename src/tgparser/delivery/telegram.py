@@ -172,6 +172,9 @@ REJECT_LABELS = {
     "self_promo": "самопиар или резюме",
     "digest": "дайджест из нескольких вакансий",
     "no_task": "нет задачи, только обещание денег",
+    # Not stage 2's: the pipeline's, for a staff vacancy whose post is only a
+    # title, a company and a place (pipeline.TITLE_ONLY).
+    "title_only": "вакансия без описания: только должность и компания",
     # What the mailbox's header filter stops before a model sees the letter. In
     # the same rej:* buckets as stage 2's reasons — that is what makes "why so
     # few cards from a busy forum" a question /stats answers, not the log.
@@ -202,6 +205,10 @@ STACK_SHOWN = 5
 DESC_UNITS = 1000
 # Tier b with no reject reason: stage 2 found nothing to quote as the task.
 NO_QUOTE = "в тексте не нашлось конкретной задачи"
+# Under the description of a card whose post is only a title, a company and a
+# place: that description is those lines (pipeline._publish), and the task is
+# in the posting behind «🔗 Пост», not in the letter.
+TITLE_ONLY_NOTE = "📭 <i>В письме больше ничего нет: описание задачи — по кнопке «Пост»</i>"
 
 
 def _title(payload: dict) -> str:
@@ -360,6 +367,8 @@ def render(
             body.append("⚠️ " + e(" · ".join(map(str, flags))))
         if desc := payload.get("description"):
             quote = [f"<blockquote expandable>{e(_cut_units(str(desc), DESC_UNITS))}</blockquote>"]
+        if payload.get("title_only"):
+            quote.append(TITLE_ONLY_NOTE)
     # The marks before the links: _clip drops lines from the end, and a card
     # with a long run of reposts must lose links before it loses who wrote.
     foot = [_footer(payload), _pitched(mark), _banned(ban)]
