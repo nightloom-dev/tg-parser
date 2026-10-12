@@ -6239,7 +6239,9 @@ def test_mail_command_says_why_it_is_empty():
 
 def test_list_survives_a_wall_of_chats():
     """The only message the bot assembled and sent past _clip. Forty chats put
-    it over 4096 characters, aiogram raised, and the command answered nothing."""
+    it over 4096 characters, aiogram raised, and the command answered nothing.
+    And a full list of subreddits is past one rich message's 500 blocks, so it
+    comes in parts, the legend under the last."""
     for i in range(60):
         store.add_target(-100000 - i, 0, f"Чат с довольно длинным названием номер {i}")
     m = Msg()
@@ -6260,7 +6262,7 @@ def test_list_survives_a_wall_of_chats():
     finally:
         for i in range(60):
             store.remove_target(-100000 - i, 0)
-    assert len(m.replies) == 2, "a message per platform, then the topics"
+    assert len(m.replies) == 3, "reddit in two parts, then the topics"
     for page in m.replies:
         # Rich: 32768 characters and 500 blocks — a list item and the
         # paragraph inside it are two.
@@ -6273,6 +6275,20 @@ def test_list_survives_a_wall_of_chats():
     assert "/remove r/имя" in everything, "and the legend under the list survives too"
     assert "Личные подписки" in m.replies[-1], "topics and subscriptions come last"
     assert m.replies[0].startswith("<h3>👽 Reddit"), "a platform opens its own message"
+    assert " · 1/2</h3>" in m.replies[0] and m.replies[1].startswith("<h3>👽 Reddit") \
+        and " · 2/2</h3>" in m.replies[1], "and the next part says it goes on"
+    assert "/remove r/имя" not in m.replies[0] and "/remove r/имя" in m.replies[1], \
+        "the legend once, under the last part"
+    listed = [name for page in m.replies[:2] for name in re.findall(r"r/wallsub\d+", page)]
+    assert len(listed) == len(set(listed)) == reddit.MAX_SUBS, "none twice"
+
+    # Long lines split on characters before they reach LIST_ITEMS.
+    wide = [f"{i:03d}" + "x" * 397 for i in range(100)]
+    parts = bot._list_parts(wide)
+    assert [len(p) for p in parts] == [73, 27] and sum(parts, []) == wide, \
+        [len(p) for p in parts]
+    assert all(sum(len(x) + 9 for x in p) <= bot.LIST_CHARS for p in parts)
+    assert bot._list_parts([]) == [[]], "nothing still says it is empty"
 
     alone = "\n".join(only.replies)
     assert "r/wallsub0 " in alone and "Ветки" not in alone, "/list reddit is reddit alone"
@@ -6819,11 +6835,12 @@ def test_a_report_the_server_will_not_take_still_arrives_as_text():
     assert "&lt;ключ&gt;" in sent[0] and "A &amp; B" in sent[0], sent
     assert "<ключ>" not in sent[0]
 
-    # Two hundred subreddits are well past one message: paged, not clipped, so
+    # A full list of subreddits is well past one message: paged, not clipped, so
     # the line under the table — with the lost posts in it — still arrives.
     sent.clear()
     big = bot.render_platform_stats(
-        "reddit", "Итоги", {f"reddit:sub{i}": {"seen": i + 1} for i in range(200)},
+        "reddit", "Итоги",
+        {f"reddit:sub{i}": {"seen": i + 1} for i in range(reddit.MAX_SUBS)},
         {"poll": 3, "gap": 1}, {}, {},
     )
     bot.bot, bot._send = _types.SimpleNamespace(send_rich_message=refuse), keep
@@ -6833,7 +6850,7 @@ def test_a_report_the_server_will_not_take_still_arrives_as_text():
         bot.bot, bot._send = saved_bot, saved_send
     assert len(sent) > 1 and all(len(page) <= 4096 for page in sent), [len(p) for p in sent]
     everything = "\n".join(sent)
-    assert all(f"reddit:sub{i}" in everything for i in range(200))
+    assert all(f"reddit:sub{i}" in everything for i in range(reddit.MAX_SUBS))
     assert "посты потеряны · 1" in everything and "Один источник целиком" in sent[-1]
 
     # Rich HTML falls back the same way. Its lines come from the tags — a
@@ -7036,12 +7053,12 @@ def test_reddit_skips_what_was_written_before_anyone_asked_for_it():
             reddit.MAX_AGE = saved
 
 
-def page_rows(now, prefix, n, age, sub="pagesub"):
+def page_rows(now, prefix, n, age, sub="pagesub", step=1):
     """`n` entries of `sub`, newest first, the first written `age` seconds
-    before `now` and each one a second before the one above it."""
+    before `now` and each one `step` seconds before the one above it."""
     return [{"id": f"t3_{prefix}{i}", "title": f"[Hiring] {prefix} {i}", "body": "x",
              "subreddit": sub, "permalink": f"/r/{sub}/comments/{prefix}{i}/x/",
-             "created_utc": iso(now - age - i)} for i in range(n)]
+             "created_utc": iso(now - age - i * step)} for i in range(n)]
 
 
 def _when_text(at):
@@ -7160,7 +7177,7 @@ def test_reddit_reads_back_to_the_last_poll_however_many_pages_it_takes():
         assert feed.after == ["", *(f"t3_flood{i * 100 + 99}" for i in range(6)),
                               "t3_flood598", "t3_flood597"], feed.after
         lost = [a for a in alerts if "потеряна" in a]
-        assert len(lost) == 1 and "6 стр., 600 постов" in lost[0], alerts
+        assert len(lost) == 1 and "всё, что отдаёт Reddit — 6 стр., 600 постов" in lost[0], alerts
         assert _when_text(mark - reddit.SLACK) in lost[0], "with the times to read by hand"
         assert any("не дочитывается" in a for a in alerts), "two hours still: said first"
         assert "снова дочитан" in alerts[-1], alerts
@@ -7506,6 +7523,220 @@ def test_reddit_sweeps_below_where_polls_stop_once_an_hour():
         assert len(feed.after) > 4 and not alerts, (feed.after, alerts)
         assert source._swept_at >= now, "and the next one is an hour from now"
     assert store.platform_stats(today, today)["reddit"]["late"] - found == 1
+
+
+def test_reddit_sweeps_twelve_pages_but_catches_up_a_day():
+    """At 300 subreddits the 1200 entries a poll read at most are 7–13h of the
+    listing, so an outage that long lost posts Reddit was still serving. A poll
+    now reads down to the mark as far as CATCHUP_ENTRIES, while past the mark
+    the hourly sweep still reads SWEEP_ENTRIES in all. The pace a read that deep
+    saw turns both into hours, for /status and for the stale-mark alert."""
+    now = time.time()
+    base = page_rows(now, "cubase", 20, 20 * 3600)
+    for row in base:
+        store.claim("reddit:pagesub", row["id"][3:])
+    today = store.day()
+    gaps = store.platform_stats(today, today).get("reddit", {}).get("gap", 0)
+    with subreddits("pagesub"), reddit_alerts() as alerts:
+        # An outage of nineteen hours: 2500 posts since, one every 25 seconds.
+        cold = reddit.RedditSource()
+        reddit_store.cover(int(now - 19 * 3600))
+        asyncio.run(cold._poll(Flaky(page_rows(now, "cuflaky", 150, 60) + base),
+                               pipeline.sink))
+        stuck = [a for a in alerts if "не дочитывается" in a]
+        assert len(stuck) == 1 and "уложится в 3000 постов ленты" in stuck[0], \
+            "before any deep read the alert says it in entries"
+        assert not any(line.startswith("вглубь") for line in cold.vitals())
+        drain()
+
+        source = reddit.RedditSource()
+        new = page_rows(now, "cunew", 2500, 60, step=25)
+        feed = FakeFeed(new + base)
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert taken() == ids_of(new) and len(feed.after) == 26, len(feed.after)
+        assert reddit_store.covered() >= int(now), "back to the mark, 26 pages down"
+        assert not [a for a in alerts if "потеряна" in a], alerts
+        # 2520 entries over twenty hours: 126 an hour, so twelve pages are ~9h
+        # and a catch-up ~23h.
+        assert round(source._pace * 3600) == 126, source._pace * 3600
+        depth = next(line for line in source.vitals() if line.startswith("вглубь"))
+        assert "часовой проход ~9ч" in depth and "догонка после простоя ~23ч" in depth, depth
+        assert "~126 постов в час" in depth, depth
+
+        # A poll that fails two pages in, over a quiet stretch, is no pace.
+        # And with one, the alert says by when the catch-up has to start.
+        mark = int(now - 2 * 3600)
+        reddit_store.cover(mark)
+        asyncio.run(source._poll(Flaky(page_rows(now, "cuquiet", 300, 60, step=60) + base),
+                                 pipeline.sink))
+        assert round(source._pace * 3600) == 126, source._pace * 3600
+        reach = source._reach(reddit.CATCHUP_ENTRIES)
+        deadline = mark - reddit.SLACK - reddit.OVERLAP / source._pace + reach
+        stuck = [a for a in alerts if "не дочитывается" in a]
+        assert f"если начнётся до {_when_text(deadline)}" in stuck[-1], stuck[-1]
+        assert "~23ч при нынешних ~126 постах в час" in stuck[-1], stuck[-1]
+        drain()
+
+        # Two days down and a flood since: it stops at CATCHUP_ENTRIES and says
+        # what it could not read, with the times.
+        reddit_store.cover(int(now - 2 * 86400))
+        flood = page_rows(now, "cuflood", 3200, 30, step=10)
+        feed = FakeFeed(flood)
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert taken() == ids_of(flood[:reddit.CATCHUP_ENTRIES]) and len(feed.after) == 30
+        lost = [a for a in alerts if "потеряна" in a]
+        assert len(lost) == 1 and "до предела догонки после простоя — 30 стр., 3000 постов" \
+            in lost[0], lost
+        stuck = [a for a in alerts if "не дочитывается" in a]
+        assert "уже не дочитать: опрос, начатый сейчас, дойдёт только до" in stuck[-1] \
+            and "~23ч при нынешних ~126 постах в час" in stuck[-1], \
+            "two days down is past the deadline, and it says so"
+        assert reddit_store.covered() >= int(now), "nothing deeper is coming"
+
+        # Past a mark ten minutes old the sweep reads twelve pages and stops,
+        # with nothing lost: the ones below were read an hour ago.
+        reddit_store.cover(int(now - 600))
+        fresh = page_rows(now, "cusw", 30, 60)
+        older = page_rows(now, "cuold", 2000, 1200)
+        for row in older:
+            store.claim("reddit:pagesub", row["id"][3:])
+        source._swept_at -= reddit.SWEEP_EVERY
+        feed = FakeFeed(fresh + older)
+        asyncio.run(source._poll(feed, pipeline.sink))
+        assert taken() == ids_of(fresh) and len(feed.after) == 12, len(feed.after)
+        assert source._swept_at >= now and len(lost) == 1
+    assert store.platform_stats(today, today)["reddit"]["gap"] - gaps == 1
+
+
+def test_reddit_reads_the_job_subreddits_a_day_deep_on_their_own():
+    """A moderator approves a post on r/ProgrammingJobs hours after it was
+    written, and the merged listing files it under when it was written: below
+    where polls stop, and at 300 subreddits below where the sweep stops as well.
+    Once an hour the narrow feed reads the job subreddits alone, a day back. It
+    is a safety net: no mark, no alert, and a pass that fails costs nothing."""
+    now = time.time()
+    today = store.day()
+
+    def ops():
+        return store.platform_stats(today, today).get("reddit", {})
+
+    before = ops()
+    # Newest first, as the listing serves them: one post minutes old, 150 that
+    # the merged listing read over the last twelve hours, two approved fifteen
+    # hours after they were written and read by nobody, and a day and more back
+    # what was read then.
+    early = page_rows(now, "jbearly", 1, 30, sub="forhire")
+    read = page_rows(now, "jbread", 150, 120, sub="forhire", step=300)
+    late = page_rows(now, "jblate", 2, 15 * 3600, sub="programmingjobs")
+    older = page_rows(now, "jbold", 100, 30 * 3600, sub="forhire", step=60)
+    for row in read + older:
+        store.claim(f"reddit:{row['subreddit']}", row["id"][3:])
+    never = page_rows(now, "jbnever", 5, 40 * 3600, sub="programmingjobs")
+    listing = early + read + late + older + never
+    with subreddits("programmingjobs", "forhire", "askreddit"), reddit_alerts() as alerts:
+        source = reddit.RedditSource()
+        source._swept_at = now - reddit.SWEEP_EVERY / 2
+        mark = int(now - 600)
+        reddit_store.cover(mark)
+        feed = FakeFeed(listing)
+        asyncio.run(source._sweep_jobs(feed, pipeline.sink))
+        assert feed.after == [], "half an hour after the start, not before"
+
+        source._jobs_at -= reddit.SWEEP_EVERY
+        asyncio.run(source._sweep_jobs(feed, pipeline.sink))
+        assert set(feed.asked[0]) == {"forhire", "programmingjobs"}, feed.asked
+        assert feed.after == ["", "t3_jbread98"], "a day down, ten in a row, and it stops"
+        assert taken() == ids_of(early + late), "what the merged listing never read"
+        assert reddit_store.covered() == mark, "and no mark moves"
+        assert 23 * 3600 < source._jobs_reach < 31 * 3600, source._jobs_reach
+        after = ops()
+        assert after["jobs_late"] - before.get("jobs_late", 0) == 2, \
+            "the two approved late, and not the one that is merely early"
+        assert after["jobs_pass"] - before.get("jobs_pass", 0) == 1
+        assert after["pages"] - before.get("pages", 0) == 2
+        narrow = next(line for line in source.vitals() if line.startswith("узкая лента"))
+        assert "сабреддитов 2" in narrow and "нашла сегодня" in narrow, narrow
+        assert "последний проход" in narrow and "прочитал на" in narrow, narrow
+        assert any("forhire, hiring или jobs" in line for line in source.legend())
+
+        asyncio.run(source._sweep_jobs(FakeFeed(listing), pipeline.sink))
+        assert not drain(), "an hour until the next pass"
+
+        # Failures cost the pass and nothing else, and the next poll tries again:
+        # a page that fails, somebody else's listing, a listing that is empty or
+        # ends a page in, short of the depth, with nothing to say it is the end.
+        due = source._jobs_at = source._jobs_at - reddit.SWEEP_EVERY
+        short = page_rows(now, "jbshort", 100, 60, sub="forhire")
+        for row in short:
+            store.claim("reddit:forhire", row["id"][3:])
+        for outcome in (rss.RedditError("HTTP 503", kind="5xx", status=503),
+                        page_rows(now, "jbalien", 5, 60, sub="askreddit") + listing,
+                        [], short):
+            asyncio.run(source._sweep_jobs(FakeFeed(outcome), pipeline.sink))
+        assert source._jobs_at == due and ops()["jobs_fail"] - before.get("jobs_fail", 0) == 4
+        assert not drain() and reddit_store.covered() == mark
+        # A refusal will not clear in five minutes: it waits the hour.
+        asyncio.run(source._sweep_jobs(FakeFeed(rss.RedditFatal("HTTP 403")), pipeline.sink))
+        assert source._jobs_at >= now and ops()["jobs_fail"] - before.get("jobs_fail", 0) == 5
+        assert not alerts, "a safety net raises no alert"
+
+        # Never on the heels of the merged listing's own sweep.
+        source._jobs_at, source._swept_at = due, time.time()
+        feed = FakeFeed(listing)
+        asyncio.run(source._sweep_jobs(feed, pipeline.sink))
+        assert feed.after == [], "a quarter of an hour after the sweep, not before"
+
+        with patched(reddit, "JOBS_DEPTH", 0):
+            feed = FakeFeed(listing)
+            asyncio.run(source._sweep_jobs(feed, pipeline.sink))
+            assert feed.after == [] and not any(
+                line.startswith("узкая лента") for line in source.vitals()), "0 is off"
+            assert len(source.legend()) == 1
+        with subreddits("askreddit"):
+            source._swept_at = now - reddit.SWEEP_EVERY / 2
+            feed = FakeFeed(listing)
+            asyncio.run(source._sweep_jobs(feed, pipeline.sink))
+            assert feed.after == [] and source._jobs_at > due, "no job subreddit, no pass"
+            assert "узкая лента: нет сабреддитов" in "\n".join(source.vitals())
+
+    with patched(reddit, "JOBS_DEPTH", reddit.MAX_AGE + 1):
+        try:
+            reddit.RedditSource().validate()
+        except SystemExit as exc:
+            assert "REDDIT_JOBS_DEPTH" in str(exc)
+        else:
+            raise AssertionError("a narrow feed deeper than REDDIT_MAX_AGE starts")
+
+    # And run() makes the pass after every poll, which decides for itself.
+    calls = []
+
+    class Stop(Exception):
+        pass
+
+    class Api:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def poll(api, sink):
+        calls.append("poll")
+
+    async def jobs(api, sink):
+        calls.append("jobs")
+        raise Stop
+
+    looped = reddit.RedditSource()
+    looped._poll, looped._sweep_jobs = poll, jobs
+    with patched(reddit, "Reddit", Api), subreddits("forhire"):
+        # Bounded: without the pass, run() sleeps out its interval for ever.
+        with contextlib.suppress(Stop, TimeoutError):
+            asyncio.run(asyncio.wait_for(looped.run(pipeline.sink), 5))
+    assert calls == ["poll", "jobs"], calls
 
 
 def test_reddit_counts_its_own_start_as_a_request():

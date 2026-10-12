@@ -554,10 +554,11 @@ STATS_COLUMNS = (
     ("Спорные", "maybe"),
     ("Отписали", "pitched"),
 )
-# Rows in one platform's table: every subreddit reddit allows (200), so the
+# Rows in one platform's table: every subreddit reddit allows (300), so the
 # one that never produced an order is on the page to be dropped. Past that
-# the footer says how many were left out.
-STATS_ROWS = 200
+# the footer says how many were left out. 300 rows are ~12.5k characters, well
+# inside a rich message's 32768.
+STATS_ROWS = 300
 # Every counter the pipeline keeps, in the order a message goes through it.
 # The table above shows five of them; a single-feed card shows the lot, which
 # is the only place `cheap`, `smart`, `replies`, `dupes` and `dropped` were
@@ -660,6 +661,11 @@ OPS_LABELS = {
         ("fetched", "записей получено"),
         ("fresh", "новых"),
         ("late", "найдено глубже прошлого опроса"),
+        # The narrow feed of job subreddits: its hourly passes, the ones that
+        # stopped short, and the posts it found that the merged listing missed.
+        ("jobs_pass", "проходов узкой ленты"),
+        ("jobs_fail", "неудачных проходов узкой ленты"),
+        ("jobs_late", "найдено узкой лентой"),
         ("stale", "старых пропущено"),
         ("gap", "разрывов, посты потеряны"),
         # Kept for the days before paging: a listing that turned over faster
@@ -1115,7 +1121,7 @@ async def _send_rich(chat_id: int, thread_id: int, content: list | str) -> None:
         # Escaped: the blocks are plain strings, and the text path is HTML. A
         # footer saying "/stats <ключ>" or a chat called "A & B" otherwise gets
         # "can't parse entities", and the fallback delivers nothing either.
-        # Paged, not clipped: two hundred subreddits are well past one message,
+        # Paged, not clipped: three hundred subreddits are well past one message,
         # and the clipped tail was the totals and the lost-posts line.
         flat = _flat(content) if isinstance(content, str) else _plain(content)
         for page in _pages(html.escape(flat).split("\n")):
@@ -2449,6 +2455,28 @@ async def cmd_unblock(m: Message, command: CommandObject) -> None:
     await _redraw_author(key)
 
 
+# Lines in one /list message. A rich message takes 500 blocks, and a list item
+# is two, the item and the paragraph inside it: 300 subreddits are ~600. And
+# 32768 characters, less the heading and the legend under the last part.
+LIST_ITEMS = 200
+LIST_CHARS = 30000
+
+
+def _list_parts(lines: list[str]) -> list[list[str]]:
+    """A platform's /list lines in as few rich messages as those limits allow,
+    in order; one empty part for no lines, which says "— пусто"."""
+    parts: list[list[str]] = [[]]
+    size = 0
+    for line in lines:
+        cost = len(line) + len("<li></li>")
+        if parts[-1] and (len(parts[-1]) >= LIST_ITEMS or size + cost > LIST_CHARS):
+            parts.append([])
+            size = 0
+        parts[-1].append(line)
+        size += cost
+    return parts
+
+
 @dp.message(Command("list"))
 async def cmd_list(m: Message, command: CommandObject) -> None:
     """One message per platform, then the topics and subscriptions.
@@ -2474,12 +2502,18 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
         # Counted from the feeds, not from the lines: a source is free to print
         # a header or a footnote of its own.
         count = sum(_platform(key) == name for key in titles)
-        messages.append(
-            f"<h3>{PLATFORM_ICONS.get(name, '')} {html.escape(PLATFORM_NAMES.get(name, name))}"
-            f" ({count})</h3>"
-            + (_ul(lines) or "<p>— пусто</p>")
-            + "".join(f"<footer>{note}</footer>" for note in legends.get(name, []))
-        )
+        heading = (f"{PLATFORM_ICONS.get(name, '')}"
+                   f" {html.escape(PLATFORM_NAMES.get(name, name))} ({count})")
+        parts = _list_parts(lines)
+        for n, part in enumerate(parts, 1):
+            # The legend once, under the last part: it is about the whole list.
+            last = n == len(parts)
+            messages.append(
+                f"<h3>{heading}{f' · {n}/{len(parts)}' if len(parts) > 1 else ''}</h3>"
+                + (_ul(part) or "<p>— пусто</p>")
+                + ("".join(f"<footer>{note}</footer>" for note in legends.get(name, []))
+                   if last else "")
+            )
     if not wanted:
         targets = store.list_targets()
         messages.append(
@@ -2492,7 +2526,7 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
             ) or "<p>— пусто</p>")
             + f"<p><b>Личные подписки:</b> {len(store.list_subscribers())}</p>"
         )
-    # One message per platform still: two hundred subreddits fit in one rich
-    # message, but put above the chats they would bury them.
+    # A message per platform, or more than one for a long list: three hundred
+    # subreddits are two, and put above the chats they would bury them.
     for page in messages:
         await _answer_rich(m, page)

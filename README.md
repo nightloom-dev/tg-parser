@@ -176,6 +176,7 @@ with their bodies whole.
 | `REDDIT_LIMIT` | `100` | entries per page — 100 is Reddit's ceiling; under 50 it reads as 50, with a warning, since a smaller page only costs requests |
 | `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new; has to stay under the 7-day claim retention |
 | `REDDIT_USER_AGENT` | `tg-parser/0.1 (+…)` | Reddit throttles a faceless caller hardest; put your contact in it |
+| `REDDIT_JOBS_DEPTH` | `86400` | how far back, in seconds, the narrow feed of job subreddits reads once an hour; `0` turns it off, and it can be no deeper than `REDDIT_MAX_AGE` |
 
 Which subreddits are read is not configuration. They are added and removed from
 the bot, exactly like Telegram chats — `/add r/forhire`, `/remove r/forhire` (or
@@ -203,7 +204,10 @@ that page's gap, the page, a gap of its own — so only a wait Reddit named turn
 it away, at once and naming how long; a retry waits it out when it fits into
 the retries left. The name has to be
 Reddit-shaped (letters, digits and `_`, 2–21 characters), and the list stops at
-200: every subreddit adds to how fast the one listing turns over.
+300: every subreddit adds to how fast the one listing turns over. Measured on
+2026-10-11: Reddit reads a URL of 300 names (3.3 KB) whole — r/AskReddit, put
+300th, filled the first page — so the ceiling is about how deep the listing
+reaches in hours, not about what Reddit accepts.
 
 Several subreddits are one request, not one each: Reddit reads `a+b+c` in the
 path as a multireddit and answers with the merged listing, so three subreddits
@@ -221,8 +225,9 @@ age limit a slow subreddit's oldest entries came back as new orders a week
 later. Skipped posts are counted once each as `stale`.
 
 A page is a hundred entries: 44.9h back on the two busiest job subreddits, ~9h
-on ten of them, ~30 min on 197 that include big general ones (r/ChatGPT,
-r/programming). A poll does not stop at one. It keeps a mark in `reddit_read` —
+on ten of them, ~30 min on 197 that included big general ones (r/ChatGPT,
+r/programming; measured 2026-10-01). The 197 read on 2026-10-10 wrote ~69 posts
+an hour, a page an hour and a half; `/status` shows the pace as it is. A poll does not stop at one. It keeps a mark in `reddit_read` —
 when the last complete poll began — and turns pages, `?after=` the last entry
 read, until the last ten entries it has read are covered, in a row: written
 before the mark (less five minutes: a post is not in the listing the instant it
@@ -235,13 +240,40 @@ closed. A quiet poll is one page up to about 500 posts an hour across the list;
 after a restart or a run of 429s it is as many as the gap takes, each one its
 own request 75s after the one before.
 
-Once an hour a poll reads on past the mark to the end of what Reddit serves —
-ten pages or so at two hundred subreddits. A post that turns up in the listing
-below where polls stop is found no other way: one a moderator approved hours
-after it was written, if Reddit files it under when it was written, or one of a
-subreddit the merged listing left out for a while. What a sweep finds, and any
-post written before the mark that is read only now, is counted as `late` in
-`/stats reddit`: if it stays at zero for weeks, the sweeps can go.
+Once an hour a poll reads on past the mark, to 1200 entries in all: twelve
+pages, ~17h of 197 subreddits and 7–13h of 300, depending on how busy the new
+ones are. A post that turns up in the listing below where polls stop is found
+no other way: one a moderator approved hours after it was written, since Reddit
+files it under when it was written, or one of a subreddit the merged listing
+left out for a while. What a sweep finds, and any post written before the mark
+that is read only now, is counted as `late` in `/stats reddit`. A post approved
+later than the sweep reaches is not read, and nothing counts it; at 300
+subreddits that line moves from ~17h to 7–13h. In the six days to 2026-10-10
+the sweep found 2 orders written 7h or more before it ran, both in
+r/ProgrammingJobs, which is what the narrow feed below is for.
+
+Late approvals happen in the job-board subreddits: in the week to 2026-10-10,
+29 of the 55 posts the reader missed were in r/B2BForHire, r/ForHireFreelance
+and r/ProgrammingJobs, and the 37 subreddits with `forhire`, `hiring` or `jobs`
+in the name gave 154 of the 215 Reddit orders at ~16 posts an hour. So those
+are read a second time, on their own, half an hour off the sweep: the narrow
+feed, the same `new.rss` with only their names in it, read down to
+`REDDIT_JOBS_DEPTH` (a day, ~4 pages) once an hour. Which subreddits are in it
+is the name, so one added with `/add` joins it by itself; they stay in the
+merged listing too. Everything it reads goes through the same sink, so the
+claim ledger drops what the merged listing read already; what is left was
+written before the mark and missed, and is counted as `jobs_late`. It is a
+safety net, not a reader: it has no mark and raises no alert, and a pass that
+fails (a page that fails once, a listing that makes no sense) is counted as
+`jobs_fail` and made again at the next poll, with nothing lost that the next
+pass will not read; so is one that ends short of the depth with fewer than 500
+entries read, an empty listing above all, since that is Reddit having a moment
+rather than the end. A refusal (a `RedditFatal`, say every job subreddit gone
+private) waits the hour instead. The pass is kept a quarter of an hour clear of
+the merged sweep, so the two never queue up twenty minutes of pages between
+two polls. It costs ~4 requests an hour of the ~48 there are.
+`/status` shows when the last pass was and how far back it read, and `/list`
+says which subreddits it covers.
 
 A poll that does not get back to the mark leaves it where it was, and the next
 poll reads the same stretch again from the top; the claim ledger keeps what is
@@ -260,17 +292,22 @@ deleted) with an empty page, the same as the end, so the page is asked for
 again after the entry above it, and the one above that. Past the real end it
 brings back nothing new.
 
-Where the listing does end, what it means depends on where. Three covered
-entries at its very end — a listing that ends just past the mark — or all of a
-first page of fewer than ten entries is everything read. Five hundred entries
-in or deeper it is Reddit's floor — no listing goes deeper than about a
-thousand entries, 4–5 hours of 197 subreddits — and what lay between it and the
-mark is lost: the admins get an alert with both times, so it can be read by
-hand, `gap` goes up in `/stats reddit`, and the mark moves on, since nothing
-deeper is coming. So does a post written after the mark that is older than
-`REDDIT_MAX_AGE` by now. Anywhere else an end is Reddit having a moment, and
-the next poll reads from the top: a full page followed by three empty answers is
-no reason to write off what lies below it.
+Down to the mark a poll reads as far as 3000 entries, thirty pages: a day or
+so of 300 subreddits, 18–30h depending on how busy they are. Reddit itself
+served 3000 entries of 299 subreddits, ~27h, without reaching an end
+(2026-10-11; the thousand-entry floor it once had is gone), so the depth is
+the bot's choice: an outage shorter than that costs nothing, and the catch-up
+after it is ~40 minutes of pages. Where the listing does end, what it means
+depends on where. Three covered entries at its very end — a listing that ends
+just past the mark — or all of a first page of fewer than ten entries is
+everything read. Five hundred entries in or deeper, or at the 3000, it is as
+deep as the poll goes, and what lay between there and the mark is lost: the
+admins get an alert with both times, so it can be read by hand, `gap` goes up
+in `/stats reddit`, and the mark moves on, since nothing deeper is coming. So
+does a post written after the mark that is older than `REDDIT_MAX_AGE` by now.
+Anywhere else an end is Reddit having a moment, and the next poll reads from
+the top: a full page followed by three empty answers is no reason to write off
+what lies below it.
 
 The first poll of this version, on a database with claims and no mark, starts
 from the last Reddit claim (the version before read up to there, a page a poll)
@@ -287,11 +324,16 @@ empty list moves the mark too.
 
 A mark that stands still for an hour (or three intervals, if that is longer) —
 every poll since failed, or none ran — is an alert of its own, once, with the
-time of the last complete poll: at two hundred subreddits that leaves three
-hours or so before posts start falling off the end. It is checked before every
-page, since one poll can take a while, and not on the first poll of this
-version, whose mark is the version before's. `/status` shows how long ago the
-mark was (⚠️ past that point), and a complete poll after the alert says so.
+time of the last complete poll and the time by which polls have to be back for
+the catch-up to read everything: the 3000 entries turned into hours at the pace
+the last complete read hours deep saw (a sweep or a catch-up, 600 entries or
+more; before the first one since the start it says it in entries), less the
+few minutes a catch-up needs past the mark. When that time is gone already, it
+says so, and how far back a poll started now would still read. It is checked before every page, since one
+poll can take a while, and not on the first poll of this version, whose mark is
+the version before's. `/status` shows how long ago the mark was (⚠️ past that
+point) and, from the same pace, how many hours the sweep and the catch-up
+reach; a complete poll after the alert says so.
 Only a complete poll counts as a successful one there, and every poll that is
 not complete is a `poll_fail`. Alerts go out after the mark is written, and one
 that cannot be sent in a minute goes to the log whole.
@@ -443,7 +485,7 @@ set -a && . ./.env && set +a && uv run python scripts/replay.py run hn.jsonl
 | `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
 | `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
-| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then topics and subscriber count; with a name, that platform alone |
+| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then topics and subscriber count; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: every copy of the card shows who and when, and `/stats` counts it; tap again to take it back (yours, or anyone's if you are an admin) |
@@ -501,7 +543,10 @@ settings that look exactly like a quiet day. Then:
   since (only once it has been: before that it is the process's uptime), and
   the last error. Then, what the source says about itself: Reddit how many
   subreddits it reads, how long ago everything was read up to (⚠️ past the
-  hour that is alerted) and today's polls, pages and new posts; Hacker News
+  hour that is alerted), how many hours back the hourly sweep and a catch-up
+  reach at the pace of the last deep read, the narrow feed (how many
+  subreddits, its last pass, how far back it read, what it found today) and
+  today's polls, pages and new posts; Hacker News
   whether this month's thread was found for each of `HN_THREADS` (⚠️ from the
   5th when it was not) and today's polls and new posts; the mailbox when
   the last letter came, how long the last topic took from the forum's outbox to
@@ -623,8 +668,9 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `reddit` | `poll`, `poll_fail`, `pages` | polls made, the ones that stopped short of the mark (whatever stopped them), and pages read |
 | `reddit` | `err:<kind>` | every failed request by what it was — `429`, `antibot`, `5xx`, `timeout`, `net`, `notfeed`, `redirect`, `fatal` — retries and `/add` checks included |
 | `reddit` | `fetched`, `fresh`, `stale` | entries received, new posts queued, posts too old to be new |
-| `reddit` | `gap` | a complete poll that lost posts: Reddit's floor reached before the mark, or posts past `REDDIT_MAX_AGE` written after it; alerted every time, with the times |
+| `reddit` | `gap` | a complete poll that lost posts: the end of the listing or the 3000-entry catch-up reached before the mark, or posts past `REDDIT_MAX_AGE` written after it; alerted every time, with the times |
 | `reddit` | `late` | posts written before the mark that were read only now — out of place in the listing, or found by the hourly sweep below where polls stop |
+| `reddit` | `jobs_pass`, `jobs_fail`, `jobs_late` | the narrow feed's hourly passes, the ones that stopped short (made again at the next poll), and the posts it found that the merged listing had missed |
 | `reddit` | `short` | before paging: a listing that turned over faster than it was read; kept for the days before |
 | `hn` | `poll`, `poll_fail` | polls made, and the ones that came back with nothing |
 | `hn` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries included |
@@ -666,7 +712,7 @@ shapes answer the questions one table cannot:
 * `/stats 7 дни` — one row per day across all feeds. A weekly sum hides the day
   a source died, because the days it was alive cover for it.
 
-A platform's table stops at 200 rows — every subreddit Reddit's cap allows —
+A platform's table stops at 300 rows — every subreddit Reddit's cap allows —
 and says how many it left out past that; the plain-text fallback, when the rich
 table is refused, is paged rather than cut. A range
 longer than the order retention window says so in the footer — the counters go

@@ -2,10 +2,12 @@
 
 No Reddit app, no OAuth refresh, no scraping service — the listing Reddit
 publishes for feed readers is already the newest submissions with their bodies
-whole, and `a+b+c` in the path is a multireddit, so two hundred subreddits are
+whole, and `a+b+c` in the path is a multireddit, so three hundred subreddits are
 still one listing, read a page of 100 at a time (`after=`). Measured: a page
 reaches 44.9h back on the two busiest job subreddits, ~9h on ten of them and
-~30 min on 197; the adapter turns as many pages as a poll needs.
+~30 min on 197; Reddit read 300 names in one URL whole, and served 3000
+entries of 299 of them without reaching an end (2026-10-11). The adapter turns
+as many pages as a poll needs.
 
 What it does have is throttling. Six requests a minute apart from the
 production host all answered 200; the same from another address mixed 429s in,
