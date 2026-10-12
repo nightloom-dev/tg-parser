@@ -6282,6 +6282,14 @@ def test_list_survives_a_wall_of_chats():
     listed = [name for page in m.replies[:2] for name in re.findall(r"r/wallsub\d+", page)]
     assert len(listed) == len(set(listed)) == reddit.MAX_SUBS, "none twice"
 
+    # Long lines split on characters before they reach LIST_ITEMS.
+    wide = [f"{i:03d}" + "x" * 397 for i in range(100)]
+    parts = bot._list_parts(wide)
+    assert [len(p) for p in parts] == [73, 27] and sum(parts, []) == wide, \
+        [len(p) for p in parts]
+    assert all(sum(len(x) + 9 for x in p) <= bot.LIST_CHARS for p in parts)
+    assert bot._list_parts([]) == [[]], "nothing still says it is empty"
+
     alone = "\n".join(only.replies)
     assert "r/wallsub0 " in alone and "Ветки" not in alone, "/list reddit is reddit alone"
     assert "Нет платформы" in typo.replies[0] and "reddit" in typo.replies[0], \
@@ -7169,7 +7177,7 @@ def test_reddit_reads_back_to_the_last_poll_however_many_pages_it_takes():
         assert feed.after == ["", *(f"t3_flood{i * 100 + 99}" for i in range(6)),
                               "t3_flood598", "t3_flood597"], feed.after
         lost = [a for a in alerts if "потеряна" in a]
-        assert len(lost) == 1 and "6 стр., 600 постов" in lost[0], alerts
+        assert len(lost) == 1 and "всё, что отдаёт Reddit — 6 стр., 600 постов" in lost[0], alerts
         assert _when_text(mark - reddit.SLACK) in lost[0], "with the times to read by hand"
         assert any("не дочитывается" in a for a in alerts), "two hours still: said first"
         assert "снова дочитан" in alerts[-1], alerts
@@ -7555,10 +7563,23 @@ def test_reddit_sweeps_twelve_pages_but_catches_up_a_day():
         assert "часовой проход ~9ч" in depth and "догонка после простоя ~23ч" in depth, depth
         assert "~126 постов в час" in depth, depth
 
+        # A poll that fails two pages in, over a quiet stretch, is no pace.
+        # And with one, the alert says by when the catch-up has to start.
+        mark = int(now - 2 * 3600)
+        reddit_store.cover(mark)
+        asyncio.run(source._poll(Flaky(page_rows(now, "cuquiet", 300, 60, step=60) + base),
+                                 pipeline.sink))
+        assert round(source._pace * 3600) == 126, source._pace * 3600
+        reach = source._reach(reddit.CATCHUP_ENTRIES)
+        deadline = mark - reddit.SLACK - reddit.OVERLAP / source._pace + reach
+        stuck = [a for a in alerts if "не дочитывается" in a]
+        assert f"если начнётся до {_when_text(deadline)}" in stuck[-1], stuck[-1]
+        assert "~23ч при нынешних ~126 постах в час" in stuck[-1], stuck[-1]
+        drain()
+
         # Two days down and a flood since: it stops at CATCHUP_ENTRIES and says
         # what it could not read, with the times.
         reddit_store.cover(int(now - 2 * 86400))
-        reach = source._reach(reddit.CATCHUP_ENTRIES)
         flood = page_rows(now, "cuflood", 3200, 30, step=10)
         feed = FakeFeed(flood)
         asyncio.run(source._poll(feed, pipeline.sink))
@@ -7567,9 +7588,9 @@ def test_reddit_sweeps_twelve_pages_but_catches_up_a_day():
         assert len(lost) == 1 and "до предела догонки после простоя — 30 стр., 3000 постов" \
             in lost[0], lost
         stuck = [a for a in alerts if "не дочитывается" in a]
-        mark = int(now - 2 * 86400)
-        assert "если начнётся до" in stuck[-1] and _when_text(mark + reach) in stuck[-1] \
-            and "~23ч при нынешних ~126 постах в час" in stuck[-1], stuck[-1]
+        assert "уже не дочитать: опрос, начатый сейчас, дойдёт только до" in stuck[-1] \
+            and "~23ч при нынешних ~126 постах в час" in stuck[-1], \
+            "two days down is past the deadline, and it says so"
         assert reddit_store.covered() >= int(now), "nothing deeper is coming"
 
         # Past a mark ten minutes old the sweep reads twelve pages and stops,
@@ -7614,6 +7635,7 @@ def test_reddit_reads_the_job_subreddits_a_day_deep_on_their_own():
     listing = early + read + late + older + never
     with subreddits("programmingjobs", "forhire", "askreddit"), reddit_alerts() as alerts:
         source = reddit.RedditSource()
+        source._swept_at = now - reddit.SWEEP_EVERY / 2
         mark = int(now - 600)
         reddit_store.cover(mark)
         feed = FakeFeed(listing)
@@ -7640,15 +7662,29 @@ def test_reddit_reads_the_job_subreddits_a_day_deep_on_their_own():
         asyncio.run(source._sweep_jobs(FakeFeed(listing), pipeline.sink))
         assert not drain(), "an hour until the next pass"
 
-        # Failures cost the pass and nothing else, and the next poll tries again.
+        # Failures cost the pass and nothing else, and the next poll tries again:
+        # a page that fails, somebody else's listing, a listing that is empty or
+        # ends a page in, short of the depth, with nothing to say it is the end.
         due = source._jobs_at = source._jobs_at - reddit.SWEEP_EVERY
+        short = page_rows(now, "jbshort", 100, 60, sub="forhire")
+        for row in short:
+            store.claim("reddit:forhire", row["id"][3:])
         for outcome in (rss.RedditError("HTTP 503", kind="5xx", status=503),
-                        rss.RedditFatal("HTTP 404"),
-                        page_rows(now, "jbalien", 5, 60, sub="askreddit") + listing):
+                        page_rows(now, "jbalien", 5, 60, sub="askreddit") + listing,
+                        [], short):
             asyncio.run(source._sweep_jobs(FakeFeed(outcome), pipeline.sink))
-        assert source._jobs_at == due and ops()["jobs_fail"] - before.get("jobs_fail", 0) == 3
+        assert source._jobs_at == due and ops()["jobs_fail"] - before.get("jobs_fail", 0) == 4
         assert not drain() and reddit_store.covered() == mark
+        # A refusal will not clear in five minutes: it waits the hour.
+        asyncio.run(source._sweep_jobs(FakeFeed(rss.RedditFatal("HTTP 403")), pipeline.sink))
+        assert source._jobs_at >= now and ops()["jobs_fail"] - before.get("jobs_fail", 0) == 5
         assert not alerts, "a safety net raises no alert"
+
+        # Never on the heels of the merged listing's own sweep.
+        source._jobs_at, source._swept_at = due, time.time()
+        feed = FakeFeed(listing)
+        asyncio.run(source._sweep_jobs(feed, pipeline.sink))
+        assert feed.after == [], "a quarter of an hour after the sweep, not before"
 
         with patched(reddit, "JOBS_DEPTH", 0):
             feed = FakeFeed(listing)
@@ -7657,9 +7693,11 @@ def test_reddit_reads_the_job_subreddits_a_day_deep_on_their_own():
                 line.startswith("узкая лента") for line in source.vitals()), "0 is off"
             assert len(source.legend()) == 1
         with subreddits("askreddit"):
+            source._swept_at = now - reddit.SWEEP_EVERY / 2
             feed = FakeFeed(listing)
             asyncio.run(source._sweep_jobs(feed, pipeline.sink))
             assert feed.after == [] and source._jobs_at > due, "no job subreddit, no pass"
+            assert "узкая лента: нет сабреддитов" in "\n".join(source.vitals())
 
     with patched(reddit, "JOBS_DEPTH", reddit.MAX_AGE + 1):
         try:
@@ -7695,8 +7733,9 @@ def test_reddit_reads_the_job_subreddits_a_day_deep_on_their_own():
     looped = reddit.RedditSource()
     looped._poll, looped._sweep_jobs = poll, jobs
     with patched(reddit, "Reddit", Api), subreddits("forhire"):
-        with contextlib.suppress(Stop):
-            asyncio.run(looped.run(pipeline.sink))
+        # Bounded: without the pass, run() sleeps out its interval for ever.
+        with contextlib.suppress(Stop, TimeoutError):
+            asyncio.run(asyncio.wait_for(looped.run(pipeline.sink), 5))
     assert calls == ["poll", "jobs"], calls
 
 

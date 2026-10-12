@@ -225,8 +225,9 @@ age limit a slow subreddit's oldest entries came back as new orders a week
 later. Skipped posts are counted once each as `stale`.
 
 A page is a hundred entries: 44.9h back on the two busiest job subreddits, ~9h
-on ten of them, ~30 min on 197 that include big general ones (r/ChatGPT,
-r/programming). A poll does not stop at one. It keeps a mark in `reddit_read` —
+on ten of them, ~30 min on 197 that included big general ones (r/ChatGPT,
+r/programming; measured 2026-10-01). The 197 read on 2026-10-10 wrote ~69 posts
+an hour, a page an hour and a half; `/status` shows the pace as it is. A poll does not stop at one. It keeps a mark in `reddit_read` —
 when the last complete poll began — and turns pages, `?after=` the last entry
 read, until the last ten entries it has read are covered, in a row: written
 before the mark (less five minutes: a post is not in the listing the instant it
@@ -245,7 +246,11 @@ ones are. A post that turns up in the listing below where polls stop is found
 no other way: one a moderator approved hours after it was written, since Reddit
 files it under when it was written, or one of a subreddit the merged listing
 left out for a while. What a sweep finds, and any post written before the mark
-that is read only now, is counted as `late` in `/stats reddit`.
+that is read only now, is counted as `late` in `/stats reddit`. A post approved
+later than the sweep reaches is not read, and nothing counts it; at 300
+subreddits that line moves from ~17h to 7–13h. In the six days to 2026-10-10
+the sweep found 2 orders written 7h or more before it ran, both in
+r/ProgrammingJobs, which is what the narrow feed below is for.
 
 Late approvals happen in the job-board subreddits: in the week to 2026-10-10,
 29 of the 55 posts the reader missed were in r/B2BForHire, r/ForHireFreelance
@@ -261,7 +266,12 @@ written before the mark and missed, and is counted as `jobs_late`. It is a
 safety net, not a reader: it has no mark and raises no alert, and a pass that
 fails (a page that fails once, a listing that makes no sense) is counted as
 `jobs_fail` and made again at the next poll, with nothing lost that the next
-pass will not read. It costs ~4 requests an hour of the ~48 there are.
+pass will not read; so is one that ends short of the depth with fewer than 500
+entries read, an empty listing above all, since that is Reddit having a moment
+rather than the end. A refusal (a `RedditFatal`, say every job subreddit gone
+private) waits the hour instead. The pass is kept a quarter of an hour clear of
+the merged sweep, so the two never queue up twenty minutes of pages between
+two polls. It costs ~4 requests an hour of the ~48 there are.
 `/status` shows when the last pass was and how far back it read, and `/list`
 says which subreddits it covers.
 
@@ -316,8 +326,10 @@ A mark that stands still for an hour (or three intervals, if that is longer) —
 every poll since failed, or none ran — is an alert of its own, once, with the
 time of the last complete poll and the time by which polls have to be back for
 the catch-up to read everything: the 3000 entries turned into hours at the pace
-the last read hours deep saw (a sweep or a catch-up; before the first one since
-the start it says it in entries). It is checked before every page, since one
+the last complete read hours deep saw (a sweep or a catch-up, 600 entries or
+more; before the first one since the start it says it in entries), less the
+few minutes a catch-up needs past the mark. When that time is gone already, it
+says so, and how far back a poll started now would still read. It is checked before every page, since one
 poll can take a while, and not on the first poll of this version, whose mark is
 the version before's. `/status` shows how long ago the mark was (⚠️ past that
 point) and, from the same pace, how many hours the sweep and the catch-up
@@ -531,7 +543,10 @@ settings that look exactly like a quiet day. Then:
   since (only once it has been: before that it is the process's uptime), and
   the last error. Then, what the source says about itself: Reddit how many
   subreddits it reads, how long ago everything was read up to (⚠️ past the
-  hour that is alerted) and today's polls, pages and new posts; Hacker News
+  hour that is alerted), how many hours back the hourly sweep and a catch-up
+  reach at the pace of the last deep read, the narrow feed (how many
+  subreddits, its last pass, how far back it read, what it found today) and
+  today's polls, pages and new posts; Hacker News
   whether this month's thread was found for each of `HN_THREADS` (⚠️ from the
   5th when it was not) and today's polls and new posts; the mailbox when
   the last letter came, how long the last topic took from the forum's outbox to

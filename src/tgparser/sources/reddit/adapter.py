@@ -497,7 +497,9 @@ class RedditSource:
                          f" · ~{round(self._pace * 3600)} постов в час")
         if subs and JOBS_DEPTH:
             jobs = sum(bool(_JOBS_NAME.search(sub)) for sub in subs)
-            narrow = f"узкая лента: сабреддитов {jobs}, вглубь на {registry.span(JOBS_DEPTH)}"
+            narrow = (f"узкая лента: сабреддитов {jobs}, вглубь на {registry.span(JOBS_DEPTH)}"
+                      if jobs else "узкая лента: нет сабреддитов с forhire, hiring или jobs"
+                      " в названии")
             if self._jobs_done is not None:
                 narrow += f" · последний проход {registry.span(now - self._jobs_done)} назад"
                 if self._jobs_reach is not None:
@@ -985,10 +987,6 @@ class RedditSource:
                             " up only now, and are read now", late)
             if dated:
                 self._depth = now - min(dated)
-            if len(dated) >= 2 * LIMIT and (bottom := _bottom(dated)) < now - SLACK:
-                # Hours deep, a sweep or a catch-up: enough of the listing that
-                # one busy hour does not set the pace for the day.
-                self._pace = len(dated) / (now - bottom)
             if undated:
                 log.warning("%d entries carry no date and were read as new — check the"
                             " feed's shape", undated)
@@ -1011,6 +1009,11 @@ class RedditSource:
             registry.beat(NAME)
             if top:
                 self._top = max(self._top or 0, top)
+            if len(dated) >= SWEEP_ENTRIES // 2 and (bottom := _bottom(dated)) < now - SLACK:
+                # Hours deep and complete, a sweep or a catch-up: enough of the
+                # listing that one busy or quiet hour does not set the pace for
+                # the day, and none of it a stretch a failed poll stopped in.
+                self._pace = len(dated) / (now - bottom)
             if sweep and not failed:
                 self._swept_at = now
             recovered = self._stale_mark is not None
@@ -1030,12 +1033,18 @@ class RedditSource:
         Everything it finds goes through the same sink, so the claim ledger
         drops what the merged listing read already. What is left was missed by
         it: written before the mark and read only now, counted as `jobs_late`.
-        It moves no mark and raises no alert. A pass that fails half-way has
-        lost nothing the next one will not read, and the next poll makes it
-        again, the way a sweep that failed is made again.
+        It moves no mark and raises no alert. A pass that fails half-way, or
+        ends short of the depth for no reason the listing gives, has lost
+        nothing the next one will not read, and the next poll makes it again,
+        the way a sweep that failed is made again; a refusal waits the hour.
         """
         now = time.time()
         if not JOBS_DEPTH or now - self._jobs_at < SWEEP_EVERY:
+            return
+        if now - self._swept_at < SWEEP_EVERY / 4:
+            # The merged listing's sweep has just turned its twelve pages: four
+            # more on top of them would be twenty minutes without a fresh poll.
+            # Kept a quarter of an hour apart, the two do not drift together.
             return
         subs = reddit_store.subreddits()
         jobs = {sub: added for sub, added in subs.items() if _JOBS_NAME.search(sub)}
@@ -1054,7 +1063,7 @@ class RedditSource:
         dated: list[int] = []
         after, spare = "", []
         found = fresh = pages = deep = 0
-        failed = False
+        failed = ended = fatal = False
         try:
             while pages < SWEEP_ENTRIES // 25 and len(read) < SWEEP_ENTRIES:
                 try:
@@ -1064,9 +1073,16 @@ class RedditSource:
                     log.info("the narrow feed waits for Reddit's quiet; the next poll tries again")
                     failed = True
                     break
+                except RedditFatal as exc:
+                    # A refusal that asking again will not change — the job
+                    # subreddits alone gone private, say, which the merged
+                    # listing simply leaves out. The merged poll takes a fatal
+                    # of its own to the supervisor; a safety net waits an hour.
+                    log.error("Reddit refused the narrow feed, the next pass is in an"
+                              " hour: %s", exc)
+                    failed = fatal = True
+                    break
                 except RedditError as exc:
-                    # A fatal too: the merged listing's poll is what takes that
-                    # to the supervisor, and a safety net must not take it there.
                     self._owe(exc)
                     log.warning("the narrow feed's page %d failed, the next poll tries"
                                 " again: %s", pages + 1, exc)
@@ -1087,6 +1103,7 @@ class RedditSource:
                         # or the end of it: the one above tells them apart.
                         after = spare.pop()
                         continue
+                    ended = True
                     break
                 pages += 1
                 page_dated = 0
@@ -1129,9 +1146,25 @@ class RedditSource:
                                 " the next poll tries again", pages)
                     failed = True
                     break
-                if deep >= OVERLAP or not (after := new[-1].get("id") or ""):
+                if deep >= OVERLAP:
+                    break
+                if not (after := new[-1].get("id") or ""):
+                    log.warning("the last entry of the narrow feed's page %d has no id to turn"
+                                " the page at; the next poll tries again", pages)
+                    failed = True
                     break
                 spare = [entry["id"] for entry in new[-1 - SPARE:-1] if entry.get("id")]
+            # Done down to JOBS_DEPTH, or as deep as a pass reads, or at an end
+            # that is the listing's own: past the depth, or FLOOR_AT entries in.
+            # Any other end is Reddit having a moment, as it is for the merged
+            # listing — an empty listing above all — and the next poll asks again.
+            capped = len(read) >= SWEEP_ENTRIES or pages >= SWEEP_ENTRIES // 25
+            past = 0 < len(read) and deep >= min(TAIL, len(read))
+            if not failed and not (deep >= OVERLAP or capped
+                                   or ended and (past or len(read) >= FLOOR_AT)):
+                log.warning("the narrow feed ended %d entries in, short of %s back; the next"
+                            " poll tries again", len(read), registry.span(JOBS_DEPTH))
+                failed = True
         finally:
             if pages:
                 store.bump_platform(NAME, "pages", pages)
@@ -1145,6 +1178,8 @@ class RedditSource:
             if failed:
                 store.bump_platform(NAME, "jobs_fail")
         if failed:
+            if fatal:
+                self._jobs_at = now
             return
         self._jobs_at = self._jobs_done = now
         self._jobs_reach = now - bottom if (bottom := _bottom(dated)) else None
@@ -1165,12 +1200,18 @@ class RedditSource:
             until = (f" Первый удачный опрос дочитает пропущенное, если оно уложится в"
                      f" {CATCHUP_ENTRIES} постов ленты.")
         else:
-            # A catch-up that starts at T reads back to T - reach, so it gets
-            # back to the mark if it starts by mark + reach.
-            until = (f" Первый удачный опрос дочитает пропущенное, если начнётся до"
-                     f" {_when(mark + reach)}: {CATCHUP_ENTRIES} постов ленты — это"
-                     f" ~{registry.span(reach)} при нынешних"
-                     f" ~{round(self._pace * 3600)} постах в час.")
+            # A catch-up that starts at T reads back to T - reach, and it is
+            # back at the mark once it is SLACK and OVERLAP entries below it.
+            deadline = mark - SLACK - OVERLAP / self._pace + reach
+            what = (f"{CATCHUP_ENTRIES} постов ленты — это ~{registry.span(reach)} при нынешних"
+                    f" ~{round(self._pace * 3600)} постах в час" if reach < MAX_AGE
+                    else f"догонка читает всё до REDDIT_MAX_AGE, {registry.span(MAX_AGE)} назад")
+            if deadline > now:
+                until = (f" Первый удачный опрос дочитает пропущенное, если начнётся до"
+                         f" {_when(deadline)}: {what}.")
+            else:
+                until = (f" Часть пропущенного уже не дочитать: опрос, начатый сейчас, дойдёт"
+                         f" только до {_when(now - reach)} ({what}).")
         await self._tell(
             "⚠️ <b>Reddit не дочитывается</b>\n"
             f"Последний полный опрос был {registry.span(now - mark)} назад"
