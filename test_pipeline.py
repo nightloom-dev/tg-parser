@@ -8983,6 +8983,363 @@ def test_a_fuzzy_repost_says_which_order_and_how_close():
     assert dedup.match("совсем другое", text_hash) == (oid, "hash", 1.0)
 
 
+# Pairs of posts that dedup has to fold into one card or keep apart, each the
+# shape of a pair from the week of 4–10 October, written anew: the real ones
+# are people's messages. `same` is the truth, one order or two; `folds` is what
+# the bot does with the pair today, and `how` names the pass that folds it.
+# Where the two disagree the case is a known miss, not a target the check sets:
+# one order on two cards the bot does not catch yet, or two orders on one card.
+#
+# A change to dedup is meant to flip `folds` on the cases it fixes and on no
+# others. A case of two orders that is kept apart today must stay apart: that
+# fold loses an order without a trace, where a missed repost costs one more
+# card.
+DEDUP_BOOKING = (
+    "Looking for a dev to build a booking site for a physio clinic",
+    "We run two physio clinics and book everything by phone. Need a small site where"
+    " patients pick a therapist, a slot and pay a deposit online; staff see the day in"
+    " a calendar. Happy with WordPress or something custom. Budget around $2k, would"
+    " like it live within a month.",
+)
+DEDUP_BOOKING_ANSWER = {
+    "title": "Сайт онлайн-записи для физиоклиники", "stack": ["WordPress"],
+    "description": "Сайт для двух клиник физиотерапии: выбор специалиста и времени,"
+                   " предоплата онлайн, календарь записей для персонала. Бюджет около $2000,"
+                   " срок месяц.",
+}
+# What stage 2 makes of the same order when all it is shown is the title.
+DEDUP_BOOKING_TITLE_ANSWER = {
+    "title": "Сайт записи для физиоклиники", "stack": [],
+    "description": "Нужен разработчик сайта онлайн-записи для физиотерапевтической клиники.",
+}
+DEDUP_VACANCY = """#вакансия #аналитик #удаленно
+Условия
+- Занятость: полная
+- Локация: РФ, РБ
+- График: по МСК ±2 часа
+Позиция: аналитик данных (CRM-кампании)
+Проект: сеть магазинов бытовой техники, команда маркетинговой аналитики.
+Требования
+- Опыт аналитики CRM-кампаний от 2 лет
+- SQL на уровне оконных функций и CTE
+- Python: pandas, построение отчётов
+- Опыт A/B-тестов и оценки эффекта кампаний
+Задачи
+- Анализ триггерных рассылок и пилотов
+- Подготовка требований к доработкам CRM
+- Регулярная отчётность для бизнеса
+Оформление по ТК, ДМС, белая зарплата до 260 000 ₽.
+Резюме: @hr_example_ru"""
+DEDUP_VACANCY_ANSWER = {
+    "title": "Аналитик данных CRM-кампаний", "stack": ["SQL", "Python", "pandas"],
+    "description": "Сеть магазинов бытовой техники ищет аналитика данных в команду"
+                   " маркетинговой аналитики: анализ триггерных рассылок и пилотов, требования"
+                   " к доработкам CRM, регулярная отчётность. Нужны SQL с оконными функциями,"
+                   " Python и pandas, опыт A/B-тестов. Удалённо по РФ и РБ, до 260 000 ₽.",
+}
+DEDUP_BOILERPLATE = (
+    "This week 140 engineers got intro calls through our matching service, including"
+    " offers at fintech and health startups. Every company below pays a posted salary"
+    " band, interviews in under three weeks and does not ask for take-home tasks. You"
+    " fill one profile, we send it only to the companies you pick, and you hear back"
+    " within five working days."
+)
+DEDUP_SHOPIFY = (
+    "We sell handmade candles on WooCommerce, 400 products and 3 years of orders. Need"
+    " everything moved to Shopify with redirects so we keep our search traffic, plus our"
+    " subscription box rebuilt. Fixed price preferred, and we would like it done before"
+    " the holiday season starts in November."
+)
+
+
+def _copy(source: str, author: str, text: str, answer: dict, after: int = 0,
+          tier: str = "a", title_only: bool = False) -> dict:
+    """One post of a dedup case: where, by whom, `after` seconds past the one
+    before it, and what stage 2 answers for it."""
+    return {"source": source, "author": author, "text": text, "answer": answer,
+            "after": after, "tier": tier, "title_only": title_only}
+
+
+DEDUP_CASES = [
+    # One order, folded today: whatever changes, these stay one card.
+    {"name": "the same message in another chat an hour later",
+     "same": True, "folds": True, "how": "hash",
+     "copies": [_copy(f"telegram:-100{n}", "@nails_studio", after=3600 * (n - 1),
+                      text="Нужен бот записи в студию маникюра: aiogram, оплата ЮKassa,"
+                           " напоминание за день. Бюджет 35 000 ₽, срок две недели.",
+                      answer={"title": "Бот записи для студии маникюра",
+                              "stack": ["aiogram", "ЮKassa"],
+                              "description": "Бот записи с оплатой и напоминаниями."})
+                for n in (1, 2)]},
+    {"name": "a short order reworded by its client",
+     "same": True, "folds": True, "how": "fuzzy",
+     "copies": [
+         _copy("reddit:forhire", "u/cafe_owner",
+               "[Hiring] Need a Telegram bot for coffee pre-orders\n\nCustomers order and pay"
+               " in the bot, the barista gets a ping. $600.",
+               {"title": "Telegram-бот предзаказа кофе", "stack": ["Telegram Bot API"],
+                "description": "Бот для предзаказа и оплаты кофе, уведомление бариста."}),
+         _copy("reddit:slavelabour", "u/cafe_owner",
+               "[Task] Telegram bot for ordering coffee ahead\n\nGuests pre-order and pay inside"
+               " the bot; barista is notified. Paying $600.",
+               {"title": "Telegram-бот для предзаказа кофе", "stack": ["Telegram Bot API"],
+                "description": "Бот для предзаказа и оплаты кофе, бариста получает уведомление."},
+               after=1200)]},
+    # Two orders, kept apart today. Each is what a looser rule folds first.
+    {"name": "a job board's template, two roles at one company",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("telegram:-1003", "@board_feed",
+               "💼 Data Platform Engineer\n🏛️ at Zentrica Labs\n🌍 Remote\n🕑 Applications"
+               " close in 20 days\n✅ Apply → https://jobs.example/k3j9x\nOr forward to a friend!",
+               {"title": "Вакансия: Data Platform Engineer", "stack": [],
+                "description": "Компания Zentrica Labs ищет инженера платформы данных для"
+                               " удалённой работы: построение хранилища и пайплайнов, приём"
+                               " заявок ещё 20 дней."}, tier="v"),
+         _copy("telegram:-1003", "@board_feed",
+               "💼 Senior SRE Engineer\n🏛️ at Zentrica Labs\n🌍 Remote\n🕑 Applications close"
+               " in 20 days\n✅ Apply → https://jobs.example/p8q2m\nOr forward to a friend!",
+               {"title": "Старший SRE-инженер", "stack": [],
+                "description": "Zentrica Labs ищет опытного SRE для удалённой работы:"
+                               " надёжность продакшена, дежурства и автоматизация"
+                               " инфраструктуры."}, after=5400, tier="v")]},
+    {"name": "one recruiter's long boilerplate around two different roles",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("reddit:techjobs", "u/matchboard_hq",
+               "[HIRING] Platform Engineers | Remote US | $160K-210K\n\n" + DEDUP_BOILERPLATE
+               + "\n\nPlatform Engineer at Lumora: Kubernetes, Terraform, on-call one week in"
+               " six. Apply: https://match.example/lumora-platform",
+               {"title": "Platform Engineer в Lumora", "stack": ["Kubernetes", "Terraform"],
+                "description": "Удалённая вакансия Platform Engineer в Lumora, $160K-210K."},
+               tier="v"),
+         _copy("reddit:techjobs", "u/matchboard_hq",
+               "[HIRING] Data Engineers | Remote US | $140K-190K\n\n" + DEDUP_BOILERPLATE
+               + "\n\nData Engineer at Quillby: Spark, dbt, Airflow, a warehouse of 40 TB."
+               " Apply: https://match.example/quillby-data",
+               {"title": "Data Engineer в Quillby", "stack": ["Spark", "dbt", "Airflow"],
+                "description": "Удалённая вакансия Data Engineer в Quillby, $140K-190K."},
+               after=600, tier="v")]},
+    {"name": "a channel's template over two vacancies of one company",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("telegram:-1004", "@it_vacancies_ru", DEDUP_VACANCY, DEDUP_VACANCY_ANSWER, tier="v"),
+         _copy("telegram:-1004", "@it_vacancies_ru",
+               DEDUP_VACANCY.replace("аналитик данных (CRM-кампании)", "аналитик хранилища (DWH)")
+               .replace("- Опыт аналитики CRM-кампаний от 2 лет",
+                        "- Опыт проектирования витрин от 2 лет")
+               .replace("- Опыт A/B-тестов и оценки эффекта кампаний",
+                        "- Greenplum или ClickHouse")
+               .replace("- Анализ триггерных рассылок и пилотов",
+                        "- Описание и моделирование витрин"),
+               {"title": "Аналитик DWH", "stack": ["SQL", "Greenplum", "ClickHouse"],
+                "description": "Проектирование витрин данных для сети магазинов, SQL,"
+                               " Greenplum."}, after=60, tier="v")]},
+    {"name": "two posters, a title that says nothing",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("reddit:forhire", "u/dealer_mike",
+               "Hiring\n\nI run a used car lot and need our 50 listings pushed from our dealer"
+               " system to Facebook Marketplace automatically. Paying per hour.",
+               {"title": "Выгрузка объявлений автосалона в Facebook", "stack": [],
+                "description": "Автоматическая выгрузка 50 объявлений из дилерской системы"
+                               " в Facebook Marketplace."}),
+         _copy("reddit:forhire", "u/secbench",
+               "Hiring\n\nWe pay security engineers to write test cases for an AI security"
+               " benchmark, remote, flexible hours.",
+               {"title": "Тест-кейсы для бенчмарка безопасности ИИ", "stack": [],
+                "description": "Написание тест-кейсов для бенчмарка безопасности ИИ."},
+               after=7200)]},
+    {"name": "one recruiter, one title, two clients",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("reddit:pythonjobs", "u/agency_recruit",
+               "[Hiring] Python Developer\n\nClient one: a scraping pipeline for 300 retail"
+               " sites, Playwright and Postgres, about six weeks of work.",
+               {"title": "Python: парсинг 300 магазинов",
+                "stack": ["Python", "Playwright", "PostgreSQL"],
+                "description": "Пайплайн парсинга 300 сайтов магазинов на Playwright и"
+                               " Postgres."}),
+         _copy("reddit:pythonjobs", "u/agency_recruit",
+               "[Hiring] Python Developer\n\nClient two: a Django CRM for a dental chain,"
+               " appointments and invoices, three months.",
+               {"title": "Python: CRM на Django для стоматологий", "stack": ["Python", "Django"],
+                "description": "CRM на Django для сети стоматологий: записи и счета."},
+               after=1800)]},
+    {"name": "one role at two employers, a listing that is only a title",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("mail:li:1", "Contract Python Developer",
+               "Contract Python Developer\nAcme Widgets\nBerlin, Germany",
+               {"title": "", "stack": [], "description": ""}, title_only=True),
+         _copy("mail:li:1", "Contract Python Developer",
+               "Contract Python Developer\nBeta Gears\nMunich, Germany",
+               {"title": "", "stack": [], "description": ""}, after=300, title_only=True)]},
+    # Two orders on one card today.
+    {"name": "two posters, one bare title",
+     "same": False, "folds": True, "how": "hash",
+     "copies": [
+         _copy("reddit:devjobs", "u/alpha_talent", "[Hiring] Backend Engineer",
+               {"title": "Backend Engineer", "stack": [], "description": ""}, tier="v"),
+         _copy("reddit:remotework", "u/beta_recruits", "[Hiring] Backend Engineer",
+               {"title": "Backend Engineer", "stack": [], "description": ""},
+               after=3600, tier="v")]},
+    {"name": "one poster's short template, two stacks",
+     "same": False, "folds": True, "how": "fuzzy",
+     "copies": [
+         _copy("telegram:-1005", "@hr_anna",
+               "Нужен Python-разработчик на проект, удалённо, 200 000 ₽, пишите @hr_anna",
+               {"title": "Python-разработчик на проект", "stack": ["Python"],
+                "description": "Проектная работа для Python-разработчика, удалённо,"
+                               " 200 000 ₽."}),
+         _copy("telegram:-1005", "@hr_anna",
+               "Нужен Go-разработчик на проект, удалённо, 250 000 ₽, пишите @hr_anna",
+               {"title": "Go-разработчик на проект", "stack": ["Go"],
+                "description": "Проектная работа для Go-разработчика, удалённо, 250 000 ₽."},
+               after=900)]},
+    # One order on two cards today.
+    {"name": "a Reddit crosspost that is only the title, after the post",
+     "same": True, "folds": False,
+     "copies": [
+         _copy("reddit:forhire", "u/physio_two", "\n\n".join(DEDUP_BOOKING),
+               DEDUP_BOOKING_ANSWER),
+         _copy("reddit:webdevjobs", "u/physio_two", DEDUP_BOOKING[0],
+               DEDUP_BOOKING_TITLE_ANSWER, after=120)]},
+    # The usual order of the two: the crosspost reaches its feed first. The
+    # card it made has nothing but the title on it.
+    {"name": "a Reddit crosspost that is only the title, before the post",
+     "same": True, "folds": False,
+     "copies": [
+         _copy("reddit:webdevjobs", "u/physio_three", DEDUP_BOOKING[0],
+               DEDUP_BOOKING_TITLE_ANSWER),
+         _copy("reddit:forhire", "u/physio_three", "\n\n".join(DEDUP_BOOKING),
+               DEDUP_BOOKING_ANSWER, after=120)]},
+    {"name": "a bare-title crosspost read as a vacancy, the post as an order",
+     "same": True, "folds": False,
+     "copies": [
+         _copy("reddit:forhire", "u/physio_four", "\n\n".join(DEDUP_BOOKING),
+               DEDUP_BOOKING_ANSWER),
+         _copy("reddit:jobs", "u/physio_four", DEDUP_BOOKING[0], DEDUP_BOOKING_TITLE_ANSWER,
+               after=60, tier="v")]},
+    {"name": "one post in two subreddits under two titles",
+     "same": True, "folds": False,
+     "copies": [
+         _copy("reddit:forhire", "u/shop_mover",
+               "[Hiring] Shopify developer for a store migration\n\n" + DEDUP_SHOPIFY,
+               {"title": "Перенос магазина с WooCommerce на Shopify",
+                "stack": ["Shopify", "WooCommerce"],
+                "description": "Перенести 400 товаров и историю заказов на Shopify с"
+                               " редиректами, пересобрать подписку."}),
+         _copy("reddit:shopifyjobs", "u/shop_mover",
+               "Shopify dev wanted — migrate a WooCommerce store ($30/hr)\n\n" + DEDUP_SHOPIFY,
+               {"title": "Миграция интернет-магазина свечей на Shopify", "stack": ["Shopify"],
+                "description": "Миграция магазина (400 товаров, заказы за 3 года) с WooCommerce"
+                               " на Shopify, сохранить SEO-трафик."}, after=300)]},
+    {"name": "a vacancy deleted and posted again with one line changed",
+     "same": True, "folds": False,
+     "copies": [
+         _copy("telegram:-1006", "@hr_retail", DEDUP_VACANCY,
+               {"title": "Аналитик данных CRM-кампаний", "stack": ["SQL", "Python"],
+                "description": "Аналитика CRM-кампаний сети магазинов: SQL, pandas,"
+                               " A/B-тесты."}, tier="v"),
+         _copy("telegram:-1006", "@hr_retail",
+               DEDUP_VACANCY.replace("- Опыт A/B-тестов и оценки эффекта кампаний",
+                                     "Желательно: опыт A/B-тестов"),
+               {"title": "Аналитик данных (CRM)", "stack": ["SQL", "Python", "pandas"],
+                "description": "Удалённая вакансия аналитика CRM-рассылок для ритейла,"
+                               " до 260 000 ₽."}, after=60, tier="v")]},
+    # Stage 2 wrote two long descriptions of one vacancy, close enough to fold
+    # by eye. Past 200 characters SequenceMatcher treats the commonest letters
+    # as noise, and the ratio it reports for these two is half the real one.
+    {"name": "a reworded repost whose parse runs past 200 characters",
+     "same": True, "folds": False,
+     "copies": [
+         _copy("telegram:-1007", "@hr_tech", DEDUP_VACANCY, DEDUP_VACANCY_ANSWER, tier="v"),
+         _copy("telegram:-1008", "@hr_tech",
+               "Ищем аналитика данных (CRM) в ритейл бытовой техники, удалёнка РФ/РБ, до 260к."
+               " SQL, Python/pandas, A/B. Рассылки, пилоты, отчётность. Пишите @hr_example_ru",
+               {"title": "Аналитик данных (CRM)", "stack": ["SQL", "Python", "pandas"],
+                "description": "Удалённая вакансия аналитика данных по CRM-кампаниям в сети"
+                               " магазинов бытовой техники. Задачи: анализ триггерных рассылок"
+                               " и пилотов, требования к доработкам CRM, отчётность. Требуются"
+                               " SQL (оконные функции), Python, pandas, желателен опыт"
+                               " A/B-тестов. До 260 000 ₽, РФ и РБ."},
+               after=3600, tier="v")]},
+    # Nothing short of reading both says these are one order.
+    {"name": "the same order rewritten from scratch by its author",
+     "same": True, "folds": False,
+     "copies": [
+         _copy("reddit:forhire", "u/qr_menu",
+               "Looking for a web developer – Framer site + QR tracking\n\nI need my business"
+               " site built in Framer from a template I bought, plus QR codes on flyers that"
+               " tell me which flyer brought each visitor.",
+               {"title": "Сайт на Framer с отслеживанием QR", "stack": ["Framer"],
+                "description": "Собрать сайт на Framer по шаблону и QR-коды для листовок с"
+                               " аналитикой переходов."}),
+         _copy("reddit:webdev", "u/qr_menu",
+               "UK web developer wanted (Framer, QR analytics)\n\nHave a Framer template, want"
+               " someone to finish it for my shop and wire up QR codes so I can see which"
+               " leaflet each customer scanned.",
+               {"title": "Доработка шаблона Framer и QR-аналитика", "stack": ["Framer"],
+                "description": "Доделать сайт магазина на шаблоне Framer, связать QR-коды"
+                               " листовок с аналитикой."}, after=2400)]},
+]
+
+
+def _dedup_case(case: dict) -> list[dict]:
+    """Every copy of a case through the pipeline, oldest first, into a database
+    of its own: a case's posts are folded into each other or into nothing.
+    Returns each copy's journal row."""
+    answers = {}
+    for c in case["copies"]:
+        reject = "vacancy" if c["tier"] == "v" else None
+        answers[c["text"]] = dict(c["answer"], is_order=True, reject=reject, dev_evidence=None,
+                                  tier=c["tier"], client=None)
+
+    async def fake_parse(context, candidate, about=""):
+        return dict(answers[candidate])
+
+    rows, sent = [], []
+    saved = llm.parse
+    llm.parse = fake_parse
+    try:
+        with other_database(":memory:"), wired(sent):
+            for n, c in enumerate(case["copies"]):
+                # The copy before was posted `after` seconds ago.
+                store.conn().execute("UPDATE orders SET created_at = created_at - ?",
+                                     (c["after"],))
+                store.conn().commit()
+                who = c["author"].removeprefix("@").removeprefix("u/").lower()
+                one = Post(source=c["source"], external_id=str(n), text=c["text"],
+                           url=f"https://example.org/{case['name']}/{n}", author=c["author"],
+                           author_id=who, title_only=c["title_only"])
+                asyncio.run(pipeline._handle(one))
+                rows.append(journalled(one.source, one.external_id))
+    finally:
+        llm.parse = saved
+    return rows
+
+
+def test_dedup_folds_the_cases_of_the_table_as_it_says():
+    """What dedup does with each pair of DEDUP_CASES. A change to dedup that
+    flips a case must flip it in the table too, and a case of two orders kept
+    apart today is never folded by one."""
+    assert len({c["name"] for c in DEDUP_CASES}) == len(DEDUP_CASES)
+    wrong = []
+    for case in DEDUP_CASES:
+        rows = _dedup_case(case)
+        assert rows[0]["outcome"] == "order", (case["name"], rows[0])
+        folded = [r["dup"] for r in rows[1:] if r["outcome"] == "dup"]
+        assert all(r["outcome"] in ("order", "dup") for r in rows), (case["name"], rows)
+        if bool(folded) != case["folds"]:
+            wrong.append(f"{case['name']}: {'folded' if folded else 'two cards'},"
+                         f" the table says {'folded' if case['folds'] else 'two cards'}")
+        elif folded:
+            assert all(d["order"] == rows[0]["order_id"] for d in folded), (case["name"], rows)
+            assert {d["how"] for d in folded} == {case["how"]}, (case["name"], folded)
+    assert not wrong, "\n".join(wrong)
+
+
 def test_no_post_is_lost_to_a_flaky_provider_and_restarts():
     """What the journal exists to check, checked. The provider rate-limits,
     errs, answers garbage and nothing at all, and the process is stopped three
