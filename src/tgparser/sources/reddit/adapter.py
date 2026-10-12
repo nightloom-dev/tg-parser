@@ -87,9 +87,12 @@ MAX_AGE = int(os.environ.get("REDDIT_MAX_AGE", str(3 * 86400)))
 # One multireddit carries every subreddit, and every one of them adds to how
 # fast its pages turn over: one page is ~9h of ten job subreddits, and ~30
 # minutes of 197 — the job subreddits plus big general ones like r/ChatGPT and
-# r/programming (measured 2026-10-01). The URL is ~2 KB at that size, ~4.4 KB
-# if every name were 21 characters long; Reddit read all 197.
-MAX_SUBS = 200
+# r/programming (measured 2026-10-01). Measured again at this ceiling on
+# 2026-10-11: Reddit read a URL of 300 names, 3.3 KB, whole — r/AskReddit, put
+# 300th, filled the first page — and served 299 of them 30 pages deep, 3000
+# entries and ~27h, without reaching an end. The URL would be ~6.6 KB if every
+# name were 21 characters long.
+MAX_SUBS = 300
 # How long an /add check waits for its turn before it gives up and says "not
 # now": long enough to queue behind a poll's page that is sitting out its gap —
 # the rest of that gap, the page itself, and a gap of its own — so that only a
@@ -99,12 +102,17 @@ PROBE_PATIENCE = 2 * REQUEST_GAP + TIMEOUT
 # the poll, rather than sleep through the hour that STALE_AFTER is about; the
 # next poll asks again.
 POLL_PATIENCE = INTERVAL
-# Reddit serves no listing deeper than about a thousand entries, and the end of
-# it is an empty page. A poll that has read MAX_ENTRIES without getting back to
-# the mark stops: Reddit is serving more than it ever has. MAX_PAGES is the same
-# backstop in requests, at the 25 a page Reddit serves when it ignores `limit`.
-MAX_ENTRIES = 1200
-MAX_PAGES = MAX_ENTRIES // 25
+# How deep a poll reads. Reddit itself served 3000 entries of 299 subreddits,
+# ~27h, and had more (measured 2026-10-11), so the depth is ours to choose, and
+# it is two depths. Down to the mark — after a restart, a run of 429s, an
+# outage — a poll reads up to CATCHUP_ENTRIES and stops there, and what lies
+# below is lost and alerted like Reddit's floor: a day or so of 300 subreddits,
+# 18–30h depending on how busy they are. Past the mark, the hourly sweep reads
+# SWEEP_ENTRIES in all, twelve pages, as it always has; the narrow feed reads
+# deeper where it matters (JOBS_DEPTH). The page backstop is the same depth in
+# requests, at the 25 a page Reddit serves when it ignores `limit`.
+CATCHUP_ENTRIES = 3000
+SWEEP_ENTRIES = 1200
 # Entries read before an end of the listing counts as Reddit's floor, with what
 # lay below it lost. Short of that, an end is Reddit having a moment — the page
 # after an entry and the pages after the two above it all empty — and the next
@@ -135,21 +143,36 @@ PAGE_WAIT_MAX = 120.0
 # since — removed, deleted — with an empty page, the same as the end of the
 # listing; an entry further up tells the two apart.
 SPARE = 2
-# Once an hour a poll reads on past the mark, down to all Reddit serves. A post
+# Once an hour a poll reads on past the mark, to SWEEP_ENTRIES in all. A post
 # that turns up below where polls stop — approved by a moderator hours after it
 # was written, or from a subreddit missing from the merged listing for a while
-# — is found no other way. Ten pages or so an hour; `late` counts what it finds.
+# — is found no other way. Twelve pages an hour (SWEEP_ENTRIES), ~17h of 197
+# subreddits and 7–13h of 300; `late` counts what it finds.
 SWEEP_EVERY = 3600.0
 # How long the mark may stand still before the admins hear of it: well inside
-# the four to five hours a thousand entries last at two hundred subreddits, so
-# there is still time to do something before posts fall off the end.
+# the day or so a catch-up reads (CATCHUP_ENTRIES), so there is still time to
+# do something before posts fall off the end. The alert says until when, from
+# the pace the last deep read saw.
 STALE_AFTER = max(3600.0, 3 * INTERVAL)
 # Seconds an alert may take to go out before the poll stops waiting for it.
 ALERT_TIMEOUT = 60.0
 # How long a subreddit has to be on the list and absent from everything read
 # since the start before the log names it as maybe private or banned. One page
-# is half an hour of two hundred subreddits, and a quiet one posts once a day.
+# is under an hour of three hundred subreddits, and a quiet one posts once a day.
 MISSING_AFTER = 86400.0
+# The narrow feed: the job-board subreddits, forhire, hiring or jobs in the
+# name, read once more on their own, JOBS_DEPTH seconds back, once an hour. In
+# the week to 2026-10-10 they were 37 of the 197 and gave 154 of the 215 Reddit
+# orders at ~16 posts an hour, and they are where a moderator approves a post
+# hours after it was written: 29 of the 55 posts the reader missed that week
+# were in three of them. The merged listing files such a post under when it
+# was written, below where polls stop, and at 300 subreddits the sweep reaches
+# 7–13h back; a day of the narrow feed is ~4 pages. A safety net, not a reader:
+# no mark of its own and no alert, the claim ledger drops what the merged
+# listing read, and a pass that fails costs nothing but its own depth until the
+# next. 0 turns it off.
+JOBS_DEPTH = int(os.environ.get("REDDIT_JOBS_DEPTH", "86400"))
+_JOBS_NAME = re.compile(r"forhire|hiring|jobs")
 
 # Field names are ours now — one feed, one shape — but a stored `raw` from an
 # older run is replayed through here too, so the alternatives stay.
@@ -365,6 +388,18 @@ class RedditSource:
         # The newest entry the last complete poll saw. A listing whose first page
         # tops out well below it is a stale copy, not news.
         self._top: int | None = None
+        # Entries a second across the list, from the last read hours deep: what
+        # turns CATCHUP_ENTRIES and SWEEP_ENTRIES into hours for the stale-mark
+        # alert and /status. In memory: the first sweep after a restart measures
+        # it again, and until then they say it in entries.
+        self._pace: float | None = None
+        # The narrow feed's next pass is due an hour after this. The first is
+        # half an hour after the start, so it and the main sweep take turns
+        # rather than queue behind each other for the one request slot.
+        self._jobs_at = time.time() - SWEEP_EVERY / 2
+        # When its last complete pass was, and how far back that pass read.
+        self._jobs_done: float | None = None
+        self._jobs_reach: float | None = None
 
     def validate(self) -> None:
         # Checked against the values this module actually holds, not against the
@@ -392,6 +427,13 @@ class RedditSource:
                 f" ({INTERVAL:.0f}) and shorter than the {store.CLAIM_KEEP // 86400}-day"
                 " claim retention — past that an old post is read as new again"
             )
+        if not 0 <= JOBS_DEPTH <= MAX_AGE:
+            # Refused rather than clamped, like the rest: a narrow feed four days
+            # deep would read a day of posts that are too old to be new anyway.
+            raise SystemExit(
+                f"REDDIT_JOBS_DEPTH={JOBS_DEPTH} has to be between 0, which turns the"
+                f" narrow feed off, and REDDIT_MAX_AGE ({MAX_AGE})"
+            )
 
     def titles(self) -> dict[str, str]:
         return {f"{NAME}:{sub}": f"r/{sub}" for sub in reddit_store.subreddits()}
@@ -408,34 +450,63 @@ class RedditSource:
                 last = "с запуска не встречался"
             # No `reddit:sub` key: it is r/sub with a prefix, and /remove and
             # /stats take r/sub. No 👽 either: the heading says Reddit, and on
-            # two hundred lines it was a column of noise.
+            # three hundred lines it was a column of noise.
             lines.append(f"r/{sub} · {last}"
                          f" · добавлен {time.strftime('%d.%m', time.localtime(added_at))}")
         return lines
 
     def legend(self) -> list[str]:
-        return [(f"Через RSS, опрос раз в {registry.span(INTERVAL)}. "
-                 "Добавить — /add r/имя, убрать — /remove r/имя")]
+        lines = [(f"Через RSS, опрос раз в {registry.span(INTERVAL)}. "
+                  "Добавить — /add r/имя, убрать — /remove r/имя")]
+        if JOBS_DEPTH:
+            lines.append(
+                "Сабреддиты с forhire, hiring или jobs в названии раз в час читаются ещё"
+                f" и отдельной лентой на {registry.span(JOBS_DEPTH)} назад: там модераторы"
+                " одобряют посты через часы после публикации."
+            )
+        return lines
 
     def vitals(self) -> list[str]:
         """Under reddit's line in /status: what is wrong first, a line each and
-        marked at its start; then how far the listing is read, and today's
-        requests. The failures only when there were any: "неудачных 0" was a
-        third of the line on every healthy day."""
+        marked at its start; then how far the listing is read and how far back
+        the deep reads reach, the narrow feed, and today's requests. The
+        failures only when there were any: "неудачных 0" was a third of the
+        line on every healthy day."""
         subs = reddit_store.subreddits()
+        now = time.time()
         warnings, head = [], f"сабреддитов {len(subs)} (лимит {MAX_SUBS})"
         if not subs:
             head += " — добавь: /add r/имя"
         elif (covered := reddit_store.covered()) is not None:
             # The one number that says whether posts are being missed: everything
-            # written before it is read, and Reddit forgets past four hours or so.
-            age = time.time() - covered
+            # written before it is read, and a catch-up reads only so far back.
+            age = now - covered
             if age > STALE_AFTER:
                 warnings.append(f"⚠️ прочитано всё только до {registry.span(age)} назад")
             else:
                 head += f" · прочитано всё до {registry.span(age)} назад"
         today = store.day()
         ops = store.platform_stats(today, today).get(NAME, {})
+        lines = [head]
+        if subs and (sweep := self._reach(SWEEP_ENTRIES)) is not None:
+            # In hours, which is what they are asked in: how late a moderator
+            # may approve a post for the sweep to find it, and how long an
+            # outage the catch-up after it reads through.
+            lines.append(f"вглубь: часовой проход ~{registry.span(sweep)},"
+                         f" догонка после простоя ~{registry.span(self._reach(CATCHUP_ENTRIES))}"
+                         f" · ~{round(self._pace * 3600)} постов в час")
+        if subs and JOBS_DEPTH:
+            jobs = sum(bool(_JOBS_NAME.search(sub)) for sub in subs)
+            narrow = f"узкая лента: сабреддитов {jobs}, вглубь на {registry.span(JOBS_DEPTH)}"
+            if self._jobs_done is not None:
+                narrow += f" · последний проход {registry.span(now - self._jobs_done)} назад"
+                if self._jobs_reach is not None:
+                    narrow += f", прочитал на {registry.span(self._jobs_reach)}"
+            if ops.get("jobs_late"):
+                narrow += f" · нашла сегодня {ops['jobs_late']}"
+            if ops.get("jobs_fail"):
+                narrow += f" · неудачных проходов {ops['jobs_fail']}"
+            lines.append(narrow)
         errors = " · ".join(
             f"{kind[4:]}×{n}" for kind, n in sorted(ops.items()) if kind.startswith("err:")
         )
@@ -446,7 +517,15 @@ class RedditSource:
                             + (f" ({html.escape(errors)})" if errors else ""))
         today_line = (f"сегодня: опросов {ops.get('poll', 0)} · страниц {ops.get('pages', 0)}"
                       f" · новых постов {ops.get('fresh', 0)}")
-        return [*warnings, head, today_line]
+        return [*warnings, *lines, today_line]
+
+    def _reach(self, entries: int) -> float | None:
+        """Seconds of the merged listing `entries` entries go back at the pace
+        the last deep read saw, never past REDDIT_MAX_AGE, which nothing older
+        is read within; None before one."""
+        if not self._pace:
+            return None
+        return min(entries / self._pace, float(MAX_AGE))
 
     def owns(self, ref: str) -> bool:
         """`r/x`, `/r/x`, a reddit URL or a `reddit:x` key from /list.
@@ -633,25 +712,28 @@ class RedditSource:
                     await asyncio.sleep(self._next_poll - loop.time())
                 self._next_poll = loop.time() + INTERVAL
                 await self._poll(api, sink)
+                await self._sweep_jobs(api, sink)
 
     async def _poll(self, api: Reddit, sink: Sink) -> None:
         """Read the listing down to where the last complete poll began.
 
         A page is a hundred entries, and between two polls there may have been
-        more: a restart, a run of 429s, a busy evening across two hundred
+        more: a restart, a run of 429s, a busy evening across three hundred
         subreddits. So the poll turns pages — `after` the last entry read —
         until the last OVERLAP entries it read are covered, in a row: not new to
         the claim ledger, and written before the last complete poll began, less
-        SLACK. Only then does it move that mark to its own start. Once an hour
-        it reads on, to the end of what Reddit serves (SWEEP_EVERY).
+        SLACK. Only then does it move that mark to its own start, or at
+        CATCHUP_ENTRIES, which is as deep as it reads. Once an hour it reads on
+        past the mark, to SWEEP_ENTRIES in all (SWEEP_EVERY).
 
         A poll that stops short of the mark for any reason — a page that
         failed, an answer that makes no sense, a listing that ends too soon —
         leaves the mark where it was, and the next one reads the same stretch
         again; the ledger keeps what is read twice from being delivered twice.
-        The one loss is Reddit's floor: a listing that ends FLOOR_AT entries in
-        or deeper, before the mark. The admins hear of it, with the times, so
-        what was lost can be read by hand.
+        The one loss is a mark deeper than a poll reads: a listing that ends
+        FLOOR_AT entries in or deeper, before the mark, or CATCHUP_ENTRIES read
+        without reaching it. The admins hear of it, with the times, so what was
+        lost can be read by hand.
         """
         # Read at every poll, so /add and /remove take effect at the next one
         # without a restart and without a request of their own.
@@ -698,8 +780,15 @@ class RedditSource:
         after, spare = "", []
         fallback = next(iter(subs))
         reached = marked = ended = failed = complete = lost = False
+
+        def depth() -> int:
+            # Down to the mark, whatever it takes up to CATCHUP_ENTRIES; past it,
+            # a sweep reads SWEEP_ENTRIES in all. A catch-up that went deeper
+            # than that is its own sweep.
+            return SWEEP_ENTRIES if marked else CATCHUP_ENTRIES
+
         try:
-            while pages < MAX_PAGES and len(items) < MAX_ENTRIES:
+            while pages < depth() // 25 and len(items) < depth():
                 if not seeded:
                     # Before every page: a poll can take long enough itself to
                     # be the hour the mark stands still.
@@ -896,6 +985,10 @@ class RedditSource:
                             " up only now, and are read now", late)
             if dated:
                 self._depth = now - min(dated)
+            if len(dated) >= 2 * LIMIT and (bottom := _bottom(dated)) < now - SLACK:
+                # Hours deep, a sweep or a catch-up: enough of the listing that
+                # one busy hour does not set the pace for the day.
+                self._pace = len(dated) / (now - bottom)
             if undated:
                 log.warning("%d entries carry no date and were read as new — check the"
                             " feed's shape", undated)
@@ -924,11 +1017,140 @@ class RedditSource:
             self._stale_mark = None
             if lost or expired:
                 store.bump_platform(NAME, "gap")
-                await self._alert_gap(cutoff, dated, len(items), pages, expired, lost)
+                await self._alert_gap(cutoff, dated, len(items), pages, expired, lost, ended)
             if recovered:
                 await self._tell("✅ <b>Reddit снова дочитан</b> до этой минуты."
                                  " Если что-то потеряно, об этом было отдельное сообщение.")
         self._check_missing(subs, now)
+
+    async def _sweep_jobs(self, api: Reddit, sink: Sink) -> None:
+        """Read the narrow feed down to JOBS_DEPTH, once an hour, half an hour
+        off the main sweep.
+
+        Everything it finds goes through the same sink, so the claim ledger
+        drops what the merged listing read already. What is left was missed by
+        it: written before the mark and read only now, counted as `jobs_late`.
+        It moves no mark and raises no alert. A pass that fails half-way has
+        lost nothing the next one will not read, and the next poll makes it
+        again, the way a sweep that failed is made again.
+        """
+        now = time.time()
+        if not JOBS_DEPTH or now - self._jobs_at < SWEEP_EVERY:
+            return
+        subs = reddit_store.subreddits()
+        jobs = {sub: added for sub, added in subs.items() if _JOBS_NAME.search(sub)}
+        if not jobs:
+            self._jobs_at = now
+            return
+        api.subreddits = tuple(jobs)
+        store.bump_platform(NAME, "jobs_pass")
+        # Written before the last complete poll began: what the merged listing
+        # would have read had it been in its place. The rest is merely early.
+        cutoff = (reddit_store.covered() or now) - SLACK
+        floor = now - JOBS_DEPTH
+        oldest_allowed = now - MAX_AGE
+        fallback = next(iter(jobs))
+        read: dict[str, int] = {}
+        dated: list[int] = []
+        after, spare = "", []
+        found = fresh = pages = deep = 0
+        failed = False
+        try:
+            while pages < SWEEP_ENTRIES // 25 and len(read) < SWEEP_ENTRIES:
+                try:
+                    async with self._turn(patience=POLL_PATIENCE):
+                        batch = await api.entries(after)
+                except _Busy:
+                    log.info("the narrow feed waits for Reddit's quiet; the next poll tries again")
+                    failed = True
+                    break
+                except RedditError as exc:
+                    # A fatal too: the merged listing's poll is what takes that
+                    # to the supervisor, and a safety net must not take it there.
+                    self._owe(exc)
+                    log.warning("the narrow feed's page %d failed, the next poll tries"
+                                " again: %s", pages + 1, exc)
+                    failed = True
+                    break
+                finally:
+                    self._count_errors(api)
+                if after and any(read.get(entry.get("id") or "", len(read)) <= read[after]
+                                 for entry in batch):
+                    log.warning("the narrow feed's page after %s repeats the one above it;"
+                                " the next poll tries again", after)
+                    failed = True
+                    break
+                new = [entry for entry in batch if entry.get("id") not in read]
+                if not new:
+                    if after and spare:
+                        # Empty after an entry that has left the listing since,
+                        # or the end of it: the one above tells them apart.
+                        after = spare.pop()
+                        continue
+                    break
+                pages += 1
+                page_dated = 0
+                for item in new:
+                    if item.get("id"):
+                        read[item["id"]] = len(read)
+                    try:
+                        post = normalize(item, fallback)
+                    except Exception:
+                        log.exception("could not read an entry of the narrow feed, skipped")
+                        continue
+                    if post is None:
+                        continue
+                    sub = post.source.split(":", 1)[1]
+                    if sub not in jobs:
+                        log.warning("the narrow feed holds r/%s, which is not one of its"
+                                    " own; the next poll tries again", sub)
+                        failed = True
+                        break
+                    created = post.created_at
+                    if created:
+                        page_dated += 1
+                        dated.append(created)
+                        self._latest[sub] = max(self._latest.get(sub, 0), created)
+                        # Old enough, in a row: the listing is only nearly sorted.
+                        deep = deep + 1 if created < floor else 0
+                        if created < max(jobs[sub], oldest_allowed):
+                            # Not to be read: the merged listing skips it too,
+                            # and counts it, when its polls get that far.
+                            continue
+                    if await sink(post):
+                        if created and created < cutoff:
+                            found += 1
+                        else:
+                            fresh += 1
+                if failed:
+                    break
+                if not page_dated:
+                    log.warning("nothing on the narrow feed's page %d could be dated;"
+                                " the next poll tries again", pages)
+                    failed = True
+                    break
+                if deep >= OVERLAP or not (after := new[-1].get("id") or ""):
+                    break
+                spare = [entry["id"] for entry in new[-1 - SPARE:-1] if entry.get("id")]
+        finally:
+            if pages:
+                store.bump_platform(NAME, "pages", pages)
+                store.bump_platform(NAME, "fetched", len(read))
+            if fresh:
+                store.bump_platform(NAME, "fresh", fresh)
+            if found:
+                store.bump_platform(NAME, "jobs_late", found)
+                log.warning("the narrow feed found %d posts written before the last"
+                            " complete poll began, and they are read now", found)
+            if failed:
+                store.bump_platform(NAME, "jobs_fail")
+        if failed:
+            return
+        self._jobs_at = self._jobs_done = now
+        self._jobs_reach = now - bottom if (bottom := _bottom(dated)) else None
+        log.info("narrow feed: %d new of %d fetched in %d page(s) from %d subreddits,"
+                 " %s back", found + fresh, len(read), pages, len(jobs),
+                 registry.span(self._jobs_reach or 0))
 
     async def _mind_the_mark(self, now: float, mark: int) -> None:
         """Tell the admins once that the mark has stood still for STALE_AFTER:
@@ -938,33 +1160,44 @@ class RedditSource:
         self._stale_mark = mark
         log.error("no complete poll for %s (since %s): every one since failed or did"
                   " not run", registry.span(now - mark), _when(mark))
+        if (reach := self._reach(CATCHUP_ENTRIES)) is None:
+            # No deep read since the start to measure the pace by.
+            until = (f" Первый удачный опрос дочитает пропущенное, если оно уложится в"
+                     f" {CATCHUP_ENTRIES} постов ленты.")
+        else:
+            # A catch-up that starts at T reads back to T - reach, so it gets
+            # back to the mark if it starts by mark + reach.
+            until = (f" Первый удачный опрос дочитает пропущенное, если начнётся до"
+                     f" {_when(mark + reach)}: {CATCHUP_ENTRIES} постов ленты — это"
+                     f" ~{registry.span(reach)} при нынешних"
+                     f" ~{round(self._pace * 3600)} постах в час.")
         await self._tell(
             "⚠️ <b>Reddit не дочитывается</b>\n"
             f"Последний полный опрос был {registry.span(now - mark)} назад"
-            f" ({_when(mark)}), каждый после него обрывался или не начинался. Первый"
-            " удачный дочитает пропущенное, пока лента его помнит: на двухстах"
-            " сабреддитах это часа четыре.\n\nПодробности: /status"
+            f" ({_when(mark)}), каждый после него обрывался или не начинался.{until}"
+            " Что окажется глубже, придёт отдельным алертом с временем."
+            "\n\nПодробности: /status"
         )
 
     async def _alert_gap(self, cutoff: float, dated: list[int], entries: int, pages: int,
-                         expired: int, at_floor: bool) -> None:
+                         expired: int, at_floor: bool, ended: bool = True) -> None:
         """What a complete poll could not read, with the times, so it can be read
         by hand. Every time: a loss is never one too many to hear about."""
         lines = []
         if at_floor:
-            # Where the listing ran out: the middle of the last entries read,
-            # so that one entry hours out of place does not move it.
-            last = sorted(dated[-OVERLAP:])
-            bottom = last[len(last) // 2] if last else None
+            # Where the read ran out: the listing's end, or CATCHUP_ENTRIES.
+            bottom = _bottom(dated)
             if bottom and bottom > cutoff:
                 window = f"с {_when(cutoff)} по {_when(bottom)}"
                 where = f"между {_when(cutoff)} и {_when(bottom)}"
             else:
                 window = where = "до этого опроса — точнее не определить"
-            log.error("read %d pages, %d entries, and the listing ended before the last"
-                      " complete poll: posts written %s are lost", pages, entries, window)
+            log.error("read %d pages, %d entries, and %s before the last complete poll:"
+                      " posts written %s are lost", pages, entries,
+                      "the listing ended" if ended else "stopped at CATCHUP_ENTRIES", window)
+            what = "всё, что отдаёт Reddit" if ended else "до предела догонки после простоя"
             lines.append(
-                f"Опрос пролистал всё, что отдаёт Reddit — {pages} стр., {entries} постов, —"
+                f"Опрос пролистал {what} — {pages} стр., {entries} постов, —"
                 f" и не дошёл до прошлого полного опроса. Не прочитаны посты, написанные"
                 f" {where}."
             )
@@ -1017,6 +1250,13 @@ def _verdict(reached: bool, marked: bool, ended: bool, failed: bool, entries: in
     floor = not (reached or failed) and entries >= FLOOR_AT
     complete = marked or (not failed and (reached or tail or floor))
     return complete, complete and not (reached or tail or marked)
+
+
+def _bottom(dated: list[int]) -> int | None:
+    """Where a read ended: the middle of the last OVERLAP entries it dated, so
+    that one entry hours out of place does not move it."""
+    last = sorted(dated[-OVERLAP:])
+    return last[len(last) // 2] if last else None
 
 
 def _when(at: float) -> str:
