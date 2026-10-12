@@ -8986,20 +8986,28 @@ def test_a_fuzzy_repost_says_which_order_and_how_close():
 # Pairs of posts that dedup has to fold into one card or keep apart, each the
 # shape of a pair from the week of 4–10 October, written anew: the real ones
 # are people's messages. `same` is the truth, one order or two; `folds` is what
-# the bot does with the pair today, and `how` names the pass that folds it.
-# Where the two disagree the case is a known miss, not a target the check sets:
-# one order on two cards the bot does not catch yet, or two orders on one card.
+# the bot does with the pair today, and `how` names the pass that folds it:
+# "collapse" for the text hash before stage 2, "hash" for the same hash after
+# it (where a vacancy is matched, since it skips the first), "fuzzy" for the
+# match on what stage 2 made of the post. Where `same` and `folds` disagree
+# the case is a known miss, not a target the check sets: one order on two
+# cards the bot does not catch yet, or two orders on one card.
 #
 # A change to dedup is meant to flip `folds` on the cases it fixes and on no
 # others. A case of two orders that is kept apart today must stay apart: that
-# fold loses an order without a trace, where a missed repost costs one more
-# card.
+# fold leaves the second order as one more link on the first one's card, with
+# nothing on the card about it, where a missed repost costs one more card.
+# The cases of two orders whose posts share a header, a boilerplate or a title
+# differ today only in what stage 2 made of them; they are there for a rule
+# that reads the posts' own text too. `card`, where it is given, is the tier
+# the first card ends with: the tier decides where a card goes, and a fold
+# never moves it.
 DEDUP_BOOKING = (
     "Looking for a dev to build a booking site for a physio clinic",
-    "We run two physio clinics and book everything by phone. Need a small site where"
-    " patients pick a therapist, a slot and pay a deposit online; staff see the day in"
-    " a calendar. Happy with WordPress or something custom. Budget around $2k, would"
-    " like it live within a month.",
+    ("We run two physio clinics and book everything by phone. Need a small site where"
+     " patients pick a therapist, a slot and pay a deposit online; staff see the day in"
+     " a calendar. Happy with WordPress or something custom. Budget around $2k, would"
+     " like it live within a month."),
 )
 DEDUP_BOOKING_ANSWER = {
     "title": "Сайт онлайн-записи для физиоклиники", "stack": ["WordPress"],
@@ -9044,6 +9052,24 @@ DEDUP_BOILERPLATE = (
     " fill one profile, we send it only to the companies you pick, and you hear back"
     " within five working days."
 )
+DEDUP_FOOTER = (
+    "\n\n➖➖➖\n📌 Разместить заказ: @orders_admin\n💬 Чат фрилансеров: @freelance_chat"
+    "\n🔔 Подпишись, чтобы не пропустить новые заказы\n⭐ Отзывы о канале: @orders_reviews"
+    "\n📈 Реклама в канале: @orders_ads"
+)
+DEDUP_ABOUT = (
+    "Brightloop | Contract | Remote (EU)\n\nBrightloop (https://brightloop.example) builds"
+    " route planning for regional delivery fleets. We are 14 people, profitable, and fully"
+    " remote across EU time zones. We hire contractors for well-scoped projects of two to"
+    " four months, paid weekly, with a single point of contact on our side. Apply with a"
+    " short note and links to past work: https://brightloop.example/careers"
+)
+DEDUP_LEVELS = {
+    level: DEDUP_VACANCY.replace("аналитик данных (CRM-кампании)",
+                                 f"{level}-аналитик данных (CRM-кампании)")
+    .replace("от 2 лет", f"от {years} лет").replace("до 260 000 ₽", f"до {pay} ₽")
+    for level, years, pay in (("middle", 2, "260 000"), ("senior", 5, "380 000"))
+}
 DEDUP_SHOPIFY = (
     "We sell handmade candles on WooCommerce, 400 products and 3 years of orders. Need"
     " everything moved to Shopify with redirects so we keep our search traffic, plus our"
@@ -9053,17 +9079,23 @@ DEDUP_SHOPIFY = (
 
 
 def _copy(source: str, author: str, text: str, answer: dict, after: int = 0,
-          tier: str = "a", title_only: bool = False) -> dict:
+          tier: str = "a", title_only: bool = False, client: str | None = None,
+          author_id: str | None = "") -> dict:
     """One post of a dedup case: where, by whom, `after` seconds past the one
-    before it, and what stage 2 answers for it."""
+    before it, and what stage 2 answers for it, `client` included. The author's
+    id is the handle unless given; None is a channel's own post or an anonymous
+    admin, which have none."""
+    if author_id == "":
+        author_id = author.removeprefix("@").removeprefix("u/").lower()
     return {"source": source, "author": author, "text": text, "answer": answer,
-            "after": after, "tier": tier, "title_only": title_only}
+            "after": after, "tier": tier, "title_only": title_only, "client": client,
+            "author_id": author_id}
 
 
 DEDUP_CASES = [
     # One order, folded today: whatever changes, these stay one card.
     {"name": "the same message in another chat an hour later",
-     "same": True, "folds": True, "how": "hash",
+     "same": True, "folds": True, "how": "collapse",
      "copies": [_copy(f"telegram:-100{n}", "@nails_studio", after=3600 * (n - 1),
                       text="Нужен бот записи в студию маникюра: aiogram, оплата ЮKassa,"
                            " напоминание за день. Бюджет 35 000 ₽, срок две недели.",
@@ -9085,6 +9117,36 @@ DEDUP_CASES = [
                {"title": "Telegram-бот для предзаказа кофе", "stack": ["Telegram Bot API"],
                 "description": "Бот для предзаказа и оплаты кофе, бариста получает уведомление."},
                after=1200)]},
+    # Forwarded into another chat, where the reader names whoever forwarded it.
+    {"name": "a short order forwarded by someone else",
+     "same": True, "folds": True, "how": "collapse",
+     "copies": [
+         _copy("telegram:-1010", "@lena_cakes",
+               "Нужен лендинг для кондитерской, бюджет 20 000 ₽, пишите @lena_cakes",
+               {"title": "Лендинг для кондитерской", "stack": [],
+                "description": "Одностраничный сайт для кондитерской, бюджет 20 000 ₽."},
+               client="@lena_cakes"),
+         _copy("telegram:-1011", "@chat_helper",
+               "Нужен лендинг для кондитерской, бюджет 20 000 ₽, пишите @lena_cakes",
+               {"title": "Лендинг для кондитерской", "stack": [],
+                "description": "Одностраничный сайт для кондитерской, бюджет 20 000 ₽."},
+               after=2400, client="@lena_cakes")]},
+    # The first copy has nothing stage 2 can quote as a deliverable, so its card
+    # went to private chats alone. The full copy is folded into it, and the
+    # orders' topic never sees the order.
+    {"name": "an order read as doubtful first, then posted in full",
+     "same": True, "folds": True, "how": "fuzzy", "card": "b",
+     "copies": [
+         _copy("telegram:-1009", "@coffee_point",
+               "Кто сделает телеграм-бота для кофейни? Предзаказ и оплата, подробности в лс",
+               {"title": "Telegram-бот предзаказа для кофейни", "stack": ["Telegram Bot API"],
+                "description": "Бот для предзаказа и оплаты в кофейне."}, tier="b"),
+         _copy("telegram:-1009", "@coffee_point",
+               "Нужен телеграм-бот для кофейни: гость выбирает напитки, платит в боте, бариста"
+               " получает уведомление о заказе. Бюджет 40 000 ₽, пишите @coffee_point",
+               {"title": "Telegram-бот предзаказа кофе", "stack": ["Telegram Bot API"],
+                "description": "Бот для предзаказа и оплаты кофе, бариста получает уведомление"
+                               " о заказе. Бюджет 40 000 ₽."}, after=1800)]},
     # Two orders, kept apart today. Each is what a looser rule folds first.
     {"name": "a job board's template, two roles at one company",
      "same": False, "folds": False,
@@ -9132,9 +9194,13 @@ DEDUP_CASES = [
                         "- Greenplum или ClickHouse")
                .replace("- Анализ триггерных рассылок и пилотов",
                         "- Описание и моделирование витрин"),
-               {"title": "Аналитик DWH", "stack": ["SQL", "Greenplum", "ClickHouse"],
-                "description": "Проектирование витрин данных для сети магазинов, SQL,"
-                               " Greenplum."}, after=60, tier="v")]},
+               {"title": "Аналитик хранилища данных (DWH)",
+                "stack": ["SQL", "Greenplum", "ClickHouse"],
+                "description": "Сеть магазинов бытовой техники ищет аналитика хранилища данных"
+                               " в команду маркетинговой аналитики: проектирование и описание"
+                               " витрин, моделирование данных, регулярная отчётность. Нужны SQL"
+                               " с оконными функциями, Greenplum или ClickHouse, Python."
+                               " Удалённо по РФ и РБ, до 260 000 ₽."}, after=60, tier="v")]},
     {"name": "two posters, a title that says nothing",
      "same": False, "folds": False,
      "copies": [
@@ -9166,15 +9232,76 @@ DEDUP_CASES = [
                {"title": "Python: CRM на Django для стоматологий", "stack": ["Python", "Django"],
                 "description": "CRM на Django для сети стоматологий: записи и счета."},
                after=1800)]},
+    # Stage 2 guesses the same task for both from the title alone, so only the
+    # rule that a title-only listing folds by its text keeps them apart.
     {"name": "one role at two employers, a listing that is only a title",
      "same": False, "folds": False,
      "copies": [
-         _copy("mail:li:1", "Contract Python Developer",
+         _copy("mail:li:1", "Acme Widgets",
                "Contract Python Developer\nAcme Widgets\nBerlin, Germany",
-               {"title": "", "stack": [], "description": ""}, title_only=True),
-         _copy("mail:li:1", "Contract Python Developer",
+               {"title": "Python-разработчик на контракт", "stack": ["Python"],
+                "description": "Контракт для Python-разработчика в Германии."}, title_only=True,
+               author_id="li/acme widgets"),
+         _copy("mail:li:1", "Beta Gears",
                "Contract Python Developer\nBeta Gears\nMunich, Germany",
-               {"title": "", "stack": [], "description": ""}, after=300, title_only=True)]},
+               {"title": "Python-разработчик на контракт", "stack": ["Python"],
+                "description": "Контракт для Python-разработчика в Германии."},
+               after=300, title_only=True, author_id="li/beta gears")]},
+    {"name": "one company's two contract roles in one Hacker News thread",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("hn:freelancer", "brightloop_ops",
+               DEDUP_ABOUT + "\n\nContract Rust engineer: speed up our route solver and move"
+               " its hot paths from Python to Rust with PyO3.",
+               {"title": "Rust: ускорить планировщик маршрутов",
+                "stack": ["Rust", "Python", "PyO3"],
+                "description": "Контракт на 2–4 месяца: ускорить планировщик маршрутов и"
+                               " перенести горячие участки с Python на Rust через PyO3."}),
+         _copy("hn:freelancer", "brightloop_ops",
+               DEDUP_ABOUT + "\n\nContract data engineer: move our nightly batch from cron"
+               " scripts to Dagster, with tests and alerts.",
+               {"title": "Перенос ночной обработки данных на Dagster",
+                "stack": ["Python", "Dagster"],
+                "description": "Контракт на 2–4 месяца: перенести ночные пакетные задачи с cron"
+                               " на Dagster, добавить тесты и оповещения."}, after=600)]},
+    # A channel's own posts carry no author id, and every one of them ends with
+    # the channel's footer.
+    {"name": "one channel's two orders under its footer",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("telegram:-1014", "@freelance_orders_ru",
+               "Нужен парсер Авито по выдаче недвижимости в Google Таблицы, бюджет 10 000 ₽,"
+               " пишите @realty_ivan" + DEDUP_FOOTER,
+               {"title": "Парсер Авито в Google Таблицы", "stack": ["Python", "Google Sheets"],
+                "description": "Парсер объявлений недвижимости с Авито с выгрузкой в Google"
+                               " Таблицы, бюджет 10 000 ₽."}, client="@realty_ivan",
+               author_id=None),
+         _copy("telegram:-1014", "@freelance_orders_ru",
+               "Сделать сайт-визитку для автосервиса на Tilda, бюджет 15 000 ₽, пишите"
+               " @auto_service_spb" + DEDUP_FOOTER,
+               {"title": "Сайт-визитка автосервиса на Tilda", "stack": ["Tilda"],
+                "description": "Сайт-визитка для автосервиса на Tilda, бюджет 15 000 ₽."},
+               after=1200, client="@auto_service_spb", author_id=None)]},
+    # Only the window keeps these apart: the same client and template, the next
+    # piece of work a day and a half later. An hour apart they are folded (see
+    # the case of two tasks below).
+    {"name": "a regular client's next task on the same template",
+     "same": False, "folds": False,
+     "copies": [
+         _copy("telegram:-1013", "@tilda_store",
+               "Нужна доработка магазина на Tilda: добавить раздел «Акции» и фильтр по размеру."
+               " Бюджет 6 000 ₽, срок 2 дня. Пишите @tilda_store",
+               {"title": "Доработка магазина на Tilda: раздел акций и фильтр", "stack": ["Tilda"],
+                "description": "Добавить в магазин на Tilda раздел «Акции» и фильтр по размеру,"
+                               " бюджет 6 000 ₽, срок 2 дня."}, client="@tilda_store"),
+         _copy("telegram:-1013", "@tilda_store",
+               "Нужна доработка магазина на Tilda: добавить раздел «Новинки» и сортировку по"
+               " цене. Бюджет 6 000 ₽, срок 2 дня. Пишите @tilda_store",
+               {"title": "Доработка магазина на Tilda: раздел новинок и сортировка",
+                "stack": ["Tilda"],
+                "description": "Добавить в магазин на Tilda раздел «Новинки» и сортировку по цене,"
+                               " бюджет 6 000 ₽, срок 2 дня."}, after=30 * 3600,
+               client="@tilda_store")]},
     # Two orders on one card today.
     {"name": "two posters, one bare title",
      "same": False, "folds": True, "how": "hash",
@@ -9197,6 +9324,81 @@ DEDUP_CASES = [
                {"title": "Go-разработчик на проект", "stack": ["Go"],
                 "description": "Проектная работа для Go-разработчика, удалённо, 250 000 ₽."},
                after=900)]},
+    # Two roles at one employer: the team still reaches the right employer,
+    # but the card names one role of the two.
+    {"name": "one recruiter's template, a middle and a senior role",
+     "same": False, "folds": True, "how": "fuzzy",
+     "copies": [
+         _copy("telegram:-1016", "@hr_people", DEDUP_LEVELS["middle"],
+               dict(DEDUP_VACANCY_ANSWER, title="Middle-аналитик данных CRM-кампаний"),
+               tier="v", client="@hr_example_ru"),
+         _copy("telegram:-1016", "@hr_people", DEDUP_LEVELS["senior"],
+               dict(DEDUP_VACANCY_ANSWER, title="Senior-аналитик данных CRM-кампаний",
+                    description=DEDUP_VACANCY_ANSWER["description"]
+                    .replace("Нужны SQL", "Опыт от 5 лет, нужны SQL")
+                    .replace("до 260 000 ₽", "до 380 000 ₽")),
+               after=300, tier="v", client="@hr_example_ru")]},
+    {"name": "one recruiter's template, two roles two lines apart",
+     "same": False, "folds": True, "how": "fuzzy",
+     "copies": [
+         _copy("telegram:-1018", "@hr_people", DEDUP_VACANCY, DEDUP_VACANCY_ANSWER, tier="v",
+               client="@hr_example_ru"),
+         _copy("telegram:-1018", "@hr_people",
+               DEDUP_VACANCY.replace("аналитик данных (CRM-кампании)", "аналитик хранилища (DWH)")
+               .replace("- Опыт аналитики CRM-кампаний от 2 лет",
+                        "- Опыт проектирования витрин от 2 лет"),
+               {"title": "Аналитик хранилища данных (DWH)", "stack": ["SQL", "Python", "pandas"],
+                "description": "Сеть магазинов бытовой техники ищет аналитика хранилища данных в"
+                               " команду маркетинговой аналитики: проектирование витрин, анализ"
+                               " рассылок и пилотов, требования к доработкам CRM, регулярная"
+                               " отчётность. Нужны SQL с оконными функциями, Python и pandas,"
+                               " опыт A/B-тестов. Удалённо по РФ и РБ, до 260 000 ₽."},
+               after=300, tier="v", client="@hr_example_ru")]},
+    {"name": "one client's two tasks on one template, an hour apart",
+     "same": False, "folds": True, "how": "fuzzy",
+     "copies": [
+         _copy("telegram:-1017", "@tilda_shop",
+               "Нужна доработка магазина на Tilda: добавить раздел «Акции» и фильтр по размеру."
+               " Бюджет 6 000 ₽, срок 2 дня. Пишите @tilda_shop",
+               {"title": "Доработка магазина на Tilda: раздел акций и фильтр", "stack": ["Tilda"],
+                "description": "Добавить в магазин на Tilda раздел «Акции» и фильтр по размеру,"
+                               " бюджет 6 000 ₽, срок 2 дня."}, client="@tilda_shop"),
+         _copy("telegram:-1017", "@tilda_shop",
+               "Нужна доработка магазина на Tilda: добавить раздел «Новинки» и сортировку по"
+               " цене. Бюджет 6 000 ₽, срок 2 дня. Пишите @tilda_shop",
+               {"title": "Доработка магазина на Tilda: раздел новинок и сортировка",
+                "stack": ["Tilda"],
+                "description": "Добавить в магазин на Tilda раздел «Новинки» и сортировку по цене,"
+                               " бюджет 6 000 ₽, срок 2 дня."}, after=3600,
+               client="@tilda_shop")]},
+    # A freelance exchange's feed: one title for two projects, and only the
+    # link and the budget tell them apart.
+    {"name": "an exchange feed's two projects under one generic title",
+     "same": False, "folds": True, "how": "fuzzy",
+     "copies": [
+         _copy("telegram:-1012", "@freelance_feed",
+               "Доработка сайта на WordPress\nБюджет: 15 000 ₽\n"
+               "https://freelance.example/projects/5512345",
+               {"title": "Доработка сайта на WordPress", "stack": ["WordPress"],
+                "description": "Доработка существующего сайта на WordPress, бюджет 15 000 ₽."},
+               author_id=None),
+         _copy("telegram:-1012", "@freelance_feed",
+               "Доработка сайта на WordPress\nБюджет: 8 000 ₽\n"
+               "https://freelance.example/projects/5512399",
+               {"title": "Доработка сайта на WordPress", "stack": ["WordPress"],
+                "description": "Доработка существующего сайта на WordPress, бюджет 8 000 ₽."},
+               after=900, author_id=None)]},
+    # A link post has no body in the feed, and the reader drops its link: the
+    # one thing that tells one agency's two jobs apart.
+    {"name": "one Reddit account, two link posts under one title",
+     "same": False, "folds": True, "how": "collapse",
+     "copies": [
+         _copy("reddit:forhire", "u/staffing_desk", "[Hiring] React developer, contract",
+               {"title": "React-разработчик на контракт", "stack": ["React"],
+                "description": ""}),
+         _copy("reddit:forhire", "u/staffing_desk", "[Hiring] React developer, contract",
+               {"title": "React-разработчик на контракт", "stack": ["React"],
+                "description": ""}, after=5400)]},
     # One order on two cards today.
     {"name": "a Reddit crosspost that is only the title, after the post",
      "same": True, "folds": False,
@@ -9206,14 +9408,18 @@ DEDUP_CASES = [
          _copy("reddit:webdevjobs", "u/physio_two", DEDUP_BOOKING[0],
                DEDUP_BOOKING_TITLE_ANSWER, after=120)]},
     # The usual order of the two: the crosspost reaches its feed first. The
-    # card it made has nothing but the title on it.
+    # card it made has nothing but the title on it, and nothing stage 2 can
+    # quote as a deliverable, so it went to private chats alone.
     {"name": "a Reddit crosspost that is only the title, before the post",
-     "same": True, "folds": False,
+     "same": True, "folds": False, "card": "b",
      "copies": [
          _copy("reddit:webdevjobs", "u/physio_three", DEDUP_BOOKING[0],
-               DEDUP_BOOKING_TITLE_ANSWER),
+               DEDUP_BOOKING_TITLE_ANSWER, tier="b"),
          _copy("reddit:forhire", "u/physio_three", "\n\n".join(DEDUP_BOOKING),
                DEDUP_BOOKING_ANSWER, after=120)]},
+    # Kept apart twice over today: the two are on different sides of the
+    # vacancies' feed, and the title's parse is as far from the post's as in
+    # the case above. It tests the side rule only once that case is folded.
     {"name": "a bare-title crosspost read as a vacancy, the post as an order",
      "same": True, "folds": False,
      "copies": [
@@ -9249,8 +9455,10 @@ DEDUP_CASES = [
                 "description": "Удалённая вакансия аналитика CRM-рассылок для ритейла,"
                                " до 260 000 ₽."}, after=60, tier="v")]},
     # Stage 2 wrote two long descriptions of one vacancy, close enough to fold
-    # by eye. Past 200 characters SequenceMatcher treats the commonest letters
-    # as noise, and the ratio it reports for these two is half the real one.
+    # by eye. SequenceMatcher indexes the newer of the two, and once that runs
+    # to 200 characters it drops as noise every letter found in more than one
+    # percent of it, here half of them: the ratio it reports for these two is
+    # about half the real one.
     {"name": "a reworded repost whose parse runs past 200 characters",
      "same": True, "folds": False,
      "copies": [
@@ -9286,38 +9494,49 @@ DEDUP_CASES = [
 ]
 
 
-def _dedup_case(case: dict) -> list[dict]:
+def _dedup_case(case: dict) -> tuple[list[dict], list[int], str]:
     """Every copy of a case through the pipeline, oldest first, into a database
     of its own: a case's posts are folded into each other or into nothing.
-    Returns each copy's journal row."""
-    answers = {}
-    for c in case["copies"]:
-        reject = "vacancy" if c["tier"] == "v" else None
-        answers[c["text"]] = dict(c["answer"], is_order=True, reject=reject, dev_evidence=None,
-                                  tier=c["tier"], client=None)
+    Returns each copy's journal row, the orders whose card was sent and the
+    tier the first card ends with."""
+    current = {}
 
     async def fake_parse(context, candidate, about=""):
-        return dict(answers[candidate])
+        # Two copies of one text may be read differently, so the answer is
+        # the copy's own, not looked up by its text.
+        c = current["copy"]
+        assert candidate == c["text"], (case["name"], candidate)
+        reject = "vacancy" if c["tier"] == "v" else None
+        return dict(c["answer"], is_order=True, reject=reject, dev_evidence=None,
+                    tier=c["tier"], client=c["client"])
 
     rows, sent = [], []
-    saved = llm.parse
+    # The bars as they ship, whatever the shell says: the table is today's.
+    settings = ("dedup_window", "dedup_ratio", "dedup_ratio_client", "dedup_overlap",
+                "dedup_scan")
+    saved = llm.parse, [getattr(cfg, name) for name in settings]
     llm.parse = fake_parse
+    for name, value in zip(settings, (86400, 0.72, 0.6, 0.34, 600)):
+        setattr(cfg, name, value)
     try:
         with other_database(":memory:"), wired(sent):
             for n, c in enumerate(case["copies"]):
+                current["copy"] = c
                 # The copy before was posted `after` seconds ago.
                 store.conn().execute("UPDATE orders SET created_at = created_at - ?",
                                      (c["after"],))
                 store.conn().commit()
-                who = c["author"].removeprefix("@").removeprefix("u/").lower()
                 one = Post(source=c["source"], external_id=str(n), text=c["text"],
                            url=f"https://example.org/{case['name']}/{n}", author=c["author"],
-                           author_id=who, title_only=c["title_only"])
+                           author_id=c["author_id"], title_only=c["title_only"])
                 asyncio.run(pipeline._handle(one))
                 rows.append(journalled(one.source, one.external_id))
+            card = json.loads(store.get_order(rows[0]["order_id"])["payload"]).get("tier")
     finally:
-        llm.parse = saved
-    return rows
+        llm.parse = saved[0]
+        for name, value in zip(settings, saved[1]):
+            setattr(cfg, name, value)
+    return rows, sent, card
 
 
 def test_dedup_folds_the_cases_of_the_table_as_it_says():
@@ -9325,18 +9544,36 @@ def test_dedup_folds_the_cases_of_the_table_as_it_says():
     flips a case must flip it in the table too, and a case of two orders kept
     apart today is never folded by one."""
     assert len({c["name"] for c in DEDUP_CASES}) == len(DEDUP_CASES)
+    # The pairs of orders folded into one card today are the known ones; the
+    # table takes no new one, whatever its `folds` says.
+    assert {c["name"] for c in DEDUP_CASES if c["folds"] and not c["same"]} <= {
+        "two posters, one bare title", "one poster's short template, two stacks",
+        "one recruiter's template, a middle and a senior role",
+        "one recruiter's template, two roles two lines apart",
+        "one client's two tasks on one template, an hour apart",
+        "an exchange feed's two projects under one generic title",
+        "one Reddit account, two link posts under one title"}
     wrong = []
     for case in DEDUP_CASES:
-        rows = _dedup_case(case)
+        rows, sent, card = _dedup_case(case)
         assert rows[0]["outcome"] == "order", (case["name"], rows[0])
-        folded = [r["dup"] for r in rows[1:] if r["outcome"] == "dup"]
         assert all(r["outcome"] in ("order", "dup") for r in rows), (case["name"], rows)
-        if bool(folded) != case["folds"]:
+        assert sent == [r["order_id"] for r in rows if r["outcome"] == "order"], (case["name"],
+                                                                                   sent, rows)
+        folded = [r["dup"] for r in rows[1:] if r["outcome"] == "dup"]
+        if folded and not case["same"] and not case["folds"]:
+            wrong.append(f"{case['name']}: two orders folded into one card, which hides the"
+                         " second; that is a regression, not a change to the table")
+        elif bool(folded) != case["folds"]:
             wrong.append(f"{case['name']}: {'folded' if folded else 'two cards'},"
                          f" the table says {'folded' if case['folds'] else 'two cards'}")
         elif folded:
             assert all(d["order"] == rows[0]["order_id"] for d in folded), (case["name"], rows)
-            assert {d["how"] for d in folded} == {case["how"]}, (case["name"], folded)
+            how = {"collapse" if d.get("before_stage_2") else d["how"] for d in folded}
+            assert how == {case["how"]}, (case["name"], folded)
+        if card != case.get("card", card):
+            wrong.append(f"{case['name']}: the card ends in tier {card},"
+                         f" the table says {case['card']}")
     assert not wrong, "\n".join(wrong)
 
 
