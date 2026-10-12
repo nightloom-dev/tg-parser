@@ -991,13 +991,15 @@ The same order shows up more than once: copied between chats, bumped the next
 morning, or — the case that used to slip through — deleted and posted again a
 few hours later. A reposted message carries a new id and a new link, so nothing
 upstream recognises it, and `DEDUP_WINDOW` used to forget it after 30 minutes.
-It is a day now, and the matching runs in three passes, cheapest first:
+It is a day now, and the matching runs in five passes, cheapest first:
 
 | Pass | Catches | Cost |
 |---|---|---|
 | `text_hash` of the message | a verbatim repost, incl. deleted-and-resent | one indexed lookup, **before** stage 2 |
 | stemmed word overlap | throws out everything unrelated | a set intersection per candidate |
 | `SequenceMatcher` on the parsed fields | a repost that was reworded | full ratio, only on what survived |
+| `title`, the author's own orders | a Reddit crosspost that is only its title | one query of the author's day |
+| `text`, the author's own orders | the author's post again, a line changed or under a new title | a ratio per order of that author |
 
 The first pass is the one that pays for itself: an exact repost is folded into
 its original without the expensive model ever seeing it again. It hashes word
@@ -1007,8 +1009,15 @@ through to the fuzzy passes. Reddit closes every post in its feed with
 "submitted by /u/… to r/… [link] [comments]", the one line that differs when
 the same post goes up in several subreddits; the reader cuts it off
 (`rss.unsigned`), so the copies hash as one and are folded before stage 2.
-A crosspost made with Reddit's own button can arrive with no body, only its
-title, and the hash does not match that to the original.
+
+A post short enough to be a bare title — under 12 words, with no handle,
+link, address or phone in it — is folded by its words only into its own
+author's order, or, where nobody is named, as in a channel's own posts, into
+one from the same feed (`dedup.faceless`). Two recruiters post the same
+"[Hiring] Backend Engineer" for two jobs, and stage 2 makes the same title of
+both, so the fuzzy pass holds such a post to the same rule. A short order
+forwarded into another chat names its client, and is folded whoever forwarded
+it.
 
 The middle pass exists because `SequenceMatcher`'s own cheap bound is useless
 here — it compares character counts, and two unrelated Russian orders of similar
@@ -1017,9 +1026,50 @@ characters of each word (enough to survive Russian case endings) puts unrelated
 orders under 0.3 and real reposts over 0.5, which is what makes scanning a day
 of orders cost ~2 ms instead of ~150 ms.
 
-The last pass takes `DEDUP_RATIO_CLIENT` (0.6) instead of `DEDUP_RATIO` (0.72)
+The fuzzy pass takes `DEDUP_RATIO_CLIENT` (0.6) instead of `DEDUP_RATIO` (0.72)
 when both orders name the same client: one person reposting their own task
-rewrites more of it than a copy-paste between two chats does.
+rewrites more of it than a copy-paste between two chats does. It folds nothing
+the posts themselves tell apart (`dedup.vetoed`): a number where the other
+has another (a budget, a salary, years of experience), links to two different
+places, or two known stacks with nothing in common. A template that a client,
+a recruiter or an exchange's feed fills in twice reads alike to the ratio,
+and those are what its blanks are filled with.
+
+The last two passes are about the author, by the account (`Post.author_key`),
+never by `client` or a display name, and never for a post that has no author
+(`dedup.same_author`):
+
+* **`title`** — on Reddit, a crosspost made with Reddit's own button arrives
+  with no body, only its title, often minutes before the post it copies. Same
+  author, same title with its `[Hiring]`-style tags left out, one of the two
+  bare: one order. A bare copy after the post goes into the post's card on
+  either side of the vacancies' line — a title alone reads as a vacancy as
+  often as not, and the post says what the work is. A post that two cards
+  would take goes to neither.
+* **`text`** — the author's own post again: both 300 characters or longer,
+  alike word for word at 0.9 or more (on Reddit without the title, which is
+  what a crosspost changes), no link of one missing from the other, and no
+  number replaced. A short template whose one line changes is never this, and
+  neither is a recruiter's second role on the same template with another
+  salary.
+
+A fold keeps the card that went out first — unless the post folded in makes a
+better one (`pipeline._better`): the post with a body, for the card its bare
+crosspost made, or a clean copy of an order whose first copy was doubtful and
+went to private chats alone (tier b). That post **takes the order over**
+(`store.take_over`): its fields, text and hash become the order's, it gets the
+score and the draft the order's tier is due, its card goes wherever that tier
+goes and it has not been yet, and the copies already out are drawn again from
+it, with every link and the «Отписал» they had. A score or a draft the first
+copy was still waiting on lands on nothing (`update_payload(..., text=)`).
+
+What each pass catches and what it must not fold is a table in the
+self-check, `DEDUP_CASES`: pairs of posts in the shapes a real week had, one
+order or two, each run through the pipeline. Three pairs of two orders are
+still folded into one card there — two roles on one template that differ in
+two lines and no number, one client's two tasks on one template within the
+hour, and two Reddit link posts under one title, whose link the reader drops —
+since nothing in the posts tells them apart.
 
 A repost never re-sends a card. It is appended to the original's link list and
 the card already sent is edited in place — which matters most exactly when the

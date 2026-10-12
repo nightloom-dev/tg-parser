@@ -309,7 +309,7 @@ async def _collapse(post: Post, text_hash: str) -> bool:
     the vacancy's card it would never reach the orders' feed. A vacancy repost
     costs one stage-2 read and is folded after it (dedup.match)."""
     async with _publish_lock:
-        existing = store.order_by_hash(text_hash, cfg.dedup_window, vacancy=False)
+        existing = dedup.by_hash(text_hash, False, post.text, post.author_key, post.source)
         links = _fold(existing, post) if existing is not None else None
     if existing is None:
         return False
@@ -348,11 +348,20 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         # repost, and the source folds a role across its letters already.
         payload["description"] = post.text
         norm = ""
+    taken = None
     async with _publish_lock:
-        found = dedup.match(norm, text_hash, payload.get("client"), payload.get("tier") == "v")
+        found = dedup.match(norm, text_hash, payload.get("client"), payload.get("tier") == "v",
+                            text=post.text, author=post.author_key, feed=post.source,
+                            stack=payload.get("stack"))
         existing = found[0] if found else None
         if found is not None:
             links = _fold(existing, post)
+            if links is not None and norm and _better(found[1], existing, payload, post):
+                # Its score and draft were the worse copy's, if it had any.
+                taken = {k: v for k, v in payload.items() if k not in ("score", "reply")}
+                store.take_over(existing, norm, taken, text_hash,
+                                dedup.client_key(payload.get("client")), post.text,
+                                pending_id=_current.get())
         else:
             order_id = store.insert_order(
                 norm, payload, [post.url], text_hash, dedup.client_key(payload.get("client")),
@@ -366,15 +375,39 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
             store.bump(post.source, "empty")
     if found is not None:
         _journal(post, "dup", order_id=existing,
-                 dup={"order": existing, "how": found[1], "ratio": found[2]}, **_noted(payload))
-        log.info("%s: repeats order %s, %d link(s) on it now",
-                 post.source, existing, len(links or []))
+                 dup={"order": existing, "how": found[1], "ratio": found[2],
+                      **({"took_over": True} if taken else {})}, **_noted(payload))
+        log.info("%s: repeats order %s, %d link(s) on it now%s", post.source, existing,
+                 len(links or []), ", its card is this post's now" if taken else "")
+        if taken:
+            # The card is this post's now: its score and draft, and wherever
+            # its tier goes that the worse copy's did not. Then the copies
+            # already out are drawn again from it.
+            await _complete(existing, taken, post)
         await _show_links(existing, links)
         return
     _journal(post, "order", order_id=order_id, reason=payload.get("reject"), **_noted(payload))
     log.info("order %s from %s · tier %s · %s", order_id, post.source,
              payload.get("tier", "a"), str(payload.get("title") or payload.get("role") or "?")[:60])
     await _complete(order_id, payload, post)
+
+
+_RANK = {"b": 1, "a": 2}
+
+
+def _better(how: str, order_id: int, payload: dict, post: Post) -> bool:
+    """Whether the post folded into an order makes a better card than the one
+    it has: the Reddit post with a body, for the card its bare crosspost made
+    (in most pairs the crosspost arrives first), or a clean copy of an order
+    whose first copy was doubtful and went to private chats alone. Without
+    this, the fold leaves the worse card and drops the better one."""
+    row = store.get_order(order_id)
+    if row is None:
+        return False
+    if how == "title" and dedup.bare(row["text"] or "") and not dedup.bare(post.text):
+        return True
+    theirs = json.loads(row["payload"]).get("tier", "a")
+    return _RANK.get(str(payload.get("tier", "a")), 0) > _RANK.get(str(theirs), 2)
 
 
 async def _complete(order_id: int, payload: dict, post: Post) -> None:
@@ -418,11 +451,15 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
         payload["reply"] = draft
         store.bump(post.source, "replies")
     if score or draft:
-        store.update_payload(order_id, payload)
+        store.update_payload(order_id, payload, text=post.text)
     # Reposts folded in while those two were on their way already tried to
     # refresh a card that did not exist yet: send it with every link it has by
     # now, not only the one it started with.
     row = store.get_order(order_id)
+    if row and row["text"] not in (None, post.text):
+        # A better copy took the order over meanwhile (_better): the card is
+        # that copy's, and the score and draft it is getting go on it.
+        payload = json.loads(row["payload"])
     await notify.deliver(order_id, payload, json.loads(row["links"]) if row else [post.url])
     _carded(post, order_id)
 

@@ -633,24 +633,46 @@ def recent_orders(window: int, limit: int = 600, vacancy: bool | None = None
     """Dedup candidates, newest first — the most likely match is the most recent."""
     side, args = _side(vacancy)
     return _db.execute(
-        f"SELECT id, norm, client FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}{side}"
+        "SELECT id, norm, client, json_extract(payload, '$.author.key') AS author,"
+        " json_extract(payload, '$.source') AS feed"
+        f" FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}{side}"
         " ORDER BY id DESC LIMIT ?",
         (now() - window, *args, limit),
     ).fetchall()
 
 
-def order_by_hash(text_hash: str, window: int, vacancy: bool | None = None) -> int | None:
+def order_by_hash(text_hash: str, window: int, vacancy: bool | None = None, *,
+                  author: str | None = None, feed: str | None = None) -> int | None:
     """The order this exact message already produced, if it is still in window
-    and its author is not blocked."""
+    and its author is not blocked. With `author` (Post.author_key), only one
+    that author posted; with `feed`, only one posted there by nobody known, as
+    a channel's own posts are."""
     if not text_hash:
         return None
     side, args = _side(vacancy)
+    if author is not None:
+        side, args = side + " AND json_extract(payload, '$.author.key') IS ?", (*args, author)
+    elif feed is not None:
+        side += (" AND json_extract(payload, '$.author.key') IS NULL"
+                 " AND json_extract(payload, '$.source') IS ?")
+        args = (*args, feed)
     row = _db.execute(
         f"SELECT id FROM orders WHERE text_hash=? AND created_at > ? AND {_NOT_BLOCKED}{side}"
         " ORDER BY id DESC LIMIT 1",
         (text_hash, now() - window, *args),
     ).fetchone()
     return int(row["id"]) if row else None
+
+
+def recent_by_author(author: str, window: int, limit: int = 50) -> list[sqlite3.Row]:
+    """One author's orders in window, newest first, either side of the
+    vacancies' feed: `vacancy` says which. What dedup.same_author compares."""
+    return _db.execute(
+        "SELECT id, text, json_extract(payload, '$.tier') IS 'v' AS vacancy FROM orders"
+        f" WHERE json_extract(payload, '$.author.key') IS ? AND created_at > ? AND {_NOT_BLOCKED}"
+        " ORDER BY id DESC LIMIT ?",
+        (author, now() - window, limit),
+    ).fetchall()
 
 
 def insert_order(
@@ -673,13 +695,35 @@ def insert_order(
     return int(cur.lastrowid)
 
 
-def update_payload(order_id: int, payload: dict) -> None:
-    """Rewrite the parsed fields of an order — used when a score or a draft lands."""
-    _db.execute(
-        "UPDATE orders SET payload=? WHERE id=?",
-        (json.dumps(payload, ensure_ascii=False), order_id),
-    )
+def update_payload(order_id: int, payload: dict, text: str | None = None) -> bool:
+    """Rewrite the parsed fields of an order — used when a score or a draft lands.
+    With `text`, only while the order is still that post's: a fuller copy may
+    have taken it over in the meantime (take_over), and its fields stay."""
+    if text is None:
+        cur = _db.execute("UPDATE orders SET payload=? WHERE id=?",
+                          (json.dumps(payload, ensure_ascii=False), order_id))
+    else:
+        cur = _db.execute("UPDATE orders SET payload=? WHERE id=? AND IFNULL(text, ?) = ?",
+                          (json.dumps(payload, ensure_ascii=False), order_id, text, text))
     _db.commit()
+    return cur.rowcount > 0
+
+
+def take_over(order_id: int, norm: str, payload: dict, text_hash: str, client: str | None,
+              text: str, pending_id: int | None = None) -> None:
+    """Make an order the better copy of itself: the post with a body that a bare
+    crosspost's card was made from, or a clean copy of a doubtful one. Its link
+    list, its cards and its «Отписал» stay; what it says, and is matched by, is
+    the new post's. `pending_id` is the queued post, told the order like
+    insert_order tells it, so a card that fails is finished on the next try."""
+    with _db:
+        _db.execute(
+            "UPDATE orders SET norm=?, payload=?, text_hash=?, client=?, text=? WHERE id=?",
+            (norm, json.dumps(payload, ensure_ascii=False), text_hash or None, client,
+             text or None, order_id),
+        )
+        if pending_id is not None:
+            _db.execute("UPDATE pending SET order_id = ? WHERE id = ?", (order_id, pending_id))
 
 
 def get_order(order_id: int) -> sqlite3.Row | None:

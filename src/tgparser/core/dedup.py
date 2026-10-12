@@ -2,7 +2,9 @@
 
 Three signals, cheapest first, none of them aware of where a post came from:
 the exact hash of the message as posted, a stemmed word overlap that throws out
-the obviously unrelated, and only then a character-by-character ratio.
+the obviously unrelated, and only then a character-by-character ratio. Then two
+that are about the author: one account posting its own post again, as a bare
+Reddit crosspost or with a line changed.
 
 Moved out of the pipeline unchanged — the thresholds in the configuration were
 fitted to exactly these functions over Russian text, so the arithmetic here is
@@ -10,6 +12,7 @@ the last thing that should drift.
 """
 
 import hashlib
+import json
 import re
 from difflib import SequenceMatcher
 
@@ -19,6 +22,19 @@ from .config import cfg
 _JUNK = re.compile(r"[^\w\s]+", re.UNICODE)
 _SPACE = re.compile(r"\s+")
 _WORD = re.compile(r"\w+", re.UNICODE)
+_LINK = re.compile(r"https?://\S+")
+# What a post that is an order gives to be reached by: a handle, a link, an
+# address, a phone written with its country code.
+_CONTACT = re.compile(r"@\w{3,}|https?://|\bt\.me/|[\w.+-]+@[\w-]+\.\w+|\+\d[\d\s()-]{9,}\d")
+# The tags a Reddit title opens with: "[Hiring]", "[HIRING][Remote]", "(Paid)".
+_TAGS = re.compile(r"^\s*(?:\[[^\]]*\]\s*|\([^)]*\)\s*)+")
+
+# Fewer words than this and no contact: a bare title, see faceless().
+_SHORT = 12
+# The same author's post again: both at least this long, so a short template
+# whose one line changes is never "the same text", and at least this alike.
+_NEAR_LENGTH = 300
+_NEAR_RATIO = 0.9
 
 
 def normalize(payload: dict) -> str:
@@ -70,6 +86,61 @@ def client_key(client: str | None) -> str | None:
     return who or None
 
 
+def faceless(text: str) -> bool:
+    """A short post that names no way to reach anybody: a bare title. Two people
+    post the same "[Hiring] Backend Engineer" for two different jobs, so its
+    words alone do not say whose it is. A short order forwarded into another
+    chat names its client, and is still the same order whoever forwarded it."""
+    return len(_WORD.findall(text)) < _SHORT and not _CONTACT.search(text)
+
+
+def bare(text: str) -> bool:
+    """One line at most: a Reddit post that is only its title, as a crosspost
+    made with Reddit's own button arrives."""
+    return sum(1 for line in text.splitlines() if _WORD.search(line)) <= 1
+
+
+def title(text: str) -> str:
+    """A Reddit post's title, its tags left out and its words alone."""
+    first = next((line for line in text.splitlines() if _WORD.search(line)), "")
+    return " ".join(_WORD.findall(_TAGS.sub("", first).lower()))
+
+
+def links(text: str) -> frozenset[str]:
+    """The links a post gives, as one address each: an escape, a query string
+    and a closing bracket or dot do not make a link another one."""
+    return frozenset(link.replace("\\", "").split("?")[0].rstrip(".,)!/").lower()
+                     for link in _LINK.findall(text))
+
+
+def renumbered(a: str, b: str) -> bool:
+    """A number in one post stands where the other has a different one: a
+    salary, a budget, years of experience. A repost adds a number or drops
+    one; two roles on one template change one."""
+    one, two = _WORD.findall(a.lower()), _WORD.findall(b.lower())
+    for op, i1, i2, j1, j2 in SequenceMatcher(None, one, two, autojunk=False).get_opcodes():
+        if op == "replace" and any(w.isdigit() for w in one[i1:i2]) \
+                and any(w.isdigit() for w in two[j1:j2]):
+            return True
+    return False
+
+
+def by_hash(text_hash: str, vacancy: bool | None = None, text: str = "",
+            author: str | None = None, feed: str = "") -> int | None:
+    """The order this exact message already made, if any. A faceless one is
+    the same message only from the same author — or, where nobody is named,
+    as in a channel's own posts, from the same feed."""
+    if not text_hash:
+        return None
+    if text and faceless(text):
+        if author is not None:
+            return store.order_by_hash(text_hash, cfg.dedup_window, vacancy, author=author)
+        if feed:
+            return store.order_by_hash(text_hash, cfg.dedup_window, vacancy, feed=feed)
+        return None
+    return store.order_by_hash(text_hash, cfg.dedup_window, vacancy)
+
+
 def find_duplicate(norm: str, text_hash: str = "", client: str | None = None) -> int | None:
     """The order this one repeats, or None. See match()."""
     found = match(norm, text_hash, client)
@@ -77,10 +148,13 @@ def find_duplicate(norm: str, text_hash: str = "", client: str | None = None) ->
 
 
 def match(norm: str, text_hash: str = "", client: str | None = None,
-          vacancy: bool | None = None) -> tuple[int, str, float] | None:
-    """The order this one repeats, how it was told — `hash` or `fuzzy` — and,
-    for a fuzzy one, the ratio it cleared; None when it repeats nothing. The
+          vacancy: bool | None = None, *, text: str = "", author: str | None = None,
+          feed: str = "", stack: list | None = None) -> tuple[int, str, float] | None:
+    """The order this one repeats, how it was told — `hash`, `fuzzy`, `title`
+    or `text` — and the ratio it cleared; None when it repeats nothing. The
     journal keeps the last two, so a wrong fold can be told from a right one.
+    `text`, `author` (Post.author_key), `feed` (Post.source) and `stack` are
+    the post's own: without them only the first three passes run, and no guard.
 
     Cheapest signal first:
       1. the message hash — an exact repost, whatever the parse made of it;
@@ -91,6 +165,8 @@ def match(norm: str, text_hash: str = "", client: str | None = None,
       3. the character ratio, at a lower bar when both orders name the same
          client. One person reposting their own task, reworded, is the common
          repost — between two chats the text is usually copy-pasted instead.
+         Not where the posts say they are two orders (vetoed());
+      4. the same author's own post again (same_author()).
 
     ponytail: still a linear scan, now over a day's orders rather than half an
     hour's, capped by DEDUP_SCAN. Swap in embeddings + a vector index only if the
@@ -99,20 +175,97 @@ def match(norm: str, text_hash: str = "", client: str | None = None,
     `vacancy` keeps to one side of the vacancies' feed (store._side): a vacancy
     repeats only a vacancy, an order only an order. None compares with both.
     """
-    hit = store.order_by_hash(text_hash, cfg.dedup_window, vacancy) if text_hash else None
+    hit = by_hash(text_hash, vacancy, text, author, feed)
     if hit is not None:
         return hit, "hash", 1.0
     who = client_key(client)
+    # What stage 2 makes of a bare title is the title: two people's are as
+    # alike as their hashes, and are kept to the same rule.
+    alone = bool(text) and faceless(text)
     marks = shingles(norm)
     # b is what SequenceMatcher indexes; set_seq1 per row reuses that index.
     matcher = SequenceMatcher(None, b=norm)
     for row in store.recent_orders(cfg.dedup_window, cfg.dedup_scan, vacancy):
+        if alone and not (row["author"] == author if author else
+                          row["author"] is None and row["feed"] == feed):
+            continue
         if overlap(marks, shingles(row["norm"])) < cfg.dedup_overlap:
             continue
         floor = cfg.dedup_ratio_client if who and who == row["client"] else cfg.dedup_ratio
         matcher.set_seq1(row["norm"])
         if matcher.real_quick_ratio() < floor:
             continue
-        if (ratio := matcher.ratio()) >= floor:
+        if (ratio := matcher.ratio()) >= floor and not (text and vetoed(int(row["id"]), text,
+                                                                        stack)):
             return int(row["id"]), "fuzzy", round(ratio, 3)
-    return None
+    return same_author(text, author, vacancy) if text and author else None
+
+
+def vetoed(order_id: int, text: str, stack: list | None) -> bool:
+    """Two orders whose retellings read alike, told apart by the posts: a number
+    one has where the other has another (a budget, a salary, years), links to
+    two different places, or two stacks with nothing in common. A template a
+    client, a recruiter or an exchange's feed fills in twice reads alike to the
+    ratio, and these are what its blanks are filled with."""
+    row = store.get_order(order_id)
+    theirs = (row["text"] or "") if row else ""
+    if not theirs:
+        return False
+    mine_links, their_links = links(text), links(theirs)
+    if mine_links and their_links and not mine_links & their_links:
+        return True
+    their_stack = {str(s).lower() for s in json.loads(row["payload"]).get("stack") or []}
+    my_stack = {str(s).lower() for s in stack or []}
+    if my_stack and their_stack and not my_stack & their_stack:
+        return True
+    return renumbered(text, theirs)
+
+
+def same_author(text: str, author: str, vacancy: bool | None) -> tuple[int, str, float] | None:
+    """The order this author posted that this post repeats, as only its own
+    author repeats a post. Two ways, newest order first:
+
+      `title` — on Reddit, a crosspost made with Reddit's button that arrives
+        with no body, only its title, next to the post with one. Same title,
+        its tags aside. A bare copy after the post goes with the post whatever
+        side stage 2 put it on: a title alone reads as a vacancy as often as
+        not. A post that two cards would take goes to neither.
+      `text` — the same author's post again with a line changed, or under
+        another title: both long, alike word for word at _NEAR_RATIO or more,
+        no link of one missing from the other, no number replaced. Reddit's
+        title is left out, since that is what a crosspost changes.
+
+    By the account, never by `client` or a display name: two channels' own
+    posts have no author, and a recruiter's posts name somebody else."""
+    reddit = author.startswith("reddit:")
+    mine_bare, mine_title = bare(text), title(text) if reddit else ""
+    titled: list[int] = []
+    for row in store.recent_by_author(author, cfg.dedup_window):
+        theirs = row["text"] or ""
+        their_side = bool(row["vacancy"])
+        if mine_title and mine_title == title(theirs) and (mine_bare or bare(theirs)):
+            # Into the post with a body, from either side; otherwise on one side.
+            if (mine_bare and not bare(theirs)) or vacancy is None or vacancy == their_side:
+                titled.append(int(row["id"]))
+            continue
+        if vacancy is not None and vacancy != their_side:
+            continue
+        if (ratio := near_copy(text, theirs, reddit)) is not None:
+            return int(row["id"]), "text", round(ratio, 3)
+    return (titled[0], "title", 1.0) if len(titled) == 1 else None
+
+
+def near_copy(a: str, b: str, reddit: bool = False) -> float | None:
+    """How alike two posts by one author are, if they are one post: see
+    same_author(). None when they are not."""
+    if min(len(a), len(b)) < _NEAR_LENGTH:
+        return None
+    if (one := links(a)) and (two := links(b)) and one != two:
+        return None
+    if reddit:
+        a, b = a.partition("\n")[2], b.partition("\n")[2]
+    if renumbered(a, b):
+        return None
+    words = [" ".join(_WORD.findall(x.lower()))[:2000] for x in (a, b)]
+    ratio = SequenceMatcher(None, *words, autojunk=False).ratio()
+    return ratio if ratio >= _NEAR_RATIO else None
