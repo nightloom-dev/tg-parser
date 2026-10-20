@@ -230,6 +230,8 @@ def _head(payload: dict) -> str:
     if payload.get("tier") == "v":
         # Why it came to a private chat and not the vacancies' topic.
         market = f"{html.escape(str(m))} · " if (m := payload.get("market")) else ""
+        if payload.get("unjudged"):
+            market += "без проверки · "
         return f"💼 <b>Вакансия · {market}{title}</b>"
     if score := payload.get("score"):
         n = score.get("n")
@@ -252,7 +254,8 @@ def _why(score: dict) -> list[str]:
     lines = []
     if fit := score.get("fit"):
         lines.append("✅ " + e(", ".join(map(str, fit))))
-    if gaps := score.get("gaps"):
+    # What the facts held it back for first: the reason it is not a 5.
+    if gaps := list(dict.fromkeys([*score.get("held", ()), *score.get("gaps", ())])):
         lines.append("❌ " + e(", ".join(map(str, gaps))))
     if not lines and (summary := score.get("summary")):
         lines.append(f"<i>{e(summary)}</i>")
@@ -350,6 +353,9 @@ def render(
     if payload.get("tier") == "b":
         reason = REJECT_LABELS.get(payload.get("reject"), NO_QUOTE)
         head.append(f"🤔 <i>Спорное: {e(reason)}</i>")
+    if hidden := payload.get("hidden"):
+        # Only /last draws such a card: it never went to any chat.
+        head.append(f"🙈 <i>Не доставлено: {e(hidden)}</i>")
     score = payload.get("score") or {}
     why = _why(score)
     # A low score is a card to glance at, not to read: why, and who.
@@ -578,6 +584,9 @@ COUNTER_LABELS = (
     ("maybe", "спорных"),
     # Staff vacancies in IT, to their own topics: offered a contractor instead.
     ("vacancies", "вакансий"),
+    # Of the three above, the ones stored and sent nowhere: an order under
+    # SCORE_MIN, a vacancy that is not remote, ours and open to us.
+    ("hidden", "скрыто фильтром"),
     # Cards stage 2 filled in no title, stack or description for, made of the
     # post's own text instead (pipeline._from_text). Each is counted where its
     # card went too, or as a duplicate; a number that grows says the prompt
@@ -734,10 +743,10 @@ def _counts(title: str, rows: Iterable[tuple[str, object]]) -> InputRichBlockTab
 
 
 # What became of a post that reached no feed, each its own line under the
-# funnel: at the end of one long line they were lost. Reposts, blocked authors
-# and the drop gate are by design; no verdict and no delivery may be an order
-# lost, and say so.
-OFF_FEED = ("dupes", "blocked", "dropped")
+# funnel: at the end of one long line they were lost. The score's minimum,
+# reposts, blocked authors and the drop gate are by design; no verdict and no
+# delivery may be an order lost, and say so.
+OFF_FEED = ("hidden", "dupes", "blocked", "dropped")
 LOST = ("unparsed", "failed")
 
 
@@ -1157,8 +1166,11 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     tier = payload.get("tier", "a")
     # A vacancy in Russia or Belarus (llm.PRIVATE_MARKETS) goes where tier b
     # goes, private chats only: the team offers it no contractor, and the
-    # vacancies' topic is read by all of it.
-    route = "b" if tier == "v" and payload.get("market") else tier
+    # vacancies' topic is read by all of it. So does a card whose score or
+    # check could not be had (`unjudged`, pipeline._complete): the topics get
+    # only what passed it, and the card is not lost for that.
+    private = (tier == "v" and payload.get("market")) or payload.get("unjudged")
+    route = "b" if private else tier
     markup = _keyboard(order_id, payload, links, mark, ban)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
@@ -1192,14 +1204,20 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
             "/bind vacancies in a topic" if route == "v" else
             "/start in private" if route == "b" else "/bind a topic or /start in private",
         )
-        if tier == "v":
+        if tier == "v" and (route == "v" or payload.get("market")):
             await _vacancies_unbound(private=route == "b")
+        elif payload.get("unjudged") and tier != "b":
+            # It would have reached a topic had the score answered: a card
+            # lost, so counted where losses are, and said to the admins.
+            store.bump(str(payload.get("source") or "unknown"), "failed")
+            await _unjudged_unbound()
 
 
-# The day the admins were last told vacancies have nowhere to go, per kind:
-# the topic, or the private chats a vacancy in PRIVATE_MARKETS goes to. In
-# memory: a restart may say it once more that day, which is cheaper than a column.
-_unbound_told: dict[bool, str] = {}
+# The day the admins were last told cards have nowhere to go, per kind: the
+# vacancies' topic (False), the private chats a vacancy in PRIVATE_MARKETS goes
+# to (True), the private chats a card nobody could score goes to ("unjudged").
+# In memory: a restart may say it once more that day, which is cheaper than a column.
+_unbound_told: dict[bool | str, str] = {}
 
 
 async def _vacancies_unbound(private: bool = False) -> None:
@@ -1219,6 +1237,20 @@ async def _vacancies_unbound(private: bool = False) -> None:
         "⚠️ <b>Вакансиям некуда идти</b>\nНи одна ветка не привязана через "
         "/bind vacancies: карточки вакансий сохраняются, но никуда не уходят.\n\n"
         "Привяжи ветку или верни vacancy в DROP_REASONS."
+    )
+
+
+async def _unjudged_unbound() -> None:
+    """A card the score or the check could not be had for, that reached
+    nobody: said to the admins once a day, like the vacancies above."""
+    if _unbound_told.get("unjudged") == (today := store.day()):
+        return
+    _unbound_told["unjudged"] = today
+    await alert(
+        "⚠️ <b>Карточкам без оценки некуда идти</b>\nМодель оценки не ответила, и такие "
+        "карточки уходят только в личку, а там никто не подписан: они сохраняются, но "
+        "никуда не уходят. /stats считает их как «не доставлено».\n\n"
+        "Напиши боту /start в личке."
     )
 
 
@@ -1532,17 +1564,27 @@ def help_text(admin: bool) -> str:
         "а вакансии в штат — только в ветки для вакансий.</p>",
     ]
     if cfg.score_tiers:
+        marks = [
+            "✅ — что совпало, ❌ — что нет",
+            "⏳ — похоже, уже неактуален",
+            "⚪ — оценить не вышло" + (": такая карточка приходит только в личку"
+                                       if cfg.score_min > 1 else ""),
+        ]
+        if cfg.score_min <= QUIET_SCORE:
+            marks.append("заказы на 1–2 приходят короткой карточкой и без звука")
         out += [
             "<h4>Карточка</h4>",
             "<p>Первая строка — оценка от 1 до 5 и суть заказа. Оценка — насколько "
-            "заказ подходит команде и актуален ли он ещё.</p>",
-            _ul([
-                "✅ — что совпало, ❌ — что нет",
-                "⏳ — похоже, уже неактуален",
-                "⚪ — оценить не вышло",
-                "заказы на 1–2 приходят короткой карточкой и без звука",
-            ]),
+            "заказ подходит команде и актуален ли он ещё."
+            + (f" Приходят только заказы на {cfg.score_min}/5"
+               + (" и выше" if cfg.score_min < 5 else "")
+               + ": остальные бот хранит, но не присылает." if cfg.score_min > 1 else "")
+            + "</p>",
+            _ul(marks),
         ]
+    if cfg.vacancy_check:
+        out.append("<p>Вакансии приходят, только если работа удалённая, по нашему стеку "
+                   "и открыта для Украины и Чехии.</p>")
     out += [
         "<h4>Кнопки под карточкой</h4>",
         _ul([
@@ -1997,7 +2039,10 @@ def status_lines() -> list[str]:
         f"DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
         f"черновики для тиров: {', '.join(sorted(cfg.reply_tiers)) or 'выключено'}",
         f"оценка для тиров: {', '.join(sorted(cfg.score_tiers)) or 'выключено'}"
-        + (f" · кейсов в портфолио: {len(profile.cases())}" if cfg.score_tiers else ""),
+        + (f" · в ленту от {cfg.score_min}/5 · кейсов в портфолио: {len(profile.cases())}"
+           if cfg.score_tiers else ""),
+        "проверка вакансий: " + ("удалёнка, наш стек, открыты для нас"
+                                 if cfg.vacancy_check else "выключена"),
         # The gate as it runs, which is llm's: an unknown word in DROP_REASONS
         # is ignored there, and showing it here would report a gate that is off.
         f"не доставляются: {e(', '.join(sorted(llm.DROP_REASONS))) or '—'}"

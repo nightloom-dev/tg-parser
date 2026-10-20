@@ -6,10 +6,12 @@ survivors with their preceding messages, applies the strict criteria, and
 extracts fields. Whatever fails those criteria is tiered down, never dropped.
 
 Two more calls run only for orders that survived all of that and turned out to
-be new, side by side. `score_order` is stage 3: how well the order fits this
-team, 1 to 5, read against the profile in `core.profile`. `draft_reply` is the
-first message to send the client: the fixed template in REPLY_TEMPLATE, every
-slot filled from this particular order.
+be new. `score_order` is stage 3: how well the order fits this team, 1 to 5,
+read against the profile in `core.profile`; only an order at SCORE_MIN or above
+gets a card (`judged`). `draft_reply` is the first message to send the client:
+the fixed template in REPLY_TEMPLATE, every slot filled from this particular
+order. A staff vacancy gets `check_vacancy` instead of a score: remote, open to
+where we work from, in our stack — or no card.
 
 Every call runs on a chain of models (MODEL_* and config.links): free ones
 first, a stable paid one last. One that is rate-limited or down is skipped
@@ -260,58 +262,112 @@ Return JSON only: {{"reply": "<the message, newlines included>"}}"""
 # knows who we are. This one does, and nothing else: the scale is anchored to
 # conditions the model can check, because without them nearly everything comes
 # back a 4, and what the team takes or refuses lives in the profile, not here.
+# Only a 5 reaches the feed (SCORE_MIN), so a 5 is a checklist, and the facts
+# it rests on come back as fields of their own: the code holds the number to
+# them (_held) rather than trust that the model held itself to every line.
 SCORE_PROMPT = """\
 You are the last check before an order reaches the people who answer it. The \
 stages before you already decided this is a real IT order; do not judge that \
 again. Your question is a different one: how well does it fit THIS team, and is \
-it still worth answering. Answer on a scale of 1 to 5.
+it still worth answering. Answer on a scale of 1 to 5, and be strict: a 5 is an \
+order we would answer today, and nothing less is.
 
-TEAM — who we are, what we build and with what:
+TEAM — who we are, what we build and with what, what we never take:
 {team}
 
 PORTFOLIO — projects we have done, one per "##" heading:
 {portfolio}
 
 THE SCALE. Pick the highest level whose every condition holds:
-5 — our core: the direction and the stack are ones TEAM lists, a PORTFOLIO case \
-is close to it (waived while the portfolio is empty), the scope is clear enough \
-to estimate, the budget, if stated, is not below any minimum TEAM names, and \
-nothing suggests the order is closed.
-4 — ours: the direction and the stack match TEAM, but there is no close case, or \
-one open question: no budget, a vague scope.
+5 — answer it now. All of these hold:
+  * the work is in a direction and a stack TEAM takes, and no part of it is \
+something TEAM never takes;
+  * the post states the scope of the work or lists its requirements: what to \
+build and what it must do, enough to estimate;
+  * it states a budget or a rate, and the work comes to at least ${budget_min} \
+at it;
+  * it was posted less than 24 hours before TODAY;
+  * it is written in {languages};
+  * nothing suggests the order is closed.
+4 — ours, but a condition for a 5 is missing: no budget or one under \
+${budget_min}, a vague scope, a post over a day old, another language.
 3 — doable: we could build it, but it is off our core — part of the stack is not \
 in TEAM, or the direction is one TEAM does not list — or it is ours with a real \
-risk: a low budget, an unrealistic deadline, an unpaid test task.
-2 — unlikely: mostly a stack or a direction TEAM does not list, a way of working \
-TEAM says it does not take, a budget clearly under its minimum, or a stale order.
-1 — no: something TEAM says it does not take at all, or an order that is clearly \
-closed or expired.
+risk: an unrealistic deadline, an unpaid test task.
+2 — unlikely: mostly a stack or a direction TEAM does not list, or a stale order.
+1 — no: anything TEAM says it never takes, a budget under ${budget_floor}, a post \
+over 3 days old, or an order that is clearly closed or filled.
 
 FRESHNESS. TODAY and POSTED are given. The order is stale when a deadline in it \
-has already passed, when it says the work is taken ("нашли", "закрыто", \
-"неактуально", "found someone", "closed"), or when an urgent task ("срочно", \
-"сегодня", "ASAP") was posted days ago. A stale order scores 2 at most.
+has already passed, when it says the work is taken ("FILLED", "нашли", \
+"закрыто", "неактуально", "found someone", "closed"), or when an urgent task \
+("срочно", "сегодня", "ASAP") was posted days ago. A stale order scores 2 at most.
 
 Judge only by the order, TEAM and PORTFOLIO. Never assume a technology TEAM does \
-not list, never assume the client will pay more than stated. A STAGE 2 FLAG, when \
-there is one, is what already made the order doubtful: weigh it against what TEAM \
-says about it.
+not list, never assume the client will pay more than stated, never read "DM me" \
+or "details in private" as a scope. A STAGE 2 FLAG, when there is one, is what \
+already made the order doubtful: weigh it against what TEAM says about it. The \
+language of a post never tells the client's country.
 
 TEAM may list what it takes in order of priority. When an order sits between two \
 levels, the rank of its direction decides: near the top of that list it takes the \
 higher level, near the bottom the lower one. The rank never moves an order further.
 
-Return JSON only, keys in this order — the reasons first, the number last:
+Return JSON only, keys in this order — the facts and the reasons first, the \
+number last:
 {{
-  "fit":     ["what matches: direction, stack, domain"],
-  "gaps":    ["what does not match TEAM: direction, stack, no close case, a budget under its minimum"],
-  "cases":   ["the exact '##' title of each close PORTFOLIO case, at most 2"],
-  "stale":   true | false,
-  "score":   1 | 2 | 3 | 4 | 5
+  "fit":        ["what matches: direction, stack, domain"],
+  "gaps":       ["what does not match TEAM: direction, stack, budget, scope"],
+  "cases":      ["the exact '##' title of each close PORTFOLIO case, at most 2"],
+  "never":      null | "what TEAM never takes that this order is, in Russian, e.g. WordPress, оплата долей",
+  "scope":      true | false,
+  "budget_usd": null | 750,
+  "language":   "ISO 639-1 code of the language the post is written in, e.g. en",
+  "stale":      true | false,
+  "score":      1 | 2 | 3 | 4 | 5
 }}
-"fit" and "gaps" are what the person reading the card sees as the reason for the \
-score: in Russian, two to four words each, at most three of each. "gaps" leaves out \
-the order's own red_flags — the card shows those already."""
+"scope" is true only when the post itself says what the work is: the thing to \
+build, or a list of requirements. A bare role, a stack alone or "details in DM" \
+is false. "budget_usd" is the amount the post states, in US dollars: a fixed \
+budget as it is, the lower end of a range, a rate as what it comes to for the \
+work the post describes (an hourly rate times the hours it names or the work \
+plainly takes, a monthly rate for one month); null when the post states no \
+amount, and never an amount it does not state. "fit" and \
+"gaps" are what the person reading the card sees as the reason for the score: in \
+Russian, two to four words each, at most three of each. "gaps" leaves out the \
+order's own red_flags — the card shows those already."""
+
+# The same last check for a staff vacancy, which is not scored: the team offers
+# that employer a contractor, and the profile reads a staff role as 1/5. Whether
+# its card goes out rests on three facts, each a field the code reads
+# (_vacancy): remote, open to where we work from, and our stack.
+VACANCY_PROMPT = """\
+You are the last check before a staff vacancy reaches a team of contractors, who \
+offer such employers to do the job as a contractor instead of a hire. The stages \
+before you already decided this is an IT vacancy; do not judge that again. That \
+it is a hire, full-time or part-time, is never held against it: that is the very \
+job the team offers to do as a contractor. Read it for three facts, against TEAM.
+
+TEAM — who we are, where we work from, what we build and with what:
+{team}
+
+Return JSON only:
+{{
+  "work":      "remote" | "hybrid" | "office" | "unknown",
+  "closed":    null | "what shuts us out, in Russian, e.g. только США, W-2, гражданство США",
+  "our_stack": true | false,
+  "fit":       ["what matches TEAM: direction, stack"],
+  "gaps":      ["what does not"]
+}}
+"work" is where the job is done, as the vacancy itself says: "remote" only for a \
+fully remote role, "hybrid" for an office some days a week, "unknown" when it \
+does not say. "closed" names what keeps out a contractor working from TEAM's \
+countries: remote from one other country only ("US only", W-2 or 1099, "UK \
+residents"), a citizenship or a security clearance asked for. An overlap of \
+working hours is not that. Null when nothing does. "our_stack" is true when the \
+role's main work is in a direction and a stack TEAM takes, and none of it is \
+something TEAM never takes. "fit" and "gaps" in Russian, two to four words each, \
+at most three of each."""
 
 def _version(prompt: str) -> str:
     return hashlib.blake2s(prompt.encode(), digest_size=4).hexdigest()
@@ -343,9 +399,27 @@ def _remember(system: str) -> str:
                             exc_info=True)
     return version
 
-SCORE_LEVELS = range(1, 6)
+SCORE_LEVELS = config.SCORE_LEVELS
 # Whatever the model put in "score", a stale order is never read as worth answering.
 STALE_CAP = 2
+# What a 5 has to have that the code can hold the model to (_held), and what
+# makes a 1 whatever the model said. The money is in dollars, as "budget_usd"
+# comes back; a post's age runs from when it was posted to when it is scored.
+BUDGET_MIN_USD = 100
+BUDGET_FLOOR_USD = 20
+FRESH_FOR = 86400
+OLD_AFTER = 3 * 86400
+# The languages an order is read in, by the ISO 639-1 code stage 3 names.
+LANGUAGES = {"en": "English", "ru": "Russian", "uk": "Ukrainian", "cs": "Czech"}
+# What a model in the chain writes instead of the code it was asked for.
+_LANGUAGE_NAMES = {"english": "en", "russian": "ru", "ukrainian": "uk", "czech": "cs",
+                   "ua": "uk", "cz": "cs"}
+# When set, an order is scored as if it were read this many seconds after it
+# was posted rather than now: scripts/replay.py, whose captures are days old by
+# the time they are replayed, and every one of them would score 1 for its age.
+READ_AFTER: float | None = None
+# A vacancy's "work" as the reason its card is held back.
+WORK_HELD = {"hybrid": "гибрид", "office": "офис", "unknown": "удалёнка не указана"}
 # fit and gaps go on the card whole: a model that writes paragraphs gets cut.
 SCORE_REASONS = 3
 SCORE_REASON_CHARS = 60
@@ -517,6 +591,9 @@ def _what_waits(gate: "_Gate", spec: str | None = None) -> str:
         )
     else:
         text = "Карточки уходят без оценки и черновика, пока модель не ответит."
+    if (spec or gate.model) == cfg.model_score and (cfg.score_min > 1 or cfg.vacancy_check):
+        # The score runs on stage 2's chain unless MODEL_SCORE says otherwise.
+        text += " Карточки без оценки или проверки идут только в личку, не в ветки."
     if gate.resume_at is not None:
         at = datetime.fromtimestamp(gate.resume_at, config.tz())
         when = f"{at:%H:%M}" if at.date() == datetime.now(config.tz()).date() else f"{at:%d.%m %H:%M}"
@@ -1329,8 +1406,11 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     # the POSTED IN line, which is the same words on every post from a board.
     data["tier"] = tier(data, message)
     # Ours to write, never the model's: a "market" of its own would route the
-    # card (notify.deliver) and head it.
-    data.pop("market", None)
+    # card (notify.deliver) and head it, and a "score", a "check", a "reply",
+    # "hidden" or "unjudged" would stand for the call the pipeline makes, or
+    # decide where the card goes.
+    for key in ("market", "score", "check", "reply", "hidden", "unjudged"):
+        data.pop(key, None)
     if data["tier"] == "v" and (market := _market(data)):
         data["market"] = market
     return data
@@ -1349,16 +1429,25 @@ def score_prompt() -> str:
     """Stage 3's system prompt, as it goes out now. The same string on every
     call as long as the profile is unchanged, and it goes first: a provider
     that caches prompt prefixes bills it once."""
+    names = list(LANGUAGES.values())
     return SCORE_PROMPT.format(
         team=profile.team() or "(empty)",
         portfolio=profile.portfolio() or "(empty: judge by TEAM alone)",
+        budget_min=BUDGET_MIN_USD, budget_floor=BUDGET_FLOOR_USD,
+        languages=", ".join(names[:-1]) + " or " + names[-1],
     )
+
+
+def vacancy_prompt() -> str:
+    """The vacancy check's system prompt, as it goes out now: the profile, and
+    the same string every time, like the score's."""
+    return VACANCY_PROMPT.format(team=profile.team() or "(empty)")
 
 
 def prompts() -> dict[str, str]:
     """Every system prompt as this process would send it now, by name."""
     return {"classify": CLASSIFY_PROMPT, "parse": PARSE_PROMPT, "score": score_prompt(),
-            "reply": reply_prompt()}
+            "vacancy": vacancy_prompt(), "reply": reply_prompt()}
 
 
 async def draft_reply(payload: dict, text: str) -> str | None:
@@ -1444,13 +1533,15 @@ def _reasons(raw: object) -> list[str]:
 
 
 async def score_order(payload: dict, text: str, posted_at: int = 0) -> dict | None:
-    """Stage 3: how well a new order fits the team, as
-    {"n": 1..5, "fit": [str], "gaps": [str], "cases": [str], "stale": bool}. None when it
-    could not be scored — and then the card goes out as it always did.
+    """Stage 3: how well a new order fits the team, as {"n": 1..5, "fit": [str],
+    "gaps": [str], "cases": [str], "stale": bool, "held": [str]} — `held` is
+    why the facts kept it from a 5, or made it a 1. None when it could not be
+    scored — and then the card goes to private chats only (judged).
 
-    Called once per *new* order, next to draft_reply and with the same contract:
-    never raises, whatever breaks — the provider, the answer, the profile on
-    disk — and a provider that hangs loses the score, not the order.
+    Called once per *new* order, before draft_reply — which is asked only for a
+    card the score lets out — and with the same contract: never raises,
+    whatever breaks — the provider, the answer, the profile on disk — and a
+    provider that hangs loses the score, not the order.
     """
     try:
         return await asyncio.wait_for(_score(payload, text, posted_at), cfg.score_timeout)
@@ -1463,10 +1554,12 @@ async def score_order(payload: dict, text: str, posted_at: int = 0) -> dict | No
 
 async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
     """score_order without the guard. What can be checked here is not taken on
-    trust: the number has to be one of the five, a stale order is capped
-    whatever the model said, and a case is kept only when portfolio.md has a
-    heading by that name."""
+    trust: the number has to be one of the five, the facts a 5 rests on hold it
+    back (_held), a stale order is capped whatever the model said, and a case
+    is kept only when portfolio.md has a heading by that name."""
     now = datetime.now(config.tz())
+    if READ_AFTER is not None and posted_at > 0:
+        now = datetime.fromtimestamp(posted_at + READ_AFTER, config.tz())
     head = [f"TODAY: {now:%Y-%m-%d %H:%M}", f"POSTED: {_posted(posted_at, now)}"]
     if payload.get("tier") == "b":
         head.append(f"STAGE 2 FLAG: {STAGE2_FLAGS.get(payload.get('reject'), STAGE2_FLAGS[None])}")
@@ -1482,10 +1575,179 @@ async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
     if n is None:
         log.warning("score is not 1..5: %.100r", data.get("score"))
         return None
+    cap, held, again = _held(data, payload, posted_at, now.timestamp())
     stale = data.get("stale") in (True, "true")
     if stale:
-        n = min(n, STALE_CAP)
+        # Closed, or a deadline gone: about the order, whatever copy says it.
+        cap, again = min(cap, STALE_CAP), None
+    n = min(n, cap)
     cases = _cited(data.get("cases"))
-    log.info("score %d/5%s, %d case(s)", n, " (stale)" if stale else "", len(cases))
+    log.info("score %d/5%s, %d case(s)%s", n, " (stale)" if stale else "", len(cases),
+             f", held: {', '.join(held)}" if held else "")
     return {"n": n, "fit": _reasons(data.get("fit")), "gaps": _reasons(data.get("gaps")),
-            "cases": cases, "stale": stale}
+            "cases": cases, "stale": stale, "held": held, "again": again}
+
+
+# What a model writes for "nothing" when it was asked for null: the reason is
+# a word it chose, so a word that says there is none must not read as one.
+_NOTHING = frozenset({
+    "null", "none", "nil", "no", "n/a", "na", "false", "nothing", "-", "—",
+    "нет", "нету", "ничего", "отсутствует", "отсутствуют", "не применимо",
+    "нет ограничений", "без ограничений", "ограничений нет",
+})
+
+
+def _said(raw: object) -> str:
+    """A field the model fills with a reason or null, as the reason, or "". A
+    model writes its null in words often enough, and its reason as a list."""
+    if isinstance(raw, list):
+        raw = ", ".join(str(x).strip() for x in raw if x and str(x).strip())
+    word = raw.strip() if isinstance(raw, str) else ""
+    bare = word.strip(" .!;:\"'«»()").lower()
+    return "" if bare in _NOTHING else word[:SCORE_REASON_CHARS]
+
+
+# The first figure in a budget written as text, its separators and a "k" or
+# "тыс" after it included.
+_FIGURE = re.compile(r"(\d[\d.,]*)(k|к|тыс)?", re.IGNORECASE)
+# Groups of three after a separator: a thousands separator, whichever it is.
+_GROUPED = re.compile(r"\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*")
+
+
+def _usd(raw: object) -> float | None:
+    """budget_usd as a number of dollars, or None. A figure sent as text still
+    counts the way a person reads it — "$1,500", "1 500", "€1.500", "$5k",
+    "2.5k", the low end of "500–1000" — and True does not."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, str):
+        found = _FIGURE.search(raw.replace(" ", "").replace("\u00a0", ""))
+        if not found:
+            return None
+        digits = found.group(1).rstrip(".,")
+        if _GROUPED.fullmatch(digits):
+            value = float(re.sub(r"[.,]", "", digits))
+        elif "," in digits and "." in digits:
+            # The last one is the decimal point: 1,500.50 and 1.500,50 alike.
+            point = max(digits.rfind(","), digits.rfind("."))
+            value = float(re.sub(r"[.,]", "", digits[:point]) + "." + digits[point + 1:])
+        else:
+            value = float(digits.replace(",", "."))
+        raw = value * 1000 if found.group(2) else value
+    return float(raw) if isinstance(raw, int | float) and raw >= 0 else None
+
+
+def _language(raw: object) -> str:
+    """The ISO 639-1 code stage 3 named, however it named it: "en-US", "English"."""
+    code = str(raw or "").strip().lower().replace("_", "-").split("-")[0]
+    return _LANGUAGE_NAMES.get(code, code)
+
+
+def _held(data: dict, payload: dict, posted_at: int, now: float
+          ) -> tuple[int, list[str], str | None]:
+    """The highest score the facts allow, why it is no higher, and whether
+    another copy of the same order could do better.
+
+    1 for what is never answered: what the model itself named as never taken,
+    a post over OLD_AFTER, pay in rubles, a budget under BUDGET_FLOOR_USD. 4 for
+    an order short of a 5: no scope, a budget that is not there or is under
+    BUDGET_MIN_USD, a post over FRESH_FOR or of unknown age, a language not in
+    LANGUAGES. The budget has to be one stage 2 found in the text too: a figure
+    only stage 3 saw is a guess, and so is one it could not put in dollars.
+
+    The last is "age" when only the post's age held it back — a fresh copy of
+    the same words may pass — and "copy" when its scope or its budget did too,
+    which a reworded copy may add; None when anything about the order itself
+    did. A hidden order is no fold target for such a copy (store._FOLDABLE)."""
+    age = now - posted_at if posted_at > 0 else None
+    usd = _usd(data.get("budget_usd"))
+    budget = bool(payload.get("budget"))
+    # What the order is, whichever copy of it was read.
+    never = [x for x in (_said(data.get("never")),) if x]
+    if _RUBLES.search(str(payload.get("budget") or "")):
+        never.append("оплата в рублях")
+    if budget and usd is not None and usd < BUDGET_FLOOR_USD:
+        never.append(f"бюджет под ${BUDGET_FLOOR_USD}")
+    foreign = ([] if _language(data.get("language")) in LANGUAGES
+               else [f"язык: {_said(data.get('language')) or 'не определён'}"])
+    # What this copy lacks, which a fuller one may not.
+    copy = []
+    if data.get("scope") not in (True, "true"):
+        copy.append("нет объёма работ")
+    if not budget or usd is None:
+        copy.append("бюджет не назван")
+    elif usd < BUDGET_MIN_USD:
+        copy.append(f"бюджет под ${BUDGET_MIN_USD}")
+    # How long ago this copy was posted, which a fresher one was not.
+    old = age is not None and age > OLD_AFTER
+    late = ([f"старше {OLD_AFTER // 86400} дней"] if old
+            else ["время поста неизвестно"] if age is None
+            else ["пост старше суток"] if age >= FRESH_FOR else [])
+    again = None if never or foreign else "copy" if copy else "age" if late else None
+    if never or old:
+        # What makes it a 1 is all the card needs to say.
+        return 1, never + (late if old else []), again
+    held = copy + late + foreign
+    return (4 if held else 5), held, again
+
+
+async def check_vacancy(payload: dict, text: str) -> dict | None:
+    """The last check for a new staff vacancy, as {"ok": bool, "work": str,
+    "held": [str], "fit": [str], "gaps": [str]}: ok when it is remote, open to
+    where we work from and in our stack. None when it could not be checked —
+    and then the card goes to private chats only (judged).
+
+    The same contract as score_order: never raises, and a provider that hangs
+    loses the check, not the card."""
+    try:
+        return await asyncio.wait_for(_vacancy(payload, text), cfg.score_timeout)
+    except TimeoutError:
+        log.warning("vacancy check timed out after %ss", cfg.score_timeout)
+    except Exception:
+        log.exception("vacancy check failed")
+    return None
+
+
+async def _vacancy(payload: dict, text: str) -> dict | None:
+    """check_vacancy without the guard. The model reports the facts; whether
+    they let the card out is decided here."""
+    order = {k: payload.get(k) for k in ORDER_FIELDS}
+    user = (f"VACANCY (parsed):\n{json.dumps(order, ensure_ascii=False, indent=1)}\n\n"
+            f"ORIGINAL MESSAGE:\n{text[:4000]}")
+    data = await _json_call(cfg.model_score, vacancy_prompt(), user, budget=cfg.score_timeout)
+    work = str(data.get("work") or "").strip().lower()
+    if work not in ("remote", *WORK_HELD):
+        work = "unknown"
+    held = [WORK_HELD[work]] if work != "remote" else []
+    if closed := _said(data.get("closed")):
+        held.append(closed)
+    if data.get("our_stack") not in (True, "true"):
+        held.append("не наш стек")
+    log.info("vacancy check: %s", ", ".join(held) or "fits")
+    return {"ok": not held, "work": work, "held": held,
+            "fit": _reasons(data.get("fit")), "gaps": _reasons(data.get("gaps"))}
+
+
+def judged(payload: dict) -> bool | None:
+    """Whether a card clears the last check: True to deliver it, False to keep
+    it from every chat, None when the score or the check that decides could not
+    be had. A card judged None goes to private chats only (notify.deliver): the
+    feed gets nothing the check did not pass, and nothing is lost for it."""
+    if payload.get("tier") == "v":
+        if not cfg.vacancy_check:
+            return True
+        check = payload.get("check")
+        return bool(check.get("ok")) if isinstance(check, dict) else None
+    if payload.get("tier", "a") not in cfg.score_tiers or cfg.score_min <= 1:
+        return True
+    n = (payload.get("score") or {}).get("n")
+    return n >= cfg.score_min if isinstance(n, int) and not isinstance(n, bool) else None
+
+
+def held_back(payload: dict) -> str:
+    """Why judged() kept a card from every chat, for the card /last draws and
+    the journal: in Russian, a line."""
+    if payload.get("tier") == "v":
+        return ", ".join((payload.get("check") or {}).get("held") or []) or "не прошла проверку"
+    n = (payload.get("score") or {}).get("n")
+    return f"оценка {n}/5, в ленту идут от {cfg.score_min}/5"

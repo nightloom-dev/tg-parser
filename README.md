@@ -23,10 +23,13 @@ only — and anything it rejects as not work we take
 title, as LinkedIn's alerts list them) is counted in `/stats` but never
 delivered.
 
-Every order that survives all of that and turns out to be new also gets a
-drafted first message to the client, one button-tap away from the card, and a
-score from 1 to 5 on how well it fits the team, read against the team's own
-[profile](#order-scoring). The message itself is
+Every order that survives all of that and turns out to be new gets a score
+from 1 to 5 on how well it fits the team, read against the team's own
+[profile](#order-scoring), and only a 5 makes a card: a scope, a budget from
+$100, a post under a day old, our stack and nothing the team never takes. A
+card that goes out carries a drafted first message to the client, one
+button-tap away. A staff vacancy is checked instead of scored: remote, our
+stack, open to Ukraine and Czechia, or no card. The message itself is
 kept whole, one tap away from the card too. Whoever writes to the client
 presses [«Отписал»](#отписал-written-to-the-client) on the card, and `/stats`
 counts per feed how many orders the team actually went for. A card that is a
@@ -50,10 +53,10 @@ both know about the core, the core knows about neither. Paths below are under
 | `core/models.py` | `Post` — the one shape every source produces |
 | `core/config.py` | neutral settings, the LLM providers and model chains, fail-fast validation |
 | `core/store.py` | SQLite schema, the claim ledger, orders, stats, the [journal](#the-journal) |
-| `core/llm.py` | stage 1 batch classifier, stage 2 parser, stage 3 score, reply drafter; the fallback along each model chain |
+| `core/llm.py` | stage 1 batch classifier, stage 2 parser, stage 3 score and vacancy check, reply drafter; the fallback along each model chain |
 | `core/profile.py` | reads the team profile and portfolio the score is judged against |
 | `core/dedup.py` | fingerprint, word overlap, fuzzy match |
-| `core/pipeline.py` | the sink, batching, dedup, scoring and drafting, publish |
+| `core/pipeline.py` | the sink, batching, dedup, scoring and drafting, what reaches no chat, publish |
 | `core/registry.py` | the `Source` protocol, loading by name, the supervisor |
 | `core/notify.py` | the three hooks the core reaches the outside world through |
 | `core/logs.py` | the log line rules and the ring buffer `/logs` reads |
@@ -620,6 +623,8 @@ data, and this is a recent-history view rather than an archive.
 Cards can also be brought back: `/last [n]` redraws the newest orders still in
 the database, with their buttons and their «Отписал» marks, so a card that
 scrolled out of a busy feed does not have to be hunted for in the chat history.
+An order the score kept from every chat is among them, marked
+`🙈 Не доставлено` with why: the one place to see what the minimum keeps out.
 
 ## Stats and the daily recap
 
@@ -637,6 +642,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `orders` | became a new tier-A order |
 | `maybe` | became a new tier-B card (DMs only) |
 | `vacancies` | became a new tier-V card: a staff vacancy, to the vacancies' topics only |
+| `hidden` | of `orders`, `maybe` and `vacancies`, the ones stored and sent nowhere: a score under `SCORE_MIN`, or a vacancy that failed its check (see [Order scoring](#order-scoring)) |
 | `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](#the-strict-gate)) |
 | `replies` | got a drafted reply to the client |
 | `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
@@ -644,7 +650,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `blocked` | its author was blocked with «Блок» or `/block`: never read — stopped at the sink, or dropped on its way through the pipeline if it was queued before the block |
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
-| `failed` | was an order, and the card never reached a destination — only the mailbox's old direct path counted this; kept so its history still reads |
+| `failed` | was an order, and the card never reached a destination: a card the score or the check could not be had for, sent to private chats only, with nobody there (see [Order scoring](#order-scoring)); before that, only the mailbox's old direct path counted this |
 | `rej:<reason>` | why it was refused — stage 2's reason, the mailbox's header verdict, or `title_only` for a staff vacancy that is only a title; a vacancy delivered to its own feed is `vacancies`, not `rej:vacancy` |
 
 `failed` is deliberately not `dropped`: those above it were never orders, this
@@ -732,7 +738,7 @@ line in a long `/stats` range only reflects orders still on disk.
 
 Each message of the report is sent with `sendRichMessage`: a heading, the
 totals — the funnel in one line, what stayed out of the feeds by design
-(reposts, blocked authors, the drop gate) in the next, and what may have been
+(the score's minimum, reposts, blocked authors, the drop gate) in the next, and what may have been
 lost (no verdict, not delivered) marked ⚠️ in a third, when there is any — the tables,
 the reject reasons and the platform's own counters as two-column tables, the
 models collapsed under their total, and a footer. If the server rejects it,
@@ -803,7 +809,9 @@ or remote — is not work the team takes as it stands, but an employer looking
 for one is a client to offer a contractor. Its card opens with
 «💼 Вакансия» and goes to the topics bound with `/bind vacancies`, never to the
 orders' feed or a DM. It gets no score — the profile reads a staff role as 1/5
-— and no draft. With no such topic bound it is stored and counted and goes
+— and no draft, but a check of its own before the card goes out (see
+[Order scoring](#order-scoring)): a vacancy that is not remote, not in our
+stack or closed to Ukraine and Czechia reaches nobody. With no such topic bound it is stored and counted and goes
 nowhere: `/status` says so, and the admins get a DM about it once a day. Putting `vacancy` back in `DROP_REASONS` turns
 what stage 1's prompt says of vacancies back to what it was — always no — so
 stage 2 is not billed for them either. Dedup keeps to one side
@@ -965,9 +973,9 @@ A card Telegram would not take is set aside the same way and sent on the next
 try. The only place a queued post is ever given up is the retention sweep, a
 week after it arrived, with an error in the log. Stage 1 also keeps its old
 fallback: a batch whose answer is refused or unreadable three times goes
-through to stage 2 whole. The draft and the score give up after
-`LLM_JSON_ATTEMPTS`, as before: a card is waiting on them, and goes out
-without them.
+through to stage 2 whole. The draft, the score and the vacancy check give up
+after `LLM_JSON_ATTEMPTS`, as before: a card is waiting on them, and goes out
+without them — without its score or its check, to private chats only.
 
 A single request may take `LLM_TIMEOUT` seconds (default 120), or its
 provider's own `<NAME>_TIMEOUT`; the SDK's own retries are off, so the rules
@@ -976,7 +984,8 @@ paused, and the queue depth; `/llm` the details.
 
 After `LLM_ALERT_AFTER` consecutive failed requests to a model (default 3) the
 admins get a DM with the error text, the model, what happens meanwhile — the
-posts wait, or the cards go out without a score and a draft — how many posts
+posts wait, or the cards go out without a score and a draft, and so only to
+private chats — how many posts
 are queued and, when the provider said, when its limit resets. On a chain it
 comes only when no model of it is left to answer, and names each of them with
 its last error. It is repeated every `LLM_ALERT_EVERY` seconds (default 1800)
@@ -1068,8 +1077,10 @@ code block, which Telegram gives a one-tap copy. Someone who has never run
 `/start` is told so rather than silently getting nothing.
 
 Drafting costs one more request on the expensive model, so it runs only for
-orders that are new (a repost is folded in long before) and only for the tiers
-in `REPLY_TIERS` — tier A alone by default. Set it to `a b` to draft for
+orders that are new (a repost is folded in long before), only for the tiers
+in `REPLY_TIERS` — tier A alone by default — and only for a card that goes
+out: while the score can keep the card from everyone (`SCORE_MIN` over 1), the
+draft waits for it. Set it to `a b` to draft for
 doubtful cards too, or leave it empty to turn the feature off; anything else
 (`true`, `yes`) stops the start rather than reading as off. The call is
 capped by `REPLY_TIMEOUT`: delivery waits on the draft, so a provider that hangs
@@ -1186,18 +1197,39 @@ The answer is the first line of the card:
 ```
 
 `🟢` 5 and 4, `🟡` 3, `🟠` 2, `🔴` 1, and `⏳` when the order looks stale. The
-second line names the closest portfolio cases, when there are any. A card with
-no score — scoring off, a provider that timed out, an answer that did not
-check out — has no such line and is otherwise the card it always was. Nothing
-is hidden or dropped by the score: it is there to be read first, not to decide.
+second line names the closest portfolio cases, when there are any.
+
+**Only a 5 makes a card.** `SCORE_MIN` (5) is the lowest score delivered: an
+order under it is stored with its score, counted `hidden` («скрыто фильтром») in
+`/stats`, journalled as `hidden` with why, and sent to no chat — neither the
+topic nor the DMs — and no draft is written for it. `/last` still draws it,
+with `🙈 Не доставлено: оценка 4/5, в ленту идут от 5/5` under its first line:
+the way to see what the minimum keeps out.
+
+Its reposts fold into it like any other's, so an order hidden for what it is —
+WordPress, the model's own 3 — stays one hidden order however often it is
+posted. One hidden for what its copy lacked is no fold target (`again` in the
+score, `store._foldable`): the client's fresh copy of a post that was read a
+day late is read on its own, and so is the reworded one that adds the budget or
+the scope, and either may be the 5. A verbatim copy passes over only an
+original hidden for its age, since the same words state the same budget.
+
+A card with no score — a provider that timed out, an answer that did not check
+out — reads `⚪ без оценки`, is marked `unjudged` and goes to private chats
+only, never to the topic: the feed gets nothing the score did not pass, and
+nothing is lost for it. With nobody subscribed in private it reaches nobody,
+which it would not have before: it is counted `failed`, and the admins get a
+DM about it once a day. `SCORE_MIN=1` delivers every card, the way it was
+before there was a minimum.
 
 It runs once per **new** order, after dedup — a repost is folded into its
-original and keeps the original's score — and side by side with the drafted
-reply, so the card waits for the slower of the two rather than for both. It
-costs one more request on `MODEL_SCORE` (the smart model by default), capped
-by `SCORE_TIMEOUT` (30 s): a provider that hangs loses the score, not the card.
-On a chain, half of that is kept for its last model, so a free one that hangs
-cannot use it all up.
+original and keeps the original's score. While `SCORE_MIN` can keep the card
+from everyone, the drafted reply waits for the score and is asked only for a
+card that goes out; with `SCORE_MIN=1` the two run side by side and the card
+waits for the slower. It costs one more request on `MODEL_SCORE` (the smart
+model by default), capped by `SCORE_TIMEOUT` (30 s): a provider that hangs
+loses the score, not the card. On a chain, half of that is kept for its last
+model, so a free one that hangs cannot use it all up.
 
 What the model is given:
 
@@ -1209,11 +1241,27 @@ What the model is given:
 | today, when the order was posted, what made stage 2 doubt it | the post, stage 2 |
 | the parsed fields and the message itself | stage 2, the post |
 
-The scale is anchored to conditions the model can check — a 5 is a direction
-and stack `team.md` lists, a close case in the portfolio, a scope that can be
-estimated, a budget not under any minimum `team.md` names — because without
-anchors nearly everything comes back a 4. The reasons are asked for before the
-number, for the same reason. When `team.md` lists what the team takes in order
+The scale is anchored to conditions the model can check, because without
+anchors nearly everything comes back a 4. A 5 is all of these at once:
+
+* the direction and the stack are ones `team.md` takes — backend, API and
+  integrations, webhooks, databases, bots, n8n and Make, parsing, deploy and
+  servers — and nothing in it is on its «Не берём» list;
+* the post states the scope of the work or lists its requirements;
+* it names a budget or a rate, and the work comes to at least $100 at it;
+* it was posted less than a day ago;
+* it is in English, Russian, Ukrainian or Czech;
+* nothing says it is closed.
+
+A 1 is what the team never answers: anything on «Не берём» — frontend,
+landings and design, PHP and WordPress, telephony (VoIP, Asterisk, SIP), pay in
+equity, a revenue share or commission alone, «DM me» with no task, a free test
+install or beta testers, a client in Russia or pay in rubles, a closed or
+FILLED post — and a budget under $20 or a post over three days old. Reposts
+and crossposts never reach the score: dedup folds them first, and a
+crosspost that arrives as its title alone has no scope, so it is no 5.
+The reasons and the facts are asked for before the number, for the same
+reason. When `team.md` lists what the team takes in order
 of priority, the rank breaks the tie for an order that sits between two levels,
 and moves it no further. What the team takes or refuses lives in the
 profile and not in the prompt: a change of positioning is a change to
@@ -1221,14 +1269,46 @@ profile and not in the prompt: a change of positioning is a change to
 first in the request and is the same string every time, so a provider that
 caches prompt prefixes bills it once.
 
-What comes back is checked wherever it can be, like stage 2's verbatim quote:
+What comes back is checked wherever it can be, like stage 2's verbatim quote.
+The facts a 5 rests on come back as fields of their own, and the code holds
+the number to them (`llm._held`) rather than trust that the model held itself
+to every line of the checklist:
 
 | Field | Check |
 |---|---|
 | `score` | one of 1..5, or there is no score |
+| `never` | what the team never takes that the order is: named, the score is 1 |
+| `scope` | not `true`: 4 at most («нет объёма работ») |
+| `budget_usd` | the job in dollars, a figure written as text read as a person reads it ("$5k", "€1.500"). None, or no budget in stage 2's own `budget` — a figure only stage 3 saw is a guess — 4 at most («бюджет не назван»); under $100, 4 at most; under $20, and stage 2 found one, 1 |
+| `language` | an ISO code; not `en`, `ru`, `uk` or `cs`: 4 at most |
+| — | rubles in stage 2's `budget`: 1. The post's age, from `Post.created_at`: over a day or unknown, 4 at most; over three days, 1 |
 | `stale` | caps the score at 2, whatever number the model gave |
 | `cases` | kept only when `portfolio.md` has a `## ` heading by exactly that name |
 | `summary` | cut at 300 characters, escaped on the card |
+
+The reasons the facts held it back are kept with the score as `held` — in the
+journal, and on the card's ❌ line ahead of the model's own `gaps`. The
+thresholds are `llm.BUDGET_MIN_USD`, `llm.BUDGET_FLOOR_USD`, `llm.FRESH_FOR`,
+`llm.OLD_AFTER` and `llm.LANGUAGES`; the prompt is written from them, so the
+model is told the numbers the code holds it to. A reason written where the
+model was asked for null — «ничего», "N/A", «нет ограничений» — is no reason.
+Keys stage 2's answer brings under the name of a later call (`score`, `check`,
+`reply`, `hidden`, `unjudged`) are dropped there: they would stand for it.
+`scripts/replay.py` scores each post as if it were read ten minutes after it
+was posted (`llm.READ_AFTER`): its captures are days old by the time they are
+replayed, and every order would be held back for its age.
+
+**Vacancies are checked, not scored.** A staff vacancy (tier V) is no order
+for the scale above, so `VACANCY_CHECK` (on) sends it to `MODEL_SCORE` with
+`llm.VACANCY_PROMPT` and `team.md`, for three facts: `work` — `remote`,
+`hybrid`, `office` or `unknown`; `closed` — what keeps a contractor in Ukraine
+or Czechia out, a US-only role, W-2 or 1099, a citizenship or a clearance; and
+`our_stack`. Its card goes to the vacancies' topic only when the work is
+`remote`, nothing closes it and it is our stack; anything else — an office, a
+hybrid, a vacancy that does not say it is remote — is `hidden` like an order
+under the minimum, with the reasons as its note. A vacancy the check could not
+be had for goes to private chats only, headed `💼 Вакансия · без проверки`.
+`VACANCY_CHECK=0` sends them unchecked, as before.
 
 The profile is two markdown files under `PROFILE_DIR` (`profile/` by default),
 in the repo, so an edit is a reviewed commit that deploys itself. HTML comments
@@ -1240,19 +1320,23 @@ every scored order pays for all of it.
 Scoring is on out of the box, for both tiers: doubtful cards are the ones read
 by hand, so the ones a score saves most time on. There is nothing to switch on;
 `SCORE_TIERS` is only there to narrow it — `a` scores clean orders only, an
-empty value turns it off — and anything else in it (`true`, `1`) stops the
-start rather than quietly reading as "off". A missing, empty or unreadable
-`team.md` stops the start too, and since the self-check validates the repo's
-own profile, `deploy.sh` refuses such a commit before restarting anything. A
+empty value turns it off, and with it the minimum: an unscored tier is
+delivered as it always was — and anything else in it (`true`, `1`) stops the
+start rather than quietly reading as "off". So do a `SCORE_MIN` outside 1..5
+and a `VACANCY_CHECK` that reads as neither on nor off. A missing, empty or
+unreadable `team.md` stops the start too, while either the score or the
+vacancy check is on, and since the self-check validates the repo's own
+profile, `deploy.sh` refuses such a commit before restarting anything. A
 portfolio with no cases yet is only a warning: orders are then scored against
-`team.md` alone. `/status` shows what is on, the chain and how many cases the
-portfolio has.
+`team.md` alone. `/status` shows what is on, the chain, the minimum, whether
+vacancies are checked and how many cases the portfolio has.
 
 If the score itself breaks — the provider hangs, answers a bare number, the
-profile cannot be read — the card goes out without it. The order is already
-stored by then, so a card that is not sent is an order lost for good, and the
-score is never worth that. A repost folded in while the card was waiting on
-the score or the draft is on the card when it goes out.
+profile cannot be read — the card goes out without it, to private chats only;
+the vacancy check the same. The order is already stored by then, so a card
+that is not sent is an order lost for good, and the score is never worth that.
+A repost folded in while the card was waiting on the score or the draft is on
+the card when it goes out.
 
 Every order also keeps the message it was read from, whole, in `orders.text`.
 The card links to it next to the client — `👤 @client · 📄 исходный текст` — as
@@ -1680,7 +1764,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `stage1` | the model that answered, the prompt's version, which batch, its size and the post's place in it; `fallback` when stage 1 could not answer and passed the batch through, `struck_out` when it kept failing on this post alone |
 | `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `reject`, the verbatim `dev_evidence`, the tier and the fields |
 | `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
-| `score`, `reply` | a new order's score and draft as asked: the model, the prompt's version, the answer (the score's as the model gave it and as the card shows it, the draft's text) — all null when the call got no answer, and no key at all when the tier is not scored or drafted |
+| `score`, `reply` | a new order's score and draft as asked: the model, the prompt's version, the answer (the score's as the model gave it and as the card shows it, `held` included; the draft's text) — all null when the call got no answer, and no key at all when the tier is not scored or drafted. A vacancy's check goes under `score` |
 | `card` | where the card went: how many group topics and DMs have it, and `dry_run`. `order` says the order was stored; none of either is a card nobody saw |
 | `tries`, `note` | attempts without a verdict, and the last error |
 
@@ -1695,6 +1779,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `unparsed` | stage 2 struck out on it; still tried every 6 hours |
 | `dup` | folded into an order already sent |
 | `order` | a new order; `order_id`, and the tier in `stage2` |
+| `hidden` | a new order stored with no card: its score under `SCORE_MIN`, or a vacancy that failed its check; why in `note` |
 | `blocked` | its author was blocked with «Блок» or `/block`: stopped at the sink, or dropped on its way through the pipeline; the key in `note` |
 | `gave_up`, `unreadable` | a week in the queue without a verdict, or a queued row that could not be read back |
 
@@ -1703,8 +1788,8 @@ still in `pending`; the self-check holds the pipeline to that through a
 provider that fails at random and three restarts. The prompt's version is a
 hash of its text, so the same post read before and after an edit says what
 the edit did; the `prompts` table keeps the text behind every version a model
-has answered under — stage 1's depends on `DROP_REASONS`, the score's and the
-draft's on `profile/`, so the repo alone cannot say. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
+has answered under — stage 1's depends on `DROP_REASONS`, the score's, the
+vacancy check's and the draft's on `profile/`, so the repo alone cannot say. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
 claim is kept 7 — and `0` keeps none; a row is never swept while its post is
 still queued. A write the database will not take is logged and costs the post
 nothing.

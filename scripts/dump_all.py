@@ -47,7 +47,9 @@ one file to copy off the box.
 
 `prod` is read out of the production database, which is opened read-only:
 
-  order     it became an order, or was folded into one (`order_id`, `tier`)
+  order     it became an order, or was folded into one (`order_id`, `tier`);
+            `outcome` is `hidden` for one stored without a card — its score
+            under SCORE_MIN, or a vacancy that failed its check
   queued    still in `pending`, waiting for a verdict
   rejected  read, and dropped by stage 1 or stage 2, or its author was blocked
             — `outcome` says which when the journal has it (`blocked` for a
@@ -126,8 +128,8 @@ from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
 # runs hourly and the claim is written a poll after the message.
 HORIZON = store.CLAIM_KEEP - 2 * store.PRUNE_INTERVAL
 # The funnel as /stats reads it, in pipeline order.
-FUNNEL = ("seen", "cheap", "passed", "smart", "orders", "maybe", "pitched", "dupes",
-          "blocked", "dropped", "unparsed", "failed")
+FUNNEL = ("seen", "cheap", "passed", "smart", "orders", "maybe", "hidden", "pitched",
+          "dupes", "blocked", "dropped", "unparsed", "failed")
 # A flood wait longer than Telethon sleeps through on its own (120 s) is slept
 # once more, up to this, and the chat read again; beyond it the chat is skipped.
 FLOOD_RETRY_MAX = 900
@@ -231,7 +233,7 @@ def _prod(known: Known, source: str, ext: str, url: str, at: int, floor: int,
         # The post's own row first: a link several posts share — a forum
         # letter that names no topic is the board's address — is nobody's.
         outcome, reason, order_id = said
-        if outcome in ("order", "dup"):
+        if outcome in ("order", "dup", "hidden"):
             out = {"prod": "order", "order_id": order_id, "tier": known.tiers.get(order_id)}
         elif outcome in LOST or (outcome == "skipped" and reason in LOST_SKIPS):
             out = {"prod": "lost"}

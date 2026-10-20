@@ -17,7 +17,8 @@ run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env say
 
 Replay drives the actual pipeline module — batching, both LLM stages, dedup, the
 score and the drafted reply — so what it prints is what the bot would have
-posted. Nothing is sent. At the end it reads the journal back: how many posts
+posted, each post scored as if read ten minutes after it was posted rather
+than days later (llm.READ_AFTER). Nothing is sent. At the end it reads the journal back: how many posts
 ended where, and for a capture of normalised posts, what became of each one.
 The journal in the scratch database has the rest — which model said what. To
 measure the gates against a labelled set instead, see scripts/eval.py.
@@ -51,7 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import logging  # noqa: E402
 
 import capture  # noqa: E402
-from src.tgparser.core import notify, pipeline, profile, store  # noqa: E402
+from src.tgparser.core import llm, notify, pipeline, profile, store  # noqa: E402
 from src.tgparser.delivery import telegram as delivery  # noqa: E402
 from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
 
@@ -62,6 +63,11 @@ notify.deliver, notify.refresh, notify.alert = (
 )
 
 reader = tg.TelegramSource()
+
+# A capture is days old by the time it is replayed, and the score holds an
+# order back for its age: each post is scored as the bot would have scored it,
+# read ten minutes after it was posted.
+llm.READ_AFTER = 600
 
 
 async def dump(ref: str, limit: int, out: Path) -> None:
@@ -126,8 +132,9 @@ async def run(path: Path) -> None:
         await asyncio.sleep(0.5)
     worker.cancel()
 
-    orders = store.recent_orders(10**9)
-    print(f"\n=== {len(orders)} distinct orders out of {len(rows)} messages ===")
+    # Every order of this run: the table was emptied for it.
+    orders = store.conn().execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+    print(f"\n=== {orders} distinct orders out of {len(rows)} messages ===")
     outcomes = Counter(r["outcome"] for r in store.conn().execute("SELECT outcome FROM journal"))
     print("  " + " · ".join(f"{k} {n}" for k, n in outcomes.most_common()))
     _verdicts([row for row in rows if "source" in row])
@@ -149,13 +156,20 @@ def _verdicts(rows: list[dict]) -> None:
         if said is None:
             print(f"  {'?':<22} {first}")
             continue
-        if said["order_id"] and said["outcome"] in ("order", "dup"):
+        if said["order_id"] and said["outcome"] in ("order", "dup", "hidden"):
             order = store.get_order(said["order_id"])
             payload = json.loads(order["payload"]) if order else {}
             score = (payload.get("score") or {}).get("n", "?")
             mark = f"#{said['order_id']} {payload.get('tier', 'a')} · {score}/5"
+            if payload.get("tier") == "v":
+                check = payload.get("check")
+                mark = f"#{said['order_id']} v · {'?' if not check else 'ok' if check['ok'] else 'no'}"
             if said["outcome"] == "dup":
                 mark = f"dup of #{said['order_id']}"
+            elif said["outcome"] == "hidden":
+                # Stored, and no card: under SCORE_MIN, or a vacancy that
+                # failed its check. The note says which.
+                mark += " · hidden"
             print(f"  {mark:<22} {first}")
             continue
         why = said["outcome"] + (f":{said['reason']}" if said["reason"] else "")

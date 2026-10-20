@@ -135,6 +135,17 @@ def links(spec: str) -> tuple[Link, ...]:
 TIERS = ("a", "b")
 DEFAULT_SCORE_TIERS = "a b"
 DEFAULT_REPLY_TIERS = "a"
+SCORE_LEVELS = range(1, 6)
+DEFAULT_SCORE_MIN = "5"
+# On and off, for a setting that is on unless it says otherwise: anything else
+# stops the start rather than quietly reading as one of the two.
+_ON, _OFF = ("1", "true", "yes", "on"), ("", "0", "false", "no", "off")
+
+
+def _score_min(raw: str) -> int:
+    """SCORE_MIN as a level, or 0 when it is not one — validate() says so."""
+    raw = raw.strip()
+    return int(raw) if raw.isascii() and raw.isdigit() and int(raw) in SCORE_LEVELS else 0
 
 
 class Config:
@@ -237,6 +248,17 @@ class Config:
     # A judgement against the profile, not a writing task: the smart model.
     model_score = os.environ.get("MODEL_SCORE") or model_smart
     score_timeout = float(os.environ.get("SCORE_TIMEOUT", "30"))
+    # The lowest score whose card is delivered. Five out of the box: the topic
+    # gets an order the team would answer today and nothing else, and anything
+    # under it is stored, counted `hidden` and sent nowhere. 1 delivers every
+    # card, as before there was a minimum. An order the score could not be had
+    # for goes to private chats only (llm.judged).
+    score_min = _score_min(os.environ.get("SCORE_MIN", DEFAULT_SCORE_MIN))
+    # Each new staff vacancy is checked against the profile on MODEL_SCORE
+    # before its card goes out: remote only, our stack, open to Ukraine and
+    # Czechia. On unless this says 0; one that fails is stored, counted
+    # `hidden` and sent nowhere.
+    vacancy_check = os.environ.get("VACANCY_CHECK", "1").strip().lower() not in _OFF
     # team.md and portfolio.md. Relative to the working directory, which the
     # systemd unit sets to the checkout.
     profile_dir = os.environ.get("PROFILE_DIR", "profile")
@@ -274,9 +296,10 @@ def tz() -> ZoneInfo:
 
 def chains() -> list[tuple[str, str]]:
     """(variable, chain) for every role that runs: the two stages always, the
-    score and the draft only when some tier gets them."""
+    score and the draft only when some tier gets them — the score's chain also
+    when vacancies are checked, which runs on it."""
     out = [("MODEL_CHEAP", cfg.model_cheap), ("MODEL_SMART", cfg.model_smart)]
-    if cfg.score_tiers:
+    if cfg.score_tiers or cfg.vacancy_check:
         out.append(("MODEL_SCORE", cfg.model_score))
     if cfg.reply_tiers:
         out.append(("MODEL_REPLY", cfg.model_reply))
@@ -344,6 +367,12 @@ def validate() -> None:
             f"SCORE_TIERS takes the tiers to score, 'a' and/or 'b', or nothing to"
             f" turn scoring off; got {' '.join(bad)!r}"
         )
+    if not _score_min(raw := os.environ.get("SCORE_MIN", DEFAULT_SCORE_MIN)):
+        raise SystemExit(f"SCORE_MIN is the lowest score a card is delivered with, 1 to 5;"
+                         f" got {raw!r}")
+    if (raw := os.environ.get("VACANCY_CHECK", "1").strip().lower()) not in _ON + _OFF:
+        raise SystemExit(f"VACANCY_CHECK is 1 to check vacancies before their card goes out,"
+                         f" 0 to send them unchecked; got {raw!r}")
     # Same for the drafts: `true` or `A B` used to read as no drafts at all.
     if bad := [x for x in words("REPLY_TIERS", DEFAULT_REPLY_TIERS) if x.lower() not in TIERS]:
         raise SystemExit(

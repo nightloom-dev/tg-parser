@@ -57,19 +57,21 @@ def cases() -> frozenset[str]:
 
 
 def validate() -> None:
-    """Fail fast when scoring is on and there is nothing to score against.
+    """Fail fast when scoring or the vacancy check is on and there is nothing
+    to judge against.
 
-    Scoring is on by default, so this runs on every start — and deploy.sh runs
+    Both are on by default, so this runs on every start — and deploy.sh runs
     the self-check, which calls it against the repo's own profile, before it
     restarts anything: a team.md that would stop the bot stops the deploy
     first, with the old process still running."""
-    if not cfg.score_tiers:
+    if not (cfg.score_tiers or cfg.vacancy_check):
         return
     where = Path(cfg.profile_dir).resolve()
     if not team():
         raise SystemExit(
-            f"orders are scored against {where / TEAM}, and it is missing, empty or"
-            " unreadable. Fill it in, or set SCORE_TIERS= (empty) to turn scoring off"
+            f"orders and vacancies are judged against {where / TEAM}, and it is missing,"
+            " empty or unreadable. Fill it in, or set SCORE_TIERS= (empty) and"
+            " VACANCY_CHECK=0 to turn both off"
         )
     if not cases():
         log.warning("%s has no '## ' cases: orders are scored against %s alone",

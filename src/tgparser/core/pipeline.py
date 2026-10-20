@@ -382,44 +382,52 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
 
     Also what a restart runs for an order whose card it interrupted, so a half
     that is already in the payload is not asked for again.
+
+    The score — the check, for a staff vacancy — decides whether there is a
+    card at all (llm.judged). One under SCORE_MIN, or a vacancy that is not
+    remote, ours and open to us, stays in the store, is counted `hidden` and
+    reaches nobody: a verdict, so the post leaves the queue with it.
     """
     # Outside the lock: the score and the draft are round trips to the provider,
     # and the lock is only there to stop two copies of one order being inserted
-    # at once. Neither needs the other, so they run side by side and the card
-    # waits for the slower of the two, not for both in a row.
+    # at once.
     tier = payload.get("tier", "a")
     asks = {"score": tier in cfg.score_tiers and "score" not in payload,
+            "check": tier == "v" and cfg.vacancy_check and "check" not in payload,
             "reply": tier in cfg.reply_tiers and "reply" not in payload}
-    score, draft = await asyncio.gather(
-        _answered(llm.score_order(payload, post.text, post.created_at))
-        if asks["score"] else _nothing(),
-        _answered(llm.draft_reply(payload, post.text)) if asks["reply"] else _nothing(),
-        return_exceptions=True,
-    )
-    # Both promise never to raise. One that breaks the promise anyway costs its
-    # own half and never the card: the order is already stored and counted, so
-    # a card that is not sent now is an order lost for good — and every repost
-    # of it would be folded into that card nobody ever saw.
-    for what, result in (("score", score), ("draft", draft)):
-        if isinstance(result, BaseException):
-            log.error("order %s: %s failed", order_id, what, exc_info=result)
-    (score, scored), (draft, drafted) = (
-        (None, None) if isinstance(r, BaseException) or r is None else r for r in (score, draft))
-    # Whoever answered and under which prompt, the answer as given: a score
-    # nobody can trace back to a model is a score nobody can test.
-    if asks["score"]:
-        _journal(post, None, score={**_by(scored), "answer": (scored or {}).get("data"),
-                                    "result": score})
-    if asks["reply"]:
-        _journal(post, None, reply={**_by(drafted), "text": draft})
-    if score:
-        payload["score"] = score
-    if draft:
-        payload["reply"] = draft
-        store.bump(post.source, "replies")
-    if score or draft:
+    calls = {"score": lambda: llm.score_order(payload, post.text, post.created_at),
+             "check": lambda: llm.check_vacancy(payload, post.text),
+             "reply": lambda: llm.draft_reply(payload, post.text)}
+    # A draft is for a card somebody will see. While the score can keep the
+    # card from everyone — with only a 5 delivered, from most — the draft waits
+    # for it rather than be paid for nothing. Otherwise the two run side by
+    # side, and the card waits for the slower of them, not for both in a row.
+    later = asks["reply"] and cfg.score_min > 1 and tier in cfg.score_tiers
+    first = [k for k in calls if asks[k] and not (k == "reply" and later)]
+    await _ask(order_id, payload, post, first, calls)
+    if later and llm.judged(payload) is not False:
+        await _ask(order_id, payload, post, ["reply"], calls)
+    verdict = llm.judged(payload)
+    if verdict is False:
+        if "hidden" not in payload:
+            payload["hidden"] = llm.held_back(payload)
+            store.update_payload(order_id, payload)
+            store.bump(post.source, "hidden")
+        note = "; ".join(filter(None, (payload["hidden"], _noted(payload).get("note"))))
+        _journal(post, "hidden", order_id=order_id, note=note)
+        log.info("order %s from %s · tier %s · not delivered: %s", order_id, post.source,
+                 tier, payload["hidden"])
+        return
+    # Written down rather than read off a missing score: the card goes to
+    # private chats only for it (notify.deliver), and a card stored before
+    # there was a check has none to miss. A retry that got one clears it.
+    if (verdict is None) != bool(payload.get("unjudged")):
+        if verdict is None:
+            payload["unjudged"] = True
+        else:
+            payload.pop("unjudged")
         store.update_payload(order_id, payload)
-    # Reposts folded in while those two were on their way already tried to
+    # Reposts folded in while those were on their way already tried to
     # refresh a card that did not exist yet: send it with every link it has by
     # now, not only the one it started with.
     row = store.get_order(order_id)
@@ -427,9 +435,39 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
     _carded(post, order_id)
 
 
-async def _nothing() -> None:
-    """The half of the gather above that a tier is not configured for."""
-    return None
+async def _ask(order_id: int, payload: dict, post: Post, which: list[str],
+               calls: dict) -> None:
+    """The calls in `which`, side by side, each answer written into the
+    payload and the journal. None of them raises."""
+    if not which:
+        return
+    results = await asyncio.gather(*(_answered(calls[k]()) for k in which),
+                                   return_exceptions=True)
+    changed = False
+    for what, result in zip(which, results, strict=True):
+        # Each promises never to raise. One that breaks the promise anyway
+        # costs its own half and never the card: the order is already stored
+        # and counted, so a card that is not sent now is an order lost for
+        # good — and every repost of it would be folded into that card nobody
+        # ever saw.
+        if isinstance(result, BaseException):
+            log.error("order %s: %s failed", order_id, what, exc_info=result)
+        got, answer = (None, None) if isinstance(result, BaseException) else result
+        # Whoever answered and under which prompt, the answer as given: a score
+        # nobody can trace back to a model is a score nobody can test. The
+        # vacancy check goes where a score would: it is stage 3 for a vacancy.
+        if what == "reply":
+            _journal(post, None, reply={**_by(answer), "text": got})
+        else:
+            _journal(post, None, score={**_by(answer), "answer": (answer or {}).get("data"),
+                                        "result": got})
+        if got:
+            payload[what] = got
+            changed = True
+            if what == "reply":
+                store.bump(post.source, "replies")
+    if changed:
+        store.update_payload(order_id, payload)
 
 
 async def _answered(call) -> tuple[object, dict | None]:
