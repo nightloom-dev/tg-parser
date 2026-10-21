@@ -136,7 +136,7 @@ TIERS = ("a", "b")
 DEFAULT_SCORE_TIERS = "a b"
 DEFAULT_REPLY_TIERS = "a"
 SCORE_LEVELS = range(1, 6)
-DEFAULT_SCORE_MIN = "5"
+DEFAULT_SCORE_MIN = "4"
 # On and off, for a setting that is on unless it says otherwise: anything else
 # stops the start rather than quietly reading as one of the two.
 _ON, _OFF = ("1", "true", "yes", "on"), ("", "0", "false", "no", "off")
@@ -248,11 +248,11 @@ class Config:
     # A judgement against the profile, not a writing task: the smart model.
     model_score = os.environ.get("MODEL_SCORE") or model_smart
     score_timeout = float(os.environ.get("SCORE_TIMEOUT", "30"))
-    # The lowest score whose card is delivered. Five out of the box: the topic
-    # gets an order the team would answer today and nothing else, and anything
-    # under it is stored, counted `hidden` and sent nowhere. 1 delivers every
-    # card, as before there was a minimum. An order the score could not be had
-    # for goes to private chats only (llm.judged).
+    # The lowest score whose card is delivered. Four out of the box: a 5 alone
+    # kept out every order that names no budget, and those are most of the ones
+    # worth answering. Anything under it is stored, counted `hidden` and sent
+    # nowhere. 1 delivers every card, as before there was a minimum. An order
+    # the score could not be had for goes to private chats only (llm.judged).
     score_min = _score_min(os.environ.get("SCORE_MIN", DEFAULT_SCORE_MIN))
     # Each new staff vacancy is checked against the profile on MODEL_SCORE
     # before its card goes out: remote only, our stack, open to Ukraine and

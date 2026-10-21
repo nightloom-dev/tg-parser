@@ -1599,7 +1599,7 @@ def test_tiers_it_cannot_read_stop_the_start():
 def test_a_minimum_or_a_switch_it_cannot_read_stops_the_start():
     """SCORE_MIN and VACANCY_CHECK decide what reaches nobody: a value they
     cannot read must not quietly read as some other threshold, or as off."""
-    assert config.Config.score_min == 5, "only a 5 reaches the feed, out of the box"
+    assert config.Config.score_min == 4, "a 4 or a 5 reaches the feed, out of the box"
     assert config.Config.vacancy_check is True, "and vacancies are checked"
     cases = {"SCORE_MIN": (("5", True), ("1", True), (" 3 ", True), ("0", False),
                            ("6", False), ("five", False), ("4.5", False), ("", False)),
@@ -1871,6 +1871,24 @@ def test_the_facts_a_5_rests_on_are_checked_not_trusted():
         assert score(budget_usd=19) == (1, ["бюджет под $20"])
         assert score(never="телефония", budget_usd=10)[1] == ["телефония", "бюджет под $20"]
         assert score(stale=True)[0] == llm.STALE_CAP, "stale is still capped as it was"
+
+        def again(at=fresh, **fields):
+            body.clear()
+            body.update({"fit": [], "gaps": [], "cases": [], "never": None, "scope": True,
+                         "budget_usd": 500, "language": "en", "stale": False, "score": 5,
+                         **fields})
+            return asyncio.run(llm.score_order(order, "text", at))["again"]
+
+        assert cfg.score_min == 4
+        assert again(budget_usd=None) is None, "a 4 for its budget is delivered: nothing to redo"
+        assert again(score=3, budget_usd=None) is None, \
+            "hidden by the model's own 3: another copy scores the same"
+        assert again(at=int(time.time()) - 4 * 86400) == "age", "a fresh copy may pass"
+        cfg.score_min = 5
+        try:
+            assert again(budget_usd=None) == "copy", "a fuller copy may be the 5"
+        finally:
+            cfg.score_min = config.Config.score_min
     finally:
         llm._json_call = saved
 
@@ -1904,15 +1922,17 @@ def _destinations_of(payload: dict) -> list[int]:
     return chats
 
 
-def test_only_a_5_reaches_the_feed():
-    """An order under SCORE_MIN is stored, counted `hidden` and sent nowhere:
+def test_an_order_under_the_minimum_reaches_nobody():
+    """An order under SCORE_MIN (4) is stored, counted `hidden` and sent nowhere:
     a verdict, journalled with why, and no draft is paid for it. One the score
     could not be had for goes out to private chats only: never into the team's
     feed unchecked, and never lost."""
     source = reader.source_key(-1031)
     texts = {key: f"Нужен бэкенд: {gibberish(seed)}"
-             for key, seed in (("low", 401), ("five", 402), ("lost", 403), ("all", 404))}
-    verdicts = {texts["low"]: 4, texts["five"]: 5, texts["lost"]: None, texts["all"]: 4}
+             for key, seed in (("low", 401), ("five", 402), ("lost", 403), ("all", 404),
+                               ("four", 405))}
+    verdicts = {texts["low"]: 3, texts["five"]: 5, texts["lost"]: None, texts["all"]: 3,
+                texts["four"]: 4}
     drafted, sent = [], []
 
     async def fake_parse(context, candidate, about=""):
@@ -1943,7 +1963,7 @@ def test_only_a_5_reaches_the_feed():
         fake_parse, fake_score, fake_draft, fake_deliver
     cfg.score_tiers, cfg.reply_tiers = frozenset({"a", "b"}), frozenset({"a"})
     try:
-        for key in ("low", "five", "lost"):
+        for key in ("low", "five", "lost", "four"):
             run(key)
         cfg.score_min = 1
         run("all")
@@ -1951,19 +1971,20 @@ def test_only_a_5_reaches_the_feed():
         (llm.parse, llm.score_order, llm.draft_reply, notify.deliver, cfg.score_tiers,
          cfg.reply_tiers, cfg.score_min) = saved
 
-    assert [p["description"] for p in sent] == [texts["five"], texts["lost"], texts["all"]], \
-        "a 5, an order the score missed, and every order with SCORE_MIN=1"
-    assert drafted == [texts["five"], texts["lost"], texts["all"]], "no draft for nobody's card"
+    shown = [texts["five"], texts["lost"], texts["four"], texts["all"]]
+    assert [p["description"] for p in sent] == shown, \
+        "a 5, an order the score missed, a 4 with no budget, and every order with SCORE_MIN=1"
+    assert drafted == shown, "no draft for nobody's card"
     low = journalled(source, "low")
-    assert low["outcome"] == "hidden" and low["note"] == "оценка 4/5, в ленту идут от 5/5", low
-    assert low["score"]["result"]["n"] == 4, "the score it was hidden for is in the journal"
+    assert low["outcome"] == "hidden" and low["note"] == "оценка 3/5, в ленту идут от 4/5", low
+    assert low["score"]["result"]["n"] == 3, "the score it was hidden for is in the journal"
     assert journalled(source, "five")["outcome"] == "order"
     hidden = json.loads(store.get_order(low["order_id"])["payload"])
     assert hidden["hidden"] == low["note"] and "reply" not in hidden, "stored, and marked"
-    assert "🙈 <i>Не доставлено: оценка 4/5, в ленту идут от 5/5</i>" in bot.render(hidden, []), \
+    assert "🙈 <i>Не доставлено: оценка 3/5, в ленту идут от 4/5</i>" in bot.render(hidden, []), \
         "what /last draws says why that card reached nobody"
     counted = store.stats_between(store.day(), store.day())[source]
-    assert counted["orders"] == 4 and counted["hidden"] == 1, counted
+    assert counted["orders"] == 5 and counted["hidden"] == 1, counted
 
     saved = cfg.score_tiers
     cfg.score_tiers = frozenset({"a", "b"})
@@ -1980,12 +2001,14 @@ def test_only_a_5_reaches_the_feed():
         card = bot.render(dict(ORDER, score={"n": 4, "held": ["бюджет не назван"],
                                              "gaps": ["нет кейса", "бюджет не назван"]}), [])
         assert "❌ бюджет не назван, нет кейса" in card, "why it is not a 5 comes first, once"
-        assert "в ленту от 5/5" in "".join(bot.status_lines())
-        assert "Приходят только заказы на 5/5:" in bot.help_text(False)
+        assert "в ленту от 4/5" in "".join(bot.status_lines())
+        assert "Приходят только заказы на 4/5 и выше:" in bot.help_text(False)
         assert "без звука" not in bot.help_text(False), "a 1 or a 2 never comes at all"
         cfg.score_min = 1
         assert "только в личку" not in bot.help_text(False), "every card goes everywhere"
         cfg.score_min = 5
+        assert "Приходят только заказы на 5/5:" in bot.help_text(False)
+        cfg.score_min = config.Config.score_min
     finally:
         cfg.score_tiers = saved
     assert llm.judged(dict(ORDER, tier="a")) is True, "scoring off: nothing to hold it to"
@@ -2158,10 +2181,13 @@ def test_a_repost_of_an_order_hidden_for_what_its_copy_lacked_is_read_again():
         asyncio.run(pipeline._handle(post(source, external_id, text,
                                           f"https://t.me/c/35/{external_id}")))
 
-    saved = (llm.parse, llm.score_order, notify.deliver, notify.refresh, cfg.score_tiers)
+    # Only a 5 passing, as the copy's own facts — its age, its budget — can
+    # hide it then; at the default 4 they cap it at the minimum, not under.
+    saved = (llm.parse, llm.score_order, notify.deliver, notify.refresh, cfg.score_tiers,
+             cfg.score_min)
     llm.parse, llm.score_order, notify.deliver, notify.refresh = \
         fake_parse, fake_score, fake_deliver, fake_refresh
-    cfg.score_tiers = frozenset({"a"})
+    cfg.score_tiers, cfg.score_min = frozenset({"a"}), 5
     try:
         run("late", "1", texts["late"])
         run("fresh", "2", texts["late"])
@@ -2170,7 +2196,8 @@ def test_a_repost_of_an_order_hidden_for_what_its_copy_lacked_is_read_again():
         run("never", "5", texts["never"])
         run("never", "6", texts["never"])
     finally:
-        llm.parse, llm.score_order, notify.deliver, notify.refresh, cfg.score_tiers = saved
+        (llm.parse, llm.score_order, notify.deliver, notify.refresh, cfg.score_tiers,
+         cfg.score_min) = saved
     assert [key for key, _ in sent] == ["fresh", "budget"], sent
     assert journalled(source, "2")["outcome"] == "order", "the fresh copy was read, not folded"
     assert journalled(source, "4")["outcome"] == "order", "and so was the one with a budget"

@@ -399,7 +399,7 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
              "check": lambda: llm.check_vacancy(payload, post.text),
              "reply": lambda: llm.draft_reply(payload, post.text)}
     # A draft is for a card somebody will see. While the score can keep the
-    # card from everyone — with only a 5 delivered, from most — the draft waits
+    # card from everyone — with only a 4 or a 5 delivered, from many — the draft waits
     # for it rather than be paid for nothing. Otherwise the two run side by
     # side, and the card waits for the slower of them, not for both in a row.
     later = asks["reply"] and cfg.score_min > 1 and tier in cfg.score_tiers

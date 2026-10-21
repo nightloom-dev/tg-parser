@@ -262,9 +262,9 @@ Return JSON only: {{"reply": "<the message, newlines included>"}}"""
 # knows who we are. This one does, and nothing else: the scale is anchored to
 # conditions the model can check, because without them nearly everything comes
 # back a 4, and what the team takes or refuses lives in the profile, not here.
-# Only a 5 reaches the feed (SCORE_MIN), so a 5 is a checklist, and the facts
-# it rests on come back as fields of their own: the code holds the number to
-# them (_held) rather than trust that the model held itself to every line.
+# Only an order at SCORE_MIN reaches the feed, so a 5 is a checklist, and the
+# facts it rests on come back as fields of their own: the code holds the number
+# to them (_held) rather than trust that the model held itself to every line.
 SCORE_PROMPT = """\
 You are the last check before an order reaches the people who answer it. The \
 stages before you already decided this is a real IT order; do not judge that \
@@ -1580,6 +1580,10 @@ async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
     if stale:
         # Closed, or a deadline gone: about the order, whatever copy says it.
         cap, again = min(cap, STALE_CAP), None
+    if cap >= cfg.score_min:
+        # The facts did not put it under the minimum: if it is hidden, the
+        # model's own number did, and another copy of it would score the same.
+        again = None
     n = min(n, cap)
     cases = _cited(data.get("cases"))
     log.info("score %d/5%s, %d case(s)%s", n, " (stale)" if stale else "", len(cases),

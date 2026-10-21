@@ -25,8 +25,9 @@ delivered.
 
 Every order that survives all of that and turns out to be new gets a score
 from 1 to 5 on how well it fits the team, read against the team's own
-[profile](#order-scoring), and only a 5 makes a card: a scope, a budget from
-$100, a post under a day old, our stack and nothing the team never takes. A
+[profile](#order-scoring), and only a 4 or a 5 makes a card. A 5 is a scope, a
+budget from $100, a post under a day old, our stack and nothing the team never
+takes; a 4 is ours with one of those missing, most often the budget. A
 card that goes out carries a drafted first message to the client, one
 button-tap away. A staff vacancy is checked instead of scored: remote, our
 stack, open to Ukraine and Czechia, or no card. The message itself is
@@ -1199,20 +1200,26 @@ The answer is the first line of the card:
 `🟢` 5 and 4, `🟡` 3, `🟠` 2, `🔴` 1, and `⏳` when the order looks stale. The
 second line names the closest portfolio cases, when there are any.
 
-**Only a 5 makes a card.** `SCORE_MIN` (5) is the lowest score delivered: an
-order under it is stored with its score, counted `hidden` («скрыто фильтром») in
-`/stats`, journalled as `hidden` with why, and sent to no chat — neither the
-topic nor the DMs — and no draft is written for it. `/last` still draws it,
-with `🙈 Не доставлено: оценка 4/5, в ленту идут от 5/5` under its first line:
-the way to see what the minimum keeps out.
+**Only a 4 or a 5 makes a card.** `SCORE_MIN` (4) is the lowest score
+delivered. It was 5 for a day, and that kept out every order that names no
+budget — most of the ones worth answering — so a 4 goes out too: ours, with
+one thing a 5 needs missing (the budget, a clear scope, a post under a day old,
+a language we read). An order under it is stored with its score, counted
+`hidden` («скрыто фильтром») in `/stats`, journalled as `hidden` with why, and
+sent to no chat — neither the topic nor the DMs — and no draft is written for
+it. `/last` still draws it, with `🙈 Не доставлено: оценка 3/5, в ленту идут от
+4/5` under its first line: the way to see what the minimum keeps out.
+`SCORE_MIN=5` lets only a 5 through.
 
 Its reposts fold into it like any other's, so an order hidden for what it is —
 WordPress, the model's own 3 — stays one hidden order however often it is
 posted. One hidden for what its copy lacked is no fold target (`again` in the
-score, `store._foldable`): the client's fresh copy of a post that was read a
-day late is read on its own, and so is the reworded one that adds the budget or
-the scope, and either may be the 5. A verbatim copy passes over only an
-original hidden for its age, since the same words state the same budget.
+score, `store._foldable`): the client's fresh copy of a post that was read
+three days late is read on its own, and with `SCORE_MIN=5` so is the reworded
+one that adds the budget or the scope, and either may make a card. A verbatim
+copy passes over only an original hidden for its age, since the same words
+state the same budget. Only facts that put the order under the minimum count:
+one hidden at 3 by the model's own number folds, whatever else it lacked.
 
 A card with no score — a provider that timed out, an answer that did not check
 out — reads `⚪ без оценки`, is marked `unjudged` and goes to private chats
