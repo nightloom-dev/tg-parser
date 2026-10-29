@@ -983,17 +983,29 @@ def _refused(gate: _Gate, exc: BaseException, probe: bool) -> None:
                 gate.model, gate.refusals, wait)
 
 
+def _reserve_up(chain: tuple[config.Link, ...], refused: dict, now: float) -> bool:
+    """Whether the last link could take this request now. Half a budget is
+    kept for it only then: a reserve out of credits used to keep it all the
+    same, and the free models in front, up and idle, never got the request."""
+    return chain[-1] not in refused and _usable(_gate(chain[-1]), now)
+
+
 def _open(chain: tuple[config.Link, ...], refused: dict, free_until: float | None,
-          now: float) -> list[config.Link]:
-    """The links this request may still go to: not the ones that refused it,
-    and not the free ones once their half of a budget is spent."""
-    return [one for one in chain if one not in refused
-            and (free_until is None or one == chain[-1] or now < free_until)]
+          now: float, busy: frozenset | set = frozenset()) -> list[config.Link]:
+    """The links this request may still go to: not the ones that refused it or
+    are asked it already (see _race), and not the free ones once their half of
+    a budget is spent — while the reserve it is kept for can take it. Nor,
+    within that half, the reserve while a free model is still out with the
+    request: it is paid, and asked only once the free ones are."""
+    closed = free_until is not None and now >= free_until and _reserve_up(chain, refused, now)
+    held = free_until is not None and now < free_until and bool(set(busy) - {chain[-1]})
+    return [one for one in chain if one not in refused and one not in busy
+            and (not closed if one != chain[-1] else not held)]
 
 
 async def _pick(
     chain: tuple[config.Link, ...], avoid: frozenset, refused: dict, free_until: float | None,
-    patience: list,
+    patience: list, busy: frozenset | set = frozenset(),
 ) -> tuple[config.Link | None, bool]:
     """The link a call goes to next, and whether it goes as the probe of a
     model that is down — then marked as probing, which the caller clears.
@@ -1007,11 +1019,12 @@ async def _pick(
     A request some model has already refused waits only as long as the
     others were paused when it first had to, and LLM_RETRY_MIN on top — one
     try of each, not their whole outage, which would hold its post. `patience`
-    keeps that moment across the calls of one request; None then.
+    keeps that moment across the calls of one request; None then. `busy` is
+    the links another lane of the same request is waiting on (see _race).
     """
     while True:
         now = time.monotonic()
-        candidates = _open(chain, refused, free_until, now)
+        candidates = _open(chain, refused, free_until, now, busy)
         if not candidates:
             return None, False
         ready = [one for one in candidates if _usable(_gate(one), now)]
@@ -1055,8 +1068,15 @@ def _count(chain: tuple[config.Link, ...], one: config.Link, resp: object) -> No
         log.warning("could not count a request to %s", one, exc_info=True)
 
 
+class _Idle(Exception):
+    """A lane of a hedged request with no model left to ask: every one the
+    request may still go to is out with another lane (see _race)."""
+
+
 async def _request(
-    spec: str, *, avoid: frozenset = frozenset(), free_until: float | None = None, **kw,
+    spec: str, *, avoid: frozenset = frozenset(), free_until: float | None = None,
+    refused: dict | None = None, busy: set | None = None,
+    judge: Callable[[object, config.Link], None] | None = None, **kw,
 ) -> tuple[object, config.Link]:
     """client().chat.completions.create along the chain `spec`, through each
     model's gate. The answer, and the link it came from.
@@ -1083,16 +1103,26 @@ async def _request(
     `avoid` is the models this request would rather not have again (an answer
     with no JSON, see _json_call): tried after the rest, not never.
     `free_until` ends the free models' share of a budget: past it, only the
-    last one is asked, and until then none of them may take longer.
+    last one is asked, and until then none of them may take longer — while
+    the reserve is there to take the rest (_reserve_up).
+
+    `refused`, `busy` and `judge` make this one lane of a hedged request
+    (see _race): what the request was refused and which models it is out
+    with are shared by the lanes, a model is never cut short for a reserve
+    that is asked alongside it anyway, and `judge` raises JSONDecodeError for
+    an answer that is no good — that model refused the request, and the lane
+    goes on to the next instead of handing the answer back.
     """
     chain = config.links(spec)
     started = {one: _gate(one).answered for one in chain}
-    refused: dict[config.Link, BaseException] = {}
+    refused = {} if refused is None else refused
     patience: list = [None]
     streak = 0
     while True:
-        one, probe = await _pick(chain, avoid, refused, free_until, patience)
+        one, probe = await _pick(chain, avoid, refused, free_until, patience, busy or frozenset())
         if one is None:
+            if not refused:
+                raise _Idle()
             raise list(refused.values())[-1]
         gate = _gate(one)
         provider = cfg.providers[one.provider]
@@ -1100,8 +1130,11 @@ async def _request(
         if not gate.json_mode:
             call.pop("response_format", None)
         capped = False
+        if busy is not None:
+            busy.add(one)
         try:
-            if free_until is not None and one != chain[-1]:
+            if (free_until is not None and one != chain[-1] and busy is None
+                    and _reserve_up(chain, refused, time.monotonic())):
                 # The reserve keeps its half of the budget whatever this one does.
                 call["timeout"] = min(provider.timeout, max(1.0, free_until - time.monotonic()))
                 capped = call["timeout"] < provider.timeout
@@ -1139,8 +1172,16 @@ async def _request(
             gate.up()
             gate.error, gate.gone, gate.gone_told = "", 0, False
             _count(chain, one, resp)
+            if judge is not None:
+                try:
+                    judge(resp, one)
+                except json.JSONDecodeError as exc:
+                    refused[one] = exc
+                    continue
             return resp, one
         finally:
+            if busy is not None:
+                busy.discard(one)
             if probe:
                 gate.probing = False
                 _changed()
@@ -1148,10 +1189,12 @@ async def _request(
         if _permanent(failure):
             gate.gone = failure.status_code
         now = time.monotonic()
-        if any(_usable(_gate(other), now)
-               for other in _open(chain, refused, free_until, now) if other != one):
-            # Somewhere else to go: this model's trouble costs the call nothing,
-            # and is only news when it will not pass by itself.
+        if busy or any(_usable(_gate(other), now)
+                       for other in _open(chain, refused, free_until, now, busy or frozenset())
+                       if other != one):
+            # Somewhere else to go — or another lane still waiting on its
+            # model: this model's trouble costs the call nothing, and is only
+            # news when it will not pass by itself.
             gate.fails += 1
             log.warning(
                 "%s unavailable for %.0fs, the next model takes it: %s: %.300s",
@@ -1169,6 +1212,73 @@ async def _request(
             streak += 1
             if streak >= _STALL_AFTER:
                 raise Stalled(f"{type(failure).__name__}: {failure}") from failure
+
+
+async def _race(
+    spec: str, after: float, *, avoid: frozenset, free_until: float | None,
+    judge: Callable[[object, config.Link], None], **kw,
+) -> tuple[object, config.Link]:
+    """_request for a call with a deadline: a model that has not answered in
+    `after` seconds is left to go on, and the request goes to the next one as
+    well — a lane each, sharing what the request was refused and which models
+    it is out with, so no model is asked it twice. The first answer `judge`
+    lets through wins, and the other lanes are called off.
+
+    The same score takes a free NIM model three seconds in the morning and a
+    minute in the evening. Asked one at a time, the first model to hang used
+    up the whole budget while the next one, idle, would have answered in four;
+    cutting each short instead would lose the ones that are slow but working.
+    The reserve joins the moment the free half of the budget is spent, however
+    long ago the last lane started. A lane that runs out of models ends; when
+    the last one does with a model still open — paused, say — another starts
+    and waits for it, as a lone request would. Stalled from a lane ends it all
+    once no other is left, as it would a request asked one model at a time.
+    """
+    chain = config.links(spec)
+    refused: dict = {}
+    busy: set = set()
+    lanes: set[asyncio.Task] = set()
+    last: BaseException | None = None
+    # When the last lane started, and when to look for the next one to start:
+    # `after` on, and `after` again whenever there was nothing to start.
+    begun = check = 0.0
+
+    def lane() -> None:
+        nonlocal begun, check
+        begun = time.monotonic()
+        check = begun + after
+        lanes.add(asyncio.ensure_future(_request(
+            spec, avoid=avoid, free_until=free_until, refused=refused, busy=busy, judge=judge, **kw,
+        )))
+
+    lane()
+    try:
+        while True:
+            now = time.monotonic()
+            wake = min(check, free_until) if free_until is not None and now < free_until else check
+            done, _ = await asyncio.wait(lanes, timeout=max(0.0, wake - now),
+                                         return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                lanes.discard(task)
+                if (exc := task.exception()) is None:
+                    return task.result()
+                if not isinstance(exc, _Idle):
+                    last = exc
+            now = time.monotonic()
+            spare = _open(chain, refused, free_until, now, busy)
+            if not lanes:
+                if not spare or isinstance(last, Stalled):
+                    raise last if last is not None else _Idle()
+                lane()
+            elif now >= check or (free_until is not None and begun < free_until <= now):
+                if any(_usable(_gate(one), now) for one in spare):
+                    lane()
+                else:
+                    check = now + after
+    finally:
+        for task in lanes:
+            task.cancel()
+        await asyncio.gather(*lanes, return_exceptions=True)
 
 
 # A model that answers in prose, or wraps the object in ```json, is still
@@ -1255,46 +1365,73 @@ async def _json_call(
     (see pipeline._setback).
 
     `budget` is the time the caller gives the whole call. Half of it is kept
-    for the last model in the chain, so a free one that hangs cannot use it up.
+    for the last model in the chain, so a free one that hangs cannot use it up,
+    and the models are asked in a race (_race) unless LLM_HEDGE_AFTER is 0.
     """
     chain = config.links(spec)
     free_until = time.monotonic() + budget / 2 if budget and len(chain) > 1 else None
+    hedge = cfg.llm_hedge_after if free_until is not None else 0.0
     avoid: set[config.Link] = set()
     last: Exception | None = None
     blame = chain[-1]
+    ask = dict(
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+        response_format={"type": "json_object"},
+        temperature=0,
+    )
+
+    def parsed(resp: object) -> dict:
+        raw = _content(resp)
+        data = _loads(raw)
+        if check is not None and not check(data):
+            raise json.JSONDecodeError("not the object asked for", raw, 0)
+        return data
+
+    def no_json(one: config.Link, served_by: str, exc: json.JSONDecodeError) -> None:
+        # The model answered something; naming it and quoting the answer is
+        # the only way to tell a bad prompt from a bad model in the log.
+        if one != chain[-1]:
+            avoid.add(one)
+            _refused(_gate(one), exc, probe=False)
+        log.warning(
+            "%s (attempt %d/%d) returned no JSON: %s: %.200r",
+            served_by, attempt + 1, _JSON_ATTEMPTS, exc.msg, exc.doc,
+        )
+
+    def judge(resp: object, one: config.Link) -> None:
+        # In a race a model whose answer is no good has refused the request,
+        # and the lanes still out go on rather than be called off for it.
+        try:
+            parsed(resp)
+        except json.JSONDecodeError as exc:
+            no_json(one, _served(one, resp), exc)
+            raise
+
     for attempt in range(_JSON_ATTEMPTS):
         # Named before the call: httpx raises JSONDecodeError of its own when a
         # provider answers with a non-JSON body, and that lands in the handler
         # below with none of these assigned.
-        raw, one, served_by = "", None, spec
+        one, served_by = None, spec
         try:
-            resp, one = await _request(
-                spec, avoid=frozenset(avoid), free_until=free_until,
-                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                response_format={"type": "json_object"},
-                temperature=0,
-            )
+            if hedge:
+                resp, one = await _race(spec, hedge, avoid=frozenset(avoid), free_until=free_until,
+                                        judge=judge, **ask)
+            else:
+                resp, one = await _request(spec, avoid=frozenset(avoid), free_until=free_until, **ask)
             served_by = _served(one, resp)
-            raw = _content(resp)
-            data = _loads(raw)
-            if check is not None and not check(data):
-                raise json.JSONDecodeError("not the object asked for", raw, 0)
+            data = parsed(resp)
         except Stalled:
             # _request has reported each failure behind it to _health already.
             raise
         except json.JSONDecodeError as exc:
-            # The model answered something; naming it and quoting the answer is
-            # the only way to tell a bad prompt from a bad model in the log.
             last = exc
             if one is not None:
                 blame = one
-                if one != chain[-1]:
-                    avoid.add(one)
-                    _refused(_gate(one), exc, probe=False)
-            log.warning(
-                "%s (attempt %d/%d) returned no JSON: %s: %.200r",
-                served_by, attempt + 1, _JSON_ATTEMPTS, exc.msg, raw,
-            )
+                no_json(one, served_by, exc)
+            elif not hedge:
+                log.warning("%s (attempt %d/%d) returned no JSON: %s: %.200r",
+                            served_by, attempt + 1, _JSON_ATTEMPTS, exc.msg, exc.doc)
+            # A race that ends on one has said so already, model by model.
             continue
         except openai.APIError as exc:
             # Every model that could take this one request refused it, or

@@ -913,17 +913,31 @@ Some NIM models refuse `response_format` with a 400; such a model is asked
 again without it, and from then on never with. A reasoning model's
 `<think>…</think>` is cut before the answer is read.
 
-The score and the draft are waited for, `SCORE_TIMEOUT` and `REPLY_TIMEOUT`,
-and a free model that hangs could otherwise use it all up. Half of it is kept
-for the reserve: the free models share the other half, and a time-out within
-it only sends that one call on — it does not pause the model.
+The score, the vacancy check and the draft are waited for, `SCORE_TIMEOUT` and
+`REPLY_TIMEOUT`, and for them the chain is raced rather than walked: a model
+that has not answered in `LLM_HEDGE_AFTER` seconds (5) is left to go on, the
+next one is asked as well, and the first answer that reads wins — the calls
+still out are called off, which pauses nobody. The same score takes a free NIM
+model three seconds in the morning and a minute in the evening: asked one at a
+time, the first model to hang spent the whole budget while the next, idle,
+would have answered in four, and cutting each short instead would lose the
+slow ones that work. An answer with no JSON in a race is one more refusal; the
+models still thinking go on. Half of the budget is kept for the reserve: it
+joins the race the moment the free half is over, and before that only once no
+free model is left with the request. A reserve that is down — out of credits,
+say — keeps nothing, and the free models have the whole budget.
+`LLM_HEDGE_AFTER=0` asks one model at a time, as before: a free one is then cut
+short at half the budget, and that time-out only sends the call on — it does
+not pause the model.
 
 **What it costs.** While the reserve alone answers — every model in front of it
 down — for longer than `LLM_FALLBACK_ALERT_AFTER` (30 minutes), the admins get
 one 🟡 message: the free models are out, and this is being billed. One more
 when a free model answers again. Put a spending limit on the OpenRouter key as
 well: over it, OpenRouter answers 403, and the chain waits instead of paying.
-`/stats`, the recap and `/llm` show the reserve's share of the answers.
+`/stats`, the recap and `/llm` show the reserve's share of the answers. A race
+spends free requests: one score can be out with every free model at once, and
+a provider counts the calls called off against its limits all the same.
 
 ## When the provider dies
 
@@ -1235,8 +1249,9 @@ from everyone, the drafted reply waits for the score and is asked only for a
 card that goes out; with `SCORE_MIN=1` the two run side by side and the card
 waits for the slower. It costs one more request on `MODEL_SCORE` (the smart
 model by default), capped by `SCORE_TIMEOUT` (30 s): a provider that hangs
-loses the score, not the card. On a chain, half of that is kept for its last
-model, so a free one that hangs cannot use it all up.
+loses the score, not the card. On a chain the models are raced for it, so a
+free one that hangs cannot use it all up (see
+[models and providers](#models-and-providers)).
 
 What the model is given:
 
