@@ -3193,10 +3193,26 @@ def test_a_chain_stalls_only_when_all_of_it_fails():
         assert calls[FREE] >= 1 and calls[PAID] >= 1, (slow, calls)
 
 
+SCORED = json.dumps({"fit": [], "gaps": [], "cases": [], "stale": False, "summary": "ок", "score": 4})
+
+
+@contextlib.contextmanager
+def scoring(chain: str, hedge: float, budget: float = 2.4):
+    """score_order on `chain` within `budget` seconds, the next model asked
+    after `hedge` seconds of silence (0: one at a time)."""
+    saved = cfg.model_score, cfg.score_timeout, cfg.llm_hedge_after
+    cfg.model_score, cfg.score_timeout, cfg.llm_hedge_after = chain, budget, hedge
+    try:
+        yield
+    finally:
+        cfg.model_score, cfg.score_timeout, cfg.llm_hedge_after = saved
+
+
 def test_a_hung_free_model_leaves_the_reserve_its_half_of_the_budget():
     """The score waits SCORE_TIMEOUT for the whole chain. A free model that
     hangs used to get all of it, and the card went out without a score exactly
-    when a paid model was there to give one."""
+    when a paid model was there to give one. One model at a time, the free one
+    is cut short at half the budget."""
     seen = {}
 
     async def create(link, **kw):
@@ -3204,19 +3220,111 @@ def test_a_hung_free_model_leaves_the_reserve_its_half_of_the_budget():
             seen["timeout"] = kw.get("timeout")
             await asyncio.sleep(kw.get("timeout") or 60)
             raise openai.APITimeoutError(request=httpx2.Request("POST", "https://llm.test"))
-        return answered(json.dumps({"fit": [], "gaps": [], "cases": [], "stale": False,
-                                    "summary": "ок", "score": 4}))
+        return answered(SCORED)
 
-    saved = cfg.model_score, cfg.score_timeout
-    cfg.model_score, cfg.score_timeout = CHAIN, 2.4
-    try:
-        with chain_of(create):
-            score = asyncio.run(llm.score_order(dict(SOLIDITY, tier="a"), STAKING))
-            assert score and score["n"] == 4, "the paid model answered within the budget"
-            assert seen["timeout"] <= 1.2 + 0.01, seen
-            assert paused() == [], "too slow for one call's budget is not down"
-    finally:
-        cfg.model_score, cfg.score_timeout = saved
+    with scoring(CHAIN, hedge=0), chain_of(create):
+        score = asyncio.run(llm.score_order(dict(SOLIDITY, tier="a"), STAKING))
+        assert score and score["n"] == 4, "the paid model answered within the budget"
+        assert seen["timeout"] <= 1.2 + 0.01, seen
+        assert paused() == [], "too slow for one call's budget is not down"
+
+
+def test_a_hung_free_model_does_not_keep_the_next_one_from_scoring():
+    """NIM's free models take from three seconds to a minute for the same
+    score, by the hour. The first of them hanging used to cost the whole
+    budget while the next, idle, would have answered at once: the card went
+    out unscored. Now the next is asked after LLM_HEDGE_AFTER of silence, the
+    first answer wins, and the hung call is called off — not paused for it."""
+    three = f"{FREE} {SECOND} {PAID}"
+    calls, called_off = [], []
+
+    async def create(link, **kw):
+        calls.append(link)
+        assert "timeout" not in kw, "nobody is cut short in a race"
+        if link == FREE:
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                called_off.append(link)
+                raise
+        await asyncio.sleep(0.05)
+        return answered(SCORED)
+
+    with scoring(three, hedge=0.1), chain_of(create):
+        started = time.monotonic()
+        score = asyncio.run(llm.score_order(dict(SOLIDITY, tier="a"), STAKING))
+        assert score and score["n"] == 4, "the second free model scored it"
+        assert time.monotonic() - started < 0.5, "within a hedge and its answer, not the budget"
+        assert calls == [FREE, SECOND], "the reserve was never needed"
+        assert called_off == [FREE], "the hung call does not outlive the race"
+        assert paused() == [], "slower than another is not down"
+
+
+def test_the_race_waits_for_a_slow_model_that_answers_and_skips_a_bad_answer():
+    """A model that is slow but working is not cut short when the next one is
+    asked: here it answers first. And a model that answers fast with no JSON
+    is one more that refused the request — the lanes still out go on."""
+    three = f"{FREE} {SECOND} {PAID}"
+    calls = []
+
+    async def create(link, **kw):
+        calls.append(link)
+        if link == FREE:
+            await asyncio.sleep(0.3)
+            return answered(SCORED)
+        if link == SECOND:
+            return answered("yes")
+        await asyncio.sleep(60)
+
+    with scoring(three, hedge=0.1), chain_of(create):
+        score = asyncio.run(llm.score_order(dict(SOLIDITY, tier="a"), STAKING))
+        assert score and score["n"] == 4, "the slow first model's answer won"
+        assert calls[:2] == [FREE, SECOND], calls
+        assert PAID not in calls, "the free half of the budget was not over yet"
+
+
+def test_the_reserve_joins_the_race_when_the_free_half_is_spent():
+    """However long LLM_HEDGE_AFTER, the reserve is asked the moment the free
+    half of the budget is over — alongside the free model, not instead of it."""
+    asked = {}
+
+    async def create(link, **kw):
+        asked[link] = time.monotonic()
+        if link == FREE:
+            await asyncio.sleep(60)
+        return answered(SCORED)
+
+    with scoring(CHAIN, hedge=10), chain_of(create):
+        started = time.monotonic()
+        score = asyncio.run(llm.score_order(dict(SOLIDITY, tier="a"), STAKING))
+        assert score and score["n"] == 4, "the reserve scored it"
+        assert 1.15 <= asked[PAID] - started < 1.5, asked[PAID] - started
+
+
+def test_a_dead_reserve_keeps_no_half_of_the_budget():
+    """The reserve had run out of credits, and half the score's budget was
+    still kept for it: past it the free models, up and idle, were no longer
+    asked, and the card went out unscored. A reserve that cannot take the
+    request keeps nothing, and nobody is cut short for it."""
+    three = f"{FREE} {SECOND} {PAID}"
+    calls, seen = [], {}
+
+    async def create(link, **kw):
+        calls.append(link)
+        if link == FREE:
+            seen["timeout"] = kw.get("timeout")
+            await asyncio.sleep(1.3)  # past the free half of 2.4 s
+            raise api_error(503)
+        if link == PAID:
+            raise api_error(402, {"error": {"message": "Insufficient credits"}})
+        return answered(SCORED)
+
+    with scoring(three, hedge=0), chain_of(create, retry_min=60, retry_max=60):
+        llm._gate(PAID).down_until = time.monotonic() + 60
+        score = asyncio.run(llm.score_order(dict(SOLIDITY, tier="a"), STAKING))
+        assert score and score["n"] == 4, "the second free model scored it"
+        assert calls == [FREE, SECOND], calls
+        assert seen["timeout"] is None, "not cut short for a reserve that is down"
 
 
 def test_a_retired_model_is_reported_at_once_and_rested_long():

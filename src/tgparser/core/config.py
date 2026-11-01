@@ -194,6 +194,11 @@ class Config:
     # hung call held a post for half an hour before anything here saw it. The
     # default for every provider; <NAME>_TIMEOUT sets one of them apart.
     llm_timeout = float(os.environ.get("LLM_TIMEOUT", "120"))
+    # The score, the vacancy check and the draft wait a set time for the whole
+    # chain (SCORE_TIMEOUT, REPLY_TIMEOUT). A model of it that has not answered
+    # in this many seconds is left to go on, and the next one is asked as well:
+    # the first answer wins (see core.llm._race). 0 asks one model at a time.
+    llm_hedge_after = max(0.0, float(os.environ.get("LLM_HEDGE_AFTER", "5")))
 
     # --- Behaviour knobs ---
     db_path = os.environ.get("DB_PATH", "tgparser.db")
