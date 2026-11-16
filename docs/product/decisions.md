@@ -305,3 +305,33 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 - **M4: a title-only vacancy folds its listing**, the lines the alert had,
   under the note that the rest is behind «Пост». — It is what the letter
   said, and costs nothing folded.
+- **M4: every card goes through one persistent queue, the `outbox` table**,
+  one row per user, written before anything is sent; `deliveries` is written
+  in the transaction that takes a card off it. A post leaves `pending` once
+  its card is queued: the outbox is on disk, and a restart sends on from it.
+  — Five hundred users are five hundred messages under Telegram's thirty a
+  second; a loop of sends in the pipeline held the post for minutes and
+  lost the rest of the loop to a restart. The one window left is a process
+  killed between Telegram taking a card and that transaction: the card is
+  sent again rather than lost.
+- **M4: `SEND_RATE` is 25 a second by default**, spaced evenly, and one a
+  second in a chat; "retry after" holds every send. — Under Telegram's
+  "about 30", with room for commands, alerts and `/last`, which do not go
+  through the outbox.
+- **M4: orders take turns in the outbox** (the first card of each, then the
+  second of each), and cards always go before `OUTBOX_BULK`, the priority
+  M5's broadcast is to be queued at. — A new order must not wait behind the
+  previous one's whole audience, and an announcement must never delay a card.
+- **M4: a card is drawn when its turn comes, not when it is queued** — its
+  reader's own «Отписал», an admin's «Блок», every link by then. A reader
+  who paused, stopped or was banned since is skipped (`delivery:skipped`).
+- **M4: failures in the outbox** — Forbidden (or "chat not found") marks the
+  reader unreachable at once and drops what was owed to them; any other
+  BadRequest is given up on at once; anything else is tried after 5 s, 30 s,
+  2 min, 10 min and 30 min, then given up on. A card given up on is kept as
+  `lost`, counted `undelivered` per feed and `delivery:lost`, shown in
+  `/status` and `/last`, and the admins are told once per order. — About an
+  hour covers a Telegram outage; past that the card is stale anyway.
+- **M4: the recap still goes straight to every active user**, not through
+  the outbox. — It is M5's to send it to admins only; until then it is one
+  message per user a day.

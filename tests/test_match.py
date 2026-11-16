@@ -8,7 +8,7 @@ import asyncio
 from src.tgparser.core import match, store, users
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import telegram as bot
-from tests.helpers import forget_users, patched
+from tests.helpers import flush, forget_users, patched
 
 
 def _settings(**over) -> users.Settings:
@@ -178,16 +178,11 @@ def test_each_new_order_reaches_exactly_the_users_it_matches():
             assert got == expected, (what, got)
 
         # Through the bot: the card of the logo order reaches the logo user alone.
-        sent = []
-
-        async def send(chat_id, thread_id, text, markup=None):
-            sent.append(chat_id)
-            return type("M", (), {"message_id": len(sent)})()
-
         order_id = store.insert_order("match fixture logo", _post(niches={"design": ["brand"]},
                                                                   title="Логотип"), ["l"])
-        with patched(bot, "_send", send), patched(cfg, "dry_run", False):
+        with patched(cfg, "dry_run", False):
             asyncio.run(bot.deliver(order_id, store_payload(order_id), ["l"]))
+            sent = [chat for chat, _, _ in flush()]
         assert [c for c in sent if c in people] == [6203]
     finally:
         forget_users(*people)

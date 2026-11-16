@@ -67,7 +67,7 @@ from aiogram.types import (
 
 from ..core import config, facts, llm, logs, match, niches, registry, store, users
 from ..core.config import cfg
-from . import account, texts
+from . import account, outbox, texts
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +78,22 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 # Only these user ids may run /add, /remove, /list, /stats and the rest of
 # ADMIN_COMMANDS.
 ADMINS = config.ids("ADMIN_IDS")
+# Messages a second the outbox sends at most (outbox.Sender): under Telegram's
+# thirty, which is "about", with room for the commands' answers, which do not
+# go through it.
+SEND_RATE_DEFAULT = 25.0
+
+
+def send_rate() -> float:
+    """SEND_RATE, checked: a number from 1 to 30."""
+    raw = os.environ.get("SEND_RATE", "").strip() or str(SEND_RATE_DEFAULT)
+    try:
+        rate = float(raw)
+    except ValueError:
+        raise SystemExit(f"SEND_RATE must be a number of messages a second, not {raw!r}") from None
+    if not 1 <= rate <= 30:
+        raise SystemExit(f"SEND_RATE must be from 1 to 30 (Telegram's limit), not {raw}")
+    return rate
 
 
 def validate() -> None:
@@ -85,6 +101,7 @@ def validate() -> None:
     config.req("BOT_TOKEN")
     if not ADMINS:
         raise SystemExit("ADMIN_IDS is empty: nobody could manage the bot")
+    send_rate()
 
 
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
@@ -574,6 +591,9 @@ COUNTER_LABELS = (
     # the opposite problem to everything above it: those were not orders, this
     # one was, and it was lost on the way out.
     ("failed", "не доставлено"),
+    # Cards the outbox gave up on, one per user it failed for, on the day it
+    # did: tried and tried again, or refused by Telegram as they were.
+    ("undelivered", "карточек не дошло"),
 )
 # The report's own "Итого": the platform tables below it have the filter's
 # columns, so the totals skip the steps only some platforms take.
@@ -714,7 +734,7 @@ def _counts(title: str, rows: Iterable[tuple[str, object]]) -> InputRichBlockTab
 # reposts, blocked authors and the drop gate are by design; no verdict and no
 # delivery may be an order lost, and say so.
 OFF_FEED = ("hidden", "dupes", "blocked", "dropped")
-LOST = ("unparsed", "failed")
+LOST = ("unparsed", "failed", "undelivered")
 
 
 def _totals(totals: dict[str, int], labels: tuple) -> list[InputRichBlockParagraph]:
@@ -1123,44 +1143,129 @@ def _card(order_id: int, row: sqlite3.Row, viewer: int) -> tuple[str, InlineKeyb
 
 
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
-    """The card of a new order, to every user it matches (_destinations).
-    Each copy is drawn for its reader: their own «Отписал», and an admin's
-    with «Блок»."""
+    """The card of a new order, owed to every user it matches
+    (_destinations): queued in the outbox, one row each, and sent from there
+    at the pace Telegram allows (outbox_loop). Each copy is drawn when its
+    turn comes, for its reader: their own «Отписал», an admin's «Блок», and
+    every link the order has by then."""
     tier = payload.get("tier", "a")
-    row = store.get_order(order_id)
     people = _destinations(payload)
     if cfg.dry_run:
+        row = store.get_order(order_id)
         text = render(payload, links, row["text"] if row else None)
         log.info("[dry-run] would send order %s (tier %s) to %d user(s):\n%s\n",
                  order_id, tier, len(people), text)
         return
-    sent = 0
-    # A card finished after a restart (pipeline._resume) may already be in some
-    # of these: they keep the one they have rather than get a second.
-    already = {r["chat_id"] for r in store.list_deliveries(order_id)}
-    for chat_id in people:
-        if chat_id in already or row is None:
-            continue
-        text, markup = _card(order_id, row, chat_id)
-        msg = await _send(chat_id, 0, text, markup)
-        if msg:
-            reader = store.user(chat_id)
-            store.record_delivery(order_id, chat_id, 0, msg.message_id, match.counted(
-                reader.settings if reader else users.Settings(), payload, "cards"))
-            sent += 1
-    if sent:
-        log.info("order %s (tier %s) sent to %d user(s)", order_id, tier, sent)
-    elif not already and not store.active_users():
+    # A card finished after a restart (pipeline._resume) may be owed or sent
+    # to some of these already: outbox_add leaves those as they are.
+    queued = store.outbox_add(people, batch=f"order:{order_id}", order_id=order_id)
+    _poke()
+    if queued:
+        log.info("order %s (tier %s) queued for %d user(s)", order_id, tier, queued)
+    elif people:
+        log.info("order %s: every user it matches has it or is owed it", order_id)
+    elif not store.active_users():
         # Everything upstream worked and the card went nowhere: with nobody
         # set up, silence looks exactly like "no orders today".
         log.warning("order %s (tier %s) reached no user — /start in private and set up",
                     order_id, tier)
         await _nobody_subscribed()
-    elif not already:
+    else:
         # Nobody's settings ask for it: a niche nobody follows, a budget under
         # everyone's minimum — or no niche at all, which goes to nobody.
         log.info("order %s (tier %s) matches no user's settings%s", order_id, tier,
                  "" if match.niches_of(payload) else ": it has no niche")
+
+
+# The sender of the outbox, while outbox_loop runs it.
+sender: outbox.Sender | None = None
+
+
+def _poke() -> None:
+    if sender is not None:
+        sender.poke()
+
+
+async def _post(chat_id: int, text: str, markup: InlineKeyboardMarkup | None) -> int:
+    """One message of the outbox's to one chat: its id, or Telegram's error,
+    raised for the outbox to judge — unlike _send, which waits out a flood
+    limit in place and swallows a refusal."""
+    msg = await bot.send_message(chat_id, text, link_preview_options=NO_PREVIEW,
+                                 reply_markup=markup)
+    return msg.message_id
+
+
+async def _send_row(row: sqlite3.Row) -> None:
+    """Send one row of the outbox (outbox.Sender's `send`). A card is drawn
+    now, for its reader, and written down as delivered — counted in their
+    own numbers and taken off the queue — in one transaction."""
+    chat_id = row["chat_id"]
+    if row["order_id"] is None:
+        body = json.loads(row["body"] or "{}")
+        if cfg.dry_run:
+            log.info("[dry-run] would send %s to %s:\n%s\n", row["batch"], chat_id, body.get("text"))
+            return
+        await _post(chat_id, str(body.get("text") or ""), None)
+        return
+    order_id = row["order_id"]
+    order = store.get_order(order_id)
+    if order is None:
+        raise outbox.Skip("the order is gone")
+    # Queued while they got cards; paused, stopped or banned since.
+    reader = store.user(chat_id)
+    if reader is None or not reader.gets_cards:
+        raise outbox.Skip("no longer gets cards")
+    if store.delivered(order_id, chat_id):
+        store.outbox_done(row["id"])
+        return
+    text, markup = _card(order_id, order, chat_id)
+    if cfg.dry_run:
+        log.info("[dry-run] would send order %s to %s:\n%s\n", order_id, chat_id, text)
+        return
+    message_id = await _post(chat_id, text, markup)
+    payload = json.loads(order["payload"])
+    store.record_delivery(order_id, chat_id, 0, message_id, match.counted(
+        reader.settings if reader else users.Settings(), payload, "cards"), outbox_id=row["id"])
+
+
+# Orders whose lost cards the admins were told about: once each, however many
+# users it failed for. In memory: a restart may say one twice.
+_lost_told: set[int] = set()
+
+
+async def _lost(row: sqlite3.Row, why: str) -> None:
+    """A message the outbox gave up on, said to the admins: once per order
+    for cards, since a card that cannot be sent fails for everyone alike."""
+    order_id = row["order_id"]
+    if order_id is not None:
+        if order_id in _lost_told:
+            return
+        if len(_lost_told) > 1000:
+            _lost_told.clear()
+        _lost_told.add(order_id)
+        what = f"Карточка заказа #{order_id} не дошла до пользователя {row['chat_id']}"
+    else:
+        what = f"Сообщение ({html.escape(row['batch'])}) не дошло до {row['chat_id']}"
+    await alert(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
+                "Счёт за день — в /status, по источникам — в /stats.")
+
+
+async def outbox_loop() -> None:
+    """The outbox, sent for as long as the bot runs; restarted after a crash,
+    since nothing reaches a user without it."""
+    global sender
+    sender = outbox.Sender(_send_row, rate=send_rate(), lost=_lost)
+    log.info("outbox: %d message(s) waiting, sent at %g a second",
+             store.outbox_waiting(), sender.rate)
+    while True:
+        try:
+            await sender.run()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("outbox: the sender crashed, starting it again")
+            await asyncio.sleep(5)
+            sender = outbox.Sender(_send_row, rate=send_rate(), lost=_lost)
 
 
 # The day the admins were last told cards have nowhere to go. In memory: a
@@ -1767,6 +1872,7 @@ def status_lines() -> list[str]:
     out.append(f"<p>📤 Получают карточки: {readers} из {store.count_users()}"
                + (" · ⚠️ карточкам некуда идти: /start в личке" if not readers else "")
                + "</p>")
+    out.append(outbox_line())
     settings = [
         f"источники: {e(', '.join(cfg.sources))}",
         f"DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
@@ -1777,6 +1883,25 @@ def status_lines() -> list[str]:
     # Collapsed: it changes once a month, and was half the message every time.
     out.append(f"<details><summary><b>Конфигурация</b></summary>{_ul(settings)}</details>")
     return [block for block in out if block]
+
+
+def outbox_line() -> str:
+    """/status on the outbox: how many messages wait, the cards among them and
+    how long the oldest has, and the ones given up on today, which the log
+    alone would otherwise say."""
+    depth = store.outbox_depth()
+    today = store.day()
+    counters = store.delivery_stats(today, today)
+    if depth["waiting"]:
+        line = (f"📮 В очереди на отправку: {depth['waiting']}"
+                f" (карточек {depth['cards']}) · самое старое {_ago(depth['oldest'])}")
+    else:
+        line = "📮 Очередь на отправку пуста"
+    if lost := counters.get("delivery:lost"):
+        line += f" · ⚠️ не доставлено сегодня: {lost}"
+    if skipped := counters.get("delivery:skipped"):
+        line += f" · пропущено: {skipped}"
+    return f"<p>{line}</p>"
 
 
 # What each MODEL_* is for, in the words /status and /llm use.

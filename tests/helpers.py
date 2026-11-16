@@ -20,6 +20,7 @@ from src.tgparser.core import llm, notify, pipeline, store, users
 from src.tgparser.core import niches as catalog
 from src.tgparser.core.config import cfg
 from src.tgparser.core.models import Post
+from src.tgparser.delivery import outbox
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.hn import threads as hn_threads
 from src.tgparser.sources.reddit import adapter as reddit
@@ -450,6 +451,48 @@ def card_readers(*user_ids: int):
         yield
     finally:
         forget_users(*user_ids)
+
+
+# --- the outbox --------------------------------------------------------------
+
+class FakeClock(outbox.Clock):
+    """Time that passes only when the sender waits: a minute of Telegram's
+    limits in no time at all, and every moment a send was made at known."""
+
+    def __init__(self, at: float = 1_800_000_000.0) -> None:
+        self.t = at
+
+    def now(self) -> float:
+        return self.t
+
+    async def sleep(self, seconds: float) -> None:
+        self.t += max(0.0, seconds)
+        await asyncio.sleep(0)
+
+    async def wait(self, event: asyncio.Event, timeout: float) -> None:
+        # The sends in the air first: each takes a turn of the loop or two.
+        for _ in range(10):
+            if event.is_set():
+                return
+            await asyncio.sleep(0)
+        self.t += max(0.0, timeout)
+
+
+def flush(post=None, *, clock: FakeClock | None = None, rate: float = 25.0, lost=None) -> list:
+    """Everything the outbox owes, sent through the bot's own send with
+    Telegram replaced by `post` (async (chat_id, text, markup) -> message id),
+    or by one that takes everything, on a fake clock. What that one took:
+    [(chat_id, text, markup)]."""
+    took = []
+
+    async def anything(chat_id, text, markup):
+        took.append((chat_id, text, markup))
+        return 100_000 + len(took)
+
+    sender = outbox.Sender(bot._send_row, rate=rate, clock=clock or FakeClock(), lost=lost)
+    with patched(bot, "_post", post or anything), patched(bot, "sender", sender):
+        asyncio.run(sender.run(until_empty=True))
+    return took
 
 
 # --- subreddits from the bot, and the numbers behind reddit and mail ---------

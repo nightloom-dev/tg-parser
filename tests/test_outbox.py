@@ -1,0 +1,388 @@
+"""The outbox: every card owed to a user, sent at the pace Telegram allows,
+and neither lost nor sent twice.
+
+Run through test_pipeline.py at the repo root.
+"""
+
+import asyncio
+import json
+import os
+from collections import Counter, defaultdict
+
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+    TelegramServerError,
+)
+from aiogram.methods import SendMessage
+
+from src.tgparser.core import llm, notify, pipeline, store
+from src.tgparser.core.config import cfg
+from src.tgparser.delivery import outbox
+from src.tgparser.delivery import telegram as bot
+from tests.helpers import (
+    MATCHED,
+    ORDER,
+    FakeClock,
+    card_readers,
+    flush,
+    gibberish,
+    patched,
+    post,
+)
+
+METHOD = SendMessage(chat_id=1, text="x")
+
+
+def _order(name: str, feed: str = "telegram:-1004040") -> tuple[int, dict]:
+    payload = dict(ORDER, **MATCHED, title=f"Заказ {name}", source=feed)
+    return store.insert_order(f"outbox {name} {gibberish(len(name) * 7)}", payload, ["l"]), payload
+
+
+def _clean(*user_ids: int) -> None:
+    marks = ",".join("?" * len(user_ids))
+    for table, column in (("outbox", "chat_id"), ("deliveries", "chat_id"),
+                          ("user_days", "user_id")):
+        store.conn().execute(f"DELETE FROM {table} WHERE {column} IN ({marks})", user_ids)
+    store.conn().commit()
+
+
+def _today(source: str = store.GLOBAL) -> dict[str, int]:
+    """Today's counters of a feed, or with none the outbox's and the users'."""
+    today = store.day()
+    if source == store.GLOBAL:
+        return store.delivery_stats(today, today) | store.user_stats(today, today)
+    return store.stats_between(today, today).get(source, {})
+
+
+def test_five_hundred_users_get_a_card_each_within_telegram_s_limits():
+    """Five hundred readers, one order: every one gets the card once, never
+    more than SEND_RATE messages in any second nor two in a chat within one;
+    and a second order that comes in meanwhile starts at once, taking turns
+    with the first, instead of waiting behind its four hundred."""
+    readers = list(range(710_000, 710_500))
+    first, first_payload = _order("пятьсот первый")
+    second, second_payload = _order("пятьсот второй")
+    clock = FakeClock()
+    sent: list[tuple[float, int, str]] = []
+    second_at = []
+
+    async def telegram(chat_id, text, markup):
+        if chat_id not in readers:
+            return 1  # owed by a check before this one
+        sent.append((clock.now(), chat_id, text))
+        if len(sent) == 100:
+            second_at.append(clock.now())
+            await bot.deliver(second, second_payload, ["l"])
+        return len(sent)
+
+    with card_readers(*readers):
+        try:
+            asyncio.run(bot.deliver(first, first_payload, ["l"]))
+            assert store.reach(first) == {"sent": 0, "queued": 500, "lost": 0}, \
+                "queued, one row per reader, before anything is sent"
+            flush(telegram, clock=clock)
+
+            got = Counter((chat, "пятьсот первый" in text) for _, chat, text in sent)
+            assert set(got.values()) == {1} and len(got) == 1000, \
+                "every reader got each card exactly once"
+            assert store.reach(first) == store.reach(second) == \
+                {"sent": 500, "queued": 0, "lost": 0}
+            moments = [at for at, _, _ in sent]
+            assert all(later - earlier >= 1.0
+                       for earlier, later in zip(moments, moments[25:], strict=False)), \
+                "never more than 25 in any second"
+            by_chat = defaultdict(list)
+            for at, chat, _ in sent:
+                by_chat[chat].append(at)
+            assert all(b - a >= outbox.PER_CHAT for times in by_chat.values()
+                       for a, b in zip(times, times[1:], strict=False)), \
+                "never two in one chat within a second"
+            assert moments[-1] - moments[0] < 1000 / 25 + 2, "and no slower than that"
+
+            seconds = [at for at, _, text in sent if "пятьсот второй" in text]
+            firsts = [at for at, _, text in sent if "пятьсот первый" in text]
+            assert seconds[0] - second_at[0] < 1.0, \
+                "the second order starts at once, not after the first one's 400 left"
+            after = [text for at, _, text in sent if at > second_at[0]][:100]
+            assert sum("пятьсот второй" in text for text in after) >= 45, \
+                "and the two take turns"
+            assert firsts[-1] - firsts[0] < 1000 / 25, "the first one is held up by half, no more"
+            today = store.day()
+            assert store.user_numbers(readers[0], today, today)["cards"] == 2, \
+                "each card counted in its reader's own numbers"
+        finally:
+            _clean(*readers)
+
+
+def test_a_reader_who_blocked_the_bot_is_marked_unreachable_and_skipped():
+    gone, stays = 720_001, 720_002
+    orders = [_order(f"блок {i}") for i in range(3)]
+    tried = Counter()
+
+    async def telegram(chat_id, text, markup):
+        tried[chat_id] += 1
+        if chat_id == gone:
+            raise TelegramForbiddenError(METHOD, "Forbidden: bot was blocked by the user")
+        return tried[chat_id]
+
+    before = _today()
+    with card_readers(gone, stays):
+        try:
+            for order_id, payload in orders:
+                asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            flush(telegram)
+            assert tried[gone] == 1, "the first refusal is the last try"
+            assert not store.user(gone).reachable and not store.user(gone).gets_cards
+            assert tried[stays] == 3, "everybody else gets theirs"
+            now = _today()
+            assert now.get("user:unreachable", 0) == before.get("user:unreachable", 0) + 1
+            assert now.get("delivery:skipped", 0) == before.get("delivery:skipped", 0) + 3, \
+                "the three owed to them dropped and counted"
+            assert now.get("delivery:lost", 0) == before.get("delivery:lost", 0), \
+                "which is no card lost"
+            assert bot._destinations(orders[0][1]).count(gone) == 0, "and nothing more queued"
+        finally:
+            _clean(gone, stays)
+
+
+def test_a_failure_is_tried_again_and_a_card_that_never_goes_is_counted():
+    reader = 720_010
+    feed = "telegram:-1004141"
+    flaky, _ = _order("сеть моргнула", feed)
+    broken, _ = _order("не уходит", feed)
+    refused, _ = _order("не разобрать", feed)
+    clock = FakeClock()
+    tries = defaultdict(list)
+    told = []
+
+    async def telegram(chat_id, text, markup):
+        title = text.split("</b>")[0]
+        tries[title].append(clock.now())
+        if "моргнула" in title and len(tries[title]) <= 2:
+            raise TelegramNetworkError(METHOD, "connection reset")
+        if "не уходит" in title:
+            raise TelegramServerError(METHOD, "Bad Gateway")
+        if "разобрать" in title:
+            raise TelegramBadRequest(METHOD, "Bad Request: can't parse entities")
+        return 1
+
+    async def alert(text):
+        told.append(text)
+
+    before = _today()
+    with card_readers(reader), patched(bot, "alert", alert), patched(bot, "_lost_told", set()):
+        try:
+            for order_id in (flaky, broken, refused):
+                store.outbox_add([reader], batch=f"order:{order_id}", order_id=order_id)
+            flush(telegram, clock=clock, lost=bot._lost)
+            (flaky_tries,) = [t for title, t in tries.items() if "моргнула" in title]
+            assert len(flaky_tries) == 3 and store.delivered(flaky, reader), "tried again, and sent"
+            assert flaky_tries[1] - flaky_tries[0] >= outbox.BACKOFF[0] and \
+                flaky_tries[2] - flaky_tries[1] >= outbox.BACKOFF[1], "after waiting longer each time"
+            (broken_tries,) = [t for title, t in tries.items() if "не уходит" in title]
+            assert len(broken_tries) == len(outbox.BACKOFF) + 1, "and then given up on"
+            (refused_tries,) = [t for title, t in tries.items() if "разобрать" in title]
+            assert len(refused_tries) == 1, "a request Telegram rejects as such is not tried again"
+
+            assert store.reach(broken) == {"sent": 0, "queued": 0, "lost": 1}
+            assert _today(feed).get("undelivered") == 2, "counted under the order's feed"
+            assert _today().get("delivery:lost", 0) == before.get("delivery:lost", 0) + 2
+            assert len(told) == 2 and all("Не доставлено" in t for t in told), \
+                "the admins are told, once an order"
+            assert "не доставлено сегодня" in bot.outbox_line(), "and /status says so"
+            assert "undelivered" in bot.LOST, "/stats lists it among what may be lost"
+        finally:
+            _clean(reader)
+            store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
+            store.conn().commit()
+
+
+def test_retry_after_holds_every_send():
+    readers = [720_020, 720_021, 720_022]
+    order_id, payload = _order("подожди")
+    clock = FakeClock()
+    sent, asked = [], []
+
+    async def telegram(chat_id, text, markup):
+        if not asked:
+            asked.append(clock.now())
+            raise TelegramRetryAfter(METHOD, "Too Many Requests: retry after 7", 7)
+        sent.append((clock.now(), chat_id))
+        return 1
+
+    with card_readers(*readers):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            flush(telegram, clock=clock)
+            assert sorted(chat for _, chat in sent) == readers, "every one, the throttled one too"
+            assert all(at >= asked[0] + 7 for at, _ in sent), "nothing at all until Telegram said"
+        finally:
+            _clean(*readers)
+
+
+def test_a_restart_mid_send_neither_loses_nor_duplicates():
+    """The process stops with cards in the air: the ones Telegram took are
+    written down and not sent again, the rest are sent by the next start."""
+    readers = list(range(720_100, 720_130))
+    order_id, payload = _order("перезапуск")
+    arrived: list[int] = []
+    never = asyncio.Event
+
+    async def stops(sender: outbox.Sender) -> None:
+        hang = never()
+
+        async def telegram(chat_id, text, markup):
+            if len(arrived) >= 10:
+                await hang.wait()  # in the air when the process stops
+            arrived.append(chat_id)
+            return len(arrived)
+
+        with patched(bot, "_post", telegram):
+            task = asyncio.create_task(sender.run())
+            for _ in range(10_000):
+                await asyncio.sleep(0)
+                if len(arrived) == 10 and sender.flying:
+                    break
+            assert sender.flying, "cards in the air"
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with card_readers(*readers):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            asyncio.run(stops(outbox.Sender(bot._send_row, rate=25, clock=FakeClock())))
+            assert store.reach(order_id) == {"sent": 10, "queued": 20, "lost": 0}, \
+                "what went is written down, what was in the air is still owed"
+            took = [chat for chat, _, _ in flush() if chat in readers]
+            assert sorted(arrived + took) == readers, \
+                "every reader once: none lost, none twice"
+            assert store.reach(order_id) == {"sent": 30, "queued": 0, "lost": 0}
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            assert [c for c, _, _ in flush() if c in readers] == [], \
+                "a resumed order's card goes to nobody who has it"
+        finally:
+            _clean(*readers)
+
+
+def test_a_repost_reaches_nobody_twice():
+    """The same order posted again, an hour later and elsewhere: folded into
+    the first, and its card, already out, is sent to nobody again."""
+    readers = [720_200, 720_201]
+    text = "Нужен парсер маркетплейса на Python, выгрузка в Google Sheets раз в час, бюджет 300$."
+
+    async def parse(context, candidate, about=""):
+        # Words of its own: dedup folds an order that reads like any earlier
+        # check's into that one.
+        return dict(ORDER, **MATCHED, title="Парсер маркетплейса", is_order=True, reject=None,
+                    role="Парсер Ozon", stack=["Scrapy"], description=gibberish(7301, 14),
+                    evidence="парсер маркетплейса", client="@seller")
+
+    with card_readers(*readers), patched(llm, "parse", parse), \
+            patched(notify, "deliver", bot.deliver), patched(cfg, "dry_run", False):
+        try:
+            asyncio.run(pipeline._handle(post("telegram:-1004242", "r1", text,
+                                              "https://t.me/c/4242/1", "@seller")))
+            first = flush()
+            asyncio.run(pipeline._handle(post("telegram:-1004343", "r2", text,
+                                              "https://t.me/c/4343/1", "@seller")))
+            again = flush()
+        finally:
+            _clean(*readers)
+    assert sorted(chat for chat, _, _ in first if chat in readers) == readers
+    assert [chat for chat, _, _ in again if chat in readers] == [], "nobody gets the repost"
+
+
+def test_cards_go_before_anything_sent_to_everyone():
+    """M5's broadcast, as it will be queued: at OUTBOX_BULK, after every card
+    owed, however long it has waited."""
+    readers = [720_300, 720_301, 720_302]
+    order_id, payload = _order("раньше рассылки")
+    with card_readers(*readers):
+        try:
+            assert store.outbox_add(readers, batch="broadcast:1", priority=store.OUTBOX_BULK,
+                                 body={"text": "<b>Новости</b>"}) == 3
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            took = [(chat, text) for chat, text, _ in flush() if chat in readers]
+            kinds = ["card" if "раньше рассылки" in text else text for _, text in took]
+            assert kinds == ["card"] * 3 + ["<b>Новости</b>"] * 3, kinds
+        finally:
+            _clean(*readers)
+
+
+def test_a_card_owed_to_somebody_who_paused_is_skipped():
+    reader = 720_400
+    order_id, payload = _order("на паузе")
+    before = _today().get("delivery:skipped", 0)
+    with card_readers(reader):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            store.set_flag(reader, "paused", True)
+            assert [c for c, _, _ in flush() if c == reader] == [], "nothing for whoever paused since"
+            assert _today().get("delivery:skipped", 0) == before + 1
+            assert store.reach(order_id) == {"sent": 0, "queued": 0, "lost": 0}
+        finally:
+            _clean(reader)
+
+
+def test_dry_run_queues_and_sends_nothing():
+    reader = 720_500
+    order_id, payload = _order("всухую")
+    with card_readers(reader), patched(cfg, "dry_run", True):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            assert store.reach(order_id)["queued"] == 0, "DRY_RUN logs the card instead"
+            store.outbox_add([reader], batch=f"order:{order_id}", order_id=order_id)
+            assert [c for c, _, _ in flush() if c == reader] == [] and \
+                not store.delivered(order_id, reader), \
+                "and a card queued before it is logged, not sent"
+        finally:
+            _clean(reader)
+
+
+def test_queued_cards_of_a_pruned_order_go_with_it():
+    reader = 720_600
+    order_id, _ = _order("старый")
+    store.outbox_add([reader], batch=f"order:{order_id}", order_id=order_id)
+    store.conn().execute("UPDATE orders SET created_at = 1 WHERE id = ?", (order_id,))
+    store.conn().commit()
+    store.prune_seen()
+    assert store.reach(order_id) == {"sent": 0, "queued": 0, "lost": 0}
+
+
+def test_send_rate_is_checked():
+    saved = os.environ.get("SEND_RATE")
+    try:
+        for bad in ("abc", "0", "31"):
+            os.environ["SEND_RATE"] = bad
+            try:
+                bot.send_rate()
+            except SystemExit as exc:
+                assert "SEND_RATE" in str(exc)
+            else:
+                raise AssertionError(f"SEND_RATE={bad} passed")
+        os.environ["SEND_RATE"] = ""
+        assert bot.send_rate() == 25.0
+        os.environ["SEND_RATE"] = "12.5"
+        assert bot.send_rate() == 12.5
+    finally:
+        if saved is None:
+            os.environ.pop("SEND_RATE", None)
+        else:
+            os.environ["SEND_RATE"] = saved
+
+
+def test_status_shows_the_queue():
+    reader = 720_700
+    order_id, _ = _order("в очереди")
+    try:
+        store.outbox_add([reader], batch=f"order:{order_id}", order_id=order_id)
+        line = bot.outbox_line()
+        assert "В очереди на отправку: 1 (карточек 1)" in line, line
+        assert any("В очереди на отправку" in block for block in bot.status_lines())
+    finally:
+        _clean(reader)
+    assert "Очередь на отправку пуста" in bot.outbox_line() or "В очереди" in bot.outbox_line()
+    json.dumps(store.outbox_depth())

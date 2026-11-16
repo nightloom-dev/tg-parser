@@ -143,7 +143,8 @@ CREATE TABLE IF NOT EXISTS user_days (
     PRIMARY KEY (user_id, day, kind)
 ) WITHOUT ROWID;
 
--- Where each order was posted, so a later repost can edit instead of re-send.
+-- Where each card went: a chat that has it is never sent it again, and a
+-- tap redraws the copy it was made on.
 CREATE TABLE IF NOT EXISTS deliveries (
     order_id   INTEGER NOT NULL,
     chat_id    INTEGER NOT NULL,
@@ -151,6 +152,32 @@ CREATE TABLE IF NOT EXISTS deliveries (
     message_id INTEGER NOT NULL,
     PRIMARY KEY (order_id, chat_id, thread_id)
 );
+
+-- Every message the bot owes a user, written down before it is sent: a card
+-- (`order_id`, drawn when its turn comes, as its reader sees it then) or any
+-- other message (`body`, json {"text": html}). A row leaves when it is sent —
+-- a card into `deliveries` in the same transaction — or when its reader no
+-- longer gets it; one given up on stays, `lost`, until its order is pruned,
+-- so /last can say so. A restart sends what is left: a card is queued once per
+-- chat (outbox_card), and never for a chat `deliveries` has it in. Lower
+-- `priority` goes first — cards before everything else — and within one, the
+-- batches take turns (outbox_due). See outbox_add().
+CREATE TABLE IF NOT EXISTS outbox (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id    INTEGER NOT NULL,
+    priority   INTEGER NOT NULL,     -- OUTBOX_CARD, OUTBOX_BULK
+    batch      TEXT NOT NULL,        -- order:<id> | sample:<user> | broadcast:<id>
+    order_id   INTEGER,
+    body       TEXT,
+    at         REAL NOT NULL,        -- when it was queued
+    tries      INTEGER NOT NULL DEFAULT 0,
+    not_before REAL NOT NULL DEFAULT 0,
+    error      TEXT,                 -- why the last try failed
+    lost       INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS outbox_card ON outbox (order_id, chat_id)
+    WHERE order_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS outbox_chat ON outbox (chat_id);
 
 -- Authors whose posts are not read: bots, mostly, that post the same fake
 -- order into every chat they are in. Keyed by Post.author_key —
@@ -585,6 +612,12 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     ).rowcount
     # A mark lives as long as its order: its counts stay, like every counter.
     _db.execute("DELETE FROM marks WHERE order_id NOT IN (SELECT id FROM orders)")
+    # A card whose order is gone can no longer be drawn, whether it was still
+    # queued or given up on; any other message given up on is kept as long.
+    _db.execute("DELETE FROM outbox WHERE order_id IS NOT NULL"
+                " AND order_id NOT IN (SELECT id FROM orders)")
+    _db.execute("DELETE FROM outbox WHERE order_id IS NULL AND lost = 1 AND at < ?",
+                (now() - max_age,))
     # A post still queued after as long as its claim is kept has been tried
     # all week and never answered — and past this point its source could hand
     # it over again anyway. Named one by one: this is the only place a queued
@@ -732,6 +765,19 @@ def user_stats(first_day: str, last_day: str) -> dict[str, int]:
     rows = _db.execute(
         "SELECT kind, SUM(n) n FROM stats WHERE day BETWEEN ? AND ? AND source = ?"
         " AND kind LIKE 'user:%' GROUP BY kind",
+        (first_day, last_day, GLOBAL),
+    )
+    return {row["kind"]: int(row["n"]) for row in rows}
+
+
+def delivery_stats(first_day: str, last_day: str) -> dict[str, int]:
+    """{kind: n} of what the outbox counted under GLOBAL over an inclusive
+    range: `delivery:lost`, every message given up on, and
+    `delivery:skipped`, the ones dropped because their reader no longer gets
+    them."""
+    rows = _db.execute(
+        "SELECT kind, SUM(n) n FROM stats WHERE day BETWEEN ? AND ? AND source = ?"
+        " AND kind LIKE 'delivery:%' GROUP BY kind",
         (first_day, last_day, GLOBAL),
     )
     return {row["kind"]: int(row["n"]) for row in rows}
@@ -1002,15 +1048,147 @@ def authors_seen(names: Iterable[str], ids: Iterable[str]) -> list[dict]:
 
 
 def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int,
-                    kinds: Iterable[str] = ()) -> None:
+                    kinds: Iterable[str] = (), outbox_id: int | None = None) -> None:
     """A card that reached a chat, and — for a user's DM — what it counts as
-    in their own numbers (match.counted), in one transaction."""
+    in their own numbers (match.counted), in one transaction with taking it
+    off the outbox (`outbox_id`), so it is neither sent twice nor counted
+    twice."""
     with _db:
         _db.execute(
             "INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)",
             (order_id, chat_id, thread_id, message_id),
         )
         _bump_user(chat_id, kinds)
+        if outbox_id is not None:
+            _db.execute("DELETE FROM outbox WHERE id = ?", (outbox_id,))
+
+
+def delivered(order_id: int, chat_id: int) -> bool:
+    return _db.execute("SELECT 1 FROM deliveries WHERE order_id = ? AND chat_id = ?",
+                       (order_id, chat_id)).fetchone() is not None
+
+
+# --- outbox ------------------------------------------------------------------
+
+# Priorities in the outbox: lower goes first. Cards always; anything sent to
+# many users at once that is not a card (M5's broadcast) only in the room the
+# cards leave.
+OUTBOX_CARD = 0
+OUTBOX_BULK = 9
+
+
+def outbox_add(chat_ids: Iterable[int], *, batch: str, priority: int = OUTBOX_CARD,
+               order_id: int | None = None, body: dict | None = None) -> int:
+    """Owe each of `chat_ids` a message, in one transaction: the card of
+    `order_id`, or `body` ({"text": html}). A card is owed once per chat and
+    never to a chat it reached already. `batch` is what takes turns with the
+    other batches of its priority — an order's cards, one user's sample, one
+    broadcast. How many rows were added; the sender is woken by the caller."""
+    at = time.time()
+    with _db:
+        if order_id is None:
+            cur = _db.executemany(
+                "INSERT INTO outbox (chat_id, priority, batch, body, at) VALUES (?,?,?,?,?)",
+                [(c, priority, batch, json.dumps(body or {}, ensure_ascii=False), at)
+                 for c in chat_ids])
+        else:
+            cur = _db.executemany(
+                "INSERT OR IGNORE INTO outbox (chat_id, priority, batch, order_id, at)"
+                " SELECT ?,?,?,?,? WHERE NOT EXISTS"
+                " (SELECT 1 FROM deliveries WHERE order_id = ? AND chat_id = ?)",
+                [(c, priority, batch, order_id, at, order_id, c) for c in chat_ids])
+    return max(cur.rowcount, 0)
+
+
+def outbox_due(at: float, limit: int, skip: Iterable[int] = ()) -> list[sqlite3.Row]:
+    """The next rows to send at `at`, in the order they go: by priority, then
+    a turn for every batch — the first card of each order, then the second of
+    each — so a new order's cards start at once, and do not wait behind the
+    five hundred of the one before. `skip`: rows being sent right now."""
+    skip = set(skip)
+    rows = _db.execute(
+        "SELECT * FROM (SELECT o.*, ROW_NUMBER() OVER (PARTITION BY batch ORDER BY id) turn"
+        " FROM outbox o WHERE lost = 0 AND not_before <= ?)"
+        " ORDER BY priority, turn, id LIMIT ?", (at, limit + len(skip))).fetchall()
+    return [row for row in rows if row["id"] not in skip][:limit]
+
+
+def outbox_next(after: float) -> float | None:
+    """When the first row not due at `after` comes due."""
+    row = _db.execute("SELECT MIN(not_before) FROM outbox WHERE lost = 0 AND not_before > ?",
+                      (after,)).fetchone()
+    return row[0]
+
+
+def outbox_waiting() -> int:
+    """Rows still to send, due or not."""
+    return _db.execute("SELECT COUNT(*) FROM outbox WHERE lost = 0").fetchone()[0]
+
+
+def outbox_depth() -> dict[str, float]:
+    """What /status says of the queue: rows waiting, the cards among them,
+    and when the oldest was queued (0 with none)."""
+    row = _db.execute(
+        "SELECT COUNT(*) n, COUNT(order_id) cards, MIN(at) oldest FROM outbox WHERE lost = 0"
+    ).fetchone()
+    return {"waiting": row["n"], "cards": row["cards"], "oldest": row["oldest"] or 0}
+
+
+def outbox_done(row_id: int) -> None:
+    """A row sent: gone. Nothing for a card, which record_delivery took off."""
+    with _db:
+        _db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
+
+
+def outbox_retry(row_id: int, not_before: float, error: str, tried: bool = True) -> None:
+    """A row to try again at `not_before`; `tried` False for a wait Telegram
+    asked for, which is no failed try."""
+    with _db:
+        _db.execute("UPDATE outbox SET tries = tries + ?, not_before = ?, error = ? WHERE id = ?",
+                    (int(tried), not_before, error[:300], row_id))
+
+
+def outbox_skip(chat_id: int, row_id: int | None = None) -> int:
+    """Rows nobody is to be sent any more — `row_id` alone, or with None
+    every row of `chat_id`, a reader who blocked the bot — dropped and counted
+    `delivery:skipped`: never sent, and not lost either. How many."""
+    with _db:
+        if row_id is None:
+            n = _db.execute("DELETE FROM outbox WHERE chat_id = ? AND lost = 0",
+                            (chat_id,)).rowcount
+        else:
+            n = _db.execute("DELETE FROM outbox WHERE id = ?", (row_id,)).rowcount
+        if n:
+            _count(GLOBAL, "delivery:skipped", n)
+    return n
+
+
+def outbox_lost(row_id: int, error: str) -> None:
+    """A row given up on, kept as `lost` and counted in one transaction:
+    `delivery:lost` for every message, and for a card `undelivered` under
+    its order's feed — the loss /status and /stats show."""
+    with _db:
+        row = _db.execute(
+            "SELECT o.order_id, json_extract(r.payload, '$.source') source FROM outbox o"
+            " LEFT JOIN orders r ON r.id = o.order_id WHERE o.id = ? AND o.lost = 0",
+            (row_id,)).fetchone()
+        if row is None:
+            return
+        _db.execute("UPDATE outbox SET lost = 1, error = ? WHERE id = ?", (error[:300], row_id))
+        _count(GLOBAL, "delivery:lost")
+        if row["order_id"] is not None and ":" in str(row["source"] or ""):
+            _count(row["source"], "undelivered")
+
+
+def reach(order_id: int) -> dict[str, int]:
+    """Where an order's card went: the users who have it, the ones still to
+    be sent it, and the ones it was given up on."""
+    sent = _db.execute("SELECT COUNT(*) FROM deliveries WHERE order_id = ? AND chat_id > 0",
+                       (order_id,)).fetchone()[0]
+    queued, lost = _db.execute(
+        "SELECT COALESCE(SUM(lost = 0), 0), COALESCE(SUM(lost = 1), 0) FROM outbox"
+        " WHERE order_id = ?", (order_id,)).fetchone()
+    return {"sent": sent, "queued": queued, "lost": lost}
 
 
 def list_deliveries(order_id: int) -> list[sqlite3.Row]:
@@ -1030,12 +1208,17 @@ def day_at(at: float) -> str:
 
 
 def bump(source: str, kind: str, n: int = 1) -> None:
+    _count(source, kind, n)
+    _db.commit()
+
+
+def _count(source: str, kind: str, n: int = 1) -> None:
+    """bump() inside the caller's transaction: no commit here."""
     _db.execute(
         "INSERT INTO stats (day, source, kind, n) VALUES (?,?,?,?)"
         " ON CONFLICT(day, source, kind) DO UPDATE SET n = n + excluded.n",
         (day(), source, kind, n),
     )
-    _db.commit()
 
 
 def bump_many(kind: str, counts: dict[str, int]) -> None:

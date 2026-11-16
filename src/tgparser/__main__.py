@@ -69,6 +69,8 @@ async def main() -> None:
     await asyncio.gather(
         delivery.dp.start_polling(delivery.bot, handle_signals=False),
         delivery.recap_loop(),
+        # Every card and message owed to a user, at the pace Telegram allows.
+        delivery.outbox_loop(),
         pipeline.run(),
         # Retention belongs to the core: it used to ride on the Telegram sweep,
         # which left a deployment reading anything else pruning nothing.

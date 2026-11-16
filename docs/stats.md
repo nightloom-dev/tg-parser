@@ -24,10 +24,11 @@ platforms sit in one report and each chat still keeps its own row:
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
 | `failed` | was an order, and the card never reached a destination; only the mailbox's old direct path counted this, and older days keep what it did |
+| `undelivered` | a card the outbox gave up on, one per user it failed for, on the day it did: refused by Telegram as it was, or tried six times over about an hour (see [the outbox](bot.md#users-setup-settings-and-who-gets-cards)) |
 | `rej:<reason>` | why it was refused — stage 2's reason (`not_niche`, `ad`, `self_promo`, `digest`, `no_task`, `closed`, `no_pay`; see [The two gates](pipeline.md#the-two-gates)) or the mailbox's header verdict. Older days also hold `not_dev`, what `not_niche` was called while development was the only niche, and `vacancy` and `title_only`, a staff vacancy turned away — any, or one that was only a title — before vacancies were a section; `/stats` still labels them, as an old reason |
 
-`failed` is deliberately not `dropped`: those above it were never orders, this
-one was and was lost on the way out, and counting the two together is how an
+`failed` and `undelivered` are deliberately not `dropped`: those above them
+were never orders, these were and were lost on the way out, and counting the two together is how an
 outage hides inside a healthy-looking "мимо" column. `unparsed` is kept apart
 for the same reason: nobody knows whether those were orders.
 
@@ -63,6 +64,19 @@ by `store.user_stats`: `user:unreachable` is a user found to have blocked the
 bot, the day Telegram first refused a message to them — counted once per
 user, where it used to be an alert each. Who the users are, and in which
 state, is the `users` table itself (see [bot.md](bot.md#users-setup-settings-and-who-gets-cards)).
+
+The outbox is counted there too, read by `store.delivery_stats` and shown in
+`/status`: `delivery:lost` is every message it gave up on, a card or not, and
+`delivery:skipped` every one it dropped unsent because its reader no longer
+gets it — blocked the bot, paused, stopped, banned — or its order is gone.
+
+Each user's own numbers are kept apart, in `user_days` (user, day, kind),
+never pruned: `cards`, `cards:<section>` and `cards:niche:<niche>` for every
+card delivered to them, `pitched`, `pitched:<section>` and
+`pitched:niche:<niche>` for every «Отписал» they pressed, on the day of the
+tap. A card counts under the post's niches that are the user's own, or all
+of the post's when none are. `store.user_numbers` reads one user's,
+`store.all_user_numbers` everyone's together.
 
 The models are counted the same way, under the process-wide key: an answer
 per model (`llm:<model>`, spelled as `MODEL_*` spells it), its tokens

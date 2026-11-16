@@ -22,6 +22,7 @@ from tests.helpers import (
     args,
     balanced,
     card_readers,
+    flush,
     journalled,
     patched,
     post,
@@ -326,11 +327,7 @@ def test_vacancies_reach_the_users():
             "a verbatim copy read as an order is not folded into the vacancy before stage 2"
 
         # Through the bot itself: the card reaches every user who gets cards.
-        sent_to, told = [], []
-
-        async def fake_send(chat_id, thread_id, text, markup=None):
-            sent_to.append((chat_id, thread_id, text))
-            return type("M", (), {"message_id": len(sent_to)})()
+        told = []
 
         async def catch(text):
             told.append(text)
@@ -338,20 +335,21 @@ def test_vacancies_reach_the_users():
         vacancy = dict(ORDER, **MATCHED, title="Go-разработчик в штат")
         vacancy.update(tier="v", section="vacancy")
         stored = store.insert_order("vacancy through the bot", vacancy, ["l"])
-        saved = bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.active_users
-        bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
+        saved = bot.alert, cfg.dry_run, bot._unsent_told, store.active_users
+        bot.alert, cfg.dry_run, bot._unsent_told = catch, False, None
         try:
             asyncio.run(bot.deliver(stored, vacancy, ["l"]))
+            sent_to = flush()
             assert [c for c, _, _ in sent_to] == bot._destinations(vacancy)
             assert 4243 in [c for c, _, _ in sent_to], "a user gets the vacancy in DM"
-            assert sent_to[0][2].startswith("<b>Go-разработчик в штат</b>\n💼 Вакансия")
+            assert sent_to[0][1].startswith("<b>Go-разработчик в штат</b>\n💼 Вакансия")
             assert told == [], "it went somewhere: nothing to tell"
             store.active_users = list
             for n in (1, 2):
                 asyncio.run(bot.deliver(store.insert_order(f"vacancy to nobody {n}", vacancy, ["l"]),
                                         vacancy, ["l"]))
         finally:
-            bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.active_users = saved
+            bot.alert, cfg.dry_run, bot._unsent_told, store.active_users = saved
         assert len(told) == 1 and "/start" in told[0] and "/bind" not in told[0], \
             "a card that reaches nobody is said to the admins, once a day"
 
@@ -535,23 +533,20 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
 
     sent_to, told = [], []
 
-    async def fake_send(chat_id, thread_id, body, markup=None):
-        sent_to.append((chat_id, body))
-        return type("M", (), {"message_id": len(sent_to)})()
-
     async def catch(body):
         told.append(body)
 
-    saved = llm.parse, notify.deliver, bot._send, bot.alert, cfg.dry_run, bot._unsent_told
+    saved = llm.parse, notify.deliver, bot.alert, cfg.dry_run, bot._unsent_told
     llm.parse, notify.deliver = parse_by_turn, bot.deliver
-    bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
+    bot.alert, cfg.dry_run, bot._unsent_told = catch, False, None
     try:
         with card_readers(subscriber):
             for n in (1, 2, 3):
                 asyncio.run(pipeline._handle(post(source, f"b{n}", text,
                                                   f"https://t.me/c/91/{n}")))
+                sent_to += [(chat, body) for chat, body, _ in flush()]
     finally:
-        llm.parse, notify.deliver, bot._send, bot.alert, cfg.dry_run, bot._unsent_told = saved
+        llm.parse, notify.deliver, bot.alert, cfg.dry_run, bot._unsent_told = saved
 
     first, second, third = (journalled(source, f"b{n}") for n in (1, 2, 3))
     doubtful = store.get_order(first["order_id"])

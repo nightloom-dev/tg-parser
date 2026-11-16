@@ -389,13 +389,14 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
 
 
 def _carded(post: Post, order_id: int, held: str | None = None) -> None:
-    """Where the card went, to the journal: the DMs that have it (and the
-    group topics, for a card an older version sent there). `held` says why it
-    was sent to nobody on purpose. None of either, no `held` and no DRY_RUN is
-    a card nobody saw. Never raises."""
+    """Where the card went, to the journal: the DMs that have it or are owed
+    it in the outbox (and the group topics, for a card an older version sent
+    there). `held` says why it was sent to nobody on purpose. None of either,
+    no `held` and no DRY_RUN is a card nobody saw. Never raises."""
     try:
         chats = [r["chat_id"] for r in store.list_deliveries(order_id)]
-        card = {"topics": sum(c < 0 for c in chats), "dms": sum(c > 0 for c in chats)}
+        reach = store.reach(order_id)
+        card = {"topics": sum(c < 0 for c in chats), "dms": reach["sent"] + reach["queued"]}
         if held:
             card["held"] = held
         if cfg.dry_run:
@@ -479,9 +480,11 @@ async def _handle(post: Post) -> None:
 async def _process(pending_id: int, post: Post, order_id: int | None = None) -> None:
     """Everything after stage 1 for one post, then off the queue.
 
-    Off the queue only with a verdict, or with its card sent. Anything short of
-    that sets it aside for another try (_setback) — a stage 2 with no answer,
-    a card Telegram would not take. A shutdown leaves the row where it is, and
+    Off the queue only with a verdict, or with its card owed to its users in
+    the outbox — a queue of its own on disk, which a restart sends on from
+    where it stopped. Anything short of that sets it aside for another try
+    (_setback) — a stage 2 with no answer, a card that could not be queued.
+    A shutdown leaves the row where it is, and
     the next start picks it up at stage 2, or at its card if it had become an
     order by then.
     """

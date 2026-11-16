@@ -5,7 +5,8 @@ alert and recap goes out through it. `account.py` is the users' side of it —
 `/start` and the setup, `/settings`, `/pause`, `/resume`, `/stop`, the gate
 that turns a banned user away, the old subscribers' invitation — on a router
 `telegram.py` includes, and imports nothing of `telegram.py`; `texts.py` is
-every word a user reads. The core reaches the bot only through the hooks in
+every word a user reads; `outbox.py` sends whatever is owed to users out of
+the `outbox` table, at Telegram's pace (`SEND_RATE`). The core reaches the bot only through the hooks in
 `core/notify.py` (`deliver`, `alert`), which `__main__._wire`
 fills in; nothing in `core/` imports this package. Commands,
 buttons, `/status` and the logs are in [bot.md](../../../docs/bot.md),
@@ -34,7 +35,13 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
 - **Cards go to the users who get cards** (`store.active_users`: set up, not
   paused, stopped, banned or unreachable) and whose settings the post matches
   (`core/match.py`), decided in `_destinations` and nowhere else; there are
-  no group feeds. **Alerts go to the admins only,**
+  no group feeds.
+- **Nothing is sent to many users but through the outbox.** `deliver` queues
+  (`store.outbox_add`, then `_poke`); `outbox.Sender` sends, drawing a card
+  for its reader when its turn comes (`_send_row`). Anything else for many
+  users — M5's broadcast — is `store.outbox_add(ids, batch=…,
+  priority=store.OUTBOX_BULK, body={"text": html})`. Never a loop of
+  `_send` over users: it knows neither Telegram's limits nor a restart. **Alerts go to the admins only,**
   and a failed alert is logged rather than raised. A user who blocked the bot
   is marked unreachable and counted, never alerted.
 - **A settings button carries what it offers too** (`u:<w|e>:<verb>:<args>`),

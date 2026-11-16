@@ -24,6 +24,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `core/config.py`, `.env.example` | the doc of the setting's area |
 | `core/notify.py`, `core/logs.py` | [bot.md](docs/bot.md) |
 | `delivery/telegram.py` | [bot.md](docs/bot.md), [stats.md](docs/stats.md); what a card says in [pipeline.md](docs/pipeline.md) |
+| `delivery/outbox.py` | [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) (the outbox), [stats.md](docs/stats.md) |
 | `sources/telegram/`, `scripts/login.py` | [sources.md](docs/sources.md#reading-modes-telegram) |
 | `sources/reddit/` | [reddit.md](docs/reddit.md) |
 | `sources/hn/`, `scripts/hnprobe.py` | [hn.md](docs/hn.md) |
@@ -61,7 +62,8 @@ database and `DRY_RUN` on by themselves.
 ## Rules the code is built around
 
 - **No post is lost silently.** A post is claimed and written to `pending` in
-  one transaction and leaves it only with a verdict or with its card sent. A
+  one transaction and leaves it only with a verdict or with its card queued in
+  the `outbox`, which a restart sends on from where it stopped. A
   new failure path re-reads and lets the claim ledger drop repeats rather than
   skipping ahead; a loss that cannot be avoided is counted in `/stats` and
   alerted with what was lost.

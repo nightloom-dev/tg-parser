@@ -13,13 +13,17 @@ from src.tgparser.core.config import cfg
 from src.tgparser.core.models import Post
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
+    MATCHED,
     ORDER,
     _restart,
     _settle,
     answered,
     api_error,
+    card_readers,
     drain,
+    flush,
     moderated,
+    patched,
     post,
     provider,
     queued,
@@ -341,22 +345,14 @@ def test_a_restart_goes_on_from_where_the_post_was():
 
 
 def test_a_resumed_card_skips_whoever_already_has_it():
-    order_id = store.insert_order("resume fixture", dict(ORDER, tier="a"), ["l"])
-    store.record_delivery(order_id, -100301, 0, 11)
-    sent = []
-
-    async def fake_send(chat_id, thread_id, text, markup=None, silent=False):
-        sent.append(chat_id)
-        return type("M", (), {"message_id": 12})()
-
-    saved = bot._send, bot._destinations, cfg.dry_run
-    bot._send, cfg.dry_run = fake_send, False
-    bot._destinations = lambda payload: [-100301, -100302]
-    try:
-        asyncio.run(bot.deliver(order_id, dict(ORDER, tier="a"), ["l"]))
-    finally:
-        bot._send, bot._destinations, cfg.dry_run = saved
-    assert sent == [-100302], "a second card only where there was none"
+    payload = dict(ORDER, **MATCHED)
+    order_id = store.insert_order("resume fixture", payload, ["l"])
+    with card_readers(6301, 6302):
+        store.record_delivery(order_id, 6301, 0, 11)
+        with patched(cfg, "dry_run", False):
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            sent = [chat for chat, _, _ in flush() if chat in (6301, 6302)]
+    assert sent == [6302], "a second card only where there was none"
 
 
 def test_sink_claims_each_post_once_per_source():

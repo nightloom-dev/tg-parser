@@ -16,7 +16,8 @@ The platform-neutral middle: everything between a source handing over a
   fills in, and nothing here names a source.
 - **No post is lost silently.** `pipeline.sink` is the one way in:
   `store.admit` claims the post in `seen` and queues it in `pending` in one
-  transaction, and it leaves `pending` only with a verdict or its card sent. A
+  transaction, and it leaves `pending` only with a verdict or its card queued
+  in the outbox. A
   failure without a verdict puts it back with a `not_before`, or re-reads and
   lets the claim ledger drop the repeats; it never skips ahead. A loss that
   cannot be avoided is counted in `/stats` and alerted with what was lost.
@@ -41,7 +42,8 @@ The platform-neutral middle: everything between a source handing over a
   country, a vacancy's company, format and place. Its docstring is the
   payload contract the matching reads.
 - `config.py` — settings, providers and model chains, fail-fast validation.
-- `store.py` — SQLite: claims, `pending`, orders, deliveries, blocks, users, stats, the journal.
+- `store.py` — SQLite: claims, `pending`, orders, deliveries, the outbox, marks,
+  blocks, users and their own numbers, stats, the journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
 - `llm.py` — stages 1 and 2 and their prompts; the fallback along each chain. Nothing
   is asked of a model about an order after stage 2.

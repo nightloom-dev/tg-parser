@@ -1,0 +1,239 @@
+"""The sender: every message the bot owes a user, out of the database queue
+(store.outbox) at the pace Telegram allows.
+
+Telegram takes about thirty messages a second from a bot and one a second in
+any one chat, and answers more with "retry after N seconds". A card goes to
+everyone it matches — five hundred users are five hundred messages — so it is
+queued, one row per user, before anything is sent, and sent from here:
+
+  rate      at most `rate` (SEND_RATE, 25) messages in any second, spaced
+            evenly, and never two in one chat less than PER_CHAT apart;
+  turns     cards before anything else, and the orders take turns
+            (store.outbox_due), so a second order is not held back;
+  failures  "retry after" stops everything for as long as asked; a reader who
+            blocked the bot is marked unreachable at the first refusal and
+            their rows are dropped; a request Telegram rejects as such is
+            given up on; anything else is tried again after BACKOFF, then
+            given up on. A message given up on is counted and kept (`lost`).
+
+What is sent is the caller's (`send`): it draws the row when its turn comes
+and writes down that it went, in the transaction that takes it off the queue,
+so a restart sends what is left and nothing twice.
+"""
+
+import asyncio
+import collections
+import logging
+import time
+from collections.abc import Awaitable, Callable
+
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramRetryAfter,
+)
+
+from ..core import store
+
+log = logging.getLogger(__name__)
+
+# Telegram's own limit in one chat, in seconds between two messages.
+PER_CHAT = 1.0
+# Seconds before each try again of a message the network or Telegram failed;
+# after the last, it is given up on. About an hour in all: long enough for an
+# outage of Telegram's, short enough that a card still means something.
+BACKOFF = (5, 30, 120, 600, 1800)
+# Rows read off the queue at a time.
+PAGE = 200
+# The longest the sender sleeps with nothing to send: it is woken for every
+# new row, and this is only in case a wake-up is missed.
+IDLE = 30.0
+
+
+class Skip(Exception):
+    """A row that is no longer to be sent: its order is gone, or its reader no
+    longer gets cards. Dropped and counted, never sent and never lost."""
+
+
+class Clock:
+    """Real time. The checks bring one of their own, so a second of Telegram's
+    limits takes no second to test."""
+
+    def now(self) -> float:
+        return time.time()
+
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(max(0.0, seconds))
+
+    async def wait(self, event: asyncio.Event, timeout: float) -> None:
+        """Until `event` is set or `timeout` passes."""
+        try:
+            await asyncio.wait_for(event.wait(), max(0.0, timeout))
+        except TimeoutError:
+            pass
+
+
+class Sender:
+    """Sends the outbox, for as long as it runs. One per process: `poke` it
+    when rows are added."""
+
+    def __init__(
+        self, send: Callable[[object], Awaitable[None]], *, rate: float,
+        clock: Clock | None = None, per_chat: float = PER_CHAT,
+        lost: Callable[[object, str], Awaitable[None]] | None = None,
+    ) -> None:
+        self.send, self.rate, self.per_chat, self.on_lost = send, rate, per_chat, lost
+        self.clock = clock or Clock()
+        self.stir = asyncio.Event()
+        # The page needs reading again: rows were added, or came due.
+        self.stale = True
+        self.page: list = []
+        self.flying: dict[int, asyncio.Task] = {}
+        self.busy: set[int] = set()
+        self.last: dict[int, float] = {}
+        # The moments of the last `rate` messages: the next one waits until
+        # the oldest of them is a second old.
+        self.sent_at: collections.deque[float] = collections.deque(maxlen=max(1, int(rate)))
+        self.hold = 0.0
+
+    def poke(self) -> None:
+        """Rows were added: read the queue again before the next send."""
+        self.stale = True
+        self.stir.set()
+
+    def _slot(self) -> float:
+        """The earliest the next message may go."""
+        if not self.sent_at:
+            return self.hold
+        slot = self.sent_at[-1] + 1.0 / self.rate
+        if len(self.sent_at) == self.sent_at.maxlen:
+            slot = max(slot, self.sent_at[0] + 1.0)
+        return max(slot, self.hold)
+
+    def _pick(self, now: float):
+        """The first row of the page whose chat may be written to now."""
+        for i, row in enumerate(self.page):
+            chat = row["chat_id"]
+            if row["id"] in self.flying or chat in self.busy:
+                continue
+            if now - self.last.get(chat, -self.per_chat) >= self.per_chat:
+                return self.page.pop(i)
+        return None
+
+    def _idle(self, now: float) -> float:
+        """How long nothing can go: until a chat on the page may be written to
+        again, or a row comes due. A send that ends wakes the sender anyway."""
+        moments = [self.last[c] + self.per_chat for c in {r["chat_id"] for r in self.page}
+                   if c in self.last and c not in self.busy]
+        if (due := store.outbox_next(now)) is not None:
+            moments.append(due)
+        return max(0.0, min([now + IDLE, *moments]) - now)
+
+    async def run(self, until_empty: bool = False) -> None:
+        """Send for ever — or, with `until_empty`, until nothing is left to
+        send, for the checks. Cancelled, it leaves every row it had not sent
+        on the queue."""
+        try:
+            while True:
+                now = self.clock.now()
+                if (slot := self._slot()) > now:
+                    await self.clock.sleep(slot - now)
+                    continue
+                if self.stale or not self.page:
+                    self.stale = False
+                    self.page = store.outbox_due(now, PAGE, self.flying)
+                # A Telegram that hangs must not grow the requests in the air
+                # without bound.
+                row = self._pick(now) if len(self.flying) < 2 * self.rate else None
+                if row is not None:
+                    self._launch(row, now)
+                    continue
+                if until_empty and not self.flying and not store.outbox_waiting():
+                    return
+                self.stir.clear()
+                await self.clock.wait(self.stir, self._idle(now))
+                if not self.stir.is_set():
+                    self.stale = True  # woken by the clock: something came due
+        finally:
+            flying = list(self.flying.values())
+            for task in flying:
+                task.cancel()
+            await asyncio.gather(*flying, return_exceptions=True)
+
+    def _launch(self, row, now: float) -> None:
+        chat = row["chat_id"]
+        self.busy.add(chat)
+        self.last[chat] = now
+        self.sent_at.append(now)
+        self.flying[row["id"]] = asyncio.create_task(self._one(row))
+
+    async def _one(self, row) -> None:
+        chat = row["chat_id"]
+        try:
+            await self.send(row)
+            store.outbox_done(row["id"])
+        except Skip as exc:
+            store.outbox_skip(chat, row["id"])
+            log.info("outbox: %s for %s skipped: %s", _what(row), chat, exc)
+        except TelegramRetryAfter as exc:
+            # Telegram's flood control is the bot's, not the chat's: nothing
+            # goes until it says. No try is counted against the row.
+            until = self.clock.now() + exc.retry_after + 1
+            self.hold = max(self.hold, until)
+            store.outbox_retry(row["id"], until, f"retry after {exc.retry_after}s", tried=False)
+            log.warning("throttled by Telegram: nothing is sent for %ss", exc.retry_after)
+        except TelegramForbiddenError:
+            self._unreachable(chat)
+        except TelegramBadRequest as exc:
+            if "chat not found" in str(exc).lower():
+                self._unreachable(chat)
+            else:
+                # The request itself is wrong — a card Telegram cannot parse —
+                # and will be wrong again: no try would change it.
+                await self._lose(row, exc)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            tries = row["tries"] + 1
+            if tries > len(BACKOFF):
+                await self._lose(row, exc)
+            else:
+                store.outbox_retry(row["id"], self.clock.now() + BACKOFF[tries - 1], _why(exc))
+                log.warning("outbox: %s for %s failed (try %d), again in %ss: %s",
+                            _what(row), chat, tries, BACKOFF[tries - 1], _why(exc))
+        finally:
+            self.flying.pop(row["id"], None)
+            self.busy.discard(chat)
+            self.stir.set()
+
+    def _unreachable(self, chat: int) -> None:
+        """The reader blocked the bot or is gone: marked unreachable at the
+        first refusal, counted once, and nothing more queued for them is
+        sent. Counted, not alerted — with many users, an alert each would
+        bury the ones that matter."""
+        if store.set_flag(chat, "reachable", False):
+            store.bump(store.GLOBAL, "user:unreachable")
+            log.info("user %s blocked the bot: nothing is sent to them now", chat)
+        dropped = store.outbox_skip(chat)
+        self.page = [row for row in self.page if row["chat_id"] != chat]
+        if dropped:
+            log.info("outbox: %d message(s) for %s dropped", dropped, chat)
+
+    async def _lose(self, row, exc: Exception) -> None:
+        why = _why(exc)
+        store.outbox_lost(row["id"], why)
+        log.warning("outbox: gave up on %s for %s after %d tries: %s",
+                    _what(row), row["chat_id"], row["tries"] + 1, why)
+        if self.on_lost is not None:
+            try:
+                await self.on_lost(row, why)
+            except Exception:
+                log.exception("outbox: the loss could not be told")
+
+
+def _what(row) -> str:
+    return f"order {row['order_id']}" if row["order_id"] is not None else f"{row['batch']}"
+
+
+def _why(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"[:300]

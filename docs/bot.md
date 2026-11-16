@@ -132,6 +132,42 @@ every user who gets cards and whose settings the post matches, by
 post](pipeline.md#who-gets-a-post). `account.after_setup` is called once a
 user presses «Готово», for what they should see right then.
 
+**How a card gets there: the outbox.** Telegram takes about thirty messages
+a second from a bot and one a second in any one chat; a card that matches
+five hundred users is five hundred messages. So `deliver` sends nothing
+itself: it writes one row per user into the `outbox` table, in one
+transaction, and `delivery/outbox.py` sends them:
+
+* at most `SEND_RATE` (25) messages in any second, evenly spaced, and never
+  two in one chat less than a second apart;
+* cards before anything else — M5's broadcast is queued at `OUTBOX_BULK` and
+  goes in the room the cards leave — and the orders take turns: the first
+  card of each order queued, then the second of each, so an order that comes
+  in while another's five hundred are going starts at once;
+* each card drawn when its turn comes, for its reader, with every link the
+  order has by then; written down in `deliveries` and the reader's own
+  numbers in the transaction that takes it off the queue. A restart sends
+  what is left: a card is owed once per chat and never to a chat that has it,
+  so nothing is lost and nothing is sent twice. The one window left is a
+  process killed between Telegram taking a card and that transaction, a few
+  milliseconds: that card is sent again;
+* "retry after N seconds" stops every send for N seconds and the message
+  waits, no try counted. A reader who blocked the bot is marked unreachable
+  at the first refusal and whatever was owed to them is dropped
+  (`delivery:skipped`), as is a card owed to someone who paused, stopped or
+  was banned since. A request Telegram rejects as such — a card it cannot
+  parse — is given up on at once; anything else, the network or Telegram's
+  own 5xx, is tried again after 5 s, 30 s, 2 min, 10 min and 30 min, then
+  given up on. A card given up on stays in the outbox marked `lost`,
+  counted `undelivered` under its order's feed and `delivery:lost` for the
+  day, and the admins are told once per order. `/last` shows it on the
+  order.
+
+Under `DRY_RUN` nothing is queued: `deliver` logs the card, and a row queued
+before is logged and dropped when its turn comes. The commands' answers,
+alerts, `/last` and the recap do not go through the outbox: they go to one
+chat, or a few admins, at a time.
+
 `/add` and `/remove` go to whichever source the argument belongs to: `r/…`,
 `/r/…`, a reddit URL or a `reddit:` key is Reddit's, anything else is a
 Telegram chat. The mailbox has no commands — its forums are rules for reading
@@ -187,6 +223,9 @@ settings that look exactly like a quiet day. Then:
   `MODEL_*`. The chains model by model are `/llm`'s;
 * how many users get cards, out of how many there are, with a warning when
   none does;
+* the outbox: how many messages are waiting to be sent, the cards among
+  them and how long the oldest has waited, and how many were given up on
+  (⚠️ не доставлено) or dropped for a reader who no longer gets them today;
 * collapsed, the configuration that decides what you see: `SOURCES`, `DRY_RUN` (a bot that
   works perfectly and sends nothing looks exactly like a quiet day), drop
   reasons, recap hour, and whether each secret is set — the bot

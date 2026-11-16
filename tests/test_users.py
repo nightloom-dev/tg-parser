@@ -32,6 +32,7 @@ from tests.helpers import (
     MATCHED,
     card_readers,
     everything,
+    flush,
     forget_users,
     other_database,
     patched,
@@ -528,17 +529,13 @@ def test_cards_go_to_set_up_active_users_only():
 
         assert [c for c in bot._destinations(MATCHED) if c in ids + (6156,)] == [6150]
         sent_to = []
-
-        async def send(chat_id, thread_id, text, markup=None):
-            sent_to.append(chat_id)
-            return type("M", (), {"message_id": len(sent_to)})()
-
-        with patched(bot, "_send", send), patched(cfg, "dry_run", False):
+        with patched(cfg, "dry_run", False):
             for tier in ("a", "v"):
                 payload = dict(MATCHED, title="Заказ для всех", tier=tier,
                                section="vacancy" if tier == "v" else "order")
                 order_id = store.insert_order(f"m3 interim {tier}", payload, ["l"])
                 asyncio.run(bot.deliver(order_id, payload, ["l"]))
+                sent_to += [chat for chat, _, _ in flush()]
         assert [c for c in sent_to if c in ids + (6156,)] == [6150, 6150], \
             "an order and a vacancy, to the one user who gets cards"
     forget_users(6156)
