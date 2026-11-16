@@ -74,9 +74,9 @@ async def _nothing(_: users.User) -> None:
     return None
 
 
-# Called once a user finishes setup, after the screen that says so. The place
-# for what the user should see right then — the last day's matching posts,
-# once cards are matched to each user.
+# Called once a user finishes setup, after the screen that says so: what the
+# user should see right then — the last day's posts that match them
+# (telegram._sample).
 after_setup: Callable[[users.User], Awaitable[None]] = _nothing
 
 

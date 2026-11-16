@@ -130,8 +130,16 @@ is not invited; under `DRY_RUN` nobody is, and nobody is marked.
 **Who gets which card** is decided in one place, `telegram._destinations`:
 every user who gets cards and whose settings the post matches, by
 `core/match.py` — the filters are in [Who gets a
-post](pipeline.md#who-gets-a-post). `account.after_setup` is called once a
-user presses «Готово», for what they should see right then.
+post](pipeline.md#who-gets-a-post).
+
+**The first cards.** Once a user presses «Готово» (`account.after_setup`,
+`telegram._sample`), they are sent the newest five posts of the last 24
+hours that match their settings, oldest first, under one line —
+«🗂 Для начала — 5 постов за последние сутки под твои настройки» — or, with
+none, a line saying new ones will come here. A post they have or are owed
+already, or whose author is blocked, is left out. It goes through the
+outbox, a batch of its own, so it takes turns with the orders coming in;
+under `DRY_RUN` it is logged.
 
 **How a card gets there: the outbox.** Telegram takes about thirty messages
 a second from a bot and one a second in any one chat; a card that matches

@@ -341,3 +341,9 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   user's own, so the niche lines can add up to more than the cards. The
   numbers are `user_days`, written with each delivery and mark and never
   pruned, so M5's product metrics read the same rows.
+- **M4: after setup, the newest five matching posts of the last 24 hours,
+  shown oldest first** under one line, or one line saying there were none;
+  queued in the outbox as a batch of the user's own, the line first. — The
+  user sees at once what their feed will look like; the newest five, because
+  the oldest of a day are the most likely to be taken already, and oldest
+  first, because a chat reads downwards and the newest belongs at the bottom.

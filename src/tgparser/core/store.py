@@ -848,6 +848,21 @@ def recent_orders(window: int, limit: int = 600, tiers: tuple[str, ...] | None =
     ).fetchall()
 
 
+def orders_since(at: float) -> list[sqlite3.Row]:
+    """Orders stored after `at`, oldest first, whose author is not blocked:
+    what a user who has just set up is shown of the last day."""
+    return _db.execute(
+        f"SELECT id, payload FROM orders WHERE created_at > ? AND {_NOT_BLOCKED} ORDER BY id",
+        (at,)).fetchall()
+
+
+def owed(order_id: int, chat_id: int) -> bool:
+    """Whether the chat has this order's card, or is still to be sent it."""
+    return delivered(order_id, chat_id) or _db.execute(
+        "SELECT 1 FROM outbox WHERE order_id = ? AND chat_id = ? AND lost = 0",
+        (order_id, chat_id)).fetchone() is not None
+
+
 def order_by_hash(text_hash: str, window: int, tiers: tuple[str, ...] | None = None
                   ) -> int | None:
     """The order this exact message already produced, if it is still in window

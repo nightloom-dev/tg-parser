@@ -283,6 +283,24 @@ def order_gone(days: int) -> str:
     return f"Заказ не найден — в базе они живут {days} дн."
 
 
+# --- after setup -------------------------------------------------------------
+
+# How many of the last day's posts a user who has just set up is sent, and
+# how far back they are looked for.
+SAMPLE_SIZE = 5
+SAMPLE_HOURS = 24
+
+
+def sample_head(n: int) -> str:
+    """The one line above the posts a user who has just set up is sent."""
+    return (f"🗂 Для начала — {n} {plural(n, 'пост', 'поста', 'постов')} за последние сутки "
+            "под твои настройки. Новые будут приходить сюда сами.")
+
+
+SAMPLE_NONE = ("🗂 За последние сутки под твои настройки ничего не нашлось. Новые заказы "
+               "и вакансии будут приходить сюда сами, как только появятся.")
+
+
 # --- /me ---------------------------------------------------------------------
 
 # The ranges /me shows, in days, today included.

@@ -207,6 +207,8 @@ def test_retry_after_holds_every_send():
     sent, asked = [], []
 
     async def telegram(chat_id, text, markup):
+        if chat_id not in readers:
+            return 1  # owed by a check before this one
         if not asked:
             asked.append(clock.now())
             raise TelegramRetryAfter(METHOD, "Too Many Requests: retry after 7", 7)
@@ -235,6 +237,8 @@ def test_a_restart_mid_send_neither_loses_nor_duplicates():
         hang = never()
 
         async def telegram(chat_id, text, markup):
+            if chat_id not in readers:
+                return 1  # owed by a check before this one
             if len(arrived) >= 10:
                 await hang.wait()  # in the air when the process stops
             arrived.append(chat_id)
@@ -386,3 +390,64 @@ def test_status_shows_the_queue():
         _clean(reader)
     assert "Очередь на отправку пуста" in bot.outbox_line() or "В очереди" in bot.outbox_line()
     json.dumps(store.outbox_depth())
+
+
+def test_a_user_who_has_just_set_up_gets_the_last_day_s_posts_for_them():
+    """Up to five of the last day's posts that match them, the newest five,
+    oldest first, under one line — through the outbox like any card, and
+    none they have already. With none, a line that says so."""
+    from src.tgparser.core import users
+    from src.tgparser.delivery import account, texts
+
+    reader = 720_800
+    feed = "telegram:-1004848"
+    design = dict(ORDER, **MATCHED, source=feed)
+    design["niches"] = {"design": []}
+    assert account.after_setup is bot._sample, "wired to the end of the setup"
+
+    def stored(name: str, payload: dict, hours: float = 1) -> int:
+        order_id = store.insert_order(f"sample {name} {gibberish(len(name) * 11)}", payload, ["l"])
+        store.conn().execute("UPDATE orders SET created_at = ? WHERE id = ?",
+                             (store.now() - int(hours * 3600), order_id))
+        store.conn().commit()
+        return order_id
+
+    stored("вчерашний", dict(design, title="Позавчерашний логотип"), hours=25)
+    fits = [stored(f"свежий {i}", dict(design, title=f"Логотип {i}")) for i in range(8)]
+    stored("чужая ниша", dict(design, title="Бэкенд", niches={"dev": []}))
+    stored("бот", dict(design, title="Логотип от бота",
+                       author={"key": "telegram:720899", "name": "@bot"}))
+    store.block("telegram:720899", {"name": "@bot", "by": 7, "at": store.now()})
+    with card_readers(reader):
+        store.save_settings(reader, users.Settings(sections=["order"],
+                                                   niches={"design": users.ALL}))
+        store.record_delivery(fits[-1], reader, 0, 1)  # already has the newest
+        try:
+            asyncio.run(bot._sample(store.user(reader)))
+            took = [text for chat, text, _ in flush() if chat == reader]
+            assert took[0] == texts.sample_head(5) and "5 постов за последние сутки" in took[0]
+            titles = [text.split("</b>")[0].removeprefix("<b>") for text in took[1:]]
+            assert titles == [f"Логотип {i}" for i in range(2, 7)], \
+                "the newest five it does not have, oldest first"
+            assert "Позавчерашний логотип" not in titles and "Логотип от бота" not in titles, \
+                "nothing older than a day, nothing of a blocked author's"
+
+            asyncio.run(bot._sample(store.user(reader)))
+            again = [text for chat, text, _ in flush() if chat == reader]
+            titles = [text.split("</b>")[0].removeprefix("<b>") for text in again[1:]]
+            assert again[0] == texts.sample_head(len(titles)) and \
+                titles[-2:] == ["Логотип 0", "Логотип 1"], titles
+            assert not set(titles) & {f"Логотип {i}" for i in range(2, 8)}, \
+                "only what they do not have yet"
+
+            with patched(store, "orders_since", lambda at: []):
+                asyncio.run(bot._sample(store.user(reader)))
+            assert [t for c, t, _ in flush() if c == reader] == [texts.SAMPLE_NONE], \
+                "nothing in the last day is said, in one line"
+            with patched(cfg, "dry_run", True):
+                asyncio.run(bot._sample(store.user(reader)))
+            assert store.conn().execute("SELECT COUNT(*) FROM outbox WHERE chat_id = ?",
+                                        (reader,)).fetchone()[0] == 0, "DRY_RUN queues nothing"
+        finally:
+            store.block("telegram:720899", None)
+            _clean(reader)

@@ -339,8 +339,8 @@ def test_vacancies_reach_the_users():
         bot.alert, cfg.dry_run, bot._unsent_told = catch, False, None
         try:
             asyncio.run(bot.deliver(stored, vacancy, ["l"]))
-            sent_to = flush()
-            assert [c for c, _, _ in sent_to] == bot._destinations(vacancy)
+            sent_to = [m for m in flush() if "Go-разработчик в штат" in m[1]]
+            assert sorted(c for c, _, _ in sent_to) == sorted(bot._destinations(vacancy))
             assert 4243 in [c for c, _, _ in sent_to], "a user gets the vacancy in DM"
             assert sent_to[0][1].startswith("<b>Go-разработчик в штат</b>\n💼 Вакансия")
             assert told == [], "it went somewhere: nothing to tell"

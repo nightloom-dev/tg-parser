@@ -1268,6 +1268,32 @@ async def outbox_loop() -> None:
             sender = outbox.Sender(_send_row, rate=send_rate(), lost=_lost)
 
 
+async def _sample(user: users.User) -> None:
+    """What a user who has just set up sees first (account.after_setup): the
+    newest SAMPLE_SIZE posts of the last SAMPLE_HOURS that match them, oldest
+    first, under one line — or a line saying there were none. Through the
+    outbox, like any card: one batch of their own, so it takes turns with the
+    orders coming in, the line first. A post they have or are owed already is
+    left out."""
+    since = time.time() - texts.SAMPLE_HOURS * 3600
+    fits = [row["id"] for row in store.orders_since(since)
+            if match.wants(user, json.loads(row["payload"])) and not store.owed(row["id"], user.id)]
+    chosen = fits[-texts.SAMPLE_SIZE:]
+    head = texts.sample_head(len(chosen)) if chosen else texts.SAMPLE_NONE
+    if cfg.dry_run:
+        log.info("[dry-run] would send %s after setup: %s", user.id, chosen or "nothing")
+        return
+    batch = f"sample:{user.id}"
+    store.outbox_add([user.id], batch=batch, body={"text": head})
+    for order_id in chosen:
+        store.outbox_add([user.id], batch=batch, order_id=order_id)
+    _poke()
+    log.info("user %s set up: %d post(s) of the last day queued", user.id, len(chosen))
+
+
+account.after_setup = _sample
+
+
 # The day the admins were last told cards have nowhere to go. In memory: a
 # restart may say it once more that day, which is cheaper than a column.
 _unsent_told: str | None = None
