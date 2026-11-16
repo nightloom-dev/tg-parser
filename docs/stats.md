@@ -1,0 +1,118 @@
+# Stats and the daily recap
+
+Every post is counted per source, per day, per stage, in the `stats` table.
+The key is the feed — `telegram:-1001234567890`, `reddit:forhire` — so two
+platforms sit in one report and each chat still keeps its own row:
+
+| Metric | Meaning |
+|---|---|
+| `letters` | mail only: every letter from that forum, before the header filter |
+| `jobs` | LinkedIn alerts only: the job blocks in that alert's letters, before they are merged into roles |
+| `seen` | claimed off the source and queued |
+| `cheap` → `passed` | went through the stage-1 classifier / survived it |
+| `smart` | got a verdict from stage 2 on the expensive model |
+| `orders` | became a new tier-A order |
+| `maybe` | became a new tier-B card (DMs only) |
+| `vacancies` | became a new tier-V card: a staff vacancy, to the vacancies' topics only |
+| `hidden` | of `orders`, `maybe` and `vacancies`, the ones stored and sent nowhere: a score under `SCORE_MIN`, or a vacancy that failed its check (see [Order scoring](scoring.md#order-scoring)) |
+| `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](pipeline.md#the-strict-gate)) |
+| `replies` | got a drafted reply to the client |
+| `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
+| `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
+| `blocked` | its author was blocked with «Блок» or `/block`: never read — stopped at the sink, or dropped on its way through the pipeline if it was queued before the block |
+| `dropped` | stage 2 found no offer of work at all |
+| `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
+| `failed` | was an order, and the card never reached a destination: a card the score or the check could not be had for, sent to private chats only, with nobody there (see [Order scoring](scoring.md#order-scoring)); before that, only the mailbox's old direct path counted this |
+| `rej:<reason>` | why it was refused — stage 2's reason, the mailbox's header verdict, or `title_only` for a staff vacancy that is only a title; a vacancy delivered to its own feed is `vacancies`, not `rej:vacancy` |
+
+`failed` is deliberately not `dropped`: those above it were never orders, this
+one was and was lost on the way out, and counting the two together is how an
+outage hides inside a healthy-looking "мимо" column. `unparsed` is kept apart
+for the same reason: nobody knows whether those were orders.
+
+Stage 1 batches messages from *different* sources — different platforms,
+even — into one request, so the cheap model is billed per request but counted
+per message; per-source request counts would be meaningless. The gap between `cheap` and `passed` is what the batching
+saves; the gap between `smart` and `orders` is what the classifier lets through
+by design, since it is tuned for recall.
+
+Some numbers belong to a platform and to none of its feeds: a Reddit poll
+covers every subreddit at once, and a failed IMAP login is no forum's. Those go
+into the same table under the bare platform name — `reddit`, `mail`, no colon —
+through `store.bump_platform`, and every per-feed report leaves them out:
+
+| Platform | Metric | Meaning |
+|---|---|---|
+| `reddit` | `poll`, `poll_fail`, `pages` | polls made, the ones that stopped short of the mark (whatever stopped them), and pages read |
+| `reddit` | `err:<kind>` | every failed request by what it was — `429`, `antibot`, `5xx`, `timeout`, `net`, `notfeed`, `redirect`, `fatal` — retries and `/add` checks included |
+| `reddit` | `fetched`, `fresh`, `stale` | entries received, new posts queued, posts too old to be new |
+| `reddit` | `gap` | a complete poll that lost posts: the end of the listing or the 3000-entry catch-up reached before the mark, or posts past `REDDIT_MAX_AGE` written after it; alerted every time, with the times |
+| `reddit` | `late` | posts written before the mark that were read only now — out of place in the listing, or found by the hourly sweep below where polls stop |
+| `reddit` | `jobs_pass`, `jobs_fail`, `jobs_late` | the narrow feed's hourly passes, the ones that stopped short (made again at the next poll), and the posts it found that the merged listing had missed |
+| `reddit` | `short` | before paging: a listing that turned over faster than it was read; kept for the days before |
+| `hn` | `poll`, `poll_fail` | polls made, and the ones that came back with nothing |
+| `hn` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries included |
+| `hn` | `fetched`, `fresh` | comments received, replies included, and new posts queued |
+| `hn` | `no_thread` | a thread in `HN_THREADS` with no story this month by the 5th; alerted once a month |
+| `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
+| `mail` | `letters`, `foreign`, `li_off` | every letter handled, the ones from no watched forum, and LinkedIn alerts left unread by `MAIL_LINKEDIN=0` |
+
+The models are counted the same way, under the process-wide key: an answer
+per model (`llm:<model>`, spelled as `MODEL_*` spells it), its tokens
+(`llm-tok:<model>`), and `llm-reserve`, the answers the last model of a chain
+gave. They are a request billed, not a post read — stage 1 answers for twenty
+posts at once — and the report shows them as one line, "Модели: nim:… 700
+(1.2M ток.) · openrouter:… 37 · резерв 37 из 737 (5 %)": whether the free
+models are carrying the load is the question it answers.
+
+`/stats` reports today by default, `/stats 7` the last seven days. The first
+message is the totals: with more than one platform in the period, a row per
+platform — feeds, read, orders, doubtful, written to, duplicates — so the recap compares
+them at a glance, then the top stack and the reject buckets. After it comes one
+message per platform, in `SOURCES` order, each with every feed of that platform
+in its own row. It used to be one table of 25 rows shared between platforms,
+which at twenty chats and fifty subreddits showed half of neither. Three other
+shapes answer the questions one table cannot:
+
+* `/stats telegram`, `/stats reddit`, `/stats hn`, `/stats mail` — that
+  platform's message alone, in columns that fit it. Feeds whose orders somebody
+  wrote to («Отписали») come first, then the ones with the most orders. A chat, a subreddit or an
+  HN thread shows what the filter let through; a forum shows letters, first
+  posts, cards and how many were 🎯
+  ours, and has no "doubtful" column to leave at zero. Under the table go the
+  platform's own counters above and the reject buckets; `/stats 7 reddit` adds
+  the day rows;
+
+* `/stats <key>` — one feed, with every counter above rather than the five the
+  table has columns for, plus its own reject buckets and a day-by-day table.
+  The argument matches a source key or a readable name, so `/stats reddit:` —
+  with the colon — gives every subreddit its own card;
+* `/stats 7 дни` — one row per day across all feeds. A weekly sum hides the day
+  a source died, because the days it was alive cover for it.
+
+A platform's table stops at 300 rows — every subreddit Reddit's cap allows —
+and says how many it left out past that; the plain-text fallback, when the rich
+table is refused, is paged rather than cut. A range
+longer than the order retention window says so in the footer — the counters go
+back further than the orders the top-stack line is computed from.
+
+The same
+report is pushed to every DM subscriber at `RECAP_HOUR` in `RECAP_TZ`, covering
+the previous full day. Bound group topics never receive it — they are order
+feeds, and a daily report there is noise for everyone but the admin. The send is
+claimed atomically per day, so restarting inside the recap hour cannot resend it.
+
+Counters are keyed by day and never pruned (a handful of rows per source per day),
+unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week
+— or after `DEDUP_WINDOW`, if that is set longer, because dedup cannot match
+against an order that is no longer there. That horizon also means the top-stack
+line in a long `/stats` range only reflects orders still on disk.
+
+Each message of the report is sent with `sendRichMessage`: a heading, the
+totals — the funnel in one line, what stayed out of the feeds by design
+(the score's minimum, reposts, blocked authors, the drop gate) in the next, and what may have been
+lost (no verdict, not delivered) marked ⚠️ in a third, when there is any — the tables,
+the reject reasons and the platform's own counters as two-column tables, the
+models collapsed under their total, and a footer. If the server rejects it,
+delivery falls back to plain text with the same numbers; so does every rich
+command, its lines recovered from the tags.

@@ -1,7 +1,7 @@
 # Every push to main deploys itself. The runner only knocks: the VPS pins this
 # key to scripts/deploy.sh in authorized_keys, so ssh runs the deploy whatever
 # is asked for, and the script's output and exit code become this run's log and
-# colour. Setup, secrets included, is in the README under Deployment.
+# colour. Setup, secrets included, is in docs/operations.md under Deployment.
 name: deploy
 
 on:

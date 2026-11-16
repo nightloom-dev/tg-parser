@@ -1,0 +1,248 @@
+# The mailbox: forum job boards and LinkedIn alerts
+
+## Forum job boards, by mail
+
+The n8n and Make communities both post client work in one section — `Jobs` and
+`Hire a Pro/Hire Help` — and both forbid reading the site with a script: their
+rules say so and `robots.txt` closes the section feeds and the search. So
+nothing here touches either site. Instead the account is subscribed to those
+sections, the forum mails it on every new topic, and `sources/mail/` reads that
+mailbox. n8n's `Questions` and `Help me Build my Workflow` are read the same
+way, but only for a topic that offers to pay: the rest there is free advice.
+Their Skool and Discord communities are not read at all: the rules there say no
+as well. Subreddits are another matter — see [Reddit](reddit.md).
+
+Switch it on by adding `mail` to `SOURCES` and filling the `MAIL_*` block in
+`.env.example` (Gmail: IMAP enabled in settings, 2FA on, an **app password** —
+the account password will not do). It is a source like the others: not listed in
+`SOURCES` it is never loaded, so a host with no mailbox still runs the Telegram
+side, and a mailbox that will not open takes down its own adapter and nothing
+else.
+
+**Nothing in the inbox is ever modified.** The folder is opened with `EXAMINE`
+and every fetch is a `BODY.PEEK`, so the server itself refuses to set `\Seen`,
+and neither `STORE`, `DELETE` nor `CLOSE` is ever sent. The mailbox stays
+exactly as a human left it.
+
+A letter goes to the models when all of this holds:
+
+| Check | Why |
+|---|---|
+| `X-Discourse-Post-Id` present, no `In-Reply-To` | the first post of a topic; replies carry the reference, digests carry no post id |
+| `List-ID` names a watched section | `jobs.community.n8n.io`, `hire-help.hire-a-pro.community.make.com`, `questions.community.n8n.io` or `help-me-build-my-workflow.community.n8n.io`, with `X-Discourse-Category` as the fallback when the forum's host is in `Message-Id` or `List-Archive` |
+| subject is not an advert | `[for hire]`, `[offer]`, `for hire`, `hire me` — contractors selling themselves, not clients buying |
+| `X-Discourse-Sender` is not us | `MAIL_SELF`, default `nightloom` |
+| a question board's topic talks money | n8n `Questions` and `Help me Build my Workflow` only: an offer to pay, a budget or a sum, a hire, a freelancer (`PAID`). Most topics there are people after free advice; the rest are `unpaid`, counted and journalled |
+| `X-Discourse-Topic-Id` is new | claimed in `mail_seen`, which `prune_seen` never touches. The key names the feed too (`mail:n8n:4120`): topic ids are per forum and the boards are in the same range, so a bare id would let one board silence the other |
+
+The subject's shape (`n8n Community: <title>`, `📣 <title> — Make Community`,
+or Discourse's bracketed `[n8n Community] [Jobs] <title>`) is used to lift the
+title out, not to reject anything: the headers have already said what the letter is,
+and a forum changing its subject format must not quietly cost us orders. A
+subject that does not match is logged and read anyway.
+
+What passes is a `Post` like any other: the title, a blank line, the whole post
+with the forum's signature block cut off; the topic link from `List-Archive`;
+the forum handle as the author; the letter's `Date` as when it was posted; and
+an `about` line naming the board, the way an HN comment carries its thread's
+title. It is shown to stage 2 as where the post was made and kept out of the
+`dev_evidence` check: every post from the board carries the same words
+("n8n work"), and a quote of them would pass anything as tier A. From there it is the pipeline's: stage 1, the strict stage-2
+gate, dedup against every other feed, the score, the draft and the ordinary
+order card — tier B, one with no quote say, to private chats only. Both prompts name
+workflow automation and integrations (n8n, Make, Zapier) as development
+outright, or the whole board would read as `not_dev` and be dropped without a
+card. Nothing outside a watched section ever reaches a model: the rest of the
+inbox stops at the headers.
+
+This used to be the other way round — a word list labelled every first post
+**наш** or **общий** and sent it straight to the chat, which filled up with
+every topic the boards had. `mail_seen` is the ledger that path kept, so the
+topics it already sent are not sent again. Beside it the sink keeps its own
+claim, as for every feed, and forgets it after a week; the ledger is what stops
+a letter redelivered months later from becoming an order again.
+
+Every section is a feed like any other (`📬` in `/list`, ids `mail:n8n`,
+`mail:make`, `mail:n8n-questions` and `mail:n8n-build`), and `/stats mail` has the pipeline's columns with one in front:
+`letters`, every letter from that section, then `seen`, the new topics that
+reached the models, and on from there. The gap between the first two is what the
+headers stopped, and each of those letters lands in a `rej:<verdict>` bucket —
+`reply`, `not_a_post`, `self_promo`, `ours`, `unpaid`, `no_topic` — next to stage 2's own
+reasons, so "forty letters, two orders" is a question `/stats` answers rather
+than one that needs the log. `dupes` also counts a second letter about a topic
+already queued.
+
+The forum holds a new topic for about ten minutes before mailing it, which is
+its own setting and not worth working around — so the loop polls once a minute
+(`MAIL_POLL`) and IDLE would buy nothing that matters. Position is kept as
+`UIDVALIDITY` plus the highest uid handled; a first run starts at the newest
+letter rather than replaying the inbox as alerts, and a mailbox rebuilt under a
+new `UIDVALIDITY` re-baselines the same way. A mailbox with nothing in it yet
+still writes that baseline down, so the first letter to ever arrive is an alert
+and not a starting point.
+
+The cursor moves one letter at a time and only once that letter is queued, so
+nothing is ever walked past: a `FETCH` the server refuses, or a queue write that
+fails, ends the cycle with the cursor still behind the letter and the whole
+batch is read again a minute later. A topic is written to `mail_seen` only once
+the queue has taken it, for the same reason: a queue write that fails, or a
+crash between the two, leaves it unclaimed for the next read, which then finds
+it in the sink's own claim if it got that far. Once queued, a topic is the pipeline's: a
+provider that is down, or a card Telegram will not take, holds it in `pending`
+and retries it there, like any other post — the mailbox has already moved on.
+
+Retrying a `FETCH` is bounded, because one letter must not be able to stop the
+feed for good: one that keeps failing is given up on after `MAIL_RETRIES` (5)
+cycles with an `ERROR` naming the uid. A mailbox that stops answering reaches
+the admins exactly like a dead LLM provider does: after `MAIL_ALERT_AFTER`
+failed cycles, repeated every `MAIL_ALERT_EVERY` seconds — and the alert says
+whether it was the mailbox or something after it, so a full disk does not send
+anyone looking at their app password.
+
+Before trusting the filter against a real inbox, dump one:
+
+```bash
+set -a && . ./.env && set +a && uv run python scripts/mailprobe.py 5
+```
+
+It prints the headers of the last few letters, the verdict each one gets and the
+post the models would get — read-only, like everything else here. `--all` prints
+every header, which is how to spot one the filter does not know about yet.
+
+To see what the models make of real topics before a prompt change is deployed,
+write them out and replay them — nothing is claimed and nothing is sent, and
+the last lines of the replay are one per topic: the order it became, or the
+stage that stopped it and why (`stage1`, `rejected:self_promo`, …):
+
+```bash
+uv run python scripts/mailprobe.py 300 --brief -o mail.jsonl
+uv run python scripts/replay.py run mail.jsonl
+```
+
+Later, and deliberately not in this version: a weekly Jobicy pull as a list of
+companies to write to.
+
+## LinkedIn job alerts, by mail
+
+Job alerts set up on a personal LinkedIn account arrive in the same mailbox:
+that account's Gmail forwards everything from `jobalerts-noreply@linkedin.com`
+to `MAIL_USER`. So it is not a source of its own but a second kind of letter in
+`sources/mail/` — one connection, one cursor, the same read-only guarantees,
+`/mail` and the same alerts. It is on whenever `mail` is in `SOURCES`;
+`MAIL_LINKEDIN=0` switches it off, and those letters are then counted as
+`li_off` — not `foreign`, which is for mail from nowhere we watch. Nothing here opens `linkedin.com`:
+not for a job's description, not for the jobs past the six a letter shows. The
+site's rules forbid it, the same as the forums'.
+
+A letter is a digest (`email_job_alert_digest_01`) or the confirmation a new
+alert sends (`email_job_alert_confirmation_01`); both carry real jobs and both
+are read the same way, by the line, out of the `text/plain` part. Two lines of
+head (`Your job alert for <query> in <place>` and the count, or `…has been
+created:`), then a block per job — title, company, location, up to two flag
+lines (`This company is actively hiring`, `Apply with resume & profile`, which
+are dropped) and `View job: <url>` — separated by rules of dashes. Everything
+from `See all jobs` on is the footer, with the account owner's name in it, and
+is cut before anything is read. There is no description, rate, format or date
+per job: remote and freelance are visible only where someone wrote them into
+the title.
+
+So both gates judge such a post by its title. Stage 1 does not see the `about`
+line, and its prompt says it outright: a listing of only a title, a company and
+a place is judged by the title alone. Stage 2 reads a contract, freelance,
+day-rate or fixed-term title as an order and any other IT title as a vacancy,
+never takes the missing description for `no_task` or for a reason to set
+`is_order` false, and writes the card's title and description from the title,
+the company and the place.
+
+Every such post is `title_only`, and what that means is the pipeline's to
+decide. A staff vacancy from it is not sent (see [The strict
+gate](pipeline.md#the-strict-gate)): it made six cards a letter, each naming a role and no
+task. A contract, freelance or fixed-term title still makes a card, since the
+title alone says there is paid work, and there are few of them. What stage 2
+wrote as its description from three lines is the title again or a guess, so
+the listing's own lines replace it: the score and the draft read them, and the
+card quotes them with this line under them:
+
+> 📭 _В письме больше ничего нет: описание задачи — по кнопке «Пост»_
+
+Such a card is folded only by the hash of its text, as a card made of the text
+is: the role is folded across letters by `mail_seen` already.
+
+| Check | Verdict when it fails |
+|---|---|
+| top `Authentication-Results` is Gmail's (`mx.google.com`) and has `dkim=pass` for `linkedin.com` or a subdomain — without it a forged `From` would become an order | `li_unsigned`: nothing queued, its alert id not believed |
+| at least one job block in the letter | `li_empty` for a known template (the format changed — a `WARNING`), `li_template` for an unknown one |
+
+A block of anything but the three lines — a banner above the title, a new flag,
+a head that was not recognised and ran into the first job — is read as it
+stands and on its own: its lines are the text, it is keyed by its job id, and it
+has no company to merge it by or block it under. A guess would merge two
+companies' jobs into a role neither of them is, and key the next one under it.
+A block whose link has no job id is counted in `rej:li_block` and its letter
+journalled.
+
+The template is a hint, not a gate: a letter in a template this code does not
+know, whose body still reads as jobs, is delivered and the template is logged.
+A letter whose alert id cannot be found (`List-Unsubscribe`, `savedSearchId=`
+in a link, `ssid_` in the tracking) is delivered too, under `mail:li`. Both are
+bookkeeping, and bookkeeping is not worth an order. The three verdicts above go
+to the [journal](operations.md#the-journal) with the subject and the jobs made out, a line
+each — never the body, whose links carry tokens.
+
+Each alert is a feed, `mail:li:<savedSearchId>`, named `LinkedIn · <query> ·
+<place>` from the letter's head. Alerts are made on the site and not known in
+advance, so their names are kept in `mail_feeds` as the letters come, and `/list`
+and `/stats mail` know them after a restart. `/stats` counts `letters` per alert,
+`jobs` (the job blocks in them) and then `seen`, the posts that reached the
+models.
+
+A post is a **role**, not a job id: one company posts one role city by city
+under different ids (six for one ElevenLabs role in the sample), and alerts
+overlap. So inside a letter the same company and title — case and spacing
+aside — are one post with every location on it, and across letters the role is
+claimed in `mail_seen` as `mail:linkedin:<company>|<title>` for
+`MAIL_LI_ROLE_TTL` (30 days, counted from the claim). A role from a second
+alert in that time is a `dupe`, and journalled as `li_repeat` with the key it
+matched, since a role is a guess about two jobs being one; after it, it is a new order — a company that
+opens the role again in half a year is not a repeat. The cost of that key is
+one company posting the same title for different clients within the TTL,
+which reads as a repeat: an agency's `Freelance DevOps Engineer` twice in a
+month is one post.
+
+| `Post` field | From |
+|---|---|
+| `text` | title, company, then each location, a line each |
+| `url` | `https://www.linkedin.com/jobs/view/<id>/`, rebuilt from the id: the letter's own link carries tokens and is stored nowhere |
+| `author` / `author_id` | the company / `li/<company>`, so «Блок» silences an agency on every alert at once |
+| `created_at` | the letter's `Date`: the job's own is not in it |
+| `about` | which alert it came from, and that only the title, company and location are known |
+| `title_only` | always: a staff vacancy from it is not sent, and a contract's card says the task is behind the link |
+
+A letter is up to six posts, each handed over in turn and claimed once the
+queue has it, as forum topics are. A queue write that fails stops the cycle with
+the cursor still behind the letter; the next read finds the roles before it
+claimed (`dupes`) and goes on from the one that failed.
+
+The alerts come every day, so a day and a half without a letter that was read
+is the forwarding broken, or every letter refused — which from here would look
+like quiet. It is counted from the last letter read, or from when
+LinkedIn reading was switched on (the first start with it, or `MAIL_LINKEDIN`
+back from 0) if none has been since, so a forward broken
+from day one counts and weeks of it being off do not. `/status` says how long
+ago the last one came, with a ⚠️ past 36 hours, and the admins get one message
+per silence.
+
+To see what the gates make of real letters without sending anything — the
+number of roles that get past each stage, say after a prompt change:
+
+```bash
+set -a && . ./.env && set +a
+uv run python scripts/mailprobe.py 300 --brief -o li.jsonl
+uv run python scripts/replay.py run li.jsonl
+```
+
+`--save DIR` writes the letters themselves as `.eml`, for writing a test from a
+new kind of letter. They hold live tokens and the owner's name: `*.eml` is in
+`.gitignore`, and they stay on the machine. The plan, the numbers from the
+sample and the open question of what LinkedIn should feed are in
+[docs/linkedin-alerts-plan.md](linkedin-alerts-plan.md).
