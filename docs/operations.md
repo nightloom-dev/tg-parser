@@ -191,8 +191,8 @@ is the funnel with names on it.
 
 `scripts/eval.py` measures what the journal can only show after the fact: how
 many real orders the gates let through. It reads a labelled set — capture rows,
-or rows of `journal.jsonl`, with a `label`: `order`, `not_order`, or the
-stage-2 reason a post should be turned away with — and asks each stage about
+or rows of `journal.jsonl`, with a `label`: `order`, `vacancy`, `not_order`,
+or the stage-2 reason a post should be turned away with — and asks each stage about
 every labelled row, so a stage-1 miss does not hide what stage 2 would have
 said. A row without a label is context: a chat capture can be labelled here
 and there and keep its conversation.
@@ -203,8 +203,9 @@ uv run python scripts/eval.py evals/*.jsonl --each-model --runs 3 -o report.json
 ```
 
 It prints, per configuration, the orders through stage 1, through stage 2 and
-end to end, the non-orders let through, the reject reasons that matched, and
-every lost order with the stage and model that lost it. A call that errs or
+end to end, the non-orders let through, the reject reasons that matched, the
+cards filed in the niche their row names, and every lost order with the stage
+and model that lost it. A call that errs or
 times out (`--deadline`), and a stage-1 batch the model never answered, are no
 verdict and counted apart — they say nothing about the prompt. `--each-model`
 asks each link of the chains on its own, since in production whichever is up
@@ -217,18 +218,27 @@ expected as a card of their own kind — an order read as a vacancy, or the
 other way round, is a miss, since it reaches the wrong readers; a vacancy
 whose post is `title_only` is expected as a card too. A tier-B card counts as
 no delivery, since the bot sends it to nobody: an `order` read as doubtful is
-a miss, and a reason is expected to get no card. A LinkedIn row written before posts carried that key is read as
-`title_only` all the same (`capture.posts`), so a week's journal replays the
-way the bot reads it now. `tests/test_eval.py` loads the seed set the way a
-run does, so a label the run would refuse is caught by the self-check.
+a miss, and a reason is expected to get no card. An `order` or a `vacancy`
+may also carry `niche`, the catalog key of its niche or a list of them: a card
+counts as rightly filed when stage 2 put it in every one, another niche besides
+being no fault, and a key the catalog lacks stops the run. A LinkedIn row
+written before posts carried that key is read as `title_only` all the same
+(`capture.posts`), so a week's journal replays the way the bot reads it now.
+`tests/test_eval.py` loads the seed set the way a run does, so a label the run
+would refuse is caught by the self-check, and checks that the set still has an
+order and a vacancy in every niche.
 What an answer means for delivery is read through `pipeline.stage_2_outcome`,
 the same function the pipeline uses.
 
 `evals/hard_cases.jsonl` is a seed: the edge cases the gates are most likely
 to get wrong — an order at the end of a long post, past stage 1's 1500
 characters; one split across two messages; automation for a team outside the niches;
-project work paid monthly; a digest with one real order in it — each with a
-`note` on why it is labelled so. Real ones belong next to it: the orders the
+project work paid monthly; a digest with one real order in it; design and video
+orders and vacancies in Russian and English, a paid test task among them; and
+what no feed carries — SMM and copywriting, a designer's and an editor's
+self-promo, a course on editing, a free test task, work for a portfolio or for
+equity, a post whose work is already taken — each with a `note` on why it is
+labelled so. Real ones belong next to it: the orders the
 journal shows as rejected, once somebody has read them.
 
 ## Tests

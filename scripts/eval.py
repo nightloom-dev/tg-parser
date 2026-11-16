@@ -15,6 +15,10 @@ row of dump_all.py's journal.jsonl — plus:
                        away, so the run expects no card
   accept  optional: other reasons that count as right for a reason label, where
           the prompt's own order of reasons makes either defensible
+  niche   optional, on an order or a vacancy: the catalog key of its niche
+          ("dev", "design", "video"), or a list of them for work in two. A
+          card counts as rightly filed when stage 2 put it in every one of
+          them; another niche besides is no fault
   note    optional: why it is labelled so
 
 A row without a label is context only: a chat capture labelled here and there
@@ -62,7 +66,7 @@ os.environ["DB_PATH"] = os.environ.get("EVAL_DB") or ":memory:"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import capture  # noqa: E402
-from src.tgparser.core import config, llm, notify, pipeline, store  # noqa: E402
+from src.tgparser.core import config, llm, niches, notify, pipeline, store  # noqa: E402
 from src.tgparser.core.config import cfg  # noqa: E402
 
 log = logging.getLogger("eval")
@@ -82,10 +86,22 @@ def _labelled(rows: list[dict]) -> list[int]:
     bad = [i for i, row in enumerate(rows, 1) if "label" in row and row["label"] not in LABELS]
     if bad:
         raise SystemExit(f"rows {bad[:10]} carry a label not in {', '.join(LABELS)}")
+    bad = [i for i, row in enumerate(rows, 1) if "niche" in row and (
+        not _wanted(row.get("label", "")) or not _niches(row)
+        or not set(_niches(row)) <= set(niches.NICHES))]
+    if bad:
+        raise SystemExit(f"rows {bad[:10]} carry a niche that is not a catalog key "
+                         f"({', '.join(niches.NICHES)}), or on a post that is not wanted")
     measured = [i for i, row in enumerate(rows) if "label" in row]
     if not measured:
         raise SystemExit("no row carries a label: nothing to measure")
     return measured
+
+
+def _niches(row: dict) -> tuple[str, ...]:
+    """The niches a row is labelled with: one key or a list of them."""
+    niche = row.get("niche") or ()
+    return (niche,) if isinstance(niche, str) else tuple(niche)
 
 
 def _wanted(label: str) -> bool:
@@ -140,6 +156,7 @@ async def _stage_2(posts, deadline: float) -> list[dict]:
                 "section": (payload or {}).get("section"),
                 "tier": (payload or {}).get("tier"),
                 "evidence": (payload or {}).get("evidence"),
+                "niches": sorted((payload or {}).get("niches") or {}),
                 "title": (payload or {}).get("title"),
             }
 
@@ -207,6 +224,9 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
                     stats[f"{kind}_s2_passed"] += b["outcome"] == "order"
                     if positive and b["outcome"] == "order":
                         stats[f"tier_{b['tier']}"] += 1
+                    if _niches(row) and b["outcome"] == "order":
+                        stats["niche_asked"] += 1
+                        stats["niche_right"] += set(_niches(row)) <= set(b.get("niches") or ())
                     if row["label"] in llm.REJECT_REASONS:
                         stats["reason_asked"] += 1
                         stats["reason_right"] += b.get("reject") in (
@@ -235,6 +255,8 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
         print(f"  non-orders let through       {pct('neg_delivered', 'neg_answered')}")
     if stats["reason_asked"]:
         print(f"  reject reason as labelled    {pct('reason_right', 'reason_asked')}")
+    if stats["niche_asked"]:
+        print(f"  niche as labelled            {pct('niche_right', 'niche_asked')}")
     for key, what in (("s1_fallback", "stage 1 never answered, the bot would pass it through"),
                       ("s1_error", "stage 1 down or too slow"),
                       ("s2_error", "stage 2 gave no verdict")):
@@ -261,7 +283,8 @@ def _line(row: dict, results: list[dict]) -> str:
             why.append(f"s1 no ({a['model']}, #{a['pos']})" if a["passed"] is False
                        else f"s1 no verdict ({a['error'][:60]})")
         elif b is not None:
-            mark = b["outcome"] + (f":{b['reason']}" if b.get("reason") else "")
+            mark = b["outcome"] + (f":{b['reason']}" if b.get("reason") else "") + (
+                f" [{','.join(b['niches'])}]" if b.get("niches") else "")
             why.append(f"s2 {mark} ({b.get('model') or b.get('error', '')[:60]})")
     return f"[{row['label']}] {first} — {'; '.join(why)}"
 

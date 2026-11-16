@@ -8,11 +8,12 @@ after a prompt edit.
 
 import contextlib
 import importlib.util
+import io
 import os
 import pathlib
 import sys
 
-from src.tgparser.core import llm
+from src.tgparser.core import llm, niches
 
 ROOT = pathlib.Path(__file__).parent.parent
 HARD = ROOT / "evals" / "hard_cases.jsonl"
@@ -38,6 +39,11 @@ def _eval_module():
                 os.environ[key] = value
 
 
+def _rows() -> list[dict]:
+    with _eval_module() as ev:
+        return ev.capture.read(HARD)
+
+
 def test_the_eval_set_loads_as_a_run_would():
     """Every row of the hard cases carries a label the run knows, every
     `accept` is a reason stage 2 can give, and the posts build."""
@@ -52,6 +58,54 @@ def test_the_eval_set_loads_as_a_run_would():
     for row in rows:
         assert set(row.get("accept", ())) <= set(llm.REJECT_REASONS), row
     assert "not_dev" not in labels, "the old name of not_niche"
+
+
+def _cyrillic(text: str) -> bool:
+    return any("а" <= ch.lower() <= "я" or ch in "ёЁ" for ch in text)
+
+
+def test_the_eval_set_reads_three_niches_in_both_sections():
+    """Every niche has an order and a vacancy in the set, design and video
+    each in Russian and in English, and the work no feed carries — SMM,
+    copywriting, a designer's or an editor's self-promo, a course, unpaid work —
+    is there to be turned away. A niche is labelled with catalog keys only."""
+    rows = [row for row in _rows() if row.get("label")]
+    for row in rows:
+        if "niche" in row:
+            keys = [row["niche"]] if isinstance(row["niche"], str) else row["niche"]
+            assert keys and set(keys) <= set(niches.NICHES), row
+            assert row["label"] in ("order", "vacancy"), row
+    for niche in niches.NICHES:
+        for label in ("order", "vacancy"):
+            texts = [row["text"] for row in rows if row["label"] == label
+                     and niche in ([row.get("niche")] if isinstance(row.get("niche"), str)
+                                   else row.get("niche") or [])]
+            assert texts, (niche, label)
+            if niche != "dev":
+                assert any(map(_cyrillic, texts)) and not all(map(_cyrillic, texts)), \
+                    (niche, label, "in Russian and in English")
+    rejects = [row["text"].lower() for row in rows if row["label"] in llm.REJECT_REASONS]
+    for what in ("smm", "копирайтер", "copywriter", "дизайнер", "video editor",
+                 "курс", "бесплатное тестовое", "equity"):
+        assert any(what in text for text in rejects), what
+    labels = {row["label"] for row in rows}
+    assert {"not_niche", "ad", "self_promo", "no_pay", "closed"} <= labels, labels
+
+
+def test_the_eval_refuses_a_niche_it_cannot_measure():
+    """A niche that is no catalog key, or one on a post that should get no
+    card, stops the run before any model is asked."""
+    with _eval_module() as ev:
+        good = {"text": "x", "label": "order", "niche": ["design", "dev"]}
+        assert ev._labelled([good]) == [0]
+        for bad in ({"text": "x", "label": "order", "niche": "smm"},
+                    {"text": "x", "label": "order", "niche": []},
+                    {"text": "x", "label": "not_niche", "niche": "design"}):
+            try:
+                ev._labelled([good, bad])
+            except SystemExit:
+                continue
+            raise AssertionError(f"{bad} was measured")
 
 
 def test_the_eval_expects_what_the_bot_does():
@@ -72,3 +126,21 @@ def test_the_eval_expects_what_the_bot_does():
         assert not delivered("b", "order"), "a doubtful card is sent to nobody"
         assert not delivered(None, "no_pay", outcome="rejected")
         assert delivered("a", "no_pay"), "a reason let through is a card that should not be"
+
+
+def test_the_eval_counts_a_card_in_its_niche():
+    """A card counts as rightly filed when stage 2 put it in every niche its
+    row names; another niche besides is no fault, and a row with none is not
+    counted."""
+    with _eval_module() as ev:
+        def filed(label_niche, read):
+            row = {"text": "x", "label": "order", "niche": label_niche}
+            result = {"stage1": None, "stage2": {
+                "outcome": "order", "tier": "a", "reject": None, "niches": read}}
+            with contextlib.redirect_stdout(io.StringIO()):
+                return ev._summary("t", [row], [None], [[result]], {2})["stats"]
+
+        assert filed("design", ["design"])["niche_right"] == 1
+        assert filed(["design", "dev"], ["design", "dev", "video"])["niche_right"] == 1
+        assert filed(["design", "dev"], ["design"])["niche_right"] == 0
+        assert filed("video", [])["niche_asked"] == 1
