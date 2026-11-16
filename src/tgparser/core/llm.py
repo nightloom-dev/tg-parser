@@ -31,7 +31,7 @@ from datetime import datetime
 import openai
 from openai import AsyncOpenAI
 
-from . import config, notify, store
+from . import config, facts, niches, notify, store
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -128,13 +128,10 @@ benefits, an employment contract (трудоустройство, оформле
 schedule.
 When unsure whether it is a staff job or an order, it is an order.
 
-The niches: development — backend, frontend, fullstack, mobile, bots, workflow \
-automation and integrations (n8n, Make, Zapier, API and webhook glue), sites on \
-CMS and no-code builders, Web3, devops, AI and LLM, parsing and data, QA, game \
-dev, embedded; design — UI/UX and web design, logos and brand identity, graphics \
-and social media visuals, presentations, marketplace product cards and \
-infographics, illustration; video — editing, short vertical video, motion \
-design, 3D and animation.
+THE NICHES, each by its key, with its sub-niches by theirs:
+{NICHES}
+Development also takes QA, game dev, embedded and other engineering, with no \
+sub-niche of their own.
 
 DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
   "not_niche"  — the work is in none of the three niches: SMM, targeting and \
@@ -183,14 +180,22 @@ Return JSON only, with exactly these keys:
   "section":     "order" | "vacancy",
   "reject":      null | "not_niche" | "ad" | "self_promo" | "digest" | "no_task" | "closed" | "no_pay",
   "evidence":    "verbatim fragment, or null",
+  "niches":      {"<niche key>": ["<sub-niche key>", ...]} — keys from THE NICHES only, e.g. {"design": ["brand"]}, {"dev": ["frontend"], "design": ["uiux"]}, {"video": []},
   "title":       "what the work is, 3-8 words, e.g. Лендинг для тренера с формой заявок; for a vacancy, the role",
   "stack":       ["technology, tool or software", ...],
-  "budget":      "the stated pay cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс; null when no amount is stated",
+  "budget":      "the stated pay — an order's budget, a vacancy's salary — cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс, $40/час, 150 000 ₽/мес; null when no amount is stated",
+  "currency":    "ISO 4217 code of the pay, e.g. USD, EUR, RUB, UAH, KZT; null when the post names none",
+  "country":     "ISO 3166 code of the country the client or the job is in, e.g. US, DE, RU, KZ; null when the post does not say, or hires worldwide",
   "description": "2-3 sentences: what to do and what to hand over",
   "red_flags":   ["concerns: unrealistic deadline, unpaid test task, vague scope"],
   "client":      "@username or null",
-  "country":     "for a vacancy only: ISO code of the country it hires in, e.g. RU, BY, KZ; null for anything else, or when the vacancy does not say or hires worldwide"
+  "company":     "for a vacancy: the employer's name; null otherwise, or when not named",
+  "work_format": "for a vacancy: remote | office | hybrid; null otherwise, or when not said",
+  "location":    "for a vacancy: the city or country of the job as written; null otherwise, or when not said"
 }
+"niches" names every niche the work is in, each with the sub-niches that fit \
+it, or [] when none of them does: a post that spans two niches — a design and \
+its layout, a video and its motion graphics — carries both.
 Set is_order false only when the message is nobody trying to get work done at \
 all: chatter, memes, news, questions, a job seeker's CV. An order or a vacancy \
 is_order true, and anything that IS an offer of work but fails the criteria \
@@ -203,16 +208,16 @@ fixed-term title is an order, any other title in the niches a vacancy. Its \
 missing description is never "no_task" and never makes is_order false; title and \
 description are then written from the title, the company and the place.
 Write title, description and red_flags in Russian whatever the language of the \
-original: Russian-speaking freelancers read them. Never invent a budget figure; \
-when the currency is neither rubles nor dollars, add the rough amount in \
-dollars, e.g. "₹10 000 (≈ $115)". A missing budget is not a red flag — the card \
-shows it anyway.
-For a vacancy, "country" is where the job is: the city of the office, the labour \
-law of the contract (ТК РФ, ТК РБ), the currency of the pay, the citizenship or \
-residency asked for — as the vacancy itself says, never another post among the \
-PRECEDING messages, and never the language it is written in: a foreign company \
-hiring remotely, posted in Russian, is not RU. A move away ("релокация из РФ") or \
-an exclusion ("кроме РФ") names the country it is not."""
+original: Russian-speaking freelancers read them. Never invent a budget figure, \
+and never convert one: write it in the currency the post names. A missing \
+budget is not a red flag — the card shows it anyway.
+"country" is where the client or the job is, as the post itself says: the city \
+or country of the client or of the office, the labour law of the contract (ТК \
+РФ, ТК РБ), the citizenship or residency asked for — never another post among \
+the PRECEDING messages, never the currency of the pay, which is "currency", and \
+never the language it is written in: a foreign company hiring remotely, posted \
+in Russian, is not RU. A move away ("релокация из РФ") or an exclusion ("кроме \
+РФ") names the country it is not.""".replace("{NICHES}", niches.prompt_lines())
 
 def _version(prompt: str) -> str:
     return hashlib.blake2s(prompt.encode(), digest_size=4).hexdigest()
@@ -253,7 +258,6 @@ REJECT_REASONS = ("not_niche", "ad", "self_promo", "digest", "no_task", "closed"
 # `not_dev` was `not_niche` while development was the only niche, and
 # `vacancy` was a reason before it was a section.
 _OLD_REASONS = {"not_dev": "not_niche"}
-SECTIONS = ("order", "vacancy")
 
 _WORD = re.compile(r"\w+")
 
@@ -1160,7 +1164,7 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     data["reject"] = reject if reject in REJECT_REASONS else None
     # When unsure, an order: the prompt says so, and an order's card has to
     # quote its task where a vacancy's does not.
-    if data.get("section") not in SECTIONS:
+    if data.get("section") not in facts.SECTIONS:
         data["section"] = "order"
     # Lists of strings from here on, whatever came back: a stack sent as a dict
     # of areas once made the card raise on every retry, for the order's week.
@@ -1174,6 +1178,9 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     # Ours to write, never the model's: "hidden" would mark the card as one
     # nobody was sent (store._FOLDABLE).
     data.pop("hidden", None)
+    # The facts users are matched on, each one checked, and the dollar amount
+    # worked out here rather than taken from the model (core/facts.py).
+    data.update(facts.read(data))
     return data
 
 

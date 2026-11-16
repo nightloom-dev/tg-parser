@@ -67,7 +67,7 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, llm, logs, registry, store
+from ..core import config, facts, llm, logs, niches, registry, store
 from ..core.config import cfg
 
 log = logging.getLogger(__name__)
@@ -202,6 +202,37 @@ def _title(payload: dict) -> str:
     return str(payload.get("title") or payload.get("role") or "Заказ")[:200]
 
 
+# A vacancy's format, as its card says it.
+WORK_FORMATS = {"remote": "🏠 удалённо", "office": "🏢 офис", "hybrid": "🏢 гибрид"}
+
+
+def _pay(payload: dict) -> str:
+    """The budget or salary as written, and what it comes to in dollars when
+    it is in another currency: «50 000 ₽ (≈ $550)». The dollars are per the
+    unit written, not the month the filter reads a rate as (facts.PER_MONTH).
+    Empty for a vacancy that names no salary: its card has nothing to say of
+    it, where an order's says the budget is not named."""
+    budget = payload.get("budget")
+    if not budget:
+        return "" if facts.section(payload) == "vacancy" else "💰 не указан"
+    line = f"💰 {html.escape(str(budget))}"
+    usd, per = payload.get("budget_usd"), payload.get("budget_per")
+    if isinstance(usd, int | float) and payload.get("currency") not in (None, "USD"):
+        each = round(usd / facts.PER_MONTH.get(per or "project", 1.0))
+        line += f" (≈ ${each:,})".replace(",", " ")
+    return line
+
+
+def _vacancy(payload: dict) -> str:
+    """A vacancy's company, format and place, as far as stage 2 read them."""
+    if facts.section(payload) != "vacancy":
+        return ""
+    parts = [f"🏛 {html.escape(str(c))}" if (c := payload.get("company")) else "",
+             WORK_FORMATS.get(str(payload.get("work_format")), ""),
+             f"📍 {html.escape(str(where))}" if (where := payload.get("location")) else ""]
+    return " · ".join(p for p in parts if p)
+
+
 def _head(payload: dict) -> str:
     """What the order is: the line a notification shows."""
     title = html.escape(_title(payload))
@@ -277,7 +308,9 @@ def render(
     `mark` is store.pitched(): whoever wrote to the client, under the footer;
     `ban` is store.blocked() of its author, under that."""
     e = lambda v: html.escape(str(v))  # noqa: E731
-    head = [_head(payload)]
+    # Which niche, right under the title: what a reader of one niche decides
+    # by first. Nothing for an order read before niches were.
+    head = [_head(payload), e(niches.tags(payload.get("niches")))]
     if payload.get("tier") == "b":
         # Only /last draws a doubtful card now (pipeline.UNSENT_TIERS): it
         # says why the admin is seeing what nobody else was sent.
@@ -287,11 +320,11 @@ def render(
         # An order an older version stored and kept from every chat: only
         # /last draws it, and says so.
         head.append(f"🙈 <i>Не доставлено: {e(hidden)}</i>")
-    facts = [f"💰 {e(payload.get('budget') or 'не указан')}"]
+    shown = [_pay(payload)]
     if stack := payload.get("stack"):
         more = f" +{len(stack) - STACK_SHOWN}" if len(stack) > STACK_SHOWN else ""
-        facts.append(f"🧩 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
-    body, quote = [" · ".join(facts)], []
+        shown.append(f"🧩 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
+    body, quote = [_vacancy(payload), " · ".join(s for s in shown if s)], []
     if flags := payload.get("red_flags"):
         body.append("⚠️ " + e(" · ".join(map(str, flags))))
     if desc := payload.get("description"):
@@ -476,6 +509,9 @@ COUNTER_LABELS = (
     # card went too, or as a duplicate; a number that grows says the prompt
     # stopped filling those fields.
     ("empty", "пустых разборов"),
+    # New cards stage 2 named no niche of the catalog for (pipeline._publish):
+    # a number that grows says the prompt stopped naming them.
+    ("no_niche", "без ниши"),
     # The first messages an older version drafted for the cards. Nothing
     # counts it now; the days before still show it.
     ("replies", "черновиков"),

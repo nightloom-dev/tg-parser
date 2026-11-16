@@ -110,9 +110,67 @@ journalled as `rejected` with stage 2's own answer beside it. Both stages are
 still asked about it, since stage 2 is what tells a vacancy from a contract:
 the drop saves the topic, not the model calls.
 
-A vacancy hired in Russia or Belarus is no longer marked or routed apart: the
-country a post names and the currency it pays in are facts like any other,
-for each user's own filter to act on.
+## What is read out of a post
+
+Every post stage 2 lets through is read once, whoever is subscribed, into the
+facts users are matched on; the matching itself is plain filtering on them,
+with no model asked. Stage 2 is asked for them in the same answer as the
+verdict, and `core/facts.py` checks each one: a value the code does not know
+becomes nothing, never an error, since a fact that cannot be read must not
+cost the post its card. They are stored in the order's payload:
+
+| Key | Type | What it holds |
+|---|---|---|
+| `section` | `"order"` \| `"vacancy"` | see [The two gates](#the-two-gates); `facts.section` reads an order stored before sections from its tier |
+| `niches` | `{niche: [sub-niche, …]}` | catalog keys only (`core/niches.py`); `[]` when the sub-niche cannot be told, `{}` when no niche can |
+| `budget` | text or null | the pay as written: an order's budget, a vacancy's salary |
+| `budget_usd` | whole dollars or null | that pay in US dollars, for a month of it when it is a rate |
+| `budget_per` | `project`, `hour`, `day`, `week`, `month`, `year` or null | what the pay is per; `project` for a sum with no rate |
+| `currency` | ISO 4217 code or null | the currency of the pay: rubles are `RUB` |
+| `country` | ISO 3166 alpha-2 code or null | where the client or the job is, when the post says so |
+| `work_format` | `remote`, `office`, `hybrid` or null | vacancies only |
+| `location` | text or null | vacancies only, as written |
+| `company` | text or null | vacancies only |
+
+**Niches.** The model is shown the catalog's keys with what falls under each
+and answers `{"design": ["brand"]}`; the code keeps only keys the catalog has
+(`niches.clean`), so a niche or sub-niche it invents never reaches the stored
+order. A sub-niche filed under the wrong niche moves to its own: sub-niche
+keys are unique across the catalog for that reason. A post that spans two
+niches — a design and its layout, a video and its motion graphics — carries
+both. One that passes the gate with no niche the catalog has is still
+delivered, and counted `no_niche` in `/stats`: a number that grows says the
+prompt stopped naming them.
+
+**The pay in dollars.** A model is no good at sums, so it only copies the pay
+as written, and the code works out the dollars: the first figure, or the top
+of the first range ("$750–1500" is 1500 — the filter asks whether the client
+could pay what a user wants), times the rate of its currency in `facts.RATES`.
+The rates are a fixed table of approximate ones, with no network: the budget
+filter is a handful of thresholds, and a rate a tenth off moves an order
+across one about as often as the client's own rounding does. The currency is
+the budget's own mark first (`$`, `₽`, `грн`, `тенге`…) and the model's code
+after; with neither — "40к" — there is no dollar figure, and the post counts
+as naming no budget a filter can compare. **A rate is read as a month of it**
+(`facts.PER_MONTH`): "300$/month" is $300, "$40/hour" $6 400 (160 hours),
+"€80k per year" about $7 200. That is what such work pays for a month, and
+the one number an order paid by the hour and one paid by the project can both
+be held against the same minimum. So "$500" is 500, "50 000 ₽" 550, "€1.500"
+1 620 (a dot before three digits groups thousands), "300$/month" 300 and no
+budget nothing.
+
+**Country and currency** are facts, not routes: no country or currency is
+marked on a card or kept from anyone, and each user leaves out the ones they
+want to. The country is only where the post says the client or the job is —
+a city, a country, the labour law of the contract, the citizenship asked for —
+never the currency, which is its own fact, and never the language: a foreign
+company hiring remotely, posted in Russian, is not `RU`.
+
+The card shows the niche under its title («🎨 Дизайн: Логотипы и фирменный
+стиль»), the pay with what it comes to in dollars when it is in another
+currency («💰 50 000 ₽ (≈ $550)», per the unit written), and for a vacancy its
+company, format and place («🏛 Northwind Labs · 🏢 гибрид · 📍 Алматы»). A
+vacancy that names no salary says nothing of it; an order says «💰 не указан».
 
 ## Reposts and duplicates
 

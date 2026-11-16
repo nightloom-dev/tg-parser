@@ -372,6 +372,11 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                 post.text, pending_id=_current.get(),
             )
             store.bump(post.source, TIER_COUNTERS.get(str(payload.get("tier")), "maybe"))
+            if not payload.get("niches"):
+                # Stage 2 let it through and named no niche of the catalog. It
+                # still makes a card; counted, so a prompt that stops naming
+                # them shows in /stats before the matching sends them nowhere.
+                store.bump(post.source, "no_niche")
         # After the order or the fold, not before: a crash in between reads the
         # post again from stage 2. A link the order has already is the same
         # message read twice, and was counted the first time.

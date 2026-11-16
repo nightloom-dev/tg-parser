@@ -16,6 +16,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `vacancies` | became a new tier-V card: a vacancy, the section of staff jobs |
 | `hidden` | older days only: of `orders`, `maybe` and `vacancies`, the ones an older version's filter stored and sent nowhere. Nothing counts it now, and the days before still show it |
 | `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](pipeline.md#the-strict-gate)) |
+| `no_niche` | a new card stage 2 named no niche of the catalog for; also counted as the card it became. A number that grows says the prompt stopped naming niches (see [What is read out of a post](pipeline.md#what-is-read-out-of-a-post)) |
 | `replies` | older days only: the cards an older version drafted a first message to the client for. Nothing counts it now, and the days before still show it |
 | `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |

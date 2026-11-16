@@ -145,4 +145,42 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 - **M2: stage 2's quote is `evidence`, no longer `dev_evidence`.** — It proves
   a design or a video as much as code. Journal rows from before keep the old
   key.
+- **M2: the niches of a post are stored as `{niche: [sub-niche, …]}`**, so a
+  post spanning two niches carries both, a niche whose sub-niche cannot be
+  told carries `[]`, and the matching can tell "this niche, any sub-niche"
+  from "this sub-niche". Sub-niche keys are unique across the catalog, and a
+  sub-niche the model files under the wrong niche is moved to its own. — The
+  simplest shape that holds every case the vision names.
+- **M2: a post the gate passes with no niche of the catalog is still
+  delivered, stored with `niches: {}` and counted `no_niche`.** — Until M4 it
+  goes to every DM subscriber like any card. M4 should send it to every user
+  who has its section on, in the spirit of "a post whose sub-niche cannot be
+  told goes to every user of its niche"; change that there if the counter
+  shows many.
+- **M2: the model copies the pay as written and the code works out the
+  dollars** with a fixed table of approximate rates (`facts.RATES`), the
+  budget's own currency mark before the model's code. — A model is no good at
+  sums; the filter's thresholds are coarse. The prompt no longer asks for
+  "(≈ $…)" in the budget; the card adds it instead.
+- **M2: a rate is read as a month of it for the dollar figure**: hourly ×160,
+  daily ×21, weekly ×4.33, monthly as is, yearly ÷12. "300$/month" is $300,
+  "$40/hour" $6 400. — One number an hourly and a fixed-price order can both
+  be held against; the unit is kept in `budget_per` should M4 want to treat
+  rates apart.
+- **M2: a range counts by its top** ("$750–1500" is $1 500), and a budget with
+  a figure but no currency anywhere ("40к" with no currency from the model)
+  has no dollar figure — it is treated as naming no budget a filter can
+  compare. — The filter asks whether the client could pay a user's minimum.
+- **M2: a vacancy's salary is in `budget` like an order's budget**, with
+  `budget_usd` read the same way; `company`, `work_format` and `location`
+  are kept for vacancies only and are null on an order. — One key for the pay
+  is one rule for the model to follow; the section says which it is.
+- **M2: `country` is where the post says the client or the job is, never the
+  currency or the language**, for orders as well as vacancies; the currency
+  is its own fact. — Each user's filter acts on both, so neither has to stand
+  in for the other.
+- **M2: the card shows the niche under the title, the pay in dollars beside a
+  budget in another currency, and a vacancy's company, format and place.** A
+  vacancy that names no salary says nothing of it. — The least of the M4
+  card that makes the new facts visible now.
 

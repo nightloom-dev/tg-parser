@@ -29,6 +29,10 @@ The platform-neutral middle: everything between a source handing over a
 - `niches.py` — the catalog of niches and sub-niches: keys, Russian labels,
   the lines stage 2's prompt lists, and `clean`, which keeps only catalog keys
   of an answer. A niche is added there and nowhere else.
+- `facts.py` — what is read out of every post stage 2 lets through, checked:
+  section, niches, the pay in dollars (a fixed table of rates), currency,
+  country, a vacancy's company, format and place. Its docstring is the
+  payload contract the matching reads.
 - `config.py` — settings, providers and model chains, fail-fast validation.
 - `store.py` — SQLite: claims, `pending`, orders, deliveries, blocks, stats, the journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
