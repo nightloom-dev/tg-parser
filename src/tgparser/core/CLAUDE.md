@@ -26,6 +26,9 @@ The platform-neutral middle: everything between a source handing over a
 ## Modules
 
 - `models.py` — `Post`, the one shape every source produces.
+- `niches.py` — the catalog of niches and sub-niches: keys, Russian labels,
+  the lines stage 2's prompt lists, and `clean`, which keeps only catalog keys
+  of an answer. A niche is added there and nowhere else.
 - `config.py` — settings, providers and model chains, fail-fast validation.
 - `store.py` — SQLite: claims, `pending`, orders, deliveries, blocks, stats, the journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
