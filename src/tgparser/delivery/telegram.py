@@ -199,10 +199,7 @@ def _head(payload: dict) -> str:
     """What the order is: the line a notification shows."""
     title = html.escape(_title(payload))
     if payload.get("tier") == "v":
-        # A vacancy hired in Russia or Belarus (llm.PRIVATE_MARKETS) says so
-        # up front: the reader decides whether it is theirs.
-        market = f"{html.escape(str(m))} · " if (m := payload.get("market")) else ""
-        return f"💼 <b>Вакансия · {market}{title}</b>"
+        return f"💼 <b>Вакансия · {title}</b>"
     return f"<b>{title}</b>"
 
 

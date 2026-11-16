@@ -235,34 +235,6 @@ REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
 # a gate.
 DROP_REASONS = frozenset(x for x in cfg.drop_reasons if x in REJECT_REASONS)
 
-# Staff vacancies hired in Russia or Belarus: their cards are headed with the
-# name here, so the reader sees it before anything else. Orders from these
-# countries are not touched.
-PRIVATE_MARKETS = {"RU": "РФ", "BY": "Беларусь"}
-# What a model in the chain writes instead of the code it was asked for.
-_COUNTRY_NAMES = {"RUS": "RU", "RUSSIA": "RU", "РОССИЯ": "RU", "РФ": "RU",
-                  "BLR": "BY", "BELARUS": "BY", "БЕЛАРУСЬ": "BY", "РБ": "BY"}
-# A salary in rubles, Russian or Belarusian, right after the figure or apart
-# from it. Not "рубеж", as in "за рубежом", and not "Ruby".
-_RUBLES = re.compile(
-    r"₽|(?<![^\W\d_])(?:(?:RUB|RUR|BYN)(?![^\W\d_])|руб(?:\.|л|(?![^\W\d_])))", re.IGNORECASE)
-
-
-def _market(data: dict) -> str | None:
-    """Which of PRIVATE_MARKETS a vacancy is in, as the card names it, or None.
-
-    "country" is taken as a model writes it: a code, a name, a list of them. A
-    salary in rubles decides only when it names none: a vacancy in Almaty paid
-    in rubles is Kazakhstan's, and Kazakhstan's is not marked."""
-    raw = data.get("country")
-    named = [str(c).strip().upper() for c in (raw if isinstance(raw, list) else [raw]) if c]
-    for code in named:
-        if market := PRIVATE_MARKETS.get(_COUNTRY_NAMES.get(code, code)):
-            return market
-    if not named and _RUBLES.search(str(data.get("budget") or "")):
-        return "в рублях"
-    return None
-
 _WORD = re.compile(r"\w+")
 
 
@@ -1167,13 +1139,9 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     # "found" outside the truncated window counts as not found — and without
     # the POSTED IN line, which is the same words on every post from a board.
     data["tier"] = tier(data, message)
-    # Ours to write, never the model's: a "market" of its own would head the
-    # card, and "hidden" would mark the card as one nobody was sent
-    # (store._FOLDABLE).
-    for key in ("market", "hidden"):
-        data.pop(key, None)
-    if data["tier"] == "v" and (market := _market(data)):
-        data["market"] = market
+    # Ours to write, never the model's: "hidden" would mark the card as one
+    # nobody was sent (store._FOLDABLE).
+    data.pop("hidden", None)
     return data
 
 

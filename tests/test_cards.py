@@ -384,66 +384,29 @@ def test_vacancies_reach_the_dm_subscribers():
         store.remove_subscriber(4243)
 
 
-def test_vacancies_in_russia_or_belarus_are_marked_and_reach_the_dm_subscribers():
-    """A vacancy hired in Russia or Belarus is headed with the country, and
-    goes where every other card goes: the DM subscribers. Kazakhstan and orders
-    are untouched."""
+def test_a_vacancy_in_russia_or_belarus_is_no_longer_marked():
+    """The country a vacancy hires in is a fact like any other, for each user's
+    own filter: no card is headed «РФ» or «в рублях» any more, and an older
+    order whose payload still says so is drawn without it."""
     answer = {}
 
     async def fake_json_call(model, system, user, check=None):
         return dict(answer)
 
-    def parsed(**fields) -> dict:
-        answer.clear()
-        answer.update({"is_order": True, "reject": "vacancy", "title": "Python-разработчик",
-                       **fields})
-        return asyncio.run(llm.parse((), "Ищем Python-разработчика в штат"))
-
+    answer.update({"is_order": True, "reject": "vacancy", "title": "Python-разработчик",
+                   "country": "RU", "budget": "200 000 ₽", "market": "РФ"})
     saved = llm._json_call
     llm._json_call = fake_json_call
     try:
-        assert parsed(country="RU")["market"] == "РФ"
-        assert parsed(country=" by ")["market"] == "Беларусь"
-        for name in ("Россия", "RUS", ["KZ", "RU"]):
-            assert parsed(country=name)["market"] == "РФ", f"{name}: written as a model does"
-        assert "market" not in parsed(country="KZ", budget="$2000")
-        assert "market" not in parsed(country="DE", budget="€5000", market="Europe"), \
-            "a market of the model's own routes nothing"
-        for budget in ("€4000 за рубежом", "Ruby, $3000", "200к"):
-            assert "market" not in parsed(country=None, budget=budget), budget
-        for budget in ("200 000 руб.", "от 250 000 ₽ на руки", "3000 бел. рублей", "RUB 90k",
-                       "200000руб", "150000RUB", "100 000 RUR", "3000 BYN"):
-            assert parsed(country=None, budget=budget)["market"] == "в рублях", budget
-        assert "market" not in parsed(country="KZ", budget="300 000 ₽"), \
-            "rubles decide only when no country is named: Kazakhstan's is not marked"
-        order = parsed(country="RU", reject=None, budget="30 000 ₽",
-                       dev_evidence="Ищем Python-разработчика")
-        assert order["tier"] == "a" and "market" not in order, "orders are not touched"
+        data = asyncio.run(llm.parse((), "Ищем Python-разработчика в штат"))
     finally:
         llm._json_call = saved
-
-    store.add_subscriber(4243)
-    sent = []
-
-    async def fake_send(chat_id, thread_id, text, markup=None):
-        sent.append((chat_id, text))
-        return type("M", (), {"message_id": len(sent)})()
-
-    saved = bot._send, cfg.dry_run
-    bot._send, cfg.dry_run = fake_send, False
-    try:
-        vacancy = dict(ORDER, title="Python-разработчик", tier="v", reject="vacancy")
-        asyncio.run(bot.deliver(10**9 + 10, dict(vacancy, market="РФ"), ["l"]))
-        chats = [c for c, _ in sent]
-        assert 4243 in chats and chats == store.list_subscribers(), "every DM subscriber"
-        assert sent[0][1].startswith("💼 <b>Вакансия · РФ · Python-разработчик</b>"), sent[0][1]
-        del sent[:]
-        asyncio.run(bot.deliver(10**9 + 11, vacancy, ["l"]))
-        assert [c for c, _ in sent] == store.list_subscribers(), "and any other vacancy alike"
-    finally:
-        bot._send, cfg.dry_run = saved
-        store.remove_subscriber(4243)
-
+    assert data["tier"] == "v", data
+    head = bot.render(data, []).split("\n", 1)[0]
+    assert head == "💼 <b>Вакансия · Python-разработчик</b>", head
+    old = dict(ORDER, title="Python-разработчик", tier="v", reject="vacancy", market="РФ")
+    assert "РФ" not in bot.render(old, []), "an older order's marker is not drawn"
+    assert not hasattr(llm, "PRIVATE_MARKETS")
 
 def test_render():
     one = bot.render(ORDER, ["https://t.me/chat1/10"])

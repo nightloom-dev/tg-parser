@@ -111,3 +111,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   `UNSENT_TIERS` check in `eval._delivered`.
 - **M1: the daily recap still goes to every DM subscriber, with the whole
   service's numbers.** — Unchanged from before; who gets which report is M5's.
+- **M2: no card is marked «РФ», «Беларусь» or «в рублях» any more, and
+  `llm.PRIVATE_MARKETS` is gone.** An older order whose payload still carries
+  `market` keeps it, and nothing draws it. — Country and currency are facts
+  each user filters on (M4); a marker would repeat the filter's work for
+  everyone.

@@ -150,8 +150,7 @@ def test_junk_is_never_delivered():
 
 def test_stage_2_cannot_write_what_is_ours_to_write():
     """A key stage 2's answer brings under the name of one the pipeline sets
-    would route the card: a "market" of its own heads a vacancy's card, and
-    "hidden" marks a card as one nobody was sent."""
+    would route the card: "hidden" marks a card as one nobody was sent."""
     answer = {}
 
     async def fake_json_call(model, system, user, **kw):
@@ -161,11 +160,11 @@ def test_stage_2_cannot_write_what_is_ours_to_write():
     llm._json_call = fake_json_call
     try:
         answer.update(is_order=True, reject="vacancy", title="Go-разработчик",
-                      hidden="x", market="Europe")
+                      hidden="x")
         data = asyncio.run(llm.parse((), "Hiring a Go developer, on-site in Berlin"))
     finally:
         llm._json_call = saved
-    assert not {"hidden", "market"} & set(data), data
+    assert "hidden" not in data, data
 
 
 def test_llm_alerts_after_repeated_failures():
