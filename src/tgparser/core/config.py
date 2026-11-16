@@ -220,14 +220,13 @@ class Config:
 
     # --- what stage 2's verdicts mean ---
     # Reasons that mean "not work we take": dropped outright, never delivered.
-    # Not `vacancy`: a staff role in IT goes to the topics bound with
-    # /bind vacancies, where the team offers to do the job as a contractor.
-    # Add it back to drop vacancies as before. Validated against
+    # Not `vacancy`: a staff role in IT is delivered as a vacancy's card. Add
+    # it back to drop vacancies as before. Validated against
     # llm.REJECT_REASONS at import of that module, which is where the list
     # itself lives.
     drop_reasons = frozenset(words("DROP_REASONS", "not_dev ad self_promo digest no_task"))
 
-    # --- daily recap (direct messages only, never groups) ---
+    # --- daily recap, to the DM subscribers ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")
 

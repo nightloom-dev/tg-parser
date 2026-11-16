@@ -12,8 +12,8 @@ platforms sit in one report and each chat still keeps its own row:
 | `cheap` → `passed` | went through the stage-1 classifier / survived it |
 | `smart` | got a verdict from stage 2 on the expensive model |
 | `orders` | became a new tier-A order |
-| `maybe` | became a new tier-B card (DMs only) |
-| `vacancies` | became a new tier-V card: a staff vacancy, to the vacancies' topics only |
+| `maybe` | became a new tier-B card |
+| `vacancies` | became a new tier-V card: a staff vacancy |
 | `hidden` | older days only: of `orders`, `maybe` and `vacancies`, the ones an older version's filter stored and sent nowhere. Nothing counts it now, and the days before still show it |
 | `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](pipeline.md#the-strict-gate)) |
 | `replies` | older days only: the cards an older version drafted a first message to the client for. Nothing counts it now, and the days before still show it |
@@ -98,8 +98,7 @@ back further than the orders the top-stack line is computed from.
 
 The same
 report is pushed to every DM subscriber at `RECAP_HOUR` in `RECAP_TZ`, covering
-the previous full day. Bound group topics never receive it — they are order
-feeds, and a daily report there is noise for everyone but the admin. The send is
+the previous full day. The send is
 claimed atomically per day, so restarting inside the recap hour cannot resend it.
 
 Counters are keyed by day and never pruned (a handful of rows per source per day),

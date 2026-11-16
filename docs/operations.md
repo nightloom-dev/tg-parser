@@ -148,7 +148,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `reject`, the verbatim `dev_evidence`, the tier and the fields |
 | `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
 | `score`, `reply` | older rows only: what an older version asked a model about a new order after stage 2. Nothing is asked after stage 2 now, and nothing is written here |
-| `card` | where the card went: how many group topics and DMs have it, and `dry_run`. `order` says the order was stored; none of either is a card nobody saw |
+| `card` | where the card went: how many DMs have it (`topics`, the group feeds an older version posted into, is always 0 now), and `dry_run`. `order` says the order was stored; none of either is a card nobody saw |
 | `tries`, `note` | attempts without a verdict, and the last error |
 
 | Outcome | Meaning |

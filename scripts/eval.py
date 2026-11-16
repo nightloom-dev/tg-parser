@@ -11,7 +11,7 @@ row of dump_all.py's journal.jsonl — plus:
           a reason     one of stage 2's rejects ("vacancy", "digest", ...): work,
                        but not work the team takes. Turned away when the reason
                        is in DROP_REASONS, delivered as tier B when it is not —
-                       tier V for "vacancy", to its own feed — the run expects
+                       tier V for "vacancy", a vacancy's card — the run expects
                        whichever this configuration does
   accept  optional: other reasons that count as right for a reason label, where
           the prompt's own order of reasons makes either defensible
@@ -160,8 +160,9 @@ def _delivered(result: dict, label: str, title_only: bool = False) -> bool | Non
     gave no verdict. A stage-1 "no" settles it whatever stage 2 did: the bot
     never asks stage 2 about that post.
 
-    A post that should get a card gets one only in its own feed: an order read
-    as a vacancy reaches the vacancies' topics alone, and the other way round.
+    A post that should get a card gets the right kind: an order read as a
+    vacancy is a vacancy's card, which is not what anyone reading orders is
+    after, and the other way round.
     A post that should get none got one whatever the feed."""
     a, b = result["stage1"], result["stage2"]
     if a is not None:

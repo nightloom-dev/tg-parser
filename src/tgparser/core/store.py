@@ -73,15 +73,9 @@ CREATE TABLE IF NOT EXISTS subscribers (
     added_at INTEGER NOT NULL
 );
 
--- Group topics the bot posts into. thread_id 0 means "the group itself".
-CREATE TABLE IF NOT EXISTS targets (
-    chat_id   INTEGER NOT NULL,
-    thread_id INTEGER NOT NULL DEFAULT 0,
-    title     TEXT,
-    added_at  INTEGER NOT NULL,
-    kind      TEXT NOT NULL DEFAULT 'orders',  -- orders | vacancies
-    PRIMARY KEY (chat_id, thread_id)
-);
+-- `targets`, the group topics an older version posted into with /bind, is no
+-- longer made or read: cards go to DM subscribers only. A database that has
+-- the table keeps it, rows and all; nothing here drops it.
 
 CREATE TABLE IF NOT EXISTS orders (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -345,9 +339,6 @@ def connect() -> sqlite3.Connection:
         ("pending", "fails", "INTEGER NOT NULL DEFAULT 0"),
         ("pending", "strikes", "INTEGER NOT NULL DEFAULT 0"),
         ("pending", "not_before", "REAL NOT NULL DEFAULT 0"),
-        # Every topic bound before vacancies had a feed of their own was an
-        # order feed.
-        ("targets", "kind", "TEXT NOT NULL DEFAULT 'orders'"),
         ("journal", "score", "TEXT"),
         ("journal", "reply", "TEXT"),
         ("journal", "card", "TEXT"),
@@ -564,7 +555,7 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
                  " row(s) removed", claims, orders, sent, journal)
 
 
-# --- delivery targets --------------------------------------------------------
+# --- subscribers -------------------------------------------------------------
 
 def add_subscriber(user_id: int) -> None:
     _db.execute("INSERT OR IGNORE INTO subscribers VALUES (?,?)", (user_id, now()))
@@ -573,7 +564,7 @@ def add_subscriber(user_id: int) -> None:
 
 def remove_subscriber(user_id: int) -> bool:
     """True when somebody was actually unsubscribed — which is what tells a
-    silent drop (blocked bot, deleted topic) from a no-op worth no alert."""
+    silent drop (a user who blocked the bot) from a no-op worth no alert."""
     cur = _db.execute("DELETE FROM subscribers WHERE user_id=?", (user_id,))
     _db.commit()
     return cur.rowcount > 0
@@ -581,32 +572,6 @@ def remove_subscriber(user_id: int) -> bool:
 
 def list_subscribers() -> list[int]:
     return [r["user_id"] for r in _db.execute("SELECT user_id FROM subscribers")]
-
-
-def add_target(chat_id: int, thread_id: int, title: str | None, kind: str = "orders") -> bool:
-    """Bind a topic to one feed, `orders` or `vacancies`. A topic carries one:
-    binding it to the other moves it. False when it was bound so already."""
-    cur = _db.execute(
-        "INSERT INTO targets (chat_id, thread_id, title, added_at, kind) VALUES (?,?,?,?,?)"
-        " ON CONFLICT(chat_id, thread_id) DO UPDATE SET kind = excluded.kind,"
-        " title = excluded.title WHERE kind != excluded.kind",
-        (chat_id, thread_id, title, now(), kind),
-    )
-    _db.commit()
-    return cur.rowcount > 0
-
-
-def remove_target(chat_id: int, thread_id: int) -> bool:
-    cur = _db.execute("DELETE FROM targets WHERE chat_id=? AND thread_id=?", (chat_id, thread_id))
-    _db.commit()
-    return cur.rowcount > 0
-
-
-def list_targets(kind: str | None = None) -> list[sqlite3.Row]:
-    """Every bound topic, or those of one feed."""
-    if kind is None:
-        return _db.execute("SELECT * FROM targets").fetchall()
-    return _db.execute("SELECT * FROM targets WHERE kind = ?", (kind,)).fetchall()
 
 
 # --- orders ------------------------------------------------------------------

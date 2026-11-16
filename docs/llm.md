@@ -144,5 +144,5 @@ comes only when no model of it is left to answer, and names each of them with
 its last error. It is repeated every `LLM_ALERT_EVERY` seconds (default 1800)
 while it lasts, and once more when a model of it answers again. A chain that
 goes out again within `LLM_ALERT_EVERY` of its last alert — a free model
-flapping in front of a reserve that is down all day — is not a new one. Alerts never
-reach a bound topic, and a failed alert is logged rather than raised.
+flapping in front of a reserve that is down all day — is not a new one. Alerts go to
+the admins only, and a failed alert is logged rather than raised.

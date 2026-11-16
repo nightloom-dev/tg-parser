@@ -11,13 +11,12 @@
 | `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
 | `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
 | `/last [n]` | anywhere | admin | redraw the newest order cards |
-| `/bind [orders\|vacancies]`, `/unbind` | inside the target topic | admin | post orders into this group topic — or, with `vacancies`, staff vacancies instead |
 | `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
 | `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
 | `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
-| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then topics and subscriber count; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
+| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then the number of DM subscribers; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: every copy of the card shows who and when, and `/stats` counts it; tap again to take it back (yours, or anyone's if you are an admin) |
 | 🚫 «Блок» on a card | anywhere | admin | the author is a bot: nothing they post on that platform is read from now on, and every card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
@@ -30,12 +29,11 @@ in their own chat — so the admin commands are never advertised to a group.
 An admin who has never written to the bot has no chat to scope to; they get no
 menu until they do, which is the same reason alerts cannot reach them either.
 
-`/bind` reads `chat_id` and `message_thread_id` off the message it is sent in,
-so there are no ids to look up by hand. In a group without topics it binds the
-group itself. It posts a probe first and only writes the binding down if that
-went through: "Привязано" means "checked", not "noted". A topic carries one
-feed: `/bind vacancies` in an orders topic moves it to vacancies, and plain
-`/bind` moves it back; the answer says which feed stops arriving there.
+Cards go to the DMs of whoever sent `/start`, every order and every staff
+vacancy alike; there are no group feeds. With nobody subscribed a card is
+stored and counted and reaches no one, and the admins are told so once a day.
+A DM that blocks the bot is unsubscribed on the spot, and the admins are told
+whose it was.
 
 `/add` and `/remove` go to whichever source the argument belongs to: `r/…`,
 `/r/…`, a reddit URL or a `reddit:` key is Reddit's, anything else is a
@@ -90,10 +88,10 @@ settings that look exactly like a quiet day. Then:
   model that is not answering, once, with what is wrong: 🟡 failing, ⏸ paused
   (calls go to the next one) or ⛔ gone until someone fixes the key or
   `MODEL_*`. The chains model by model are `/llm`'s;
-* the bindings and subscriptions;
+* how many DMs are subscribed, with a warning when none is;
 * collapsed, the configuration that decides what you see: `SOURCES`, `DRY_RUN` (a bot that
-  works perfectly and sends nothing looks exactly like a quiet day), reply
-  tiers, drop reasons, recap hour, and whether each secret is set — the bot
+  works perfectly and sends nothing looks exactly like a quiet day), drop
+  reasons, recap hour, and whether each secret is set — the bot
   token and every provider key a chain uses — never its value.
 
 `/llm [days]` is the same about the models, in full: each chain model by
@@ -138,7 +136,7 @@ the buffer they keep readable.
 Between them the log answers the three questions `/status` cannot: what stage 2
 threw a message away for, what it kept and filed as an order, and whether the
 card reached anybody at all — a card that reaches no destination says so, and
-names `/bind`.
+names `/start`.
 
 `/mail [n]` prints the mailbox reader's own journal (`mail_log`): the topic
 title — or what the letter was rejected as — then time, forum and sender. It reads
@@ -163,7 +161,7 @@ were worth writing to. Every card carries a **📨 Отписал** button on a 
 its own, under the post and the text: whoever wrote to the client
 presses it.
 
-* Every copy of the card — the bound topic and every DM it reached, plus the
+* Every copy of the card — every DM it reached, plus the
   one tapped if `/last` drew it — is redrawn with `📨 Отписано: <name> · <time>`
   under the footer, and the button turns into **✅ Отписано**, so the rest of
   the team leaves that client be.

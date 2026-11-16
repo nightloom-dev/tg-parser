@@ -1,4 +1,4 @@
-"""The operator's commands: /status, /help, /list, /bind, /last, /logs and the router.
+"""The operator's commands: /status, /help, /list, /last, /logs and the router.
 
 Run through test_pipeline.py at the repo root.
 """
@@ -132,38 +132,31 @@ def test_list_survives_a_wall_of_chats():
     it over 4096 characters, aiogram raised, and the command answered nothing.
     And a full list of subreddits is past one rich message's 500 blocks, so it
     comes in parts, the legend under the last."""
-    for i in range(60):
-        store.add_target(-100000 - i, 0, f"Чат с довольно длинным названием номер {i}")
     m = Msg()
-    try:
-        with subreddits(*(f"wallsub{i}" for i in range(reddit.MAX_SUBS))):
-            saved = bot.describe_sources, bot.sources_legend
-            source = reddit.RedditSource()
-            bot.describe_sources = lambda: {"reddit": source.describe()}
-            bot.sources_legend = lambda: {"reddit": source.legend()}
-            try:
-                asyncio.run(bot.cmd_list(m, args("")))
-                only = Msg()
-                asyncio.run(bot.cmd_list(only, args("reddit")))
-                typo = Msg()
-                asyncio.run(bot.cmd_list(typo, args("hackernews")))
-            finally:
-                bot.describe_sources, bot.sources_legend = saved
-    finally:
-        for i in range(60):
-            store.remove_target(-100000 - i, 0)
-    assert len(m.replies) == 3, "reddit in two parts, then the topics"
+    with subreddits(*(f"wallsub{i}" for i in range(reddit.MAX_SUBS))):
+        saved = bot.describe_sources, bot.sources_legend
+        source = reddit.RedditSource()
+        bot.describe_sources = lambda: {"reddit": source.describe()}
+        bot.sources_legend = lambda: {"reddit": source.legend()}
+        try:
+            asyncio.run(bot.cmd_list(m, args("")))
+            only = Msg()
+            asyncio.run(bot.cmd_list(only, args("reddit")))
+            typo = Msg()
+            asyncio.run(bot.cmd_list(typo, args("hackernews")))
+        finally:
+            bot.describe_sources, bot.sources_legend = saved
+    assert len(m.replies) == 3, "reddit in two parts, then the subscriptions"
     for page in m.replies:
         # Rich: 32768 characters and 500 blocks — a list item and the
         # paragraph inside it are two.
         assert len(page) < 32768 and 2 * page.count("<li>") + 10 < 500, len(page)
         assert balanced(page), "a tag left open is a message Telegram refuses whole"
     everything = "\n".join(m.replies)
-    assert "-100000" in everything, "a bound chat prints the id needed to unbind it"
     assert all(f"r/wallsub{i} " in everything for i in range(reddit.MAX_SUBS)), \
         "every subreddit on a full list, not the first forty-odd"
     assert "/remove r/имя" in everything, "and the legend under the list survives too"
-    assert "Личные подписки" in m.replies[-1], "topics and subscriptions come last"
+    assert "Личные подписки" in m.replies[-1], "the subscriptions come last"
     assert m.replies[0].startswith("<h3>👽 Reddit"), "a platform opens its own message"
     assert " · 1/2</h3>" in m.replies[0] and m.replies[1].startswith("<h3>👽 Reddit") \
         and " · 2/2</h3>" in m.replies[1], "and the next part says it goes on"
@@ -181,7 +174,7 @@ def test_list_survives_a_wall_of_chats():
     assert bot._list_parts([]) == [[]], "nothing still says it is empty"
 
     alone = "\n".join(only.replies)
-    assert "r/wallsub0 " in alone and "Ветки" not in alone, "/list reddit is reddit alone"
+    assert "r/wallsub0 " in alone and "подписки" not in alone, "/list reddit is reddit alone"
     assert "Нет платформы" in typo.replies[0] and "reddit" in typo.replies[0], \
         "an unknown name says which ones there are"
 
@@ -291,49 +284,39 @@ def test_text_link_sends_the_message_and_subscribes_nobody():
     assert 5152 not in store.list_subscribers()
 
 
-def test_bind_promises_only_what_it_can_deliver():
-    """"Привязано" used to mean "written down": the first card then failed and
-    _send dropped the binding silently, so the feed simply never started."""
-    refused = Msg(user_id=7, chat_id=-1002, chat_type="supergroup", thread_id=9, topic=True)
-
-    async def no(chat_id, thread_id, text, markup=None):
-        return None
-
-    async def yes(chat_id, thread_id, text, markup=None):
-        return object()
-
-    saved = bot._send
+def test_there_are_no_group_feeds():
+    """Cards go to the DM subscribers and nowhere else: /bind and /unbind are
+    gone from the commands, /help and the menu, and /status counts the
+    subscriptions where it used to count the bound topics."""
+    names = [name for name, _ in bot.PUBLIC_COMMANDS + bot.ADMIN_COMMANDS]
+    assert "bind" not in names and "unbind" not in names
+    assert not hasattr(bot, "cmd_bind") and not hasattr(store, "list_targets")
+    text = bot.help_text(admin=True)
+    assert "/bind" not in text and "ветк" not in text, "nor a word about topics"
+    store.add_subscriber(5150)
     try:
-        bot._send = no
-        asyncio.run(bot.cmd_bind(refused, args("")))
-        assert "Не привязано" in refused.replies[0]
-        assert (-1002, 9) not in bot._destinations(), "nothing is written down on a refusal"
-
-        bound = Msg(user_id=7, chat_id=-1002, chat_type="supergroup", thread_id=9, topic=True)
-        bot._send = yes
-        asyncio.run(bot.cmd_bind(bound, args("")))
-        assert "Привязано" in bound.replies[0]
-        assert (-1002, 9) in bot._destinations()
-
-        moved = Msg(user_id=7, chat_id=-1002, chat_type="supergroup", thread_id=9, topic=True)
-        asyncio.run(bot.cmd_bind(moved, args("Vacancies")))
-        assert "Перепривязано" in moved.replies[0] and "заказы сюда больше не придут" \
-            in moved.replies[0], "an orders topic never stops getting orders unannounced"
-        assert bot._destinations("v") == [(-1002, 9)], "a topic carries one feed: moved"
-        assert (-1002, 9) not in bot._destinations(), "and out of the orders' feed"
-
-        typo = Msg(user_id=7, chat_id=-1003, chat_type="supergroup", thread_id=4, topic=True)
-        asyncio.run(bot.cmd_bind(typo, args("vacancy")))
-        assert "/bind vacancies" in typo.replies[0], "a word it does not know: how to say it"
-        assert not store.list_targets() or all(t["chat_id"] != -1003 for t in store.list_targets())
+        assert bot._destinations("a") == bot._destinations("v") == \
+            [(uid, 0) for uid in store.list_subscribers()], "orders and vacancies alike"
+        admin = Msg(user_id=7)
+        asyncio.run(bot.cmd_status(admin))
+        assert "Подписок в личке" in admin.replies[0] and "Привяз" not in admin.replies[0]
+        assert "некуда идти" not in admin.replies[0]
     finally:
-        bot._send = saved
-        store.remove_target(-1002, 9)
+        store.remove_subscriber(5150)
+    saved = store.list_subscribers
+    store.list_subscribers = lambda: []
+    try:
+        lonely = Msg(user_id=7)
+        asyncio.run(bot.cmd_status(lonely))
+    finally:
+        store.list_subscribers = saved
+    assert "карточкам некуда идти: /start" in lonely.replies[0], \
+        "nobody subscribed is every card sent nowhere, and /status says so"
 
 
 def test_a_destination_that_is_gone_tells_the_admins():
-    """The feed used to stop arriving in a group with no explanation anywhere
-    but the log — and the alert must not chase its own tail doing it."""
+    """The feed used to stop arriving with no explanation anywhere but the
+    log — and the alert must not chase its own tail doing it."""
     import types as _types
 
     from aiogram.exceptions import TelegramForbiddenError
@@ -341,27 +324,29 @@ def test_a_destination_that_is_gone_tells_the_admins():
     alerts = []
 
     async def refuse(chat_id, text, **_):
-        raise TelegramForbiddenError(method=None, message="bot was kicked")
+        raise TelegramForbiddenError(method=None, message="bot was blocked by the user")
 
     async def catch(text):
         alerts.append(text)
 
-    store.add_target(-100777, 5, "Ушедшая группа")
+    store.add_subscriber(5777)
     saved_bot, saved_alert = bot.bot, bot.alert
     bot.bot = _types.SimpleNamespace(send_message=refuse)
     bot.alert = catch
     try:
-        asyncio.run(bot._send(-100777, 5, "карточка"))
-        assert alerts and "Отвалилась доставка" in alerts[0]
-        assert (-100777, 5) not in bot._destinations(), "the dead destination is dropped"
+        asyncio.run(bot._send(5777, 0, "карточка"))
+        assert alerts and "Отвалилась доставка" in alerts[0] and "/start" in alerts[0]
+        assert "/bind" not in alerts[0] and "ветк" not in alerts[0], alerts[0]
+        assert (5777, 0) not in bot._destinations(), "the dead destination is dropped"
 
         alerts.clear()
-        asyncio.run(bot._send(-100777, 5, "карточка"))
+        asyncio.run(bot._send(5777, 0, "карточка"))
+        asyncio.run(bot._send(-100777, 5, "ответ на команду в группе"))
         assert alerts == [], \
             "nothing was dropped this time, which is what stops alert() recursing"
     finally:
         bot.bot, bot.alert = saved_bot, saved_alert
-        store.remove_target(-100777, 5)
+        store.remove_subscriber(5777)
 
 
 def test_last_redraws_the_newest_orders():
@@ -439,10 +424,15 @@ def test_the_log_answers_why_a_source_produced_nothing():
             return dict(fresh, tier="b", reject="ad", is_order=True)
         return dict(fresh, tier="a", reject=None, is_order=True)
 
-    saved = llm.parse, notify.deliver, bot._destinations
-    llm.parse, notify.deliver = fake_parse, bot.deliver
-    # Nothing bound and nobody subscribed: the state a fresh deployment is in,
-    # and the one that looks exactly like "the sources found nothing today".
+    told = []
+
+    async def catch(text):
+        told.append(text)
+
+    saved = llm.parse, notify.deliver, bot._destinations, bot.alert, bot._unsent_told
+    llm.parse, notify.deliver, bot.alert, bot._unsent_told = fake_parse, bot.deliver, catch, None
+    # Nobody subscribed: the state a fresh deployment is in, and the one that
+    # looks exactly like "the sources found nothing today".
     bot._destinations = lambda tier="a": []
     try:
         asyncio.run(pipeline._handle(post(source, "1", "реклама курсов", "https://t.me/c/7/1")))
@@ -450,14 +440,15 @@ def test_the_log_answers_why_a_source_produced_nothing():
             source, "2", "Нужен человек привести логи в порядок.", "https://t.me/c/7/2"
         )))
     finally:
-        llm.parse, notify.deliver, bot._destinations = saved
+        llm.parse, notify.deliver, bot._destinations, bot.alert, bot._unsent_told = saved
+    assert len(told) == 1 and "/start" in told[0], "and the admins hear it, not only the log"
 
     tail = "\n".join(logs.tail("", 40))
     assert f"{source}: rejected as ad, not delivered" in tail, \
         "why it was thrown away, and which feed threw it"
     assert f"from {source} · tier a" in tail and "Инженер наблюдаемости" in tail, \
         "and what it found when it did find something"
-    assert "reached no destination" in tail and "/bind" in tail, \
+    assert "reached no destination" in tail and "/start" in tail, \
         "a card that went nowhere has to name the command that fixes it"
     assert all(line.count(source) <= 1 for line in logs.tail("", 40)), \
         "each line names the feed once — the logger name is the prefix already"

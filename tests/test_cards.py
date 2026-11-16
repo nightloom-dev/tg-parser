@@ -16,7 +16,6 @@ from tests.helpers import (
     ORDER,
     OTHER,
     SHOP_ORDER,
-    other_database,
     post,
 )
 
@@ -227,14 +226,14 @@ def test_a_card_marked_while_its_copies_go_out_is_redrawn():
             edits.append((chat_id, message_id, text))
 
     async def send(chat_id, thread_id, text, markup=None, silent=False):
-        if chat_id == -1001:
+        if chat_id == 4241:
             store.pitch(order_id, {"by": 5, "name": "Ops", "at": store.now()})
         return type("Sent", (), {"message_id": chat_id + 1000})()
 
     fake = FakeBot(token=os.environ["BOT_TOKEN"])
     saved = bot.bot, bot._send, bot._destinations, cfg.dry_run
     bot.bot, bot._send, cfg.dry_run = fake, send, False
-    bot._destinations = lambda tier="a": [(-1001, 3), (4242, 0)]
+    bot._destinations = lambda tier="a": [(4241, 0), (4242, 0)]
     try:
         asyncio.run(bot.deliver(order_id, dict(OTHER, source="reddit:race"), ["l"]))
         asyncio.run(fake.session.close())
@@ -242,7 +241,7 @@ def test_a_card_marked_while_its_copies_go_out_is_redrawn():
         bot.bot, bot._send, bot._destinations, cfg.dry_run = saved
         store.conn().execute("DELETE FROM stats WHERE source = 'reddit:race'")
         store.conn().commit()
-    assert {(c, m) for c, m, _ in edits} == {(-1001, -1), (4242, 5242)}, edits
+    assert {(c, m) for c, m, _ in edits} == {(4241, 5241), (4242, 5242)}, edits
     assert all("📨 Отписано: Ops" in text for *_, text in edits), "every copy shows the mark"
 
 
@@ -275,29 +274,16 @@ def test_card_buttons():
         bot.BOT_USERNAME = saved
 
 
-def test_vacancies_have_a_feed_of_their_own():
-    """A staff vacancy in IT goes to the topics bound with /bind vacancies and
-    nowhere else — not the orders' feed, not a DM: the team offers that
-    employer a contractor."""
-    import sqlite3
-    import tempfile
-
+def test_vacancies_reach_the_dm_subscribers():
+    """A staff vacancy in IT is a card of its own, «💼 Вакансия», and goes to
+    every DM subscriber, as an order does: there are no group feeds, and until
+    cards are matched to each user's settings everyone gets every card."""
     assert "vacancy" not in llm.DROP_REASONS, "delivered, out of the box"
     assert "Also yes for a vacancy" in llm.CLASSIFY_PROMPT, "so stage 1 lets them through"
-    assert "вакансиям некуда идти" in "".join(bot.status_lines()), "bound nowhere: /status says"
-    store.add_target(-1006, 3, "Команда / Вакансии", "vacancies")
-    assert "вакансиям некуда идти" not in "".join(bot.status_lines())
-    store.add_target(-1005, 7, "Команда / Заказы")
     store.add_subscriber(4243)
     try:
-        assert bot._destinations("v") == [(-1006, 3)]
-        assert (-1006, 3) not in bot._destinations("a") + bot._destinations("b")
-        assert (-1005, 7) in bot._destinations("a")
-        assert store.add_target(-1006, 3, "Команда / Вакансии", "vacancies") is False, \
-            "bound so already"
-        assert store.add_target(-1006, 3, "Команда / Вакансии") is True, "moved to orders"
-        assert bot._destinations("v") == [] and (-1006, 3) in bot._destinations("a")
-        store.add_target(-1006, 3, "Команда / Вакансии", "vacancies")
+        assert (4243, 0) in bot._destinations("v")
+        assert bot._destinations("v") == bot._destinations("a"), "the same people as an order"
 
         card = bot.render(dict(ORDER, title="Python-разработчик в офис", tier="v",
                                reject="vacancy"), [])
@@ -329,8 +315,9 @@ def test_vacancies_have_a_feed_of_their_own():
         assert "rej:vacancy" not in counted, "delivered, so not among what the gate caught"
 
         # The same words read as an order by stage 2 the next time round: a card
-        # of its own in the orders' feed, never a link on the vacancy's card,
-        # which nobody reading orders ever sees. A vacancy repost still folds.
+        # of its own, never a link on the vacancy's card, which somebody who
+        # reads orders and not vacancies will not be sent once cards are
+        # matched to each user's settings. A vacancy repost still folds.
         text = "Hiring a Go developer, full-time, on-site in Berlin."
         same = dict(ORDER, title="Go-разработчик в штат", is_order=True,
                     description="Ищем Go-разработчика в штат, офис в Берлине, оклад.")
@@ -374,44 +361,40 @@ def test_vacancies_have_a_feed_of_their_own():
         assert [p["tier"] for p in sent[2:]] == ["v", "a"], \
             "a verbatim copy read as an order is not folded into the vacancy before stage 2"
 
-        told = []
+        # Through the bot itself: the card reaches every DM subscriber.
+        sent_to, told = [], []
+
+        async def fake_send(chat_id, thread_id, text, markup=None):
+            sent_to.append((chat_id, thread_id, text))
+            return type("M", (), {"message_id": len(sent_to)})()
 
         async def catch(text):
             told.append(text)
 
-        saved = bot.alert, cfg.dry_run, bot._unbound_told
-        bot.alert, cfg.dry_run, bot._unbound_told = catch, False, {}
-        store.remove_target(-1006, 3)
+        vacancy = dict(ORDER, title="Go-разработчик в штат", tier="v", reject="vacancy")
+        saved = bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.list_subscribers
+        bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
         try:
-            for _ in range(2):
-                asyncio.run(bot.deliver(10**9, dict(ORDER, tier="v", reject="vacancy"), ["l"]))
+            asyncio.run(bot.deliver(10**9, vacancy, ["l"]))
+            assert [(c, t) for c, t, _ in sent_to] == [(u, 0) for u in store.list_subscribers()]
+            assert 4243 in [c for c, _, _ in sent_to], "a subscriber gets the vacancy in DM"
+            assert sent_to[0][2].startswith("💼 <b>Вакансия · Go-разработчик в штат</b>")
+            assert told == [], "it went somewhere: nothing to tell"
+            store.list_subscribers = list
+            for n in (1, 2):
+                asyncio.run(bot.deliver(10**9 + n, vacancy, ["l"]))
         finally:
-            bot.alert, cfg.dry_run, bot._unbound_told = saved
-        assert len(told) == 1 and "/bind vacancies" in told[0], \
-            "a vacancy that reaches no topic is said to the admins, once a day"
+            bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.list_subscribers = saved
+        assert len(told) == 1 and "/start" in told[0] and "/bind" not in told[0], \
+            "a card that reaches nobody is said to the admins, once a day"
     finally:
-        store.remove_target(-1006, 3)
-        store.remove_target(-1005, 7)
         store.remove_subscriber(4243)
 
-    with tempfile.TemporaryDirectory() as tmp:
-        path = f"{tmp}/old.db"
-        old = sqlite3.connect(path)
-        old.execute("CREATE TABLE targets (chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL"
-                    " DEFAULT 0, title TEXT, added_at INTEGER NOT NULL,"
-                    " PRIMARY KEY (chat_id, thread_id))")
-        old.execute("INSERT INTO targets VALUES (-1009, 2, 'Старая', 1)")
-        old.commit()
-        old.close()
-        with other_database(path):
-            assert [t["chat_id"] for t in store.list_targets("orders")] == [-1009], \
-                "a topic bound before vacancies had a feed was an order feed"
 
-
-def test_vacancies_in_russia_or_belarus_go_to_private_chats_only():
-    """The team offers no contractor to an employer hiring in Russia or
-    Belarus: such a vacancy goes where tier b goes, marked with the country,
-    and never to the vacancies' topic. Kazakhstan and orders are untouched."""
+def test_vacancies_in_russia_or_belarus_are_marked_and_reach_the_dm_subscribers():
+    """A vacancy hired in Russia or Belarus is headed with the country, and
+    goes where every other card goes: the DM subscribers. Kazakhstan and orders
+    are untouched."""
     answer = {}
 
     async def fake_json_call(model, system, user, check=None):
@@ -439,54 +422,34 @@ def test_vacancies_in_russia_or_belarus_go_to_private_chats_only():
                        "200000руб", "150000RUB", "100 000 RUR", "3000 BYN"):
             assert parsed(country=None, budget=budget)["market"] == "в рублях", budget
         assert "market" not in parsed(country="KZ", budget="300 000 ₽"), \
-            "rubles decide only when no country is named: Kazakhstan's go to the topic"
+            "rubles decide only when no country is named: Kazakhstan's is not marked"
         order = parsed(country="RU", reject=None, budget="30 000 ₽",
                        dev_evidence="Ищем Python-разработчика")
         assert order["tier"] == "a" and "market" not in order, "orders are not touched"
     finally:
         llm._json_call = saved
 
-    store.add_target(-1006, 3, "Команда / Вакансии", "vacancies")
     store.add_subscriber(4243)
-    sent, told = [], []
+    sent = []
 
-    async def fake_send(chat_id, thread_id, text, markup=None, silent=False):
+    async def fake_send(chat_id, thread_id, text, markup=None):
         sent.append((chat_id, text))
         return type("M", (), {"message_id": len(sent)})()
 
-    async def catch(text):
-        told.append(text)
-
-    saved = bot._send, bot.alert, cfg.dry_run, store.list_subscribers, bot._unbound_told
-    bot._send, bot.alert, cfg.dry_run, bot._unbound_told = fake_send, catch, False, {}
+    saved = bot._send, cfg.dry_run
+    bot._send, cfg.dry_run = fake_send, False
     try:
         vacancy = dict(ORDER, title="Python-разработчик", tier="v", reject="vacancy")
-        asyncio.run(bot.deliver(10**9, dict(vacancy, market="РФ"), ["l"]))
+        asyncio.run(bot.deliver(10**9 + 10, dict(vacancy, market="РФ"), ["l"]))
         chats = [c for c, _ in sent]
-        assert 4243 in chats and chats == store.list_subscribers(), "private chats only"
+        assert 4243 in chats and chats == store.list_subscribers(), "every DM subscriber"
         assert sent[0][1].startswith("💼 <b>Вакансия · РФ · Python-разработчик</b>"), sent[0][1]
         del sent[:]
-        asyncio.run(bot.deliver(10**9 + 1, vacancy, ["l"]))
-        assert [c for c, _ in sent] == [-1006], "any other vacancy: the topic only"
-        store.list_subscribers = list
-        for n in (2, 3):
-            asyncio.run(bot.deliver(10**9 + n, dict(vacancy, market="Беларусь"), ["l"]))
-        assert len(sent) == 1, "nobody in private, and still never the topic"
-        assert len(told) == 1 and "/start" in told[0] and "/bind" not in told[0], \
-            "a vacancy that reaches nobody in private is said to the admins, once a day"
+        asyncio.run(bot.deliver(10**9 + 11, vacancy, ["l"]))
+        assert [c for c, _ in sent] == store.list_subscribers(), "and any other vacancy alike"
     finally:
-        bot._send, bot.alert, cfg.dry_run, store.list_subscribers, bot._unbound_told = saved
-        store.remove_target(-1006, 3)
+        bot._send, cfg.dry_run = saved
         store.remove_subscriber(4243)
-
-
-def test_tier_b_stays_out_of_group_feeds():
-    store.add_target(-1005555555555, 7, "Команда / Заказы")
-    store.add_subscriber(4242)
-    assert (-1005555555555, 7) in bot._destinations("a")
-    assert (-1005555555555, 7) not in bot._destinations("b"), "doubtful cards never hit a feed"
-    assert (4242, 0) in bot._destinations("b"), "but they do reach a private chat"
-    store.remove_target(-1005555555555, 7)
 
 
 def test_render():
@@ -541,14 +504,13 @@ def test_render():
         "a long run of reposts costs links before it costs who wrote"
 
 
-def test_destinations_cover_threads_and_dms():
-    store.add_target(-1001234567890, 42, "Команда / Заказы")
-    store.add_target(-1009876543210, 0, "Группа без тем")
+def test_destinations_are_the_dm_subscribers():
     store.add_subscriber(777)
-    dests = bot._destinations()
-    assert (-1001234567890, 42) in dests, "topic must be addressed by thread id"
-    assert (-1009876543210, 0) in dests, "plain group posts with no thread id"
-    assert (777, 0) in dests, "DM subscribers still get a copy"
-
-    store.remove_target(-1001234567890, 42)
-    assert (-1001234567890, 42) not in bot._destinations()
+    try:
+        for tier in ("a", "b", "v"):
+            assert (777, 0) in bot._destinations(tier), tier
+            assert all(chat > 0 and thread == 0 for chat, thread in bot._destinations(tier)), \
+                "a DM, never a group or a topic"
+    finally:
+        store.remove_subscriber(777)
+    assert (777, 0) not in bot._destinations()

@@ -1,9 +1,8 @@
 """Queue consumer: batch classify -> parse -> dedup -> notify.
 
-Stage 2 tiers what it parses: tier A is a clean order and goes everywhere, tier B
-is doubtful and goes to private chats only, tier V is a staff vacancy and goes to
-the topics bound for vacancies only. Anything rejected for a reason in
-llm.DROP_REASONS is not delivered at all.
+Stage 2 tiers what it parses: tier A is a clean order, tier B is doubtful and
+tier V is a staff vacancy; each goes to the DM subscribers. Anything rejected
+for a reason in llm.DROP_REASONS is not delivered at all.
 
 Dedup runs twice, on purpose. The exact hash of the message is checked *before*
 the expensive model, because the repost that used to slip through is a message
@@ -392,8 +391,9 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
 
 
 def _carded(post: Post, order_id: int) -> None:
-    """Where the card went, to the journal: topics and DMs that have it. None
-    of either and no DRY_RUN is a card nobody saw. Never raises."""
+    """Where the card went, to the journal: the DMs that have it (and the
+    group topics, for a card an older version sent there). None of either and
+    no DRY_RUN is a card nobody saw. Never raises."""
     try:
         chats = [r["chat_id"] for r in store.list_deliveries(order_id)]
         card = {"topics": sum(c < 0 for c in chats), "dms": sum(c > 0 for c in chats)}

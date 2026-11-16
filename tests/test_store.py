@@ -7,8 +7,9 @@ import json
 import sqlite3
 
 from src.tgparser.core import pipeline, store
+from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.telegram import adapter as reader
-from tests.helpers import other_database, post
+from tests.helpers import ORDER, other_database, plain_all, post
 
 LEGACY_SCHEMA = """
 CREATE TABLE seen (tg_id INTEGER NOT NULL, msg_id INTEGER NOT NULL,
@@ -150,3 +151,112 @@ def test_retention_is_the_core_s_job_not_one_source_s():
             assert store.recent_orders(10 ** 9) == [], "and the stale order goes with it"
             assert store.list_deliveries(order_id) == [], \
                 "deliveries whose order is gone must not pile up"
+
+
+# Production's tables as the team's feed left them, before the product took
+# out the score, the drafts, the profile and the group topics.
+TEAM_FEED_SCHEMA = """
+CREATE TABLE seen (source TEXT NOT NULL, external_id TEXT NOT NULL, at INTEGER NOT NULL,
+                   PRIMARY KEY (source, external_id)) WITHOUT ROWID;
+CREATE TABLE subscribers (user_id INTEGER PRIMARY KEY, added_at INTEGER NOT NULL);
+CREATE TABLE targets (chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL DEFAULT 0,
+                      title TEXT, added_at INTEGER NOT NULL,
+                      kind TEXT NOT NULL DEFAULT 'orders', PRIMARY KEY (chat_id, thread_id));
+CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, norm TEXT NOT NULL,
+                     payload TEXT NOT NULL, links TEXT NOT NULL, created_at INTEGER NOT NULL,
+                     text_hash TEXT, client TEXT, text TEXT, pitched TEXT);
+CREATE TABLE deliveries (order_id INTEGER NOT NULL, chat_id INTEGER NOT NULL,
+                         thread_id INTEGER NOT NULL DEFAULT 0, message_id INTEGER NOT NULL,
+                         PRIMARY KEY (order_id, chat_id, thread_id));
+CREATE TABLE blocked (author TEXT PRIMARY KEY, name TEXT, by INTEGER NOT NULL, by_name TEXT,
+                      at INTEGER NOT NULL, order_id INTEGER);
+CREATE TABLE stats (day TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL,
+                    n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, source, kind)) WITHOUT ROWID;
+CREATE TABLE journal (id INTEGER PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL,
+                      at INTEGER NOT NULL, updated INTEGER NOT NULL, outcome TEXT NOT NULL,
+                      reason TEXT, note TEXT, post TEXT, stage1 TEXT, stage2 TEXT,
+                      order_id INTEGER, dup TEXT, tries INTEGER NOT NULL DEFAULT 0,
+                      score TEXT, reply TEXT, card TEXT, UNIQUE (source, external_id));
+"""
+
+
+def test_a_database_from_the_team_s_feed_opens_with_everything_in_it():
+    """Production's database as the team's feed left it — bound topics, an
+    order that was scored and drafted for and marked «Отписал», one an older
+    filter hid, the counters nothing writes now, a blocked author, the
+    journal's score and draft — opens, and nothing in it is lost or rewritten.
+    The topics are left where they are and never read."""
+    import tempfile
+
+    feed, now, today = "telegram:-1005", store.now(), store.day()
+    mark = {"by": 5, "name": "Ops", "at": now, "source": feed, "day": today}
+    scored = dict(ORDER, tier="a", source=feed, score={"n": 5, "summary": "ядро"},
+                  reply="Hi there! I'm Artem.")
+    hidden = dict(ORDER, role="Вакансия ниже порога", tier="v", reject="vacancy", source=feed,
+                  hidden="оценка 2 из 5", unjudged=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/team-feed.db"
+        old = sqlite3.connect(path)
+        old.executescript(TEAM_FEED_SCHEMA)
+        old.execute("INSERT INTO subscribers VALUES (4001, ?)", (now,))
+        old.executemany("INSERT INTO targets VALUES (?,?,?,?,?)", [
+            (-1005, 7, "Команда / Заказы", now, "orders"),
+            (-1006, 3, "Команда / Вакансии", now, "vacancies"),
+        ])
+        for norm, payload, pitched, text_hash in (("scored", scored, mark, "h-scored"),
+                                                  ("hidden", hidden, None, "h-hidden")):
+            old.execute(
+                "INSERT INTO orders (norm, payload, links, created_at, text_hash, client, text,"
+                " pitched) VALUES (?,?,?,?,?,?,?,?)",
+                (norm, json.dumps(payload, ensure_ascii=False), '["https://t.me/c/5/1"]', now,
+                 text_hash, None, "текст заказа", json.dumps(pitched) if pitched else None))
+        old.execute("INSERT INTO deliveries VALUES (1, -1005, 7, 11)")
+        old.execute("INSERT INTO blocked VALUES ('telegram:42', '@spam_bot', 7, 'Ops', ?, 1)",
+                    (now,))
+        counters = {"seen": 9, "passed": 4, "orders": 1, "vacancies": 1, "hidden": 1,
+                    "replies": 1, "pitched": 1, "failed": 1}
+        old.executemany("INSERT INTO stats VALUES (?,?,?,?)",
+                        [(today, feed, kind, n) for kind, n in counters.items()])
+        old.execute(
+            "INSERT INTO journal (source, external_id, at, updated, outcome, order_id, score,"
+            " reply, card) VALUES (?,?,?,?,?,?,?,?,?)",
+            (feed, "1", now, now, "order", 1, json.dumps({"model": "m", "result": {"n": 5}}),
+             json.dumps({"model": "m", "text": "Hi there!"}), json.dumps({"topics": 1, "dms": 1})))
+        old.commit()
+        old.close()
+
+        with other_database(path):
+            db = store.conn()
+            assert [tuple(r) for r in db.execute(
+                "SELECT chat_id, thread_id, kind FROM targets ORDER BY chat_id")] == \
+                [(-1006, 3, "vacancies"), (-1005, 7, "orders")], "the topics, rows and all"
+            assert bot._destinations("a") == bot._destinations("v") == [(4001, 0)], \
+                "and nothing is sent to them: the subscribers are the feed"
+            orders = {r["norm"]: store.get_order(r["id"]) for r in db.execute(
+                "SELECT id, norm FROM orders")}
+            assert len(store.last_orders(5)) == 2, "/last finds both"
+            assert json.loads(orders["scored"]["payload"]) == scored, "the payload as it was"
+            assert store.pitched(orders["scored"]["id"]) == mark, "and the mark on it"
+            assert store.list_deliveries(orders["scored"]["id"]), "and where it went"
+            assert store.blocked("telegram:42")["name"] == "@spam_bot"
+            assert store.stats_between(today, today)[feed] == counters, "every counter"
+            said = store.journal_row(feed, "1")
+            assert json.loads(said["score"])["result"] == {"n": 5} and \
+                json.loads(said["reply"])["text"] == "Hi there!", "the journal's history"
+
+            card = bot.render(scored, ["https://t.me/c/5/1"], mark)
+            assert "📨 Отписано: Ops" in card and "Hi there" not in card
+            assert "🙈 <i>Не доставлено: оценка 2 из 5</i>" in bot.render(hidden, []), \
+                "/last says why an older version kept it from every chat"
+            report = plain_all(bot.render_stats(
+                "Итоги", store.stats_between(today, today), {feed: "Команда"},
+                store.order_payloads(today, today), {}))
+            assert "скрыто фильтром 1" in report and "черновиков 1" in report, report
+            assert "не доставлено 1" in report, "old counters still read, under their names"
+
+            # The hidden order is no fold target: its repost gets a card.
+            assert store.order_by_hash("h-hidden", 86400, vacancy=True) is None
+            assert store.order_by_hash("h-scored", 86400, vacancy=False) == orders["scored"]["id"]
+            fresh = store.insert_order("fresh", dict(ORDER, tier="a"), ["l"], "h-fresh")
+            assert store.get_order(fresh) is not None, "and new orders go in as before"
+

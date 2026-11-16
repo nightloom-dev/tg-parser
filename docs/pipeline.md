@@ -62,9 +62,9 @@ no reject and no verbatim quote.
 `vacancy` is tier V instead: a staff role in IT — full-time, part-time, office
 or remote — is not work the team takes as it stands, but an employer looking
 for one is a client to offer a contractor. Its card opens with
-«💼 Вакансия» and goes to the topics bound with `/bind vacancies`, never to the
-orders' feed or a DM. With no such topic bound it is stored and counted and goes
-nowhere: `/status` says so, and the admins get a DM about it once a day. Putting `vacancy` back in `DROP_REASONS` turns
+«💼 Вакансия» and goes to the DM subscribers, like an order. With nobody
+subscribed it is stored and counted and goes nowhere: `/status` says so, and
+the admins get a DM about it once a day. Putting `vacancy` back in `DROP_REASONS` turns
 what stage 1's prompt says of vacancies back to what it was — always no — so
 stage 2 is not billed for them either. Dedup keeps to one side
 of that line: a vacancy repeats only a vacancy and an order only an order, since
@@ -84,15 +84,14 @@ in `DROP_REASONS` it is dropped as `vacancy`, like any other.) Both stages are
 still asked about it, since stage 2 is what tells a vacancy from a contract:
 the drop saves the topic, not the model calls.
 
-A vacancy hired in Russia or Belarus is not one the team offers a contractor
-to: it goes to private chats only, the way tier B does, and its card says why —
-«💼 Вакансия · РФ», «· Беларусь», or «· в рублях». Stage 2 names the country of
+A vacancy hired in Russia or Belarus is marked on its card —
+«💼 Вакансия · РФ», «· Беларусь», or «· в рублях» — and goes to the DM
+subscribers like any other; it used to be kept out of a group feed of
+vacancies, and the mark is what is left of that. Stage 2 names the country of
 the job market in `country` (the office, the labour law, the currency, the
 citizenship asked for — never the language of the post); a salary in rubles in
 `budget` decides only when it names no country. The countries are
 `llm.PRIVATE_MARKETS`. Kazakhstan and orders from any country are not touched.
-With nobody subscribed in private such a card is stored and goes nowhere, and
-the admins get a DM about it once a day.
 
 ## Reposts and duplicates
 

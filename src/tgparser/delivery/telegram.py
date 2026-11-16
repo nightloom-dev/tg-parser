@@ -5,13 +5,10 @@ feed, whichever platform an order was found on, so this is an output and
 not a source — the core reaches it through core.notify and never imports
 aiogram itself.
 
-Delivery fans out to two kinds of destination, rendered identically:
-  * group topics registered with /bind (chat_id + message_thread_id)
-  * direct chats of users who ran /start
-
-Tier decides which of the two a card reaches: a clean order goes to both, a
-doubtful one to private chats only, so the group feed stays readable without
-anything being thrown away.
+Delivery goes to the direct chats of users who ran /start: every order and
+every staff vacancy that passes the gates goes to every one of them, until
+cards are matched to each user's own settings. There are no group feeds: the
+product is a feed per person, not one a team reads together.
 
 The message an order was read from is a button that pulls it into the DM of
 whoever taps it: the text is long, and a shared feed does not turn into two
@@ -81,7 +78,8 @@ log = logging.getLogger(__name__)
 # shared configuration so that a deployment reading only Reddit still needs
 # exactly one Telegram secret — this one — and none of the reader's.
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-# Only these user ids may run /add, /remove, /bind, /unbind, /list, /stats.
+# Only these user ids may run /add, /remove, /list, /stats and the rest of
+# ADMIN_COMMANDS.
 ADMINS = config.ids("ADMIN_IDS")
 
 
@@ -216,7 +214,8 @@ def _head(payload: dict) -> str:
     """What the order is: the line a notification shows."""
     title = html.escape(_title(payload))
     if payload.get("tier") == "v":
-        # Why it came to a private chat and not the vacancies' topic.
+        # A vacancy hired in Russia or Belarus (llm.PRIVATE_MARKETS) says so
+        # up front: the reader decides whether it is theirs.
         market = f"{html.escape(str(m))} · " if (m := payload.get("market")) else ""
         return f"💼 <b>Вакансия · {market}{title}</b>"
     return f"<b>{title}</b>"
@@ -409,7 +408,7 @@ def _pages(lines: list[str]) -> list[str]:
     """Whole lines, packed into as few messages as Telegram's limit allows.
 
     For a list that has to arrive whole: _clip drops the tail, which for /list
-    with fifty subreddits was the chats, the topics and the hint underneath.
+    with fifty subreddits was the chats, the subscriptions and the hint underneath.
     """
     pages: list[list[str]] = [[]]
     size = 0
@@ -523,7 +522,7 @@ COUNTER_LABELS = (
     ("smart", "разобрано"),
     ("orders", "заказов"),
     ("maybe", "спорных"),
-    # Staff vacancies in IT, to their own topics: offered a contractor instead.
+    # Staff vacancies in IT: a card of their own, marked as a vacancy.
     ("vacancies", "вакансий"),
     # Of the three above, the ones an older version's filter stored and sent
     # nowhere. Nothing counts it now; the days before still show it.
@@ -811,8 +810,7 @@ def _overview(
 
     blocks.append(
         InputRichBlockFooter(
-            text="Заказы уходят в привязанные ветки и в личку, спорные — только в личку, "
-            "вакансии — только в ветки для вакансий. "
+            text="Заказы, спорные и вакансии уходят подписчикам в личку. "
             "«Отписали» — заказы с нажатой «Отписал», по дню, когда заказ пришёл."
             + (f" {note}" if note else "")
         )
@@ -999,17 +997,9 @@ def _plain(node: object) -> str:
 # --- delivery ----------------------------------------------------------------
 
 def _destinations(tier: str = "a") -> list[tuple[int, int]]:
-    """(chat_id, thread_id) pairs. thread_id 0 means no topic.
-
-    Tier B never reaches a bound group: those feeds are read by a whole team, and
-    a doubtful card there costs more attention than it saves. Tier V — a staff
-    vacancy — goes to the topics bound with /bind vacancies and nowhere else."""
-    if tier == "v":
-        return [(t["chat_id"], t["thread_id"]) for t in store.list_targets("vacancies")]
-    dests = ([(t["chat_id"], t["thread_id"]) for t in store.list_targets("orders")]
-             if tier == "a" else [])
-    dests += [(uid, 0) for uid in store.list_subscribers()]
-    return dests
+    """(chat_id, thread_id) pairs: every DM subscriber, thread 0. Orders and
+    staff vacancies alike, until cards are matched to each user's settings."""
+    return [(uid, 0) for uid in store.list_subscribers()]
 
 
 async def _send(
@@ -1030,22 +1020,18 @@ async def _send(
         await asyncio.sleep(exc.retry_after + 1)
         return await _send(chat_id, thread_id, text, markup)
     except TelegramForbiddenError:
-        # Blocked, kicked, or the topic was deleted: stop trying forever.
+        # The bot was blocked in a DM, or kicked from a group a command was
+        # answered in: stop trying forever.
         log.warning("dropping unreachable destination %s/%s", chat_id, thread_id)
-        # Both, then one alert — and only when something was actually dropped.
-        # That condition is also what bounds the recursion: alert() sends through
+        # One alert, and only when a subscriber was actually dropped. That
+        # condition is also what bounds the recursion: alert() sends through
         # this same function, so an admin who blocked the bot would otherwise
         # drop themselves, alert about it, drop themselves again, for ever.
-        gone = store.remove_target(chat_id, thread_id)
-        gone = store.remove_subscriber(chat_id) or gone
-        if gone:
-            where = f"{chat_id}/{thread_id}" if thread_id else str(chat_id)
+        if store.remove_subscriber(chat_id):
             await alert(
-                f"⚠️ <b>Отвалилась доставка</b>\nTelegram отказал в отправке в "
-                f"<code>{where}</code>, привязка снята. Бота выгнали из группы, "
-                "удалили ветку или заблокировали в личке.\n\n"
-                "Вернуть: /bind внутри нужной ветки, /bind vacancies — если это "
-                "была ветка вакансий."
+                f"⚠️ <b>Отвалилась доставка</b>\nTelegram отказал в отправке в личку "
+                f"<code>{chat_id}</code>, подписка снята: бота заблокировали.\n\n"
+                "Вернуть: /start в личке с ботом."
             )
     except TelegramBadRequest:
         log.exception("send failed for %s/%s", chat_id, thread_id)
@@ -1084,7 +1070,7 @@ async def _answer_rich(m: Message, content: list | str) -> None:
 
 
 async def alert(text: str) -> None:
-    """Operational trouble, to the admins only — never to an order feed.
+    """Operational trouble, to the admins only — never to a subscriber.
 
     Delivery failures here are swallowed on purpose: an alert that cannot be
     sent must not take down the caller that was already reporting a problem.
@@ -1105,11 +1091,6 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     mark, ban = store.pitched(order_id), _ban(payload)
     text = render(payload, links, mark, ban)
     tier = payload.get("tier", "a")
-    # A vacancy in Russia or Belarus (llm.PRIVATE_MARKETS) goes where tier b
-    # goes, private chats only: the team offers it no contractor, and the
-    # vacancies' topic is read by all of it.
-    private = tier == "v" and payload.get("market")
-    route = "b" if private else tier
     markup = _keyboard(order_id, payload, links, mark, ban)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
@@ -1118,7 +1099,7 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     # A card finished after a restart (pipeline._resume) may already be in some
     # of these: they keep the one they have rather than get a second.
     already = {(r["chat_id"], r["thread_id"]) for r in store.list_deliveries(order_id)}
-    for chat_id, thread_id in _destinations(route):
+    for chat_id, thread_id in _destinations(tier):
         if (chat_id, thread_id) in already:
             continue
         msg = await _send(chat_id, thread_id, text, markup)
@@ -1133,42 +1114,28 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     if sent:
         log.info("order %s (tier %s) sent to %d destination(s)", order_id, tier, sent)
     elif not already:
-        # Everything upstream worked and the card went nowhere. Tier b has no
-        # group feed by design, so an operator with no private /start gets
-        # silence that looks exactly like "no orders today".
-        log.warning(
-            "order %s (tier %s) reached no destination — %s", order_id, tier,
-            "/bind vacancies in a topic" if route == "v" else
-            "/start in private" if route == "b" else "/bind a topic or /start in private",
-        )
-        if tier == "v":
-            await _vacancies_unbound(private=route == "b")
+        # Everything upstream worked and the card went nowhere: with nobody
+        # subscribed, silence looks exactly like "no orders today".
+        log.warning("order %s (tier %s) reached no destination — /start in private",
+                    order_id, tier)
+        await _nobody_subscribed()
 
 
-# The day the admins were last told cards have nowhere to go, per kind: the
-# vacancies' topic (False), the private chats a vacancy in PRIVATE_MARKETS goes
-# to (True). In memory: a restart may say it once more that day, which is
-# cheaper than a column.
-_unbound_told: dict[bool, str] = {}
+# The day the admins were last told cards have nowhere to go. In memory: a
+# restart may say it once more that day, which is cheaper than a column.
+_unsent_told: str | None = None
 
 
-async def _vacancies_unbound(private: bool = False) -> None:
-    """A vacancy card that reached nobody, said to the admins once a day: the
-    log alone is nobody's, and every card after this one goes nowhere too."""
-    if _unbound_told.get(private) == (today := store.day()):
+async def _nobody_subscribed() -> None:
+    """A card that reached nobody, said to the admins once a day: the log
+    alone is nobody's, and every card after this one goes nowhere too."""
+    global _unsent_told
+    if _unsent_told == (today := store.day()):
         return
-    _unbound_told[private] = today
-    if private:
-        await alert(
-            "⚠️ <b>Вакансиям РФ и Беларуси некуда идти</b>\nОни уходят только в личку, "
-            "а там никто не подписан: карточки сохраняются, но никуда не уходят.\n\n"
-            "Напиши боту /start в личке."
-        )
-        return
+    _unsent_told = today
     await alert(
-        "⚠️ <b>Вакансиям некуда идти</b>\nНи одна ветка не привязана через "
-        "/bind vacancies: карточки вакансий сохраняются, но никуда не уходят.\n\n"
-        "Привяжи ветку или верни vacancy в DROP_REASONS."
+        "⚠️ <b>Карточкам некуда идти</b>\nНикто не подписан в личке: заказы и "
+        "вакансии сохраняются, но никуда не уходят.\n\nНапиши боту /start в личке."
     )
 
 
@@ -1236,11 +1203,7 @@ async def _sleep_until_recap() -> None:
 
 
 async def recap_loop() -> None:
-    """Yesterday's numbers, once a morning, to private chats only.
-
-    Bound group topics are order feeds — a daily report there is noise for
-    everyone except the one admin who asked for it, so they are skipped.
-    """
+    """Yesterday's numbers, once a morning, to the DM subscribers."""
     while True:
         await _sleep_until_recap()
         try:
@@ -1435,7 +1398,7 @@ PUBLIC_COMMANDS = (
 )
 ADMIN_COMMANDS = (
     ("status", "живы ли источники и модели"),
-    ("list", "[telegram | reddit | hn | mail] — источники, ветки, подписки"),
+    ("list", "[telegram | reddit | hn | mail] — источники и подписки"),
     ("stats", "[дней | telegram | reddit | hn | mail | ключ | дни] — что разобрано"),
     ("llm", "[дней] — модели: кто отвечает, кто на паузе, сколько ушло в резерв"),
     ("logs", "[сервис] — последние строки лога"),
@@ -1446,8 +1409,6 @@ ADMIN_COMMANDS = (
     ("block", "ключ | id | @юзернейм … — заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя — разблокировать автора"),
-    ("bind", "[vacancies] — привязать ветку к заказам или к вакансиям (внутри ветки)"),
-    ("unbind", "отвязать ветку"),
 )
 
 
@@ -1458,9 +1419,8 @@ def help_text(admin: bool) -> str:
     out = [
         "<h3>🤖 Что умеет бот</h3>",
         "<p>Бот ищет заказы в подключённых источниках и присылает карточки.</p>",
-        "<p>Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
-        "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые, "
-        "а вакансии в штат — только в ветки для вакансий.</p>",
+        "<p>Сюда приходят заказы и вакансии в штат, прошедшие фильтр, и спорные — "
+        "те, что не прошли строгий фильтр, но выбрасывать их рано.</p>",
     ]
     out += [
         "<h4>Кнопки под карточкой</h4>",
@@ -1574,62 +1534,6 @@ async def cmd_stop(m: Message) -> None:
     store.remove_subscriber(m.chat.id)
     # Not "отписан": «Отписал» is the button that says somebody wrote to a client.
     await m.answer("Подписка выключена: заказы сюда больше не приходят. Включить снова — /start.")
-
-
-# What /bind takes, by feed: the word after it, and what the topic gets.
-BIND_FEEDS = {"": ("orders", "заказы"), "orders": ("orders", "заказы"),
-              "vacancies": ("vacancies", "вакансии")}
-
-
-@dp.message(Command("bind"))
-async def cmd_bind(m: Message, command: CommandObject) -> None:
-    """Run inside the target topic — chat and thread ids are read off the message.
-    `/bind vacancies` makes it the vacancies' feed instead of the orders'."""
-    if not await _admin_only(m):
-        return
-    if (feed := BIND_FEEDS.get((command.args or "").strip().lower())) is None:
-        await m.answer("Ветка для заказов — /bind, для вакансий — /bind vacancies.")
-        return
-    kind, what = feed
-    if m.chat.type == ChatType.PRIVATE:
-        await m.answer("Отправь /bind внутри нужной ветки группы.")
-        return
-    # is_topic_message guards the forum case: in a plain group message_thread_id
-    # is also set on replies, and binding to one would post into nowhere.
-    thread_id = m.message_thread_id or 0 if m.is_topic_message else 0
-    where = f"ветка {thread_id}" if thread_id else "группа целиком"
-    into = f"в ветку {thread_id}" if thread_id else "в эту группу"
-    # Prove the bot can post here before promising that it will. "Привязано"
-    # used to mean "written down": the first card then failed and _send dropped
-    # the binding silently, so the feed simply never started.
-    if await _send(m.chat.id, thread_id, f"Проверка связи — сюда пойдут {what}.") is None:
-        await m.answer(
-            f"Не привязано: не могу писать {into}. Дай боту право отправлять "
-            f"сообщения в этой ветке и повтори /bind{' vacancies' if kind == 'vacancies' else ''}."
-        )
-        return
-    title = m.chat.title or str(m.chat.id)
-    # A topic carries one feed, so binding it to the other takes it off the
-    # first: said out loud, or an orders topic stops getting orders unannounced.
-    was = next((t["kind"] for t in store.list_targets()
-                if (t["chat_id"], t["thread_id"]) == (m.chat.id, thread_id)), None)
-    added = store.add_target(m.chat.id, thread_id, title, kind)
-    if added and was is not None:
-        gone = next(label for k, label in BIND_FEEDS.values() if k == was)
-        await m.answer(f"Перепривязано: {where} — теперь {what}, {gone} сюда больше не придут.")
-        return
-    await m.answer(f"{'Привязано' if added else 'Уже привязано'}: {where}, {what}.")
-
-
-@dp.message(Command("unbind"))
-async def cmd_unbind(m: Message) -> None:
-    if not await _admin_only(m):
-        return
-    if m.chat.type == ChatType.PRIVATE:
-        await m.answer("Отправь /unbind внутри привязанной ветки.")
-        return
-    removed = store.remove_target(m.chat.id, m.message_thread_id or 0 if m.is_topic_message else 0)
-    await m.answer("Отвязано." if removed else "Эта ветка не была привязана.")
 
 
 # Between two sources of one /add: about the pace of typing them by hand. A
@@ -1908,8 +1812,12 @@ def status_lines() -> list[str]:
     # to a paused one is the backlog, not the traffic. The details are /llm's.
     chains, trouble = _chains()
     out += ["<h4>🧠 Модели</h4>", _ul(chains), _ul(trouble), "<p>Подробно — /llm</p>"]
-    out.append(f"<p>📤 Привязок: {len(store.list_targets())} · "
-               f"подписок: {len(store.list_subscribers())}</p>")
+    # Nobody subscribed is every card stored, counted and sent to nobody,
+    # which otherwise only the log says.
+    readers = len(store.list_subscribers())
+    out.append(f"<p>📤 Подписок в личке: {readers}"
+               + (" · ⚠️ карточкам некуда идти: /start в личке" if not readers else "")
+               + "</p>")
     settings = [
         f"источники: {e(', '.join(cfg.sources))}",
         f"DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
@@ -1917,11 +1825,7 @@ def status_lines() -> list[str]:
         # is ignored there, and showing it here would report a gate that is off.
         f"не доставляются: {e(', '.join(sorted(llm.DROP_REASONS))) or '—'}"
         + (f" · не понял: {e(', '.join(sorted(ignored)))}"
-           if (ignored := cfg.drop_reasons - llm.DROP_REASONS) else "")
-        # Delivered and bound nowhere: every one is stored, counted and sent to
-        # nobody, which otherwise only the log says.
-        + (" · ⚠️ вакансиям некуда идти: /bind vacancies в нужной ветке"
-           if "vacancy" not in llm.DROP_REASONS and not store.list_targets("vacancies") else ""),
+           if (ignored := cfg.drop_reasons - llm.DROP_REASONS) else ""),
         f"итоги дня в {cfg.recap_hour}:00 ({e(cfg.recap_tz)})",
         # Values, never secrets: this message lands in a chat that outlives it.
         "ключи: " + " · ".join(f"{name} {_secret(value)}" for name, value in _secrets()),
@@ -2391,7 +2295,7 @@ def _list_parts(lines: list[str]) -> list[list[str]]:
 
 @dp.message(Command("list"))
 async def cmd_list(m: Message, command: CommandObject) -> None:
-    """One message per platform, then the topics and subscriptions.
+    """One message per platform, then the subscriptions.
 
     Twenty chats and fifty subreddits in one list buried each under the other;
     `/list reddit` shows that platform alone.
@@ -2427,17 +2331,7 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
                    if last else "")
             )
     if not wanted:
-        targets = store.list_targets()
-        messages.append(
-            f"<h3>Ветки ({len(targets)})</h3>"
-            + (_ul(
-                f"{html.escape(t['title'] or str(t['chat_id']))} · <code>{t['chat_id']}</code>"
-                + (f" · ветка {t['thread_id']}" if t["thread_id"] else "")
-                + (" · вакансии" if t["kind"] == "vacancies" else "")
-                for t in targets
-            ) or "<p>— пусто</p>")
-            + f"<p><b>Личные подписки:</b> {len(store.list_subscribers())}</p>"
-        )
+        messages.append(f"<p><b>Личные подписки:</b> {len(store.list_subscribers())}</p>")
     # A message per platform, or more than one for a long list: three hundred
     # subreddits are two, and put above the chats they would bury them.
     for page in messages:

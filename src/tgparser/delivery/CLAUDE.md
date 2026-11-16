@@ -25,8 +25,9 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies) and
   admin commands are published only to each admin's own chat, never to a
   group. A new command goes into one of the two and into the Commands table
   in bot.md, with who may use it.
-- **Alerts go to the admins only,** never to a bound topic, and a failed alert
-  is logged rather than raised.
+- **Cards go to the DM subscribers** (`store.list_subscribers`); there are no
+  group feeds. **Alerts go to the admins only,** and a failed alert is logged
+  rather than raised.
 - **`DRY_RUN`:** cards, card edits, the recap and alerts go to the log
   instead of Telegram; commands still answer.
 - **A card button carries what it offers** (`pitch:<id>:1` or `:0`,

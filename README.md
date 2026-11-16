@@ -2,7 +2,7 @@
 
 Order-hunting aggregator. Several platforms are read in parallel, a two-stage
 LLM pipeline picks out real client orders, and a Telegram bot delivers each one
-to a group topic and to team members' DMs.
+to the DMs of whoever subscribed with `/start`.
 
 Four sources share the full pipeline — Telegram chats over MTProto,
 subreddits off Reddit's own Atom feed, the monthly Hacker News hiring threads
@@ -15,10 +15,9 @@ one normalised post, one classifier, one strict gate, one dedup ledger, one feed
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
 shaped through, staff vacancies in IT included. Stage 2 is the strict gate: a
-clean order goes to the group feed and to DMs, a doubtful one goes to DMs only,
-a staff vacancy goes to a topic of its own — the team offers that employer a
-contractor instead of a hire; one hired in Russia or Belarus goes to DMs
-only — and anything it rejects as not work we take
+clean order, a doubtful one and a staff vacancy each make a card for the DM
+subscribers — a vacancy's card says so, and marks one hired in Russia or
+Belarus — and anything it rejects as not work we take
 (self-promo, ads, digests, bait, non-dev roles, a staff vacancy that is only a
 title, as LinkedIn's alerts list them) is counted in `/stats` but never
 delivered.

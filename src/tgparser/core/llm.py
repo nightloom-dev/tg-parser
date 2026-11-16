@@ -228,16 +228,16 @@ def _remember(system: str) -> str:
 REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
 
 # Reasons that mean "not work we take": dropped outright, never delivered — by
-# default every one but `vacancy`, which is tier `v` and its own feed (see
+# default every one but `vacancy`, which is tier `v`, a vacancy's card (see
 # tier). Override with DROP_REASONS in the environment; the
 # filtering happens here because this is where the reasons themselves are
 # defined, so a typo in the variable is ignored rather than silently disabling
 # a gate.
 DROP_REASONS = frozenset(x for x in cfg.drop_reasons if x in REJECT_REASONS)
 
-# Staff vacancies the team does not offer a contractor to: hired in Russia or
-# Belarus. Their cards go to private chats only, never the vacancies' topics,
-# marked with the name here. Orders from these countries are not touched.
+# Staff vacancies hired in Russia or Belarus: their cards are headed with the
+# name here, so the reader sees it before anything else. Orders from these
+# countries are not touched.
 PRIVATE_MARKETS = {"RU": "РФ", "BY": "Беларусь"}
 # What a model in the chain writes instead of the code it was asked for.
 _COUNTRY_NAMES = {"RUS": "RU", "RUSSIA": "RU", "РОССИЯ": "RU", "РФ": "RU",
@@ -253,7 +253,7 @@ def _market(data: dict) -> str | None:
 
     "country" is taken as a model writes it: a code, a name, a list of them. A
     salary in rubles decides only when it names none: a vacancy in Almaty paid
-    in rubles is Kazakhstan's, and Kazakhstan's go to the topic."""
+    in rubles is Kazakhstan's, and Kazakhstan's is not marked."""
     raw = data.get("country")
     named = [str(c).strip().upper() for c in (raw if isinstance(raw, list) else [raw]) if c]
     for code in named:
@@ -274,9 +274,8 @@ def _flat(text: str) -> str:
 
 
 def tier(data: dict, haystack: str) -> str:
-    """'a' for the clean feed, 'b' for everything doubtful, 'v' for a staff
-    vacancy: the topics bound with /bind vacancies and nowhere else — the team
-    offers that employer a contractor instead of a hire.
+    """'a' for a clean order, 'b' for everything doubtful, 'v' for a staff
+    vacancy, a card of its own kind.
 
     Nothing is dropped here — stage 1 already runs recall-first, and a rejected
     message still goes to the operator's private chat. The verbatim quote is the
