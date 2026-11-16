@@ -1,0 +1,547 @@
+"""What the checks share: posts and orders, fake providers, feeds, mailboxes
+and chats, and the patches every check runs under.
+
+Run through test_pipeline.py at the repo root.
+"""
+
+import asyncio
+import contextlib
+import json
+import pathlib
+import random
+import re
+import sqlite3
+from collections import Counter
+from datetime import UTC, datetime
+
+import httpx2
+import openai
+
+from src.tgparser.core import llm, notify, pipeline, store
+from src.tgparser.core.config import cfg
+from src.tgparser.core.models import Post
+from src.tgparser.delivery import telegram as bot
+from src.tgparser.sources.hn import threads as hn_threads
+from src.tgparser.sources.reddit import adapter as reddit
+from src.tgparser.sources.reddit import store as reddit_store
+from src.tgparser.sources.telegram import adapter as reader
+
+# The Telegram reader as the registry builds it, minus the network.
+tg = reader.TelegramSource()
+
+
+def post(source: str, external_id: str, text: str, url: str, author: str | None = None) -> Post:
+    """A normalised post, the way an adapter hands one over."""
+    return Post(source=source, external_id=external_id, text=text, url=url, author=author)
+
+
+@contextlib.contextmanager
+def other_database(path: str):
+    """Point store.connect() at a file on disk for the duration of one test.
+
+    connect() closes whatever it replaces, and what it would replace here is
+    the in-memory database every other check shares — so the global
+    is unbound first and put back afterwards.
+    """
+    saved_conn, saved_path = store._db, cfg.db_path
+    cfg.db_path = path
+    del store._db
+    try:
+        store.connect()
+        yield
+    finally:
+        store._db.close()
+        cfg.db_path, store._db = saved_path, saved_conn
+
+
+ORDER = {
+    "role": "Backend-разработчик",
+    "stack": ["Python", "FastAPI", "PostgreSQL"],
+    "budget": "1500$",
+    "description": "Нужно допилить REST API интернет-магазина и покрыть тестами.",
+    "red_flags": ["сроки не названы"],
+    "client": "@someclient",
+}
+
+
+OTHER = {"role": "UI/UX дизайнер", "stack": ["Figma"], "description": "Редизайн лендинга клиники."}
+
+
+# These tests share one in-memory database and the module under test is the one
+# that collapses similar orders, so anything that must stay a separate order has
+# to actually read like one.
+BOT_ORDER = {
+    "role": "Разработчик Telegram-ботов",
+    "stack": ["aiogram", "ЮKassa"],
+    "description": "Бот приёма платежей с админкой и выгрузкой заявок в Google Sheets.",
+}
+SHOP_ORDER = {
+    "role": "Верстальщик",
+    "stack": ["HTML", "CSS"],
+    "description": "Сверстать пять статических страниц по макету в Figma, адаптив.",
+}
+
+
+REAL = """Нужен телеграм-бот на python с оплатой через юкассу, бюджет 40к, срок 2 недели."""
+
+
+# --- stage 3: the score -------------------------------------------------------
+
+SOLIDITY = {
+    "role": "Solidity-разработчик",
+    "stack": ["Solidity", "Hardhat"],
+    "description": "Стейкинг-контракт ERC-20 с таймлоком: написать, покрыть тестами, задеплоить.",
+}
+STAKING = "Нужен стейкинг-контракт ERC-20 на Solidity с таймлоком, тесты и деплой, бюджет 2000$."
+
+
+@contextlib.contextmanager
+def profile_dir(team: str, portfolio: str | None = None):
+    """A throwaway PROFILE_DIR, so no check depends on what the team wrote."""
+    import tempfile
+    saved = cfg.profile_dir
+    with tempfile.TemporaryDirectory() as d:
+        (pathlib.Path(d) / "team.md").write_text(team, encoding="utf-8")
+        if portfolio is not None:
+            (pathlib.Path(d) / "portfolio.md").write_text(portfolio, encoding="utf-8")
+        cfg.profile_dir = d
+        try:
+            yield
+        finally:
+            cfg.profile_dir = saved
+
+
+# --- a provider that is down -------------------------------------------------
+
+def api_error(status: int, body: object = None, headers: dict | None = None) -> openai.APIStatusError:
+    """A provider's error, the way the openai SDK raises it."""
+    request = httpx2.Request("POST", "https://llm.test/v1/chat/completions")
+    response = httpx2.Response(status, request=request, headers=headers or {})
+    kind = {400: openai.BadRequestError, 401: openai.AuthenticationError,
+            403: openai.PermissionDeniedError, 429: openai.RateLimitError}.get(status)
+    kind = kind or (openai.InternalServerError if status >= 500 else openai.APIStatusError)
+    return kind(f"Error code: {status} - {body}", response=response, body=body)
+
+
+def answered(content: object):
+    return type("R", (), {"choices": [type("C", (), {
+        "message": type("M", (), {"content": content})})]})
+
+
+def moderated() -> openai.PermissionDeniedError:
+    return api_error(403, {"error": {"code": 403, "message": "Input flagged", "metadata": {
+        "reasons": ["violence"], "flagged_input": "...", "provider_name": "x"}}})
+
+
+def paused() -> list[str]:
+    return [model for model, _, down in llm.state() if down]
+
+
+@contextlib.contextmanager
+def provider(create, retry_min: float = 0.01, retry_max: float = 0.05):
+    """llm.client answering through `create`, the outage state of a fresh
+    process, retries in hundredths of a second, and the alerts in a list."""
+    class Fake:
+        class chat:
+            class completions:
+                pass
+
+    Fake.chat.completions.create = staticmethod(create)
+    alerts: list[str] = []
+
+    async def fake_alert(text):
+        alerts.append(text)
+
+    saved = llm.client, cfg.llm_retry_min, cfg.llm_retry_max, notify.alert
+    # The event waiting calls wake on belongs to the loop it was made in, and
+    # every check runs in a new one: fresh gates on the way in, and none left
+    # on the way out.
+    llm.client = lambda *_: Fake
+    fresh_gates()
+    cfg.llm_retry_min, cfg.llm_retry_max, notify.alert = retry_min, retry_max, fake_alert
+    try:
+        yield alerts
+    finally:
+        llm.client, cfg.llm_retry_min, cfg.llm_retry_max, notify.alert = saved
+        fresh_gates()
+
+
+def fresh_gates() -> None:
+    """Every model's standing forgotten, and the reserve's with it."""
+    llm._gates.clear()
+    llm._on_reserve.clear()
+    llm._reserve.update(told=False, answers=0)
+    llm._alarms.clear()
+    llm._changes = None
+
+
+@contextlib.contextmanager
+def quick_pipeline():
+    """pipeline.run() at test speed, and none of its state left behind."""
+    saved = cfg.classify_wait
+    cfg.classify_wait = 0.01
+    try:
+        yield
+    finally:
+        cfg.classify_wait = saved
+        pipeline._arrived = pipeline._wake = None
+        pipeline._running.clear()
+        pipeline._marks.clear()
+
+
+def stage_1_answers_all(kw) -> object:
+    """Stage 1 saying yes to every message in the batch it was sent."""
+    return answered(json.dumps({"ids": list(range(kw["messages"][1]["content"].count("### ")))}))
+
+
+async def _settle(check, seconds: float = 10.0) -> None:
+    for _ in range(int(seconds / 0.01)):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("never settled")
+
+
+async def _restart(worker: asyncio.Task | None = None) -> asyncio.Task:
+    """What a stop does to the pipeline: every task of it gone, mid-await.
+    Then a fresh start."""
+    here = asyncio.current_task()
+    tasks = [t for t in asyncio.all_tasks() if t is not here]
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    return asyncio.create_task(pipeline.run())
+
+
+def queued(source: str) -> list[sqlite3.Row]:
+    return store.conn().execute(
+        "SELECT * FROM pending WHERE source = ? ORDER BY id", (source,)
+    ).fetchall()
+
+
+# --- a chain of models ---------------------------------------------------------
+
+def plain_all(reports: list[list]) -> str:
+    return "\n\n".join(bot._plain(blocks) for blocks in reports)
+
+
+# --- reddit ------------------------------------------------------------------
+
+# One `/r/forhire+slavelabour/new.rss`, trimmed to two entries and otherwise as
+# Reddit writes it: the body escaped twice, `updated` later than `published`,
+# the feed's own category naming the whole multireddit and each entry's naming
+# the one subreddit it came from.
+FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+<category term="forhire+slavelabour" label="r/forhire+slavelabour"/>
+<updated>2026-09-19T08:31:00+00:00</updated>
+<id>/r/forhire+slavelabour/new/.rss</id>
+<link rel="self" href="https://www.reddit.com/r/forhire+slavelabour/new.rss" type="application/atom+xml"/>
+<title>newest submissions : forhire+slavelabour</title>
+<entry>
+  <author><name>/u/someclient</name><uri>https://www.reddit.com/user/someclient</uri></author>
+  <category term="forhire" label="r/forhire"/>
+  <content type="html">&lt;!-- SC_OFF --&gt;&lt;div class="md"&gt;&lt;p&gt;Need a REST API &amp;amp; a small admin panel.&lt;/p&gt; &lt;p&gt;Budget 2000 USD.&lt;br/&gt; DM me.&lt;/p&gt;&lt;/div&gt;&lt;!-- SC_ON --&gt;</content>
+  <id>t3_1abc2de</id>
+  <link href="https://www.reddit.com/r/forhire/comments/1abc2de/hiring_django_dev/"/>
+  <updated>2026-09-19T09:00:00+00:00</updated>
+  <published>2026-09-19T08:30:00+00:00</published>
+  <title>[Hiring] Django dev for a 3-week build</title>
+</entry>
+<entry>
+  <author><name>/u/otherclient</name></author>
+  <category term="slavelabour" label="r/slavelabour"/>
+  <content type="html">&lt;div class="md"&gt;&lt;p&gt;Нужен бот с оплатой. $50.&lt;/p&gt;&lt;/div&gt;</content>
+  <id>t3_zz9top</id>
+  <link href="https://www.reddit.com/r/slavelabour/comments/zz9top/task_telegram_bot/"/>
+  <updated>2026-09-19T08:31:00+00:00</updated>
+  <published>2026-09-19T08:31:00+00:00</published>
+  <title>[TASK] Telegram bot</title>
+</entry>
+</feed>
+"""
+
+
+class FakeFeed:
+    """rss.Reddit, minus Reddit. Its retries are tested separately. A list is
+    the whole listing, served a page at a time the way Reddit serves it: `after`
+    an entry that is not in it is an empty page."""
+
+    url = "https://www.reddit.com/r/forhire+slavelabour/new.rss"
+
+    def __init__(self, outcome, errors=None):
+        self.outcome = outcome
+        self.subreddits = ()
+        self.asked: list[tuple[str, ...]] = []
+        self.after: list[str] = []
+        # What rss.Reddit counts per failed attempt, retries included.
+        self.errors = Counter(errors or {})
+
+    async def entries(self, after=""):
+        self.asked.append(self.subreddits)
+        self.after.append(after)
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        ids = [row.get("id") for row in self.outcome]
+        if after and after not in ids:
+            return []
+        start = ids.index(after) + 1 if after else 0
+        return self.outcome[start:start + reddit.LIMIT]
+
+
+@contextlib.contextmanager
+def subreddits(*names: str, at: int = 0):
+    """The subreddit list for the length of one test, put back afterwards —
+    every check shares one database. `at` is when they were added, which is
+    also the floor a post has to be newer than."""
+    saved = reddit_store.subreddits()
+    conn = store.conn()
+    conn.execute("DELETE FROM reddit_subs")
+    conn.commit()
+    for name in names:
+        reddit_store.add(name, at)
+    try:
+        yield
+    finally:
+        conn.execute("DELETE FROM reddit_subs")
+        conn.commit()
+        for name, added_at in saved.items():
+            reddit_store.add(name, added_at)
+
+
+def iso(at: float) -> str:
+    return datetime.fromtimestamp(at, UTC).isoformat()
+
+
+def drain() -> list[Post]:
+    """Everything the sources queued, taken off the queue as the pipeline would."""
+    rows = store.pending(10**6)
+    store.done(row["id"] for row in rows)
+    return [pipeline._load(row["post"]) for row in rows]
+
+
+# --- forum mailbox -----------------------------------------------------------
+
+# A Discourse notification as it actually arrives: the post in markdown, then
+# the signature block that is identical on every letter.
+N8N_BODY = """Hi everyone,
+
+We run a self-hosted n8n on Hetzner behind Caddy and need someone to move the
+queue over to Redis and push finished orders into Postgres over a webhook.
+
+Long-term, paid hourly.
+
+---
+
+[Visit Topic](https://community.n8n.io/t/need-help/12345/1) or reply to this email to respond.
+
+To unsubscribe from these emails, [click here](https://community.n8n.io/email/unsubscribe/abc).
+"""
+
+
+def letter(body: str = N8N_BODY, **over) -> bytes:
+    """One forum letter. Keyword names are header names with dashes spelled as
+    underscores; a None value removes that header entirely."""
+    headers = {
+        "Date": "Sat, 20 Sep 2026 09:12:00 +0000",
+        "From": "n8n Community <noreply@community.n8n.io>",
+        "To": "nightloom@example.com",
+        "Subject": "[n8n Community] [Jobs] Need help moving the n8n queue to Redis",
+        "Message-Id": "<topic/12345/67890@community.n8n.io>",
+        "List-Id": "n8n Community | Jobs <jobs.community.n8n.io>",
+        "List-Archive": "<https://community.n8n.io/t/need-help/12345>",
+        "X-Discourse-Post-Id": "67890",
+        "X-Discourse-Post-Number": "1",
+        "X-Discourse-Topic-Id": "12345",
+        "X-Discourse-Category": "Jobs",
+        "X-Discourse-Sender": "acme_ops",
+        "Content-Type": 'text/plain; charset="UTF-8"',
+    }
+    for key, value in over.items():
+        name = "-".join(word.capitalize() for word in key.split("_"))
+        if value is None:
+            headers.pop(name, None)
+        else:
+            headers[name] = value
+    raw = "\r\n".join(f"{k}: {v}" for k, v in headers.items()) + "\r\n\r\n" + body
+    return raw.encode()
+
+
+def collecting(into: list):
+    """A sink that keeps what it is handed, for the IMAP half of the mailbox:
+    what the pipeline does with a post is the pipeline's tests' business."""
+    async def sink(post):
+        into.append(post)
+        return True
+    return sink
+
+
+# --- the operator's commands -------------------------------------------------
+
+class Msg:
+    """The handful of Message attributes the handlers actually touch.
+
+    A real aiogram Message needs a Bot, an update and a chat object; the
+    commands read four fields off it and answer, so this is the whole surface.
+    """
+
+    def __init__(self, user_id=7, chat_id=7, chat_type="private", thread_id=None, topic=False):
+        import types as _types
+        self.chat = _types.SimpleNamespace(id=chat_id, type=chat_type, title="Группа")
+        self.from_user = _types.SimpleNamespace(id=user_id)
+        self.message_thread_id = thread_id
+        self.is_topic_message = topic
+        self.replies: list[str] = []
+
+    async def answer(self, text, **_):
+        self.replies.append(text)
+
+
+_real_answer_rich = bot._answer_rich
+
+
+async def _rich_into_replies(m, content):
+    """A rich answer lands where a plain one does, so the checks read one list.
+    Anything that is not a Msg goes the real way."""
+    if not isinstance(m, Msg):
+        return await _real_answer_rich(m, content)
+    assert balanced(content) if isinstance(content, str) else True, content
+    m.replies.append(bot._plain(content))
+
+
+bot._answer_rich = _rich_into_replies
+
+
+def balanced(markup: str) -> bool:
+    """Every tag of a rich HTML message closed, in order: Telegram refuses the
+    whole message over one that is not, and the command answers nothing."""
+    from html.parser import HTMLParser
+
+    class Check(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.open, self.ok = [], True
+
+        def handle_starttag(self, tag, attrs):
+            if tag not in {"br", "hr"}:
+                self.open.append(tag)
+
+        def handle_endtag(self, tag):
+            self.ok = self.ok and bool(self.open) and self.open.pop() == tag
+
+    check = Check()
+    check.feed(markup)
+    check.close()
+    return check.ok and not check.open
+
+
+def args(text: str):
+    """CommandObject as the handlers read it — only `.args` is ever touched."""
+    import types as _types
+    return _types.SimpleNamespace(args=text)
+
+
+# --- subreddits from the bot, and the numbers behind reddit and mail ---------
+
+@contextlib.contextmanager
+def patched(owner, name, value):
+    saved = getattr(owner, name)
+    setattr(owner, name, value)
+    try:
+        yield
+    finally:
+        setattr(owner, name, saved)
+
+
+# --- hacker news -------------------------------------------------------------
+
+# Hits as Algolia's search_by_date returns them, trimmed. The order is a real
+# one from June 2026's freelancer thread; the link is copied from a real hiring
+# post, visible text cut short with "..." the way HN renders a long URL.
+
+HN_FREELANCER, HN_HIRING = (
+    {t.key: t for t in hn_threads.THREADS}[key] for key in ("freelancer", "hiring")
+)
+HN_STORY = {"id": 48358236, "title": "Ask HN: Freelancer? Seeking freelancer? (June 2026)",
+            "author": "jon_north", "created_at": 1780332004, "comments": 32}
+HN_ORDER = {
+    "_tags": ["comment", "author_fnmnlmusic", "story_48358236"],
+    "author": "fnmnlmusic",
+    "comment_text": (
+        "SEEKING FREELANCER | Remote (US+EU only)<p>Stack: Vue3, Ruby+Sinatra, Postgres,"
+        " Railway, Cloudflare<p>We&#x27;ve built a new platform in the electronic music"
+        " space and need help with design, UI&#x2F;UX, and infrastructure.<p>Please email"
+        " ${this_username}@gmail.com if this sounds like a fit."
+    ),
+    "created_at_i": 1780341157, "objectID": "48361270",
+    "parent_id": 48358236, "story_id": 48358236,
+    "story_title": "Ask HN: Freelancer? Seeking freelancer? (June 2026)",
+}
+
+
+# --- the journal -------------------------------------------------------------
+
+def journalled(source: str, external_id: str) -> dict:
+    """One post's journal row, its JSON columns read."""
+    row = store.journal_row(source, external_id)
+    assert row is not None, f"no journal row for {source}/{external_id}"
+    out = dict(row)
+    for key in ("post", "stage1", "stage2", "dup", "score", "reply", "card"):
+        if out[key]:
+            out[key] = json.loads(out[key])
+    return out
+
+
+def judge(kw) -> object:
+    """A provider with opinions, by keyword: stage 1 lets through whatever says
+    "нужен", stage 2 sorts the rest. An order's fields are its own words, so
+    two orders are never one to dedup, nor to any other check's orders."""
+    system, user = kw["messages"][0]["content"], kw["messages"][1]["content"]
+    if system == llm.CLASSIFY_PROMPT:
+        parts = re.split(r"### (\d+)\n", user)[1:]
+        keep = [int(parts[i]) for i in range(0, len(parts), 2) if "нужен" in parts[i + 1]]
+        return answered(json.dumps({"ids": keep}))
+    text = user.split("CANDIDATE:\n", 1)[1]
+    if "SMM" in text:
+        return answered(json.dumps({"is_order": True, "reject": "not_dev", "dev_evidence": None,
+                                    "title": "SMM", "stack": [], "description": "Вести соцсети."}))
+    if "просто" in text or "нужен" not in text:
+        return answered('{"is_order": false, "reject": null}')
+    if "пустой" in text:
+        return answered(json.dumps({"is_order": True, "reject": None, "dev_evidence": None,
+                                    "title": "", "stack": [], "description": ""}))
+    return answered(json.dumps({"is_order": True, "reject": None, "dev_evidence": text[:40],
+                                "title": text[:40], "stack": [], "description": text,
+                                "red_flags": []}))
+
+
+def gibberish(seed: int, words: int = 8) -> str:
+    """Words nobody else's order shares, for an order dedup must leave alone."""
+    rng = random.Random(seed)
+    return " ".join("".join(rng.choice("бвгджзклмнпрстфхцчшщ") + rng.choice("аеиоуы")
+                            for _ in range(3)) for _ in range(words))
+
+
+@contextlib.contextmanager
+def wired(sent: list, refreshed: list | None = None):
+    """Cards into a list, no draft and no score: what a check of the journal
+    needs from the rest of the pipeline."""
+    async def deliver(order_id, payload, links):
+        sent.append(order_id)
+
+    async def refresh(order_id, payload, links):
+        if refreshed is not None:
+            refreshed.append(order_id)
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    saved = notify.deliver, notify.refresh, llm.draft_reply, cfg.score_tiers
+    notify.deliver, notify.refresh, llm.draft_reply = deliver, refresh, nothing
+    cfg.score_tiers = frozenset()
+    try:
+        yield
+    finally:
+        notify.deliver, notify.refresh, llm.draft_reply, cfg.score_tiers = saved

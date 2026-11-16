@@ -221,8 +221,24 @@ journal shows as rejected, once somebody has read them.
 ## Tests
 
 ```bash
-uv run python test_pipeline.py
+uv run python test_pipeline.py              # every check: the gate
+uv run python test_pipeline.py dedup        # only checks whose name or module contains "dedup"
+uv run python test_pipeline.py test_hn.py   # one module
 ```
+
+`test_pipeline.py` is only the runner: it sets the environment up (a fake bot
+token, an in-memory database, no provider keys) before anything imports the
+project, then collects every `test_*` from the `tests/test_<area>.py` modules
+and runs them sorted by name across all of them — the order they always ran
+in, since they share one database and some read what an earlier one left.
+Shared fakes and fixtures live in `tests/helpers.py`. Two checks with the same
+name in different modules stop the run before it starts, and so does an
+`async def` check, which the runner would otherwise count as passed without
+running it. A filtered run is a shortcut while working; only the full run is
+the gate, since a check run alone can miss the state it relies on
+(`test_overlap_prefilter_is_what_actually_separates_orders` needs the dedup
+checks before it). The modules refuse to be imported against anything but an
+in-memory database.
 
 GitHub Actions runs it on every push and pull request (`.github/workflows/test.yml`);
 the deploy runs it again on the VPS before it restarts anything.

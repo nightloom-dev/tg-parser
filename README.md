@@ -82,7 +82,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `profile/` | `team.md` and `portfolio.md`: who we are, for the score (repo root) |
 | `docs/` | one document per area, listed in the [docs index](#docs-index), and the design plans behind the bigger features, with the numbers they were decided on (repo root) |
 | `.github/workflows/` | `test.yml` runs the self-check on every push, `deploy.yml` deploys every push to `main` (repo root) |
-| `test_pipeline.py` | self-check, no framework (repo root) |
+| `test_pipeline.py`, `tests/` | self-check, no framework: `test_pipeline.py` is the runner, the checks live in `tests/test_<area>.py` and the shared fakes in `tests/helpers.py` (repo root) |
 
 ## Setup
 
