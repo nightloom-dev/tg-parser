@@ -4,6 +4,7 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+import json
 import os
 from datetime import datetime
 
@@ -15,8 +16,12 @@ from tests.helpers import (
     ORDER,
     OTHER,
     SHOP_ORDER,
+    Msg,
+    args,
+    journalled,
     post,
 )
+
 
 def test_a_button_an_older_version_drew_is_answered_not_left_spinning():
     """Cards still in the chats carry buttons an older version drew, and no
@@ -478,6 +483,7 @@ def test_render():
 
     doubtful = bot.render(dict(ORDER, tier="b", reject="vacancy"), [])
     assert "Спорное" in doubtful and "вакансия" in doubtful, "tier B must say why"
+    assert "подписчикам не уходит" in doubtful, "and /last, the one place it is drawn, why there"
     assert "Спорное" not in one, "a clean order carries no banner"
 
     at = int(datetime(2026, 10, 1, 14, 32, tzinfo=config.tz()).timestamp())
@@ -492,10 +498,101 @@ def test_render():
         "a long run of reposts costs links before it costs who wrote"
 
 
+def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
+    """Tier B — no reject reason, and no verbatim proof of the work — is stored,
+    counted `maybe` and drawn by /last for the admins, and never sent: users
+    judge a feed by its worst cards. A clean order is never folded into one,
+    since it would reach nobody with it; the next clean copy folds into that."""
+    source, subscriber = "telegram:-1009191", 4290
+    text = "Нужен человек на рассылку в WhatsApp по базе, оплата каждый день."
+    reads = iter(["b", "a", "never"])
+
+    async def parse_by_turn(context, candidate, about=""):
+        kind = next(reads)
+        quote = "рассылку в WhatsApp" if kind == "a" else "разработка бота"
+        data = dict(ORDER, title="Рассылка в WhatsApp", is_order=True, reject=None,
+                    dev_evidence=quote, client="@blaster")
+        return dict(data, tier=llm.tier(data, candidate))
+
+    sent_to, told, redrawn = [], [], []
+
+    async def fake_send(chat_id, thread_id, body, markup=None):
+        sent_to.append((chat_id, body))
+        return type("M", (), {"message_id": len(sent_to)})()
+
+    async def refresh(order_id, payload, links):
+        redrawn.append(order_id)
+
+    async def catch(body):
+        told.append(body)
+
+    store.add_subscriber(subscriber)
+    saved = (llm.parse, notify.deliver, notify.refresh, bot._send, bot.alert, cfg.dry_run,
+             bot._unsent_told)
+    llm.parse, notify.deliver, notify.refresh = parse_by_turn, bot.deliver, refresh
+    bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
+    try:
+        for n in (1, 2, 3):
+            asyncio.run(pipeline._handle(post(source, f"b{n}", text, f"https://t.me/c/91/{n}")))
+    finally:
+        (llm.parse, notify.deliver, notify.refresh, bot._send, bot.alert, cfg.dry_run,
+         bot._unsent_told) = saved
+        store.remove_subscriber(subscriber)
+
+    first, second, third = (journalled(source, f"b{n}") for n in (1, 2, 3))
+    doubtful = store.get_order(first["order_id"])
+    assert json.loads(doubtful["payload"])["tier"] == "b", "stored, as a doubtful order"
+    assert store.list_deliveries(first["order_id"]) == [], "and sent to nobody"
+    assert first["card"]["held"] == "doubtful", "the journal says it was meant, not lost"
+    assert told == [], "a card held back on purpose is no card that had nowhere to go"
+
+    assert second["outcome"] == "order" and second["dup"] is None, \
+        "the same words read clean are a card of their own, not a link on the held one"
+    assert second["stage2"] is not None, "so stage 2 is asked again, not skipped as a repost"
+    clean = store.get_order(second["order_id"])
+    assert json.loads(clean["payload"])["tier"] == "a"
+    assert subscriber in [c for c, _ in sent_to], "and that one goes to the subscribers"
+    assert all("Спорное" not in body for _, body in sent_to), "no doubtful card reaches anyone"
+
+    assert third["outcome"] == "dup" and third["dup"]["order"] == second["order_id"], \
+        "a third copy folds into the clean card, which went out"
+    assert third["dup"].get("before_stage_2"), "before stage 2: no third read"
+    assert redrawn == [second["order_id"]], "and its card gets the new link"
+
+    today = store.day()
+    counted = store.stats_between(today, today)[source]
+    assert counted.get("maybe") == 1 and counted.get("orders") == 1, counted
+    assert counted.get("dupes") == 1, counted
+
+    # The same rule at the store: a clean order repeats only a clean one, a
+    # doubtful one a clean or a doubtful one, a vacancy only a vacancy.
+    assert pipeline.FOLDS_INTO == {"a": ("a",), "b": ("a", "b"), "v": ("v",)}
+    held = doubtful["text_hash"]
+    assert store.order_by_hash(held, cfg.dedup_window, ("a",)) == second["order_id"]
+    assert store.order_by_hash(held, cfg.dedup_window, ("b",)) == first["order_id"]
+    assert store.order_by_hash(held, cfg.dedup_window, ("v",)) is None
+
+    # /last draws it for the admins, and says nobody else got it.
+    admin = Msg(user_id=7)
+    drawn = []
+
+    async def draw(chat_id, thread_id, body, markup=None):
+        drawn.append(body)
+
+    saved = bot._send
+    bot._send = draw
+    try:
+        asyncio.run(bot.cmd_last(admin, args("10")))
+    finally:
+        bot._send = saved
+    assert any("Спорное — подписчикам не уходит" in body and "Рассылка" in body
+               for body in drawn), drawn
+
+
 def test_destinations_are_the_dm_subscribers():
     store.add_subscriber(777)
     try:
-        for tier in ("a", "b", "v"):
+        for tier in ("a", "v"):
             assert (777, 0) in bot._destinations(tier), tier
             assert all(chat > 0 and thread == 0 for chat, thread in bot._destinations(tier)), \
                 "a DM, never a group or a topic"

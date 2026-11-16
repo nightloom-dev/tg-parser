@@ -148,7 +148,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `reject`, the verbatim `dev_evidence`, the tier and the fields |
 | `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
 | `score`, `reply` | older rows only: what an older version asked a model about a new order after stage 2. Nothing is asked after stage 2 now, and nothing is written here |
-| `card` | where the card went: how many DMs have it (`topics`, the group feeds an older version posted into, is always 0 now), and `dry_run`. `order` says the order was stored; none of either is a card nobody saw |
+| `card` | where the card went: how many DMs have it (`topics`, the group feeds an older version posted into, is always 0 now), `held` when it was sent to nobody on purpose (`doubtful`: tier B), and `dry_run`. `order` says the order was stored; none of either and no `held` is a card nobody saw |
 | `tries`, `note` | attempts without a verdict, and the last error |
 
 | Outcome | Meaning |
@@ -209,10 +209,11 @@ asks each link of the chains on its own, since in production whichever is up
 answers; `--runs` repeats it and flags the posts whose verdict moves;
 `--shuffle SEED` reorders the stage-1 batches, each post keeping its context;
 `--min-recall 0.95` exits 1 below that, or when nothing could be measured, for
-holding a prompt edit to a number. A reason label the configuration does not
-drop is expected as a card: tier B, or tier V for `vacancy` — except, when
-stage 2 is run, a `vacancy` whose post is `title_only`, which the pipeline
-never sends. A LinkedIn row written before posts carried that key is read as
+holding a prompt edit to a number. A tier-B card counts as no delivery,
+since the bot sends it to nobody: an `order` read as doubtful is a miss, and a
+reason label the configuration does not drop is expected to get no card —
+except `vacancy`, expected as tier V unless, when stage 2 is run, its post is
+`title_only`, which the pipeline never sends. A LinkedIn row written before posts carried that key is read as
 `title_only` all the same (`capture.posts`), so a week's journal replays the
 way the bot reads it now.
 What an answer means for delivery is read through `pipeline.stage_2_outcome`,

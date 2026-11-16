@@ -6,13 +6,14 @@
 Rows are scripts/capture.py's — a chat capture row, a normalised post, or a
 row of dump_all.py's journal.jsonl — plus:
 
-  label   "order"      a post the bot must deliver, as a card of either tier
+  label   "order"      a post the bot must deliver, as a clean order's card
           "not_order"  nobody trying to get work done: chatter, news, a question
           a reason     one of stage 2's rejects ("vacancy", "digest", ...): work,
                        but not work the team takes. Turned away when the reason
-                       is in DROP_REASONS, delivered as tier B when it is not —
-                       tier V for "vacancy", a vacancy's card — the run expects
-                       whichever this configuration does
+                       is in DROP_REASONS, kept as tier B when it is not, which
+                       is sent to nobody — and "vacancy" makes a vacancy's card
+                       when it is not; the run expects whichever this
+                       configuration does
   accept  optional: other reasons that count as right for a reason label, where
           the prompt's own order of reasons makes either defensible
   note    optional: why it is labelled so
@@ -90,10 +91,12 @@ def _labelled(rows: list[dict]) -> list[int]:
 
 def _wanted(label: str, title_only: bool = False) -> bool:
     """Whether the bot, as configured, should deliver a post labelled so. A
-    staff vacancy that is only a title it never delivers (pipeline.TITLE_ONLY)."""
-    if label == "vacancy" and title_only:
-        return False
-    return label == "order" or (label in llm.REJECT_REASONS and label not in llm.DROP_REASONS)
+    staff vacancy that is only a title it never delivers (pipeline.TITLE_ONLY),
+    and any other reason it keeps is tier B, which is sent to nobody
+    (pipeline.UNSENT_TIERS)."""
+    if label == "vacancy":
+        return not title_only and label not in llm.DROP_REASONS
+    return label == "order"
 
 
 async def _stage_1(posts, batch: int, deadline: float) -> list[dict]:
@@ -162,7 +165,8 @@ def _delivered(result: dict, label: str, title_only: bool = False) -> bool | Non
 
     A post that should get a card gets the right kind: an order read as a
     vacancy is a vacancy's card, which is not what anyone reading orders is
-    after, and the other way round.
+    after, and the other way round. A doubtful card (tier B) is stored and
+    sent to nobody, so it is no delivery, of an order or of anything else.
     A post that should get none got one whatever the feed."""
     a, b = result["stage1"], result["stage2"]
     if a is not None:
@@ -173,7 +177,7 @@ def _delivered(result: dict, label: str, title_only: bool = False) -> bool | Non
     if b is not None:
         if b["outcome"] == "error":
             return None
-        if b["outcome"] != "order":
+        if b["outcome"] != "order" or b["tier"] in pipeline.UNSENT_TIERS:
             return False
         return not _wanted(label, title_only) or (b["tier"] == "v") == (label == "vacancy")
     return True

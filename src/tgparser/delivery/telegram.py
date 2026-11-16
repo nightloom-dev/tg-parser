@@ -275,8 +275,10 @@ def render(
     e = lambda v: html.escape(str(v))  # noqa: E731
     head = [_head(payload)]
     if payload.get("tier") == "b":
+        # Only /last draws a doubtful card now (pipeline.UNSENT_TIERS): it
+        # says why the admin is seeing what nobody else was sent.
         reason = REJECT_LABELS.get(payload.get("reject"), NO_QUOTE)
-        head.append(f"🤔 <i>Спорное: {e(reason)}</i>")
+        head.append(f"🤔 <i>Спорное — подписчикам не уходит: {e(reason)}</i>")
     if hidden := payload.get("hidden"):
         # An order an older version stored and kept from every chat: only
         # /last draws it, and says so.
@@ -748,7 +750,8 @@ def _overview(
 
     blocks.append(
         InputRichBlockFooter(
-            text="Заказы, спорные и вакансии уходят подписчикам в личку. "
+            text="Заказы и вакансии уходят подписчикам в личку, спорные — никому, "
+            "их видно в /last. "
             "«Отписали» — заказы с нажатой «Отписал», по дню, когда заказ пришёл."
             + (f" {note}" if note else "")
         )
@@ -1357,8 +1360,7 @@ def help_text(admin: bool) -> str:
     out = [
         "<h3>🤖 Что умеет бот</h3>",
         "<p>Бот ищет заказы в подключённых источниках и присылает карточки.</p>",
-        "<p>Сюда приходят заказы и вакансии в штат, прошедшие фильтр, и спорные — "
-        "те, что не прошли строгий фильтр, но выбрасывать их рано.</p>",
+        "<p>Сюда приходят заказы и вакансии в штат, прошедшие строгий фильтр.</p>",
     ]
     out += [
         "<h4>Кнопки под карточкой</h4>",

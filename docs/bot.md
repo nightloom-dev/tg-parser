@@ -10,7 +10,7 @@
 | `/llm [days]` | anywhere | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
 | `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
 | `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
-| `/last [n]` | anywhere | admin | redraw the newest order cards |
+| `/last [n]` | anywhere | admin | redraw the newest order cards, the doubtful ones nobody was sent included |
 | `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
 | `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
@@ -148,8 +148,9 @@ data, and this is a recent-history view rather than an archive.
 Cards can also be brought back: `/last [n]` redraws the newest orders still in
 the database, with their buttons and their «Отписал» marks, so a card that
 scrolled out of a busy feed does not have to be hunted for in the chat history.
-An order an older version's filter kept from every chat is among them, marked
-`🙈 Не доставлено` with why. A button an older version drew on a card still in
+A doubtful card (tier B), which is stored and sent to nobody, is among them,
+marked `🤔 Спорное — подписчикам не уходит` with why; so is an order an older
+version's filter kept from every chat, marked `🙈 Не доставлено`. A button an older version drew on a card still in
 a chat answers «Эта кнопка больше не работает» instead of spinning, and the
 next redraw of the card takes it away. The «📄 Текст» link such a card carries,
 a `/start text_…` into the bot, is answered that it no longer works, and

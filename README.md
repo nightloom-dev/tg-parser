@@ -15,9 +15,10 @@ one normalised post, one classifier, one strict gate, one dedup ledger, one feed
 
 Stage 1 is tuned for recall on IT orders and lets almost anything development-\
 shaped through, staff vacancies in IT included. Stage 2 is the strict gate: a
-clean order, a doubtful one and a staff vacancy each make a card for the DM
-subscribers — a vacancy's card says so, and marks one hired in Russia or
-Belarus — and anything it rejects as not work we take
+clean order and a staff vacancy each make a card for the DM subscribers — a
+vacancy's card says so, and marks one hired in Russia or Belarus; a doubtful
+one is stored and counted and sent to nobody, though an admin's `/last` shows
+it — and anything it rejects as not work we take
 (self-promo, ads, digests, bait, non-dev roles, a staff vacancy that is only a
 title, as LinkedIn's alerts list them) is counted in `/stats` but never
 delivered.

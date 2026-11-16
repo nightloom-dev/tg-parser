@@ -1,8 +1,9 @@
 """Queue consumer: batch classify -> parse -> dedup -> notify.
 
 Stage 2 tiers what it parses: tier A is a clean order, tier B is doubtful and
-tier V is a staff vacancy; each goes to the DM subscribers. Anything rejected
-for a reason in llm.DROP_REASONS is not delivered at all.
+tier V is a staff vacancy. A and V go to the DM subscribers; B is stored and
+counted and sent to nobody (UNSENT_TIERS). Anything rejected for a reason in
+llm.DROP_REASONS is not stored at all.
 
 Dedup runs twice, on purpose. The exact hash of the message is checked *before*
 the expensive model, because the repost that used to slip through is a message
@@ -72,6 +73,18 @@ STRUCK_OUT_EVERY = 6 * 3600
 
 # What a new order is counted as in `stats`, by its tier.
 TIER_COUNTERS = {"a": "orders", "b": "maybe", "v": "vacancies"}
+# Tiers whose cards are stored, counted and drawn by /last for the admins, but
+# sent to nobody. Tier B is doubtful: no reject reason, and no verbatim proof
+# of the work either. Users judge a feed by its worst cards, and nothing is
+# lost by holding these back, since each is counted `maybe` and kept.
+UNSENT_TIERS = frozenset({"b"})
+# The tiers a new order may be folded into, by its own. A repost folded into a
+# card that reached fewer people reaches fewer people itself: a clean order
+# folded into a doubtful card, which went to nobody, would be lost. A vacancy
+# and an order are kept apart, since an employer hiring staff and a client
+# with a task are not the same lead; a doubtful repost of a clean order adds
+# its link to the card that already went out.
+FOLDS_INTO = {"a": ("a",), "b": ("a", "b"), "v": ("v",)}
 
 
 class NoVerdict(Exception):
@@ -303,12 +316,13 @@ async def _show_links(order_id: int, links: list[str] | None) -> None:
 async def _collapse(post: Post, text_hash: str) -> bool:
     """Fold a verbatim repost into its original before stage 2 is billed for it.
 
-    Into an order only, never a vacancy: the same words posted elsewhere, with
-    other context around them, may read as an order this time, and folded into
-    the vacancy's card it would never reach the orders' feed. A vacancy repost
-    costs one stage-2 read and is folded after it (dedup.match)."""
+    Into a clean order only, a card that went out: the same words posted
+    elsewhere, with other context around them, may read as a clean order
+    this time, and folded into a vacancy's card or a doubtful one it would
+    reach the wrong people or nobody. A repost of either costs one stage-2
+    read and is folded after it, by its own tier (dedup.match)."""
     async with _publish_lock:
-        existing = store.order_by_hash(text_hash, cfg.dedup_window, vacancy=False)
+        existing = store.order_by_hash(text_hash, cfg.dedup_window, FOLDS_INTO["a"])
         links = _fold(existing, post) if existing is not None else None
     if existing is None:
         return False
@@ -347,7 +361,8 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         payload["description"] = post.text
         norm = ""
     async with _publish_lock:
-        found = dedup.match(norm, text_hash, payload.get("client"), payload.get("tier") == "v")
+        tier = str(payload.get("tier") or "a")
+        found = dedup.match(norm, text_hash, payload.get("client"), FOLDS_INTO.get(tier, (tier,)))
         existing = found[0] if found else None
         if found is not None:
             links = _fold(existing, post)
@@ -382,6 +397,13 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
     is asked anything else about the order: what stage 2 read is what the
     card says.
     """
+    if payload.get("tier") in UNSENT_TIERS:
+        # Stored and counted already; held back on purpose, and the journal
+        # says so, so a card nobody saw is told from one that failed to go.
+        log.info("order %s is doubtful (tier %s): stored, counted, sent to nobody",
+                 order_id, payload.get("tier"))
+        _carded(post, order_id, held="doubtful")
+        return
     # Reposts folded in before the card went out (a restart, a Telegram that
     # was down) already tried to refresh a card that did not exist yet: send
     # it with every link it has by now, not only the one it started with.
@@ -390,13 +412,16 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
     _carded(post, order_id)
 
 
-def _carded(post: Post, order_id: int) -> None:
+def _carded(post: Post, order_id: int, held: str | None = None) -> None:
     """Where the card went, to the journal: the DMs that have it (and the
-    group topics, for a card an older version sent there). None of either and
-    no DRY_RUN is a card nobody saw. Never raises."""
+    group topics, for a card an older version sent there). `held` says why it
+    was sent to nobody on purpose. None of either, no `held` and no DRY_RUN is
+    a card nobody saw. Never raises."""
     try:
         chats = [r["chat_id"] for r in store.list_deliveries(order_id)]
         card = {"topics": sum(c < 0 for c in chats), "dms": sum(c > 0 for c in chats)}
+        if held:
+            card["held"] = held
         if cfg.dry_run:
             card["dry_run"] = True
     except Exception:

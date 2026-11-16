@@ -583,13 +583,14 @@ _NOT_BLOCKED = ("IFNULL(json_extract(payload, '$.author.key'), '')"
                 " NOT IN (SELECT author FROM blocked)")
 
 
-def _side(vacancy: bool | None) -> tuple[str, tuple]:
-    """Orders on one side of the vacancies' feed, as SQL: a vacancy and an order
-    share no destination, so one folded into the other's card is a card nobody
-    in its own feed ever sees. None is both sides."""
-    if vacancy is None:
+def _side(tiers: tuple[str, ...] | None) -> tuple[str, tuple]:
+    """Orders of these tiers only, as SQL: what a new order may be folded into
+    (pipeline.FOLDS_INTO). An order stored before tiers were is tier A. None
+    is every tier."""
+    if tiers is None:
         return "", ()
-    return " AND (json_extract(payload, '$.tier') IS 'v') = ?", (int(vacancy),)
+    marks = ",".join("?" * len(tiers))
+    return f" AND IFNULL(json_extract(payload, '$.tier'), 'a') IN ({marks})", tuple(tiers)
 
 
 # An order stored and sent to nobody (`hidden` in its payload: an older
@@ -599,10 +600,10 @@ def _side(vacancy: bool | None) -> tuple[str, tuple]:
 _FOLDABLE = " AND json_extract(payload, '$.hidden') IS NULL"
 
 
-def recent_orders(window: int, limit: int = 600, vacancy: bool | None = None
+def recent_orders(window: int, limit: int = 600, tiers: tuple[str, ...] | None = None
                   ) -> list[sqlite3.Row]:
     """Dedup candidates, newest first — the most likely match is the most recent."""
-    side, args = _side(vacancy)
+    side, args = _side(tiers)
     return _db.execute(
         f"SELECT id, norm, client FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}{side}"
         f"{_FOLDABLE} ORDER BY id DESC LIMIT ?",
@@ -610,12 +611,13 @@ def recent_orders(window: int, limit: int = 600, vacancy: bool | None = None
     ).fetchall()
 
 
-def order_by_hash(text_hash: str, window: int, vacancy: bool | None = None) -> int | None:
+def order_by_hash(text_hash: str, window: int, tiers: tuple[str, ...] | None = None
+                  ) -> int | None:
     """The order this exact message already produced, if it is still in window
     and its author is not blocked."""
     if not text_hash:
         return None
-    side, args = _side(vacancy)
+    side, args = _side(tiers)
     row = _db.execute(
         f"SELECT id FROM orders WHERE text_hash=? AND created_at > ? AND {_NOT_BLOCKED}{side}"
         f"{_FOLDABLE} ORDER BY id DESC LIMIT 1",

@@ -12,7 +12,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `cheap` → `passed` | went through the stage-1 classifier / survived it |
 | `smart` | got a verdict from stage 2 on the expensive model |
 | `orders` | became a new tier-A order |
-| `maybe` | became a new tier-B card |
+| `maybe` | became a new tier-B card: doubtful, stored and sent to nobody, drawn by `/last` |
 | `vacancies` | became a new tier-V card: a staff vacancy |
 | `hidden` | older days only: of `orders`, `maybe` and `vacancies`, the ones an older version's filter stored and sent nowhere. Nothing counts it now, and the days before still show it |
 | `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](pipeline.md#the-strict-gate)) |

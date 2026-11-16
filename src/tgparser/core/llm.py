@@ -277,8 +277,9 @@ def tier(data: dict, haystack: str) -> str:
     """'a' for a clean order, 'b' for everything doubtful, 'v' for a staff
     vacancy, a card of its own kind.
 
-    Nothing is dropped here — stage 1 already runs recall-first, and a rejected
-    message still goes to the operator's private chat. The verbatim quote is the
+    Nothing is dropped here — stage 1 already runs recall-first, and a doubtful
+    order is still stored and counted, though sent to nobody
+    (pipeline.UNSENT_TIERS). The verbatim quote is the
     part a model cannot fake: a WhatsApp-blast ad or an "easy money" post has no
     buildable deliverable to cite, so it lands in b no matter how confident the
     wording was.

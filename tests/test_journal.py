@@ -97,7 +97,10 @@ def test_the_journal_says_what_became_of_every_post():
         "a post that is no order at all keeps the answer that said so"
     assert got["order"]["stage2"]["answer"]["tier"] == "a"
     assert got["order"]["order_id"] and got["empty"]["order_id"]
-    assert sorted(sent) == sorted([got["order"]["order_id"], got["empty"]["order_id"]]), sent
+    assert sent == [got["order"]["order_id"]], sent
+    assert json.loads(store.get_order(got["empty"]["order_id"])["payload"])["tier"] == "b"
+    assert got["empty"]["card"]["held"] == "doubtful", \
+        "the empty one is doubtful: kept and sent to nobody, and the journal says it was meant"
     assert got["repost"]["dup"] == {"order": got["order"]["order_id"], "how": "hash",
                                     "ratio": 1.0, "before_stage_2": True}
     assert got["repost"]["stage2"] is None, "folded before stage 2 was asked"
@@ -137,7 +140,7 @@ def test_a_parse_with_nothing_in_it_still_makes_a_card():
 
     assert pipeline.stage_2_outcome(dict(vacancy, tier="v")) == ("order", "vacancy")
     assert pipeline.stage_2_outcome(dict(order, tier="b")) == ("order", None), \
-        "an answer with nothing in it is delivered, so eval measures it as delivered"
+        "an answer with nothing in it is kept as an order, a doubtful one"
     posts = {key: post(feed, key, text, f"https://t.me/c/43/{key}", author)
              for key, (text, author) in listings.items()}
     posts.update({key: post(feed, key, text, f"https://t.me/c/43/{key}")
@@ -161,7 +164,10 @@ def test_a_parse_with_nothing_in_it_still_makes_a_card():
                                     "ratio": 1.0}, "the same words are still folded"
     cards = {k: json.loads(store.get_order(k_id)["payload"])
              for k, k_id in ((k, v["order_id"]) for k, v in got.items() if k != "repost")}
-    assert sorted(sent) == sorted(got[k]["order_id"] for k in cards), sent
+    assert sorted(sent) == sorted(got[k]["order_id"] for k, c in cards.items()
+                                  if c["tier"] not in pipeline.UNSENT_TIERS), \
+        "every card goes out but the doubtful ones, which are kept and counted"
+    assert {c["tier"] for c in cards.values()} == {"v", "b"}, "both kinds are among them"
     assert all(c["from_text"] for c in cards.values())
 
     role = cards["role"]

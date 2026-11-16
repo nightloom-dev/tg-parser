@@ -255,8 +255,8 @@ def test_a_database_from_the_team_s_feed_opens_with_everything_in_it():
             assert "не доставлено 1" in report, "old counters still read, under their names"
 
             # The hidden order is no fold target: its repost gets a card.
-            assert store.order_by_hash("h-hidden", 86400, vacancy=True) is None
-            assert store.order_by_hash("h-scored", 86400, vacancy=False) == orders["scored"]["id"]
+            assert store.order_by_hash("h-hidden", 86400, ("v",)) is None
+            assert store.order_by_hash("h-scored", 86400, ("a",)) == orders["scored"]["id"]
             fresh = store.insert_order("fresh", dict(ORDER, tier="a"), ["l"], "h-fresh")
             assert store.get_order(fresh) is not None, "and new orders go in as before"
 

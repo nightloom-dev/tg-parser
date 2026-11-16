@@ -53,9 +53,17 @@ the text the model was actually shown. That second half is the part a model
 cannot fake: an ad for WhatsApp-blasting work has no buildable deliverable to
 cite, so it lands in tier B however confidently it was written.
 
+Tier B, doubtful, is stored and counted (`maybe`) and sent to nobody
+(`pipeline.UNSENT_TIERS`): users judge a feed by its worst cards, and nothing
+is lost by holding these back. An admin's `/last` draws them, marked
+«🤔 Спорное — подписчикам не уходит» with why, and the journal's `card` says
+`held: doubtful`, so a card held back on purpose is told from one that failed
+to go.
+
 Reasons in `DROP_REASONS` (default: all but `vacancy`) end delivery there —
 the counter still moves, no card is sent. Set the variable to nothing to
-deliver every reject as tier B, and `vacancy` as tier V (but for a vacancy that
+keep every reject as tier B, stored and sent to nobody, and deliver `vacancy`
+as tier V (but for a vacancy that
 is only a title, below). What is left in tier B by default is a card with
 no reject and no verbatim quote.
 
@@ -67,8 +75,8 @@ subscribed it is stored and counted and goes nowhere: `/status` says so, and
 the admins get a DM about it once a day. Putting `vacancy` back in `DROP_REASONS` turns
 what stage 1's prompt says of vacancies back to what it was — always no — so
 stage 2 is not billed for them either. Dedup keeps to one side
-of that line: a vacancy repeats only a vacancy and an order only an order, since
-a repost folded into the other feed's card is one its own feed never sees.
+of that line: a vacancy repeats only a vacancy and an order only an order (see
+[Reposts and duplicates](#reposts-and-duplicates)).
 
 A vacancy whose post is only a title, a company and a place (`Post.title_only`:
 a LinkedIn alert's listing, see [LinkedIn job alerts](mail.md#linkedin-job-alerts-by-mail))
@@ -106,6 +114,16 @@ It is a day now, and the matching runs in three passes, cheapest first:
 | `text_hash` of the message | a verbatim repost, incl. deleted-and-resent | one indexed lookup, **before** stage 2 |
 | stemmed word overlap | throws out everything unrelated | a set intersection per candidate |
 | `SequenceMatcher` on the parsed fields | a repost that was reworded | full ratio, only on what survived |
+
+Which orders a new one may be folded into goes by tier
+(`pipeline.FOLDS_INTO`): a clean order only into a clean order, a doubtful one
+into a clean or a doubtful one, a vacancy only into a vacancy. A repost folded
+into a card that reached fewer people reaches fewer people itself — a clean
+order folded into a doubtful card, which went to nobody, would be lost — and
+an employer hiring staff is not the same lead as a client with a task. The
+hash pass, before stage 2 knows the tier, folds into clean orders only; a
+repost of a vacancy or of a doubtful card costs one stage-2 read and is folded
+by the passes after it.
 
 The first pass is the one that pays for itself: an exact repost is folded into
 its original without the expensive model ever seeing it again. It hashes word
