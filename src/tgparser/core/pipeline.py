@@ -141,34 +141,26 @@ def skipped(post: Post, reason: str, note: str | None = None) -> None:
                     post.external_id, exc_info=True)
 
 
-# Why a staff vacancy from a post that is only a title is not delivered: the
-# reason it is rejected with, in the journal and in /stats.
-TITLE_ONLY = "title_only"
-
-
-def stage_2_outcome(payload: dict | None, title_only: bool = False) -> tuple[str, str | None]:
+def stage_2_outcome(payload: dict | None) -> tuple[str, str | None]:
     """What stage 2's answer means for delivery: (outcome, reject reason).
 
-    `order` goes on to dedup and a card — an answer with no title, stack or
-    description too, whose card is then built from the post's own text
-    (_from_text); `not_order` and `rejected` end there. scripts/eval.py reads
-    answers through this too, so what it measures is what the bot does.
+    `order` goes on to dedup and a card — an order or a vacancy, an answer
+    with no title, stack or description too, whose card is then built from
+    the post's own text (_from_text); `not_order` and `rejected` end there.
+    scripts/eval.py reads answers through this too, so what it measures is
+    what the bot does.
 
-    A staff vacancy from a post that is only a title (Post.title_only) is
-    rejected as TITLE_ONLY. Such a card says who hires and for what role, and
-    nothing of the work: from 5 to 10 October, LinkedIn's first days, that
-    was 211 of the 217 cards its alerts made, a digest's six at a time, and
-    the description stage 2 wrote for one was the title again or a guess. A
-    contract or freelance title still makes a card: the title itself says
-    there is paid work, and there are few of them.
+    A vacancy from a post that is only a title, a company and a place
+    (Post.title_only, a LinkedIn alert's listing) is delivered like any other
+    since vacancies became a section: for someone looking for a job the link
+    is the point. It used to be rejected as `title_only`, which older days'
+    counters still hold.
     """
     if payload is None:
         return "not_order", None
     reason = payload.get("reject")
     if reason in llm.REJECT_REASONS:
         return "rejected", reason
-    if title_only and payload.get("section") == "vacancy":
-        return "rejected", TITLE_ONLY
     return "order", None
 
 
@@ -354,7 +346,8 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         # A listing of only a title, a company and a place. What stage 2 wrote
         # as its description is the title again or a guess, and the card would
         # pass the guess off as the task: it quotes the listing's own lines
-        # instead and says the task is behind the link.
+        # instead and says the task, or the vacancy's duties, are behind the
+        # link.
         # Folded by the hash of its text alone, like a card made of the text:
         # two employers hiring for one role read to the fuzzy pass as one
         # repost, and the source folds a role across its letters already.
@@ -457,7 +450,7 @@ async def _handle(post: Post) -> None:
         # Once the verdict is in, not before a call that may wait out a night.
         store.bump(post.source, "smart")
     answer = llm.last_answer.get() or {}
-    outcome, reason = stage_2_outcome(payload, post.title_only)
+    outcome, reason = stage_2_outcome(payload)
     # The whole answer, the tier and the verbatim quote included: "why did this
     # not come through" is answered here or nowhere.
     _journal(post, outcome if outcome != "order" else None, reason=reason,
@@ -473,8 +466,8 @@ async def _handle(post: Post) -> None:
     if outcome == "rejected":
         # Per-reason, so /stats can show what the strict gate is actually
         # catching: work outside the niches, self-promo, ads, digests, bait,
-        # closed or unpaid work, staff vacancies with nothing but a title.
-        # Counted, not delivered — nobody wants these in either section.
+        # closed or unpaid work. Counted, not delivered — nobody wants these
+        # in either section.
         store.bump(post.source, f"rej:{reason}")
         log.info("%s: rejected as %s, not delivered", post.source, reason)
         return
@@ -484,8 +477,9 @@ async def _handle(post: Post) -> None:
     # not when the card arrives, for a feed read late or with a lag.
     payload["source"] = post.source
     payload["posted_at"] = post.created_at
-    # A contract that is only a title: its card says the task is behind the
-    # link, rather than show a description stage 2 could only have guessed.
+    # A contract or a vacancy that is only a title: its card says the rest is
+    # behind the link, rather than show a description stage 2 could only have
+    # guessed.
     # Ours to write, never the answer's: it decides what the card hides.
     payload.pop("title_only", None)
     if post.title_only:

@@ -155,8 +155,9 @@ CREATE TABLE IF NOT EXISTS journal (
     -- | unparsed | dup | order | blocked | gave_up | unreadable.
     -- See JOURNAL_OUTCOMES.
     outcome     TEXT NOT NULL,
-    reason      TEXT,               -- stage 2's reject, the pipeline's title_only,
-                                    -- or why a source skipped it
+    reason      TEXT,               -- stage 2's reject (in older rows also the
+                                    -- pipeline's title_only), or why a source
+                                    -- skipped it
     note        TEXT,               -- free text: the last error, a skip's detail
     post        TEXT,               -- json: the Post as the models saw it, minus `raw`
     stage1      TEXT,               -- json: model, prompt, batch, pos, size

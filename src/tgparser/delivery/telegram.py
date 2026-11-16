@@ -161,9 +161,9 @@ REJECT_LABELS = {
     # a staff vacancy was turned away before vacancies were a section.
     "not_dev": "не разработка (старая причина)",
     "vacancy": "вакансия в штат (старая причина)",
-    # Not stage 2's: the pipeline's, for a staff vacancy whose post is only a
-    # title, a company and a place (pipeline.TITLE_ONLY).
-    "title_only": "вакансия без описания: только должность и компания",
+    # Not stage 2's: an older pipeline's, for a staff vacancy whose post was
+    # only a title, a company and a place. Such a vacancy is delivered now.
+    "title_only": "вакансия без описания (старая причина)",
     # What the mailbox's header filter stops before a model sees the letter. In
     # the same rej:* buckets as stage 2's reasons — that is what makes "why so
     # few cards from a busy forum" a question /stats answers, not the log.
@@ -192,6 +192,9 @@ NO_QUOTE = "в тексте не нашлось конкретной задач�
 # place: that description is those lines (pipeline._publish), and the task is
 # in the posting behind «🔗 Пост», not in the letter.
 TITLE_ONLY_NOTE = "📭 <i>В письме больше ничего нет: описание задачи — по кнопке «Пост»</i>"
+# The same under a vacancy's: what the job is, past its title, is on LinkedIn.
+TITLE_ONLY_VACANCY_NOTE = ("📭 <i>В письме только должность, компания и место:"
+                           " описание вакансии — по кнопке «Пост»</i>")
 
 
 def _title(payload: dict) -> str:
@@ -330,7 +333,8 @@ def render(
     if desc := payload.get("description"):
         quote = [f"<blockquote expandable>{e(_cut_units(str(desc), DESC_UNITS))}</blockquote>"]
     if payload.get("title_only"):
-        quote.append(TITLE_ONLY_NOTE)
+        quote.append(TITLE_ONLY_VACANCY_NOTE if facts.section(payload) == "vacancy"
+                     else TITLE_ONLY_NOTE)
     # The marks before the links: _clip drops lines from the end, and a card
     # with a long run of reposts must lose links before it loses who wrote.
     foot = [_footer(payload), _pitched(mark), _banned(ban)]

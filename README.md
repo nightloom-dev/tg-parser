@@ -20,9 +20,8 @@ vacancy in those niches. Stage 2 is the strict gate: a clean order and a
 vacancy each make a card for the DM subscribers — a vacancy's card says so; a
 doubtful order is stored and counted and sent to nobody, though an admin's
 `/last` shows it — and anything it rejects (work outside the niches,
-self-promo, ads, digests, bait, closed or unpaid work, a staff vacancy that is
-only a title, as LinkedIn's alerts list them) is counted in `/stats` but
-never delivered.
+self-promo, ads, digests, bait, closed or unpaid work) is counted in `/stats`
+but never delivered.
 
 Every order that survives all of that and turns out to be new makes a card,
 as stage 2 read it: no model is asked anything more about it. The message

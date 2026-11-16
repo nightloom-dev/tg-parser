@@ -158,15 +158,14 @@ def test_linkedin_post_tells_stage_2_it_is_title_only():
     assert not post("telegram:-1", "1", "нужен бот", "l").title_only, "which no other post is"
 
 
-def test_linkedin_staff_vacancy_with_only_a_title_makes_no_card():
-    """A digest's six staff vacancies became six cards that said who hires and
-    for what role, and nothing of the work: the letter has no description, and
-    linkedin.com is not read. Such a vacancy is rejected as `title_only`,
-    counted and journalled, and leaves the queue. A contract title still makes
-    a card, which says where the task is instead of what stage 2 guessed and
-    quotes the listing rather than the guess. Two
-    employers' contracts for one role stay two cards. A vacancy from anywhere
-    else keeps its feed."""
+def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
+    """A LinkedIn alert's listing is a title, a company and a place, and
+    linkedin.com is not read. For someone looking for a job the link is the
+    point, so a staff vacancy from it is a vacancy's card like any other —
+    it used to be rejected as `title_only` — and says its description is
+    behind the link. A contract title still makes an order's card, which
+    quotes the listing rather than stage 2's guess. Two employers' listings
+    for one role stay two cards."""
     jobs = (
         ("4610000001", "Automation Engineer", "Acme Robotics", "London, United Kingdom", ()),
         ("4610000002", "n8n Developer", "Globex", "United Kingdom",
@@ -191,18 +190,20 @@ def test_linkedin_staff_vacancy_with_only_a_title_makes_no_card():
         if text.startswith("Contract"):
             return answered(json.dumps({
                 "is_order": True, "reject": None, "evidence": "Contract n8n Developer",
+                "niches": {"dev": ["automation"]},
                 "title": "n8n-разработчик на контракт", "stack": ["n8n"],
                 "description": guessed, "red_flags": []}))
         return answered(json.dumps({
             "is_order": True, "section": "vacancy", "reject": None, "evidence": None,
-            "title": "Разработчик в штат " + gibberish(613, 3), "stack": [], "red_flags": [],
-            "description": staff_words}))
+            "niches": {"dev": ["automation"]}, "country": "GB",
+            "company": text.split("\n")[1] if "\n" in text else None,
+            "title": "Разработчик в штат " + gibberish(613 + len(text), 3), "stack": [],
+            "red_flags": [], "description": staff_words if "\n" not in text else guessed}))
 
     vacancy = {"is_order": True, "section": "vacancy", "reject": None, "tier": "v"}
-    assert pipeline.stage_2_outcome(vacancy, title_only=True) == ("rejected", pipeline.TITLE_ONLY)
     assert pipeline.stage_2_outcome(vacancy) == ("order", None)
-    assert pipeline.stage_2_outcome({"reject": None, "tier": "a"}, True) == ("order", None)
-    assert pipeline.stage_2_outcome(None, True) == ("not_order", None)
+    assert pipeline.stage_2_outcome({"reject": None, "tier": "a"}) == ("order", None)
+    assert pipeline.stage_2_outcome(None) == ("not_order", None)
 
     sent: list[int] = []
 
@@ -221,25 +222,35 @@ def test_linkedin_staff_vacancy_with_only_a_title_makes_no_card():
     vacancies, contract = (got["4610000001"], got["4610000002"]), got["4610000003"]
     rival = got["4610000004"]
     for row in vacancies:
-        assert (row["outcome"], row["reason"]) == ("rejected", "title_only"), row
-        assert row["stage2"]["answer"]["section"] == "vacancy", "the model's answer as it gave it"
-        assert row["order_id"] is None
+        assert (row["outcome"], row["reason"]) == ("order", None), row
+        assert row["order_id"], row
     assert contract["outcome"] == "order" and contract["order_id"], contract
     assert rival["outcome"] == "order" and rival["order_id"] != contract["order_id"], \
         "the same answer about another company's listing is not a repost"
     other = journalled(elsewhere, "go")
     assert other["outcome"] == "order" and other["order_id"], other
     assert sorted(sent) == sorted(
-        [contract["order_id"], rival["order_id"], other["order_id"]]), sent
+        [*(row["order_id"] for row in vacancies), contract["order_id"], rival["order_id"],
+         other["order_id"]]), sent
 
     today = store.day()
     counted = store.stats_between(today, today)
-    assert counted[source].get("rej:title_only") == 2 and "vacancies" not in counted[source], \
+    assert counted[source].get("vacancies") == 2 and "rej:title_only" not in counted[source], \
         counted[source]
     assert counted[source].get("orders") == 2 and "dupes" not in counted[source], counted[source]
-    assert counted[elsewhere].get("vacancies") == 1 and "rej:title_only" not in counted[elsewhere]
-    assert ("вакансия без описания: только должность и компания", 2) in bot._rejects(
-        counted[source]), "and /stats says what they were"
+    assert counted[elsewhere].get("vacancies") == 1
+    assert ("вакансия без описания (старая причина)", 3) in bot._rejects(
+        {"rej:title_only": 3}), "older days' counters still read"
+
+    role = json.loads(store.get_order(vacancies[1]["order_id"])["payload"])
+    assert role["title_only"] is True and role["tier"] == "v" and role["section"] == "vacancy"
+    assert role["description"] == listings[1].text, "the listing, not a guess"
+    assert (role["company"], role["country"], role["niches"]) == (
+        "Globex", "GB", {"dev": ["automation"]}), role
+    shown = bot.render(role, ["https://www.linkedin.com/jobs/view/4610000002/"])
+    assert shown.startswith("💼 <b>Вакансия · Разработчик в штат"), shown
+    assert bot.TITLE_ONLY_VACANCY_NOTE in shown and guessed not in shown, shown
+    assert "Globex\nUnited Kingdom</blockquote>" in shown, "the listing is quoted as it came"
 
     card = json.loads(store.get_order(contract["order_id"])["payload"])
     assert card["title_only"] is True and card["tier"] == "a", card

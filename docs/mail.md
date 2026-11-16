@@ -155,15 +155,23 @@ never takes the missing description for `no_task` or for a reason to set
 the company and the place.
 
 Every such post is `title_only`, and what that means is the pipeline's to
-decide. A staff vacancy from it is not sent (see [The strict
-gate](pipeline.md#the-strict-gate)): it made six cards a letter, each naming a role and no
-task. A contract, freelance or fixed-term title still makes a card, since the
-title alone says there is paid work, and there are few of them. What stage 2
-wrote as its description from three lines is the title again or a guess, so
-the listing's own lines replace it, and the card quotes them with this line
-under them:
+decide. A staff vacancy from it is a vacancy's card (see [Tiers](pipeline.md#tiers)):
+for someone looking for a job the link is the point, and LinkedIn alerts are
+most of the vacancies. It used to be dropped as `title_only`, when the feed
+was for orders. A contract, freelance or fixed-term title makes an order's
+card, since the title alone says there is paid work. What stage 2 wrote as
+its description from three lines is the title again or a guess, so the
+listing's own lines replace it, and the card quotes them with this line under
+them — an order's:
 
 > 📭 _В письме больше ничего нет: описание задачи — по кнопке «Пост»_
+
+and a vacancy's:
+
+> 📭 _В письме только должность, компания и место: описание вакансии — по кнопке «Пост»_
+
+Stage 2 still reads the niche, the country and the company out of the title,
+the company and the place, as it does for any post.
 
 Such a card is folded only by the hash of its text, as a card made of the text
 is: the role is folded across letters by `mail_seen` already.
@@ -216,7 +224,7 @@ month is one post.
 | `author` / `author_id` | the company / `li/<company>`, so «Блок» silences an agency on every alert at once |
 | `created_at` | the letter's `Date`: the job's own is not in it |
 | `about` | which alert it came from, and that only the title, company and location are known |
-| `title_only` | always: a staff vacancy from it is not sent, and a contract's card says the task is behind the link |
+| `title_only` | always: the card quotes the listing and says the rest — the task, or the vacancy's description — is behind the link |
 
 A letter is up to six posts, each handed over in turn and claimed once the
 queue has it, as forum topics are. A queue write that fails stops the cycle with

@@ -99,16 +99,14 @@ order (see [Reposts and duplicates](#reposts-and-duplicates)).
 
 A vacancy whose post is only a title, a company and a place (`Post.title_only`:
 a LinkedIn alert's listing, see [LinkedIn job alerts](mail.md#linkedin-job-alerts-by-mail))
-is not delivered at all. Its card would say who hires and for what role and
-nothing of the work: the letter has no description, and linkedin.com is not
-read. From 5 to 10 October, LinkedIn's first days, that was 211 of the 217
-cards its alerts made (46 to 63 on each full day), a digest's six at a time,
-and the description stage 2 wrote for them was the title again or a guess.
-`pipeline.stage_2_outcome` rejects it as `title_only`: counted in
-`rej:title_only` («вакансия без описания: только должность и компания»),
-journalled as `rejected` with stage 2's own answer beside it. Both stages are
-still asked about it, since stage 2 is what tells a vacancy from a contract:
-the drop saves the topic, not the model calls.
+is a vacancy's card like any other. The letter has no description and
+linkedin.com is not read, so the card says who hires, for what role and where,
+and that the rest is behind the link — which, for someone looking for a job,
+is the point. Until vacancies were a section it was rejected as `title_only`
+instead: from 5 to 10 October, LinkedIn's first days, such vacancies were 211
+of the 217 cards its alerts made, in a feed that was for orders. Older days'
+counters still hold `rej:title_only`, which `/stats` labels as an old reason.
+A contract that is only a title is an order's card, as it was.
 
 ## What is read out of a post
 

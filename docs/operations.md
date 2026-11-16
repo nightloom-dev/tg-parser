@@ -159,7 +159,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `queued`, `passed` | waiting for stage 1, or through it and waiting for stage 2 |
 | `stage1` | stage 1 said no |
 | `not_order` | stage 2: nobody offering work at all |
-| `rejected` | stage 2: a reject reason (`reason`), or `title_only`: a staff vacancy that is only a title |
+| `rejected` | stage 2: a reject reason (`reason`); in older rows also `title_only`, a staff vacancy that was only a title |
 | `empty` | older rows only: stage 2 called it an order and filled in nothing to identify it by, and the post was dropped. Such a post is an `order` (or a `dup`) now, its card made of its own text, and `note` says so |
 | `unparsed` | stage 2 struck out on it; still tried every 6 hours |
 | `dup` | folded into an order already sent |
@@ -214,11 +214,10 @@ answers; `--runs` repeats it and flags the posts whose verdict moves;
 holding a prompt edit to a number. A row is labelled `order`, `vacancy`,
 `not_order` or one of stage 2's reasons. An `order` and a `vacancy` are
 expected as a card of their own kind — an order read as a vacancy, or the
-other way round, is a miss, since it reaches the wrong readers — but for a
-vacancy whose post is `title_only`, which the pipeline never sends when stage
-2 is run. A tier-B card counts as no delivery, since the bot sends it to
-nobody: an `order` read as doubtful is a miss, and a reason is expected to get
-no card. A LinkedIn row written before posts carried that key is read as
+other way round, is a miss, since it reaches the wrong readers; a vacancy
+whose post is `title_only` is expected as a card too. A tier-B card counts as
+no delivery, since the bot sends it to nobody: an `order` read as doubtful is
+a miss, and a reason is expected to get no card. A LinkedIn row written before posts carried that key is read as
 `title_only` all the same (`capture.posts`), so a week's journal replays the
 way the bot reads it now. `tests/test_eval.py` loads the seed set the way a
 run does, so a label the run would refuse is caught by the self-check.

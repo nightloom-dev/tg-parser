@@ -183,4 +183,15 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   budget in another currency, and a vacancy's company, format and place.** A
   vacancy that names no salary says nothing of it. — The least of the M4
   card that makes the new facts visible now.
+- **M2: a title-only LinkedIn vacancy is a vacancy's card** (`rej:title_only`
+  is an old counter now), and its card says «В письме только должность,
+  компания и место: описание вакансии — по кнопке «Пост»». **A title-only
+  contract is still an order's card, as it has been since the LinkedIn
+  alerts came in.** — The vision's line that "orders that are only a title
+  are still not delivered" does not match the code it describes: a LinkedIn
+  listing whose title says contract, freelance or fixed-term has made an
+  order's card all along (they are few, and the title itself says there is
+  paid work). Kept, so no order is lost by M2; to stop them, reject them in
+  `pipeline.stage_2_outcome` when `Post.title_only` and the section is
+  `order`.
 
