@@ -5,14 +5,12 @@ feed, whichever platform an order was found on, so this is an output and
 not a source — the core reaches it through core.notify and never imports
 aiogram itself.
 
-Delivery goes to the direct chats of users who ran /start: every order and
-every staff vacancy that passes the gates goes to every one of them, until
-cards are matched to each user's own settings. There are no group feeds: the
-product is a feed per person, not one a team reads together.
-
-The message an order was read from is a button that pulls it into the DM of
-whoever taps it: the text is long, and a shared feed does not turn into two
-messages per order for everyone.
+Delivery goes to the direct chats of the users: whoever pressed /start and
+finished setting up (account.py, the user's side of the bot) and is not paused,
+stopped, banned or unreachable. Until cards are matched to each user's own
+settings, every order and every staff vacancy that passes the gates goes to
+every one of them. There are no group feeds: the product is a feed per person,
+not one a team reads together.
 
 «Отписал» is a button that writes: whoever wrote to the client says so,
 every copy of the card shows it, and /stats counts it under the order's feed —
@@ -36,9 +34,9 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
-from aiogram import Bot, Dispatcher, F
+from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ButtonStyle, ChatType, ParseMode
+from aiogram.enums import ButtonStyle, ParseMode
 from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
@@ -69,6 +67,7 @@ from aiogram.types import (
 
 from ..core import config, facts, llm, logs, niches, registry, store
 from ..core.config import cfg
+from . import account, texts
 
 log = logging.getLogger(__name__)
 
@@ -91,10 +90,10 @@ def validate() -> None:
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
-# `/start text_<order id>_<signature>`: the deep link an older version put on
-# its cards to send the message an order was read from. Nothing answers it with
-# the text any more; it is told so, and subscribes nobody.
-TEXT_START = "text_"
+# Before any handler: whoever writes or taps was active just now, and a banned
+# user is turned away (account.Gate).
+dp.message.outer_middleware(account.Gate())
+dp.callback_query.outer_middleware(account.Gate())
 # Callback data of the «Отписал» button: `pitch:<order id>:<1 to mark, 0 to
 # take back>`. What the tapped copy offered, not a toggle: a copy drawn before
 # the last change — one /last drew, one an edit missed — must not undo it.
@@ -981,10 +980,15 @@ def _plain(node: object) -> str:
 
 # --- delivery ----------------------------------------------------------------
 
-def _destinations(tier: str = "a") -> list[tuple[int, int]]:
-    """(chat_id, thread_id) pairs: every DM subscriber, thread 0. Orders and
-    staff vacancies alike, until cards are matched to each user's settings."""
-    return [(uid, 0) for uid in store.list_subscribers()]
+def _destinations(payload: dict) -> list[tuple[int, int]]:
+    """(chat_id, thread_id) pairs a card goes to: a user's DM, thread 0.
+
+    For now every user who gets cards at all (store.active_users: set up, and
+    not paused, stopped, banned or unreachable), orders and staff vacancies
+    alike. This is where each post is to be held against each user's settings
+    (users.Settings, matched on the payload's facts): the one place that
+    decides who a card is for."""
+    return [(user.id, 0) for user in store.active_users()]
 
 
 async def _send(
@@ -1005,19 +1009,17 @@ async def _send(
         await asyncio.sleep(exc.retry_after + 1)
         return await _send(chat_id, thread_id, text, markup)
     except TelegramForbiddenError:
-        # The bot was blocked in a DM, or kicked from a group a command was
-        # answered in: stop trying forever.
-        log.warning("dropping unreachable destination %s/%s", chat_id, thread_id)
-        # One alert, and only when a subscriber was actually dropped. That
-        # condition is also what bounds the recursion: alert() sends through
-        # this same function, so an admin who blocked the bot would otherwise
-        # drop themselves, alert about it, drop themselves again, for ever.
-        if store.remove_subscriber(chat_id):
-            await alert(
-                f"⚠️ <b>Отвалилась доставка</b>\nTelegram отказал в отправке в личку "
-                f"<code>{chat_id}</code>, подписка снята: бота заблокировали.\n\n"
-                "Вернуть: /start в личке с ботом."
-            )
+        # The user blocked the bot, or it was kicked from a group a command was
+        # answered in. A user is marked unreachable and sent nothing more until
+        # they write again; counted, not alerted — with many users, one alert
+        # each would bury the alerts that matter. Nothing here sends anything,
+        # which is also what keeps alert(), which sends through this function,
+        # from chasing its own tail over an admin who blocked the bot.
+        if store.set_flag(chat_id, "reachable", False):
+            store.bump(store.GLOBAL, "user:unreachable")
+            log.info("user %s blocked the bot: nothing is sent to them now", chat_id)
+        else:
+            log.warning("Telegram refused a message to %s/%s", chat_id, thread_id)
     except TelegramBadRequest:
         log.exception("send failed for %s/%s", chat_id, thread_id)
     return None
@@ -1055,7 +1057,7 @@ async def _answer_rich(m: Message, content: list | str) -> None:
 
 
 async def alert(text: str) -> None:
-    """Operational trouble, to the admins only — never to a subscriber.
+    """Operational trouble, to the admins only — never to a user.
 
     Delivery failures here are swallowed on purpose: an alert that cannot be
     sent must not take down the caller that was already reporting a problem.
@@ -1084,7 +1086,7 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     # A card finished after a restart (pipeline._resume) may already be in some
     # of these: they keep the one they have rather than get a second.
     already = {(r["chat_id"], r["thread_id"]) for r in store.list_deliveries(order_id)}
-    for chat_id, thread_id in _destinations(tier):
+    for chat_id, thread_id in _destinations(payload):
         if (chat_id, thread_id) in already:
             continue
         msg = await _send(chat_id, thread_id, text, markup)
@@ -1100,8 +1102,8 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         log.info("order %s (tier %s) sent to %d destination(s)", order_id, tier, sent)
     elif not already:
         # Everything upstream worked and the card went nowhere: with nobody
-        # subscribed, silence looks exactly like "no orders today".
-        log.warning("order %s (tier %s) reached no destination — /start in private",
+        # set up, silence looks exactly like "no orders today".
+        log.warning("order %s (tier %s) reached no user — /start in private and set up",
                     order_id, tier)
         await _nobody_subscribed()
 
@@ -1119,8 +1121,8 @@ async def _nobody_subscribed() -> None:
         return
     _unsent_told = today
     await alert(
-        "⚠️ <b>Карточкам некуда идти</b>\nНикто не подписан в личке: заказы и "
-        "вакансии сохраняются, но никуда не уходят.\n\nНапиши боту /start в личке."
+        "⚠️ <b>Карточкам некуда идти</b>\nНи у кого нет включённой ленты: заказы и "
+        "вакансии сохраняются, но никуда не уходят.\n\nНастрой свою: /start в личке."
     )
 
 
@@ -1188,7 +1190,7 @@ async def _sleep_until_recap() -> None:
 
 
 async def recap_loop() -> None:
-    """Yesterday's numbers, once a morning, to the DM subscribers."""
+    """Yesterday's numbers, once a morning, to the users who get cards."""
     while True:
         await _sleep_until_recap()
         try:
@@ -1208,13 +1210,13 @@ async def recap_loop() -> None:
                 log.info("[dry-run] would send recap:\n%s\n",
                          "\n\n".join(_plain(blocks) for blocks in reports))
                 continue
-            readers = store.list_subscribers()
+            readers = [user.id for user in store.active_users()]
             for user_id in readers:
                 for blocks in reports:
                     await _send_rich(user_id, 0, blocks)
-            # Once a day, so it costs nothing to say — and a recap nobody is
-            # subscribed to is otherwise a morning of silence with no cause.
-            log.info("recap for %s sent to %d subscriber(s)", yesterday, len(readers))
+            # Once a day, so it costs nothing to say — and a recap that reached
+            # nobody is otherwise a morning of silence with no cause.
+            log.info("recap for %s sent to %d user(s)", yesterday, len(readers))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1223,14 +1225,9 @@ async def recap_loop() -> None:
 
 # --- commands ----------------------------------------------------------------
 
-async def _answer(q: CallbackQuery, text: str, alert: bool = False) -> None:
-    """Answer a tap that has already changed something. Telegram refuses an
-    answer to a query that is too old — a tap made while the bot restarted —
-    and that refusal must not cost the redraw of what the tap stored."""
-    try:
-        await q.answer(text, show_alert=alert)
-    except TelegramBadRequest:
-        log.info("tap %s answered too late: %s", q.data, text)
+# Answer a tap that has already changed something, and survive an answer
+# Telegram refuses as too late.
+_answer = account.answer_tap
 
 
 @dp.callback_query(F.data.startswith(PITCH))
@@ -1368,19 +1365,24 @@ async def cb_ban(q: CallbackQuery) -> None:
         log.exception("order %s: the tapped card could not be redrawn", order_id)
 
 
-@dp.callback_query()
+# Last of all, after the cards' buttons above and the settings screens'
+# (account.router): its own router, since a handler on the dispatcher itself
+# would be tried before any router's.
+_leftovers = Router(name="leftovers")
+
+
+@_leftovers.callback_query()
 async def cb_stale(q: CallbackQuery) -> None:
-    """A button no handler above takes: one an older version drew on cards
-    that are still in the chats. Answered, so the tap does not spin until
-    Telegram gives up on it; the next redraw of the card takes it away."""
-    await _answer(q, "Эта кнопка больше не работает.")
+    """A button no handler takes: one an older version drew on cards that are
+    still in the chats. Answered, so the tap does not spin until Telegram gives
+    up on it; the next redraw of the card takes it away."""
+    await _answer(q, texts.STALE)
 
 
-PUBLIC_COMMANDS = (
-    ("start", "подписаться на заказы"),
-    ("stop", "не присылать заказы"),
-    ("help", "что умеет бот"),
-)
+dp.include_routers(account.router, _leftovers)
+
+# The users' commands: the settings and the feed (account.py), and /help.
+PUBLIC_COMMANDS = texts.COMMANDS
 ADMIN_COMMANDS = (
     ("status", "живы ли источники и модели"),
     ("list", "[telegram | reddit | hn | mail] — источники и подписки"),
@@ -1398,33 +1400,26 @@ ADMIN_COMMANDS = (
 
 
 def help_text(admin: bool) -> str:
-    """One text for /start and /help, because two drifted apart immediately.
-    Rich HTML: sections under headings, the buttons and commands as lists —
-    as eight paragraphs of plain text it was the one message nobody read."""
-    out = [
-        "<h3>🤖 Что умеет бот</h3>",
-        "<p>Бот ищет заказы в подключённых источниках и присылает карточки.</p>",
-        "<p>Сюда приходят заказы и вакансии в штат, прошедшие строгий фильтр.</p>",
-    ]
-    out += [
-        "<h4>Кнопки под карточкой</h4>",
-        _ul([
-            "<b>🔗 Пост</b> — открывает заказ там, где его нашли",
-            "<b>📨 Отписал</b> — нажми, когда написал(а) клиенту: на всех копиях "
-            "карточки появится, кто и когда, а /stats посчитает, сколько заказов и "
-            "откуда мы реально пытались взять. Нажал(а) по ошибке — нажми ещё раз",
-            "<b>🚫 Блок</b> — автор заказа бот или спамер: его посты больше не "
-            "читаются ни в одном чате платформы, а его карточки получат отметку. "
-            "Блокируют админы; бота без карточек — /block, снять — «Разблокировать» "
-            "на карточке или /unblock",
-        ]),
-        f"<p>Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.</p>",
-        "<h4>Команды</h4>",
-        _ul(map(_usage, PUBLIC_COMMANDS)),
-    ]
+    """/help: what the bot does, its sections, the buttons on a card and the
+    commands (texts.help_html), then, for an admin, theirs. Rich HTML: as
+    eight paragraphs of plain text it was the one message nobody read."""
+    out = texts.help_html([_usage(c) for c in PUBLIC_COMMANDS])
     if admin:
-        out += ["<h4>Админ-команды</h4>", _ul(map(_usage, ADMIN_COMMANDS))]
-    return "".join(out)
+        out += "".join([
+            "<h4>Для админов</h4>",
+            _ul([
+                ("<b>🚫 Блок</b> на карточке — автор заказа бот или спамер: его посты "
+                 "больше не читаются ни в одном чате платформы, а его карточки получат "
+                 "отметку. Бота без карточек — /block, снять — «Разблокировать» на "
+                 "карточке или /unblock"),
+                ("<b>📨 Отписал</b> видно на всех копиях карточки: кто и когда; "
+                 "/stats считает, сколько заказов и откуда взяли в работу"),
+                f"Итоги за прошлые сутки приходят каждый день в {cfg.recap_hour}:00",
+            ]),
+            "<h4>Админ-команды</h4>",
+            _ul(map(_usage, ADMIN_COMMANDS)),
+        ])
+    return out
 
 
 def _usage(command: tuple[str, str]) -> str:
@@ -1446,10 +1441,11 @@ async def _publish_commands() -> None:
     """
     public = [BotCommand(command=n, description=d) for n, d in PUBLIC_COMMANDS]
     everything = public + [BotCommand(command=n, description=d) for n, d in ADMIN_COMMANDS]
+    name, about = texts.GROUP_COMMAND
     try:
         await bot.set_my_commands(public, scope=BotCommandScopeAllPrivateChats())
         await bot.set_my_commands(
-            [BotCommand(command="help", description="что умеет бот")],
+            [BotCommand(command=name, description=about)],
             scope=BotCommandScopeAllGroupChats(),
         )
     except TelegramAPIError:
@@ -1464,34 +1460,22 @@ async def _publish_commands() -> None:
             log.warning("no command menu for admin %s", user_id)
 
 
-@dp.message(Command("start"))
-async def cmd_start(m: Message, command: CommandObject) -> None:
-    if m.chat.type != ChatType.PRIVATE:
-        # Used to be silence: the handler was filtered to private chats, so the
-        # first thing a new user tried in a group did nothing at all.
-        await m.answer("Подписка работает в личке — напиши мне туда /start. /help — справка.")
-        return
-    if (command.args or "").startswith(TEXT_START):
-        # The text link on an older card, not a subscription: whoever taps it
-        # wanted that one message, not every order in their DM from now on.
-        await m.answer("Эта ссылка больше не работает: исходный текст заказа бот больше "
-                       "не присылает. Открой пост кнопкой «🔗 Пост» на карточке.")
-        return
-    store.add_subscriber(m.chat.id)
-    await _answer_rich(m, "<p><b>✅ Подписка на заказы включена.</b></p>" + help_text(is_admin(m)))
+# The invitation to the old feed's subscribers, sent once in the background so
+# that polling does not wait on it. Held here: a task nobody references can be
+# collected before it finishes.
+_invitations: asyncio.Task | None = None
+
+
+@dp.startup()
+async def _invite_old_subscribers() -> None:
+    global _invitations
+    _invitations = asyncio.create_task(account.invite_old_subscribers(_send))
 
 
 @dp.message(Command("help"))
 async def cmd_help(m: Message) -> None:
     """Deliberately not private-only: in a group this is the only справка there is."""
     await _answer_rich(m, help_text(is_admin(m)))
-
-
-@dp.message(Command("stop"), F.chat.type == ChatType.PRIVATE)
-async def cmd_stop(m: Message) -> None:
-    store.remove_subscriber(m.chat.id)
-    # Not "отписан": «Отписал» is the button that says somebody wrote to a client.
-    await m.answer("Подписка выключена: заказы сюда больше не приходят. Включить снова — /start.")
 
 
 # Between two sources of one /add: about the pace of typing them by hand. A
@@ -1770,10 +1754,10 @@ def status_lines() -> list[str]:
     # to a paused one is the backlog, not the traffic. The details are /llm's.
     chains, trouble = _chains()
     out += ["<h4>🧠 Модели</h4>", _ul(chains), _ul(trouble), "<p>Подробно — /llm</p>"]
-    # Nobody subscribed is every card stored, counted and sent to nobody,
-    # which otherwise only the log says.
-    readers = len(store.list_subscribers())
-    out.append(f"<p>📤 Подписок в личке: {readers}"
+    # Nobody set up is every card stored, counted and sent to nobody, which
+    # otherwise only the log says.
+    readers = len(store.active_users())
+    out.append(f"<p>📤 Получают карточки: {readers} из {store.count_users()}"
                + (" · ⚠️ карточкам некуда идти: /start в личке" if not readers else "")
                + "</p>")
     settings = [
@@ -2248,7 +2232,7 @@ def _list_parts(lines: list[str]) -> list[list[str]]:
 
 @dp.message(Command("list"))
 async def cmd_list(m: Message, command: CommandObject) -> None:
-    """One message per platform, then the subscriptions.
+    """One message per platform, then how many users get cards.
 
     Twenty chats and fifty subreddits in one list buried each under the other;
     `/list reddit` shows that platform alone.
@@ -2284,7 +2268,7 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
                    if last else "")
             )
     if not wanted:
-        messages.append(f"<p><b>Личные подписки:</b> {len(store.list_subscribers())}</p>")
+        messages.append(f"<p><b>Получают карточки:</b> {len(store.active_users())}</p>")
     # A message per platform, or more than one for a long list: three hundred
     # subreddits are two, and put above the chats they would bury them.
     for page in messages:

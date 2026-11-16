@@ -29,12 +29,16 @@ The platform-neutral middle: everything between a source handing over a
 - `niches.py` — the catalog of niches and sub-niches: keys, Russian labels,
   the lines stage 2's prompt lists, and `clean`, which keeps only catalog keys
   of an answer. A niche is added there and nowhere else.
+- `users.py` — a user's record and settings, in the payload's own keys and
+  codes; the budgets and countries the screens offer; `allows(plan)`, the one
+  place that decides what a plan allows. The settings contract the matching
+  reads is its docstring.
 - `facts.py` — what is read out of every post stage 2 lets through, checked:
   section, niches, the pay in dollars (a fixed table of rates), currency,
   country, a vacancy's company, format and place. Its docstring is the
   payload contract the matching reads.
 - `config.py` — settings, providers and model chains, fail-fast validation.
-- `store.py` — SQLite: claims, `pending`, orders, deliveries, blocks, stats, the journal.
+- `store.py` — SQLite: claims, `pending`, orders, deliveries, blocks, users, stats, the journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
 - `llm.py` — stages 1 and 2 and their prompts; the fallback along each chain. Nothing
   is asked of a model about an order after stage 2.

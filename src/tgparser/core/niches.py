@@ -59,7 +59,7 @@ CATALOG: tuple[Niche, ...] = (
         Sub("graphics", "Графика и визуал для соцсетей",
             "banners, social media visuals, covers, print"),
         Sub("presentations", "Презентации", "slide decks"),
-        Sub("marketplace", "Карточки и инфографика для маркетплейсов",
+        Sub("marketplace", "Карточки для маркетплейсов",
             "product cards and infographics for Wildberries, Ozon and other marketplaces"),
         Sub("illustration", "Иллюстрации", "drawings, characters, stickers"),
     )),

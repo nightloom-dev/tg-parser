@@ -58,6 +58,12 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
 | `mail` | `letters`, `foreign`, `li_off` | every letter handled, the ones from no watched forum, and LinkedIn alerts left unread by `MAIL_LINKEDIN=0` |
 
+Users are counted under the process-wide key too, as `user:<what>`, read
+by `store.user_stats`: `user:unreachable` is a user found to have blocked the
+bot, the day Telegram first refused a message to them — counted once per
+user, where it used to be an alert each. Who the users are, and in which
+state, is the `users` table itself (see [bot.md](bot.md#users-setup-settings-and-who-gets-cards)).
+
 The models are counted the same way, under the process-wide key: an answer
 per model (`llm:<model>`, spelled as `MODEL_*` spells it), its tokens
 (`llm-tok:<model>`), and `llm-reserve`, the answers the last model of a chain
@@ -98,8 +104,9 @@ longer than the order retention window says so in the footer — the counters go
 back further than the orders the top-stack line is computed from.
 
 The same
-report is pushed to every DM subscriber at `RECAP_HOUR` in `RECAP_TZ`, covering
-the previous full day. The send is
+report is pushed to every user who gets cards (`store.active_users`: set up,
+and not paused, stopped, banned or unreachable) at `RECAP_HOUR` in
+`RECAP_TZ`, covering the previous full day. The send is
 claimed atomically per day, so restarting inside the recap hour cannot resend it.
 
 Counters are keyed by day and never pruned (a handful of rows per source per day),

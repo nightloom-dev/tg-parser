@@ -16,7 +16,8 @@ from datetime import UTC, datetime
 import httpx2
 import openai
 
-from src.tgparser.core import llm, notify, pipeline, store
+from src.tgparser.core import llm, notify, pipeline, store, users
+from src.tgparser.core import niches as catalog
 from src.tgparser.core.config import cfg
 from src.tgparser.core.models import Post
 from src.tgparser.delivery import telegram as bot
@@ -363,7 +364,8 @@ class Msg:
     def __init__(self, user_id=7, chat_id=7, chat_type="private", thread_id=None, topic=False):
         import types as _types
         self.chat = _types.SimpleNamespace(id=chat_id, type=chat_type, title="Группа")
-        self.from_user = _types.SimpleNamespace(id=user_id)
+        self.from_user = _types.SimpleNamespace(id=user_id, full_name=f"User {user_id}",
+                                                username=None, is_bot=False)
         self.message_thread_id = thread_id
         self.is_topic_message = topic
         self.replies: list[str] = []
@@ -414,6 +416,34 @@ def args(text: str):
     """CommandObject as the handlers read it — only `.args` is ever touched."""
     import types as _types
     return _types.SimpleNamespace(args=text)
+
+
+# --- users -------------------------------------------------------------------
+
+def everything() -> users.Settings:
+    """Settings that want every card: both sections, every niche whole."""
+    return users.Settings(sections=["order", "vacancy"],
+                          niches={n.key: users.ALL for n in catalog.CATALOG})
+
+
+def forget_users(*user_ids: int) -> None:
+    """Users gone from the shared database, as if they never pressed /start."""
+    store.conn().executemany("DELETE FROM users WHERE user_id = ?", [(u,) for u in user_ids])
+    store.conn().commit()
+
+
+@contextlib.contextmanager
+def card_readers(*user_ids: int):
+    """Users who finished setup and get every card, for the length of one
+    check; gone afterwards."""
+    for user_id in user_ids:
+        store.join(user_id, f"Reader {user_id}")
+        store.save_settings(user_id, everything())
+        store.set_flag(user_id, "set_up", True)
+    try:
+        yield
+    finally:
+        forget_users(*user_ids)
 
 
 # --- subreddits from the bot, and the numbers behind reddit and mail ---------

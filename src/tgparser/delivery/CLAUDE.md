@@ -1,9 +1,13 @@
 # delivery/
 
 `telegram.py` is the bot and the only output: every card, command answer,
-alert and recap goes out through it. The core reaches it only through the
-hooks in `core/notify.py` (`deliver`, `refresh`, `alert`), which
-`__main__._wire` fills in; nothing in `core/` imports this package. Commands,
+alert and recap goes out through it. `account.py` is the users' side of it —
+`/start` and the setup, `/settings`, `/pause`, `/resume`, `/stop`, the gate
+that turns a banned user away, the old subscribers' invitation — on a router
+`telegram.py` includes, and imports nothing of `telegram.py`; `texts.py` is
+every word a user reads. The core reaches the bot only through the hooks in
+`core/notify.py` (`deliver`, `refresh`, `alert`), which `__main__._wire`
+fills in; nothing in `core/` imports this package. Commands,
 buttons, `/status` and the logs are in [bot.md](../../../docs/bot.md),
 `/stats` and the recap in [stats.md](../../../docs/stats.md), and what a card
 says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
@@ -12,7 +16,10 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
 
 - **Everything the bot says is in Russian:** cards, buttons, command answers,
   alerts, the recap, the command menu's descriptions. Code, comments and log
-  lines stay in English.
+  lines stay in English. What a user reads — the setup and settings screens,
+  their buttons and answers, `/help`, the menu — is written in `texts.py` and
+  nowhere else, so it can be read and reworded together; niches and countries
+  are named from their catalogs, never there.
 - **Rich messages fall back to plain text.** `/status`, `/llm`, `/list`,
   `/blocked`, `/mail`, `/help` and every `/stats` message go through
   `_send_rich` (`sendRichMessage`); when Telegram refuses one, the same lines
@@ -24,11 +31,20 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   admin commands are published only to each admin's own chat, never to a
   group. A new command goes into one of the two and into the Commands table
   in bot.md, with who may use it.
-- **Cards go to the DM subscribers** (`store.list_subscribers`); there are no
-  group feeds. **Alerts go to the admins only,** and a failed alert is logged
-  rather than raised.
-- **`DRY_RUN`:** cards, card edits, the recap and alerts go to the log
-  instead of Telegram; commands still answer.
+- **Cards go to the users who get cards** (`store.active_users`: set up, not
+  paused, stopped, banned or unreachable), decided in `_destinations` and
+  nowhere else; there are no group feeds. **Alerts go to the admins only,**
+  and a failed alert is logged rather than raised. A user who blocked the bot
+  is marked unreachable and counted, never alerted.
+- **A settings button carries what it offers too** (`u:<w|e>:<verb>:<args>`),
+  under 64 bytes, and nothing about a walk lives in memory: every screen is
+  drawn from the store, so a tap after a restart works. Every tap is answered.
+  A new handler for buttons goes before `_leftovers`, the catch-all router.
+- **A plan is never checked by name**: `users.allows(user.plan)` says what it
+  allows.
+- **`DRY_RUN`:** cards, card edits, the recap, alerts and the old
+  subscribers' invitation go to the log instead of Telegram; commands and the
+  settings screens still answer.
 - **A card button carries what it offers** (`pitch:<id>:1` or `:0`,
   `ban:<id>:1` or `:0`), not a toggle, so a tap on a stale copy only brings
   that copy up to date.

@@ -1,8 +1,8 @@
 # tg-parser
 
 Order-hunting aggregator. Several platforms are read in parallel, a two-stage
-LLM pipeline picks out real client orders, and a Telegram bot delivers each one
-to the DMs of whoever subscribed with `/start`.
+LLM pipeline picks out real client orders and vacancies, and a Telegram bot
+delivers each one to the DMs of the users who set up their feed with `/start`.
 
 Four sources share the full pipeline — Telegram chats over MTProto,
 subreddits off Reddit's own Atom feed, the monthly Hacker News hiring threads
@@ -17,7 +17,7 @@ The feed is for freelancers and job seekers in three niches — development,
 design and video — and has two sections, orders and vacancies. Stage 1 is
 tuned for recall and lets through almost anything that might be an order or a
 vacancy in those niches. Stage 2 is the strict gate: a clean order and a
-vacancy each make a card for the DM subscribers — a vacancy's card says so; a
+vacancy each make a card for the users — a vacancy's card says so; a
 doubtful order is stored and counted and sent to nobody, though an admin's
 `/last` shows it — and anything it rejects (work outside the niches,
 self-promo, ads, digests, bait, closed or unpaid work) is counted in `/stats`

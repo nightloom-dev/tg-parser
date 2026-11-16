@@ -16,7 +16,7 @@ import time
 from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 
-from . import config
+from . import config, users
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -68,9 +68,25 @@ CREATE TABLE IF NOT EXISTS pending (
     UNIQUE (source, external_id)
 );
 
-CREATE TABLE IF NOT EXISTS subscribers (
-    user_id INTEGER PRIMARY KEY,
-    added_at INTEGER NOT NULL
+-- Everyone who pressed /start, and what they want sent (core/users.py has
+-- each field). `subscribers`, the list the feed went to before there were
+-- settings, is read into this once per start and otherwise left as it is:
+-- see _carry_over_subscribers.
+CREATE TABLE IF NOT EXISTS users (
+    user_id   INTEGER PRIMARY KEY,   -- Telegram's id, also their DM's chat id
+    name      TEXT,                  -- as Telegram last showed it
+    username  TEXT,
+    joined    INTEGER NOT NULL,
+    active    INTEGER NOT NULL,      -- the last command or tap
+    settings  TEXT NOT NULL DEFAULT '{}',  -- json: users.Settings
+    set_up    INTEGER NOT NULL DEFAULT 0,  -- finished setup; nothing is sent before
+    paused    INTEGER NOT NULL DEFAULT 0,
+    stopped   INTEGER NOT NULL DEFAULT 0,
+    banned    INTEGER NOT NULL DEFAULT 0,
+    reachable INTEGER NOT NULL DEFAULT 1,  -- 0: Telegram said they blocked the bot
+    plan      TEXT NOT NULL DEFAULT 'free',
+    legacy    INTEGER NOT NULL DEFAULT 0,  -- carried over from `subscribers`
+    invited   INTEGER                      -- invited to set up, or came on their own
 );
 
 -- `targets`, the group topics an older version posted into with /bind, is no
@@ -352,7 +368,28 @@ def connect() -> sqlite3.Connection:
     _db.execute("CREATE INDEX IF NOT EXISTS orders_recent ON orders (created_at)")
     _db.execute("CREATE INDEX IF NOT EXISTS orders_hash ON orders (text_hash)")
     _db.commit()
+    _carry_over_subscribers()
     return _db
+
+
+def _carry_over_subscribers() -> None:
+    """Everyone the feed went to before there were settings becomes a user who
+    has not set up yet, marked `legacy` so the bot invites them once.
+
+    Run at every start and harmless at every one: a row already in `users` is
+    left as it is, and `subscribers` is read and never written or dropped, so
+    a rollback to the version before still finds its list. One transaction,
+    so a crash halfway carries over nobody rather than some.
+    """
+    if "subscribers" not in _tables():
+        return
+    with _db:
+        cur = _db.execute(
+            "INSERT OR IGNORE INTO users (user_id, joined, active, legacy)"
+            " SELECT user_id, added_at, added_at, 1 FROM subscribers"
+        )
+    if cur.rowcount > 0:
+        log.info("%d subscriber(s) of the old feed carried over as users", cur.rowcount)
 
 
 def now() -> int:
@@ -557,23 +594,119 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
                  " row(s) removed", claims, orders, sent, journal)
 
 
-# --- subscribers -------------------------------------------------------------
+# --- users -------------------------------------------------------------------
 
-def add_subscriber(user_id: int) -> None:
-    _db.execute("INSERT OR IGNORE INTO subscribers VALUES (?,?)", (user_id, now()))
+def _user(row: sqlite3.Row) -> users.User:
+    return users.User(
+        id=row["user_id"], name=row["name"], username=row["username"],
+        joined=row["joined"], active=row["active"],
+        settings=users.Settings.from_json(row["settings"]),
+        set_up=bool(row["set_up"]), paused=bool(row["paused"]),
+        stopped=bool(row["stopped"]), banned=bool(row["banned"]),
+        reachable=bool(row["reachable"]), plan=row["plan"],
+        legacy=bool(row["legacy"]), invited=row["invited"],
+    )
+
+
+def user(user_id: int) -> users.User | None:
+    row = _db.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    return _user(row) if row else None
+
+
+def seen_user(user_id: int, name: str | None = None,
+              username: str | None = None) -> users.User | None:
+    """Someone already a user did something: when, under what name, and that
+    Telegram can reach them again — a message from them is the proof. A legacy
+    user who came back on their own needs no invitation. None for someone who
+    never pressed /start: a command alone makes nobody a user."""
+    at = now()
+    _db.execute(
+        "UPDATE users SET active = ?, reachable = 1, invited = IFNULL(invited, ?),"
+        " name = IFNULL(?, name), username = IFNULL(?, username) WHERE user_id = ?",
+        (at, at, name, username, user_id),
+    )
+    _db.commit()
+    return user(user_id)
+
+
+def join(user_id: int, name: str | None = None, username: str | None = None) -> users.User:
+    """/start: the user, made if they are new."""
+    at = now()
+    _db.execute(
+        "INSERT OR IGNORE INTO users (user_id, name, username, joined, active, plan)"
+        " VALUES (?,?,?,?,?,?)",
+        (user_id, name, username, at, at, users.DEFAULT_PLAN),
+    )
+    return seen_user(user_id, name, username)  # type: ignore[return-value]
+
+
+def save_settings(user_id: int, settings: users.Settings) -> None:
+    _db.execute("UPDATE users SET settings = ? WHERE user_id = ?",
+                (settings.to_json(), user_id))
     _db.commit()
 
 
-def remove_subscriber(user_id: int) -> bool:
-    """True when somebody was actually unsubscribed — which is what tells a
-    silent drop (a user who blocked the bot) from a no-op worth no alert."""
-    cur = _db.execute("DELETE FROM subscribers WHERE user_id=?", (user_id,))
+# The flags a command or a button sets. Named here, not taken from the caller,
+# because they go into the SQL.
+_FLAGS = frozenset({"set_up", "paused", "stopped", "banned", "reachable"})
+
+
+def set_flag(user_id: int, flag: str, on: bool) -> bool:
+    """True when the flag changed: what tells a first refusal from Telegram
+    from the ones after it, or a ban from a ban already there."""
+    if flag not in _FLAGS:
+        raise ValueError(f"{flag!r} is not a user flag")
+    cur = _db.execute(f"UPDATE users SET {flag} = ? WHERE user_id = ? AND {flag} != ?",
+                      (int(on), user_id, int(on)))
     _db.commit()
     return cur.rowcount > 0
 
 
-def list_subscribers() -> list[int]:
-    return [r["user_id"] for r in _db.execute("SELECT user_id FROM subscribers")]
+def ban(user_id: int, on: bool = True) -> bool:
+    """A banned user gets a short refusal to everything and no cards. Kept
+    apart from set_flag so that /ban, when it comes, has one name to call."""
+    return set_flag(user_id, "banned", on)
+
+
+def active_users() -> list[users.User]:
+    """Everyone anything is sent to: set up, and not paused, stopped, banned
+    or unreachable — before what each one wants is matched."""
+    return [_user(r) for r in _db.execute(
+        "SELECT * FROM users WHERE set_up = 1 AND reachable = 1 AND paused = 0"
+        " AND stopped = 0 AND banned = 0 ORDER BY user_id")]
+
+
+def count_users() -> int:
+    return _db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+
+def to_invite() -> list[users.User]:
+    """Subscribers of the old feed who have not set up and were never asked
+    to: the one message inviting them is still owed."""
+    return [_user(r) for r in _db.execute(
+        "SELECT * FROM users WHERE legacy = 1 AND set_up = 0 AND invited IS NULL"
+        " AND stopped = 0 AND banned = 0 AND reachable = 1 ORDER BY user_id")]
+
+
+def claim_invite(user_id: int) -> bool:
+    """True once per user: the invitation is marked sent before it goes, so a
+    restart halfway through the list sends nobody a second one."""
+    cur = _db.execute("UPDATE users SET invited = ? WHERE user_id = ? AND invited IS NULL",
+                      (now(), user_id))
+    _db.commit()
+    return cur.rowcount > 0
+
+
+def user_stats(first_day: str, last_day: str) -> dict[str, int]:
+    """{kind: n} of the counters about users over an inclusive range, kept
+    under GLOBAL as `user:<what>` — `user:unreachable`, a user found to have
+    blocked the bot."""
+    rows = _db.execute(
+        "SELECT kind, SUM(n) n FROM stats WHERE day BETWEEN ? AND ? AND source = ?"
+        " AND kind LIKE 'user:%' GROUP BY kind",
+        (first_day, last_day, GLOBAL),
+    )
+    return {row["kind"]: int(row["n"]) for row in rows}
 
 
 # --- orders ------------------------------------------------------------------

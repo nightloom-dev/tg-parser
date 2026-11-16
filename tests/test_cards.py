@@ -18,6 +18,7 @@ from tests.helpers import (
     SHOP_ORDER,
     Msg,
     args,
+    card_readers,
     journalled,
     post,
 )
@@ -237,7 +238,7 @@ def test_a_card_marked_while_its_copies_go_out_is_redrawn():
     fake = FakeBot(token=os.environ["BOT_TOKEN"])
     saved = bot.bot, bot._send, bot._destinations, cfg.dry_run
     bot.bot, bot._send, cfg.dry_run = fake, send, False
-    bot._destinations = lambda tier="a": [(4241, 0), (4242, 0)]
+    bot._destinations = lambda payload: [(4241, 0), (4242, 0)]
     try:
         asyncio.run(bot.deliver(order_id, dict(OTHER, source="reddit:race"), ["l"]))
         asyncio.run(fake.session.close())
@@ -267,16 +268,16 @@ def test_card_buttons():
     assert bot._keyboard(0, ORDER, []) is None, "and nothing to mark without an order"
 
 
-def test_vacancies_reach_the_dm_subscribers():
-    """A vacancy is a section of its own, «💼 Вакансия», and goes to every DM
-    subscriber, as an order does: there are no group feeds, and until cards
+def test_vacancies_reach_the_users():
+    """A vacancy is a section of its own, «💼 Вакансия», and goes to every user
+    who gets cards, as an order does: there are no group feeds, and until cards
     are matched to each user's settings everyone gets every card."""
     assert "vacancy" not in llm.REJECT_REASONS, "a section, never a reason to drop"
     assert "vacancies on staff" in llm.CLASSIFY_PROMPT, "so stage 1 lets them through"
-    store.add_subscriber(4243)
-    try:
-        assert (4243, 0) in bot._destinations("v")
-        assert bot._destinations("v") == bot._destinations("a"), "the same people as an order"
+    with card_readers(4243):
+        assert (4243, 0) in bot._destinations({"tier": "v"})
+        assert bot._destinations({"tier": "v"}) == bot._destinations({"tier": "a"}), \
+            "the same people as an order"
 
         card = bot.render(dict(ORDER, title="Python-разработчик в офис", tier="v",
                                section="vacancy"), [])
@@ -354,7 +355,7 @@ def test_vacancies_reach_the_dm_subscribers():
         assert [p["tier"] for p in sent[2:]] == ["v", "a"], \
             "a verbatim copy read as an order is not folded into the vacancy before stage 2"
 
-        # Through the bot itself: the card reaches every DM subscriber.
+        # Through the bot itself: the card reaches every user who gets cards.
         sent_to, told = [], []
 
         async def fake_send(chat_id, thread_id, text, markup=None):
@@ -365,23 +366,21 @@ def test_vacancies_reach_the_dm_subscribers():
             told.append(text)
 
         vacancy = dict(ORDER, title="Go-разработчик в штат", tier="v", section="vacancy")
-        saved = bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.list_subscribers
+        saved = bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.active_users
         bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
         try:
             asyncio.run(bot.deliver(10**9, vacancy, ["l"]))
-            assert [(c, t) for c, t, _ in sent_to] == [(u, 0) for u in store.list_subscribers()]
-            assert 4243 in [c for c, _, _ in sent_to], "a subscriber gets the vacancy in DM"
+            assert [(c, t) for c, t, _ in sent_to] == [(u.id, 0) for u in store.active_users()]
+            assert 4243 in [c for c, _, _ in sent_to], "a user gets the vacancy in DM"
             assert sent_to[0][2].startswith("💼 <b>Вакансия · Go-разработчик в штат</b>")
             assert told == [], "it went somewhere: nothing to tell"
-            store.list_subscribers = list
+            store.active_users = list
             for n in (1, 2):
                 asyncio.run(bot.deliver(10**9 + n, vacancy, ["l"]))
         finally:
-            bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.list_subscribers = saved
+            bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.active_users = saved
         assert len(told) == 1 and "/start" in told[0] and "/bind" not in told[0], \
             "a card that reaches nobody is said to the admins, once a day"
-    finally:
-        store.remove_subscriber(4243)
 
 
 def test_a_vacancy_in_russia_or_belarus_is_no_longer_marked():
@@ -489,18 +488,18 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
     async def catch(body):
         told.append(body)
 
-    store.add_subscriber(subscriber)
     saved = (llm.parse, notify.deliver, notify.refresh, bot._send, bot.alert, cfg.dry_run,
              bot._unsent_told)
     llm.parse, notify.deliver, notify.refresh = parse_by_turn, bot.deliver, refresh
     bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
     try:
-        for n in (1, 2, 3):
-            asyncio.run(pipeline._handle(post(source, f"b{n}", text, f"https://t.me/c/91/{n}")))
+        with card_readers(subscriber):
+            for n in (1, 2, 3):
+                asyncio.run(pipeline._handle(post(source, f"b{n}", text,
+                                                  f"https://t.me/c/91/{n}")))
     finally:
         (llm.parse, notify.deliver, notify.refresh, bot._send, bot.alert, cfg.dry_run,
          bot._unsent_told) = saved
-        store.remove_subscriber(subscriber)
 
     first, second, third = (journalled(source, f"b{n}") for n in (1, 2, 3))
     doubtful = store.get_order(first["order_id"])
@@ -514,7 +513,7 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
     assert second["stage2"] is not None, "so stage 2 is asked again, not skipped as a repost"
     clean = store.get_order(second["order_id"])
     assert json.loads(clean["payload"])["tier"] == "a"
-    assert subscriber in [c for c, _ in sent_to], "and that one goes to the subscribers"
+    assert subscriber in [c for c, _ in sent_to], "and that one goes to the users"
     assert all("Спорное" not in body for _, body in sent_to), "no doubtful card reaches anyone"
 
     assert third["outcome"] == "dup" and third["dup"]["order"] == second["order_id"], \
@@ -552,13 +551,11 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
                for body in drawn), drawn
 
 
-def test_destinations_are_the_dm_subscribers():
-    store.add_subscriber(777)
-    try:
+def test_destinations_are_the_users_dms():
+    with card_readers(777):
         for tier in ("a", "v"):
-            assert (777, 0) in bot._destinations(tier), tier
-            assert all(chat > 0 and thread == 0 for chat, thread in bot._destinations(tier)), \
+            assert (777, 0) in bot._destinations({"tier": tier}), tier
+            assert all(chat > 0 and thread == 0
+                       for chat, thread in bot._destinations({"tier": tier})), \
                 "a DM, never a group or a topic"
-    finally:
-        store.remove_subscriber(777)
-    assert (777, 0) not in bot._destinations()
+    assert (777, 0) not in bot._destinations({"tier": "a"})

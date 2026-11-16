@@ -221,7 +221,7 @@ class Config:
     # the week before. 0 keeps no journal at all.
     journal_days = int(os.environ.get("JOURNAL_DAYS", "14"))
 
-    # --- daily recap, to the DM subscribers ---
+    # --- daily recap, to the users who get cards ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")
 

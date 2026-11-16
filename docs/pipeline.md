@@ -91,8 +91,9 @@ to go.
 
 A vacancy with no reason is tier V, quote or not, as it always was: its role
 is the work, and a listing that is only a title has nothing else to quote.
-Its card opens with «💼 Вакансия» and goes to the DM subscribers, like an
-order. With nobody subscribed it is stored and counted and goes nowhere:
+Its card opens with «💼 Вакансия» and goes to the users, like an order (see
+[Users](bot.md#users-setup-settings-and-who-gets-cards)). With nobody set up it
+is stored and counted and goes nowhere:
 `/status` says so, and the admins get a DM about it once a day. Dedup keeps to
 one side of that line: a vacancy repeats only a vacancy and an order only an
 order (see [Reposts and duplicates](#reposts-and-duplicates)).
@@ -110,7 +111,7 @@ A contract that is only a title is an order's card, as it was.
 
 ## What is read out of a post
 
-Every post stage 2 lets through is read once, whoever is subscribed, into the
+Every post stage 2 lets through is read once, whoever the users are, into the
 facts users are matched on; the matching itself is plain filtering on them,
 with no model asked. Stage 2 is asked for them in the same answer as the
 verdict, and `core/facts.py` checks each one: a value the code does not know

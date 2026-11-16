@@ -24,6 +24,8 @@ from tests.helpers import (
     _real_answer_rich,
     args,
     balanced,
+    card_readers,
+    forget_users,
     post,
     subreddits,
 )
@@ -146,7 +148,7 @@ def test_list_survives_a_wall_of_chats():
             asyncio.run(bot.cmd_list(typo, args("hackernews")))
         finally:
             bot.describe_sources, bot.sources_legend = saved
-    assert len(m.replies) == 3, "reddit in two parts, then the subscriptions"
+    assert len(m.replies) == 3, "reddit in two parts, then how many get cards"
     for page in m.replies:
         # Rich: 32768 characters and 500 blocks — a list item and the
         # paragraph inside it are two.
@@ -156,7 +158,7 @@ def test_list_survives_a_wall_of_chats():
     assert all(f"r/wallsub{i} " in everything for i in range(reddit.MAX_SUBS)), \
         "every subreddit on a full list, not the first forty-odd"
     assert "/remove r/имя" in everything, "and the legend under the list survives too"
-    assert "Личные подписки" in m.replies[-1], "the subscriptions come last"
+    assert "Получают карточки" in m.replies[-1], "how many get cards comes last"
     assert m.replies[0].startswith("<h3>👽 Reddit"), "a platform opens its own message"
     assert " · 1/2</h3>" in m.replies[0] and m.replies[1].startswith("<h3>👽 Reddit") \
         and " · 2/2</h3>" in m.replies[1], "and the next part says it goes on"
@@ -198,9 +200,9 @@ def test_help_names_every_command_and_works_in_a_group():
     assert "/status" not in bot.help_text(admin=False), "admin commands stay admin"
 
     group = Msg(user_id=7, chat_id=-1009, chat_type="supergroup")
-    asyncio.run(bot.cmd_start(group, args(None)))
+    asyncio.run(bot.account.cmd_start(group, args(None)))
     assert "личк" in group.replies[0], "a group /start no longer answers with silence"
-    assert 7 not in store.list_subscribers(), "and does not subscribe the group either"
+    assert store.user(-1009) is None, "and makes no user of the group either"
 
     asyncio.run(bot.cmd_help(group))
     assert "Команды" in group.replies[-1], "help is the one справка a group has"
@@ -221,14 +223,14 @@ def test_an_old_card_s_text_link_is_answered_and_subscribes_nobody():
     )
     them = Msg(user_id=5151, chat_id=5151)
     for ref in (f"text_{order_id}_0123456789ab", "text_abc", "text_"):
-        asyncio.run(bot.cmd_start(them, args(ref)))
+        asyncio.run(bot.account.cmd_start(them, args(ref)))
     assert len(them.replies) == 3
     assert all("больше не работает" in reply for reply in them.replies), them.replies
     assert not any("мини-апп" in reply for reply in them.replies), "the text is not sent"
-    assert 5151 not in store.list_subscribers(), "a tap on a card is not a subscription"
-    asyncio.run(bot.cmd_start(them, args(None)))
-    assert 5151 in store.list_subscribers(), "a plain /start still subscribes"
-    store.remove_subscriber(5151)
+    assert store.user(5151) is None, "a tap on a card makes nobody a user"
+    asyncio.run(bot.account.cmd_start(them, args(None)))
+    assert store.user(5151) is not None, "a plain /start does"
+    forget_users(5151)
     assert not hasattr(bot, "text_ref") and not hasattr(bot, "BOT_USERNAME"), \
         "nothing signs a link, and nothing learns the bot's name for one"
 
@@ -253,72 +255,34 @@ def test_an_old_card_s_text_link_is_answered_and_subscribes_nobody():
 
     asyncio.run(tap())
     assert answers and "больше не работает" in answers[0]
-    assert 5152 not in store.list_subscribers()
+    assert store.user(5152) is None
 
 
 def test_there_are_no_group_feeds():
-    """Cards go to the DM subscribers and nowhere else: /bind and /unbind are
-    gone from the commands, /help and the menu, and /status counts the
-    subscriptions where it used to count the bound topics."""
+    """Cards go to the users' DMs and nowhere else: /bind and /unbind are
+    gone from the commands, /help and the menu, and /status counts the users
+    who get cards where it used to count the bound topics."""
     names = [name for name, _ in bot.PUBLIC_COMMANDS + bot.ADMIN_COMMANDS]
     assert "bind" not in names and "unbind" not in names
     assert not hasattr(bot, "cmd_bind") and not hasattr(store, "list_targets")
     text = bot.help_text(admin=True)
     assert "/bind" not in text and "ветк" not in text, "nor a word about topics"
-    store.add_subscriber(5150)
-    try:
-        assert bot._destinations("a") == bot._destinations("v") == \
-            [(uid, 0) for uid in store.list_subscribers()], "orders and vacancies alike"
+    with card_readers(5150):
+        assert bot._destinations({"tier": "a"}) == bot._destinations({"tier": "v"}) == \
+            [(u.id, 0) for u in store.active_users()], "orders and vacancies alike"
         admin = Msg(user_id=7)
         asyncio.run(bot.cmd_status(admin))
-        assert "Подписок в личке" in admin.replies[0] and "Привяз" not in admin.replies[0]
+        assert "Получают карточки: 1" in admin.replies[0] and "Привяз" not in admin.replies[0]
         assert "некуда идти" not in admin.replies[0]
-    finally:
-        store.remove_subscriber(5150)
-    saved = store.list_subscribers
-    store.list_subscribers = lambda: []
+    saved = store.active_users
+    store.active_users = lambda: []
     try:
         lonely = Msg(user_id=7)
         asyncio.run(bot.cmd_status(lonely))
     finally:
-        store.list_subscribers = saved
+        store.active_users = saved
     assert "карточкам некуда идти: /start" in lonely.replies[0], \
         "nobody subscribed is every card sent nowhere, and /status says so"
-
-
-def test_a_destination_that_is_gone_tells_the_admins():
-    """The feed used to stop arriving with no explanation anywhere but the
-    log — and the alert must not chase its own tail doing it."""
-    import types as _types
-
-    from aiogram.exceptions import TelegramForbiddenError
-
-    alerts = []
-
-    async def refuse(chat_id, text, **_):
-        raise TelegramForbiddenError(method=None, message="bot was blocked by the user")
-
-    async def catch(text):
-        alerts.append(text)
-
-    store.add_subscriber(5777)
-    saved_bot, saved_alert = bot.bot, bot.alert
-    bot.bot = _types.SimpleNamespace(send_message=refuse)
-    bot.alert = catch
-    try:
-        asyncio.run(bot._send(5777, 0, "карточка"))
-        assert alerts and "Отвалилась доставка" in alerts[0] and "/start" in alerts[0]
-        assert "/bind" not in alerts[0] and "ветк" not in alerts[0], alerts[0]
-        assert (5777, 0) not in bot._destinations(), "the dead destination is dropped"
-
-        alerts.clear()
-        asyncio.run(bot._send(5777, 0, "карточка"))
-        asyncio.run(bot._send(-100777, 5, "ответ на команду в группе"))
-        assert alerts == [], \
-            "nothing was dropped this time, which is what stops alert() recursing"
-    finally:
-        bot.bot, bot.alert = saved_bot, saved_alert
-        store.remove_subscriber(5777)
 
 
 def test_last_redraws_the_newest_orders():
@@ -405,7 +369,7 @@ def test_the_log_answers_why_a_source_produced_nothing():
     llm.parse, notify.deliver, bot.alert, bot._unsent_told = fake_parse, bot.deliver, catch, None
     # Nobody subscribed: the state a fresh deployment is in, and the one that
     # looks exactly like "the sources found nothing today".
-    bot._destinations = lambda tier="a": []
+    bot._destinations = lambda payload: []
     try:
         asyncio.run(pipeline._handle(post(source, "1", "реклама курсов", "https://t.me/c/7/1")))
         asyncio.run(pipeline._handle(post(
@@ -420,7 +384,7 @@ def test_the_log_answers_why_a_source_produced_nothing():
         "why it was thrown away, and which feed threw it"
     assert f"from {source} · tier a" in tail and "Инженер наблюдаемости" in tail, \
         "and what it found when it did find something"
-    assert "reached no destination" in tail and "/start" in tail, \
+    assert "reached no user" in tail and "/start" in tail, \
         "a card that went nowhere has to name the command that fixes it"
     assert all(line.count(source) <= 1 for line in logs.tail("", 40)), \
         "each line names the feed once — the logger name is the prefix already"

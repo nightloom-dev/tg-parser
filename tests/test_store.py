@@ -230,8 +230,13 @@ def test_a_database_from_the_team_s_feed_opens_with_everything_in_it():
             assert [tuple(r) for r in db.execute(
                 "SELECT chat_id, thread_id, kind FROM targets ORDER BY chat_id")] == \
                 [(-1006, 3, "vacancies"), (-1005, 7, "orders")], "the topics, rows and all"
-            assert bot._destinations("a") == bot._destinations("v") == [(4001, 0)], \
-                "and nothing is sent to them: the subscribers are the feed"
+            assert bot._destinations({"tier": "a"}) == [], \
+                "and nothing is sent to them, nor yet to the old feed's subscriber"
+            old_reader = store.user(4001)
+            assert old_reader is not None and old_reader.legacy and old_reader.joined == now, \
+                "who is carried over as a user, from when they subscribed"
+            assert not old_reader.set_up and [u.id for u in store.to_invite()] == [4001], \
+                "with setup ahead of them, and the invitation to it owed"
             orders = {r["norm"]: store.get_order(r["id"]) for r in db.execute(
                 "SELECT id, norm FROM orders")}
             assert len(store.last_orders(5)) == 2, "/last finds both"

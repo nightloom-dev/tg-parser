@@ -194,4 +194,72 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   paid work). Kept, so no order is lost by M2; to stop them, reject them in
   `pipeline.stage_2_outcome` when `Post.title_only` and the section is
   `order`.
-
+- **M3: a niche turned on is taken whole** («✅ Все направления» on the next
+  screen), a tap on one of its sub-niches narrows it to that one, and taking
+  the last one off makes it whole again. — The fastest setup is the one where
+  «Дальше» is already right, and "none of this niche" is turning the niche
+  off, a screen before; no screen can be left in a state that sends nothing.
+- **M3: every tap is saved at once, there is no draft.** A part of
+  `/settings` has «Назад» back to the menu and the line «Изменения
+  сохраняются сразу»; a set-up user cannot tap away their last section or
+  niche (answered «Выбери хотя бы один…»). During setup nothing is sent
+  anyway, so a half-made choice costs nothing; «Дальше» past an empty
+  question is refused instead. — One copy of the settings, always whole once
+  set up, and a screen drawn from it after any restart. A «Сохранить /
+  Отмена» pair would need a draft column and a rule for abandoned drafts.
+- **M3: the countries and currencies are left out in pairs**: Russia and
+  RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT, one button each
+  (`users.MARKETS`), stored as two lists of codes. A left-out pair is drawn
+  🚫 instead of its flag. — The vision's own example is "no clients from
+  Russia, no pay in rubles"; the lists are kept apart so that a currency-only
+  choice is a line in `MARKETS` later, not a migration.
+- **M3: the budget step is skipped for a user with orders off**, and so is
+  its part of the menu and its summary line. — The budget filter applies to
+  orders only (decided with the vision); asking it of a vacancies-only user
+  is a question with no effect.
+- **M3: `/resume` undoes `/stop` as well as `/pause`; `/start` undoes `/stop`
+  only**, and shows the menu, still paused if the user was. — Whoever types
+  `/resume` wants the cards back; `/start` is "the bot again", and a pause
+  the user set is theirs to lift, which the menu offers in one tap.
+- **M3: «Готово» on the summary also clears `/stop`.** — Finishing setup is
+  asking for cards.
+- **M3: the old feed's subscribers are carried over at every start with
+  INSERT OR IGNORE, and `subscribers` is never written or dropped.** — Safe on
+  the production database: nothing is lost, a rerun changes nothing, and a
+  rollback to the version before still finds its list. Drop the table in a
+  later migration once the rollback window is past.
+- **M3: the invitation is marked sent before it goes** — at most once, never
+  twice; one lost to a crash mid-send is not resent. A legacy user who
+  pressed /start on their own before it went is not invited, and under
+  `DRY_RUN` nobody is, or is marked. — The vision says one message; a second
+  one after a restart is the failure people notice.
+- **M3: a user who blocked the bot is marked unreachable, counted
+  `user:unreachable` once, and not alerted** (M1 unsubscribed them and
+  alerted each). Any message or tap from them makes them reachable again. —
+  With many users an alert each buries the alerts that matter; the owner's
+  view (M5) reads the count and the table.
+- **M3: an admin is never turned away by a ban.** — The owner must not be
+  able to lock themselves out; `/ban` is the owner's own command (M5).
+- **M3: a plan decides which sections, how many niches and whether the
+  budget and country filters are offered** (`users.Allows`); `free` allows
+  all of it and is the only plan. A plan name the code does not know is
+  treated as `free`. — The smallest set of levers a paid plan could pull
+  without the screens changing; what it costs is M5's and later.
+- **M3: the daily recap goes to every user who gets cards**, as it went to
+  every DM subscriber, and `/help` no longer mentions it to users (only the
+  admins' part does). — Who gets which report is M5's; until then the branch
+  keeps M1's behaviour with the new recipients. Make it admins-only in M5.
+- **M3: «Отписал» is still shared until M4** — every copy shows who marked
+  it, now to every user who got the card. `/help` describes it as "mark that
+  you wrote", true before and after M4. — Personal marks are M4's; nothing is
+  deployed between the two.
+- **M3: the user's `/help` names «Пост» and «Отписал» only**; «Блок», the
+  shared marks and the recap are in the admins' part. — A user is not shown
+  what only admins can do.
+- **M3: the catalog label «Карточки и инфографика для маркетплейсов» is now
+  «Карточки для маркетплейсов».** — Forty characters are cut off on a phone's
+  button; the key (`marketplace`) and what stage 2 is told fall under it are
+  unchanged.
+- **M3: the sections are «📝 Заказы» and «💼 Вакансии»** on every screen; 💼
+  is the icon a vacancy's card already opens with. A chosen section or niche
+  shows ✅ in place of its icon.

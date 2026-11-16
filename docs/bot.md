@@ -1,11 +1,14 @@
-# The bot: commands, health, «Отписал» and «Блок»
+# The bot: users, commands, health, «Отписал» and «Блок»
 
 ## Commands
 
 | Command | Where | Who | Effect |
 |---|---|---|---|
-| `/start`, `/stop` | DM | anyone | subscribe / unsubscribe your DM |
-| `/help` | anywhere | anyone | what the bot does, plus the admin list if you are one |
+| `/start` | DM | anyone | a new user: the greeting and the setup; one who has set up: their settings and the menu, and the feed back on if `/stop` had stopped it |
+| `/settings` | DM | anyone | the menu: sections, niches and sub-niches, budget, countries — each changed on its own — and pause or resume; before setup, the setup |
+| `/pause`, `/resume` | DM | anyone | no cards for now, settings kept / cards again (`/resume` undoes `/stop` too) |
+| `/stop` | DM | anyone | no cards at all, settings kept; `/start` or `/resume` brings them back |
+| `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, that it is free; plus the admin part if you are one |
 | `/status` | anywhere | admin | are the sources and the models alive, what is the queue, what is configured |
 | `/llm [days]` | anywhere | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
 | `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
@@ -16,23 +19,117 @@
 | `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
 | `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
-| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then the number of DM subscribers; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
+| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: every copy of the card shows who and when, and `/stats` counts it; tap again to take it back (yours, or anyone's if you are an admin) |
 | 🚫 «Блок» on a card | anywhere | admin | the author is a bot: nothing they post on that platform is read from now on, and every card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
 
 The list is published to Telegram's own command menu at startup
-(`set_my_commands`), in three scopes: everyone in a DM sees the public
-commands, a group sees `/help`, and each id in `ADMIN_IDS` gets the full list
-in their own chat — so the admin commands are never advertised to a group.
+(`set_my_commands`), in three scopes: everyone in a DM sees the users'
+commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`), a group sees
+`/help`, and each id in `ADMIN_IDS` gets the users' commands and theirs in
+their own chat — so the admin commands are never advertised to a group.
 An admin who has never written to the bot has no chat to scope to; they get no
 menu until they do, which is the same reason alerts cannot reach them either.
 
-Cards go to the DMs of whoever sent `/start`, every order and every staff
-vacancy alike; there are no group feeds. With nobody subscribed a card is
+Cards go to the DMs of the users who get cards (below), every order and every
+staff vacancy alike; there are no group feeds. With nobody set up a card is
 stored and counted and reaches no one, and the admins are told so once a day.
-A DM that blocks the bot is unsubscribed on the spot, and the admins are told
-whose it was.
+
+## Users: setup, settings and who gets cards
+
+A user is whoever pressed `/start` in a DM. The `users` table keeps for each
+their Telegram id (which is also their DM's chat id), name and username as
+Telegram last showed them, when they joined and were last active, their
+settings, their plan, and the flags below. `core/users.py` has the record
+(`User`) and the settings (`Settings`); `core/store.py` the table and its
+functions; `delivery/account.py` the screens and the commands; and
+`delivery/texts.py` every word a user reads, in one place.
+
+**Settings**, in the keys and codes of what is read out of each post
+(`core/facts.py`), so that the matching compares them as they are:
+
+| Field | Values | Compared with the post's |
+|---|---|---|
+| `sections` | `order`, `vacancy` — at least one | `section` |
+| `niches` | `{niche: "*" \| [sub-niche, …]}` — catalog keys, at least one niche; `"*"` is the whole niche, sub-niches added to the catalog later included | `niches` |
+| `min_budget_usd` | 0 (any), 50, 100, 300, 1000 — `users.BUDGETS` | `budget_usd`, orders only |
+| `show_no_budget` | whether an order with no dollar budget is wanted | `budget_usd` is `null` |
+| `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT) | `country`, `currency` |
+
+A choice is offered from one list in `core/users.py` — the budgets, the
+countries — and the niches from the catalog (`core/niches.py`); a new one is a
+line there, and every screen shows it.
+
+**Setup.** `/start` greets a new user — what the bot does, that it is free,
+that setup takes a minute — with one button. Then one question per screen,
+answered with buttons, the message edited in place, «← Назад» on every one:
+sections → niches → the sub-niches of each chosen niche, a screen each, a
+niche starting whole («✅ Все направления»; a tap on a sub-niche narrows it to
+that one, taking the last one off makes it whole again) → the lowest budget,
+with a switch for orders that name none (skipped with orders off) → the
+countries and currencies to leave out, none by default → a summary with
+«✅ Готово» and «✏️ Изменить», which opens the parts below and comes back to
+the summary. «Дальше» past a question with nothing chosen is answered «Выбери
+хотя бы один раздел» (or niche) and stays put. Nothing is sent before
+«Готово».
+
+**`/settings`** shows the user's settings and a menu: «🗂 Разделы», «🧩 Ниши»,
+«💰 Бюджет» (with orders on), «🌍 Страны», and «⏸ Пауза» or «▶️ Включить
+ленту». A part opens the same screen as the setup, without the step number,
+and «Назад» (or «Готово» after the last sub-niche) leads back to the menu.
+Every tap is saved at once — the screen says so — and a set-up user cannot
+tap away their last section or niche, so what they are matched on is always
+whole.
+
+**Buttons survive a restart.** Callback data is `u:<w|e>:<verb>:<args>` — `w`
+the setup, `e` a part opened from the menu — at most about 31 bytes against
+Telegram's 64, and like the card's buttons it carries what it offers (`sec:
+order:1`, `sub:dev:bots:0`, `go:mkt`), not a toggle. No walk lives in memory:
+a tap on a screen drawn before a restart does what it says, or, when that no
+longer applies — a sub-niche of a niche since turned off, the budget with
+orders off — brings up the screen that does. A setup screen tapped after
+setup acts as the part of the settings it is. Data this version cannot read is
+answered «Эта кнопка больше не работает» and the user's current screen. Every
+tap is answered, so none spins.
+
+**States.** A user gets cards when they have finished setup and are not
+paused, stopped, banned or unreachable (`User.gets_cards`,
+`store.active_users`):
+
+* `set_up` — «Готово» was pressed once. Until then nothing is sent.
+* `paused` — `/pause` or the menu's button; `/resume` or the button undoes it.
+* `stopped` — `/stop`; the settings stay. `/start` undoes it and shows the
+  menu (still paused if it was), and so does `/resume`.
+* `banned` — every command and every button, cards' included, gets «Доступ
+  к боту закрыт.» and nothing else; no cards. Set by `store.ban`; the command
+  that calls it is the owner's view's. An admin is never turned away.
+* `reachable` — false once Telegram refuses a message because the user
+  blocked the bot: nothing more is sent, and it is counted as
+  `user:unreachable` (see [stats.md](stats.md)) rather than alerted. Their
+  next command or tap sets it back.
+
+Every message and tap from a user also updates when they were last active
+(`account.Gate`, ahead of every handler, which is where the ban is enforced).
+
+**Plans.** Each user has one, `free` for everyone. What a plan allows —
+sections, how many niches, the budget and country filters — is decided by
+`users.allows(plan)` and nowhere else; the screens follow it. `free` allows
+everything; a plan nobody knows is treated as `free`.
+
+**The old feed's subscribers** (the `subscribers` table, before there were
+settings) are carried into `users` at every start — a row already there is
+left as it is, and `subscribers` itself is never written or dropped — marked
+`legacy`, not set up, and so sent nothing. Each is sent one invitation to set
+up, with the same button as the greeting, in the background after startup:
+marked sent before it goes (`users.invited`), so neither a restart nor a
+second start sends it twice. A legacy user who came back on their own first
+is not invited; under `DRY_RUN` nobody is, and nobody is marked.
+
+**Who gets which card** is decided in one place, `telegram._destinations`:
+for now every user who gets cards gets every order and vacancy; matching each
+post against each user's settings goes there. `account.after_setup` is called
+once a user presses «Готово», for what they should see right then.
 
 `/add` and `/remove` go to whichever source the argument belongs to: `r/…`,
 `/r/…`, a reddit URL or a `reddit:` key is Reddit's, anything else is a
@@ -87,7 +184,8 @@ settings that look exactly like a quiet day. Then:
   model that is not answering, once, with what is wrong: 🟡 failing, ⏸ paused
   (calls go to the next one) or ⛔ gone until someone fixes the key or
   `MODEL_*`. The chains model by model are `/llm`'s;
-* how many DMs are subscribed, with a warning when none is;
+* how many users get cards, out of how many there are, with a warning when
+  none does;
 * collapsed, the configuration that decides what you see: `SOURCES`, `DRY_RUN` (a bot that
   works perfectly and sends nothing looks exactly like a quiet day), drop
   reasons, recap hour, and whether each secret is set — the bot
@@ -134,7 +232,7 @@ the buffer they keep readable.
 
 Between them the log answers the three questions `/status` cannot: what stage 2
 threw a message away for, what it kept and filed as an order, and whether the
-card reached anybody at all — a card that reaches no destination says so, and
+card reached anybody at all — a card that reaches no user says so, and
 names `/start`.
 
 `/mail [n]` prints the mailbox reader's own journal (`mail_log`): the topic
@@ -154,7 +252,7 @@ version's filter kept from every chat, marked `🙈 Не доставлено`. 
 a chat answers «Эта кнопка больше не работает» instead of spinning, and the
 next redraw of the card takes it away. The «📄 Текст» link such a card carries,
 a `/start text_…` into the bot, is answered that it no longer works, and
-subscribes nobody: whoever tapped it wanted one message, not every card.
+makes nobody a user: whoever tapped it wanted one message, not a feed.
 
 ## «Отписал»: written to the client
 
