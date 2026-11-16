@@ -17,10 +17,9 @@ log = logging.getLogger(__name__)
 
 
 def _wire(sources: list[registry.Source]) -> None:
-    # The core reaches the outside world through these three names, which is
+    # The core reaches the outside world through these two names, which is
     # the whole reason it never imports aiogram.
     notify.deliver = delivery.deliver
-    notify.refresh = delivery.refresh
     notify.alert = delivery.alert
 
     # And the bot reaches the sources through these, so /list and /stats can

@@ -276,3 +276,32 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   count. — The settings outlive a plan change; what the screens no longer
   offer must not keep filtering unseen. `free` allows everything, so nothing
   changes today.
+- **M4: «Отписал» is each user's own mark** (`marks`, keyed by order and
+  user): the button turns into «✅ Отписал» on the tapper's card alone, and
+  no card names who wrote. — The users are strangers who each got the card,
+  not a team splitting clients; one user's mark must not tell another the
+  client is taken.
+- **M4: `/stats` counts `pitched` per mark, not per order** — two users who
+  wrote to the same client are two, under the order's feed and on the
+  order's day as before. — The question it answers became "how often do
+  users go for this feed's orders"; per order it would stop growing at the
+  first mark. The old shared `orders.pitched` column is no longer written and
+  stays readable (`scripts/dump_all.py`).
+- **M4: a repost edits no card.** It is folded into the order, counted
+  `dupes`, and its link shows on the cards that go out after the fold and on
+  `/last`. — With a copy per user, one repost cost an edit per user and
+  Telegram's limits went on edits that said nothing new; the dead-first-link
+  case is what `/last` is for.
+- **M4: «Блок» and the block line are on admins' own cards only**; a block
+  redraws the tapped copy and the admins' copies, never a user's. — A user
+  cannot block, and who blocked whom is not theirs to see.
+- **M4: the card opens with its title in bold, then «📝 Заказ · niche»**, the
+  pay, two or three sentences of the retelling, the stack and flags, who and
+  where, and the post's own words folded at the bottom, cut with «…» to fit.
+  An order with no budget says «💰 Бюджет не указан». A post with more than
+  ten copies numbers ten links and counts the rest. — The title is what
+  a phone shows in the chat list and the notification; the section reads as
+  a tag under it, not a prefix in front of it.
+- **M4: a title-only vacancy folds its listing**, the lines the alert had,
+  under the note that the rest is behind «Пост». — It is what the letter
+  said, and costs nothing folded.

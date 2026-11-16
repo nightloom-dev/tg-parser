@@ -271,37 +271,18 @@ def waiting() -> int:
 
 
 def _fold(existing: int, post: Post) -> list[str] | None:
-    """Add this message to the order it repeats. Caller holds the publish lock."""
+    """Add this message to the order it repeats. Caller holds the publish lock.
+
+    The link goes on the order, and nothing is sent or edited: the users who
+    got the card keep it as it is — with hundreds of copies, an edit each per
+    repost would cost more of Telegram's limits than the new cards do — and
+    a card that goes out from now on, or /last, lists every link."""
     links = store.append_link(existing, post.url)
     if links is not None:
         # None is a link the order already has: the same message read twice,
         # not a repost of it.
         store.bump(post.source, "dupes")
     return links
-
-
-async def _show_links(order_id: int, links: list[str] | None) -> None:
-    """Rewrite the card that was already sent so it lists the new link too.
-
-    Worth doing even when the repost is verbatim: the original is often deleted
-    by then, and the card would otherwise point at a dead message.
-    """
-    if not links:
-        return
-    row = store.get_order(order_id)
-    if not row:
-        return
-    try:
-        await notify.refresh(order_id, json.loads(row["payload"]), links)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        # The link is stored and the post has its verdict: it is a repost.
-        # Trying the whole post again would find the link already there and
-        # skip this edit anyway — after billing stage 2 again for a reworded
-        # one. So the edit is given up here and said so; /last draws the card
-        # with every link it has.
-        log.exception("order %s: its card could not be rewritten with the new link", order_id)
 
 
 async def _collapse(post: Post, text_hash: str) -> bool:
@@ -319,8 +300,8 @@ async def _collapse(post: Post, text_hash: str) -> bool:
         return False
     _journal(post, "dup", order_id=existing,
              dup={"order": existing, "how": "hash", "ratio": 1.0, "before_stage_2": True})
-    log.info("%s: exact repost of order %s, stage 2 skipped", post.source, existing)
-    await _show_links(existing, links)
+    log.info("%s: exact repost of order %s, stage 2 skipped, %d link(s) on it now",
+             post.source, existing, len(links or []))
     return True
 
 
@@ -379,7 +360,6 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                  dup={"order": existing, "how": found[1], "ratio": found[2]}, **_noted(payload))
         log.info("%s: repeats order %s, %d link(s) on it now",
                  post.source, existing, len(links or []))
-        await _show_links(existing, links)
         return
     _journal(post, "order", order_id=order_id, **_noted(payload))
     log.info("order %s from %s · tier %s · %s", order_id, post.source,
@@ -402,8 +382,7 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
         _carded(post, order_id, held="doubtful")
         return
     # Reposts folded in before the card went out (a restart, a Telegram that
-    # was down) already tried to refresh a card that did not exist yet: send
-    # it with every link it has by now, not only the one it started with.
+    # was down): send it with every link it has by now, not only the first.
     row = store.get_order(order_id)
     await notify.deliver(order_id, payload, json.loads(row["links"]) if row else [post.url])
     _carded(post, order_id)

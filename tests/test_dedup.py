@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 
 from src.tgparser.core import dedup, llm, notify, pipeline, store
 from src.tgparser.core.config import cfg
+from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import BOT_ORDER, ORDER, OTHER, REAL, SHOP_ORDER, post
 
@@ -134,7 +135,7 @@ def test_exact_repost_never_reaches_the_expensive_model():
     Nothing upstream notices — `seen` is keyed by message id — so the check has
     to be the text itself, and it has to happen before stage 2 is billed again.
     """
-    parsed, edited, delivered = [], [], []
+    parsed, delivered = [], []
 
     async def fake_parse(context, candidate, about=""):
         parsed.append(candidate)
@@ -143,12 +144,9 @@ def test_exact_repost_never_reaches_the_expensive_model():
     async def fake_deliver(order_id, payload, links):
         delivered.append(order_id)
 
-    async def fake_refresh(order_id, payload, links):
-        edited.append(links)
-
-    saved = llm.parse, notify.deliver, notify.refresh
+    saved = llm.parse, notify.deliver
     llm.parse = fake_parse
-    notify.deliver, notify.refresh = fake_deliver, fake_refresh
+    notify.deliver = fake_deliver
     try:
         def seen(msg_id):
             return post(CHAT, str(msg_id), REAL, f"https://t.me/c/1/{msg_id}", "@botclient")
@@ -158,22 +156,22 @@ def test_exact_repost_never_reaches_the_expensive_model():
         _age(delivered[0], 3600)
         asyncio.run(pipeline._handle(seen(2)))
     finally:
-        llm.parse, notify.deliver, notify.refresh = saved
+        llm.parse, notify.deliver = saved
 
     assert len(parsed) == 1, "an hour-old exact repost must not be parsed again"
     assert len(delivered) == 1, "and must not open a second card"
-    assert edited == [["https://t.me/c/1/1", "https://t.me/c/1/2"]], \
-        "the card is rewritten instead — the original link is usually dead by now"
+    assert json.loads(store.get_order(delivered[0])["links"]) == \
+        ["https://t.me/c/1/1", "https://t.me/c/1/2"], \
+        "its link goes on the order, for the cards that go out from now on and /last"
     today = store.day()
     assert store.stats_between(today, today)[CHAT]["dupes"] == 1
 
 
-def test_a_repost_whose_card_cannot_be_edited_is_still_a_repost():
-    """The link is stored before the card is edited. When the edit raised, the
-    post was tried again, found its link already there and skipped the edit
-    anyway — so the card was never fixed, and a reworded repost was billed to
-    stage 2 once more for nothing."""
-    parsed, delivered, edits = [], [], []
+def test_a_repost_edits_nobody_s_card():
+    """With hundreds of users, an edit of every copy per repost cost more of
+    Telegram's limits than the cards: a repost folds into the order, is
+    counted, and the cards already out stay as they are."""
+    parsed, delivered = [], []
     text = "Нужен бот записи в барбершоп на aiogram, с оплатой картой и напоминаниями."
     chat = reader.source_key(-1071)
 
@@ -186,21 +184,20 @@ def test_a_repost_whose_card_cannot_be_edited_is_still_a_repost():
     async def fake_deliver(order_id, payload, links):
         delivered.append(order_id)
 
-    async def down(order_id, payload, links):
-        edits.append(links)
-        raise RuntimeError("telegram is down")
+    class NoEdits:
+        async def edit_message_text(self, *a, **kw):
+            raise AssertionError("a repost edited a card")
 
-    saved = llm.parse, notify.deliver, notify.refresh
-    llm.parse = fake_parse
-    notify.deliver, notify.refresh = fake_deliver, down
+    assert not hasattr(notify, "refresh"), "the hook that edited every copy is gone"
+    saved = llm.parse, notify.deliver, bot.bot
+    llm.parse, notify.deliver, bot.bot = fake_parse, fake_deliver, NoEdits()
     try:
         asyncio.run(pipeline._handle(post(chat, "1", text, "https://t.me/c/71/1", "@barber")))
         asyncio.run(pipeline._handle(post(chat, "2", text, "https://t.me/c/71/2", "@barber")))
     finally:
-        llm.parse, notify.deliver, notify.refresh = saved
+        llm.parse, notify.deliver, bot.bot = saved
 
     assert len(delivered) == 1 and len(parsed) == 1, "one card, one stage-2 bill"
-    assert edits == [["https://t.me/c/71/1", "https://t.me/c/71/2"]], "the edit was tried"
     row = store.get_order(delivered[0])
     links = json.loads(row["links"])
     assert links == ["https://t.me/c/71/1", "https://t.me/c/71/2"], "and /last has both links"

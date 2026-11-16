@@ -21,8 +21,8 @@
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
-| 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: every copy of the card shows who and when, and `/stats` counts it; tap again to take it back (yours, or anyone's if you are an admin) |
-| 🚫 «Блок» on a card | anywhere | admin | the author is a bot: nothing they post on that platform is read from now on, and every card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
+| 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
+| 🚫 «Блок» on a card | anywhere | admin | on an admin's own card only: the author is a bot, nothing they post on that platform is read from now on, and every admin's card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
 
 The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the users'
@@ -245,7 +245,7 @@ journalled, and the table is capped at the last 200 rows: letters are personal
 data, and this is a recent-history view rather than an archive.
 
 Cards can also be brought back: `/last [n]` redraws the newest orders still in
-the database, with their buttons and their «Отписал» marks, so a card that
+the database, with their buttons and the admin's own «Отписал», so a card that
 scrolled out of a busy feed does not have to be hunted for in the chat history.
 A doubtful card (tier B), which is stored and sent to nobody, is among them,
 marked `🤔 Спорное — подписчикам не уходит` with why; so is an order an older
@@ -259,43 +259,47 @@ makes nobody a user: whoever tapped it wanted one message, not a feed.
 
 `orders` and `maybe` say where orders were found; they do not say which of them
 were worth writing to. Every card carries a **📨 Отписал** button on a row of
-its own, under the post and the text: whoever wrote to the client
-presses it.
+its own, under the post: whoever wrote to the client presses it.
 
-* Every copy of the card — every DM it reached, plus the
-  one tapped if `/last` drew it — is redrawn with `📨 Отписано: <name> · <time>`
-  under the footer, and the button turns into **✅ Отписано**, so the rest of
-  the team leaves that client be.
+* The mark is the user's own. Only the card tapped is redrawn, and its button
+  turns into **✅ Отписал**; nobody else's card changes, and no card names
+  who wrote. The users are not a team any more but strangers who each got the
+  card: a client written to by one of them is still open to the rest, and
+  a name on somebody else's card is nobody's business.
 * `/stats` counts it as `pitched` («отписали») under the feed the order came
   from, on the day the order arrived — the same row as its `orders` or
-  `maybe`. So for any range, per feed, it reads as "of this range's orders, this
-  many were written to", and a feed full of orders nobody takes stands out from
+  `maybe` — **one per mark**: two users who wrote to the same client are two.
+  So for any range, per feed, it reads as "this many times users went for
+  this range's orders", and a feed full of orders nobody takes stands out from
   one that brings work.
-* **✅ Отписано** takes the mark back, and the count with it — a thumb slips.
-  Only from the one who marked it: anyone else is told who already wrote, and
-  an admin may take back anybody's mark and is told whose it was.
+* The user's own numbers (`user_days`, which `/me` reads) count it on the day
+  of the tap, as `pitched`, by section and by niche.
+* **✅ Отписал** takes the mark back, and both counts with it — a thumb slips.
 * The button carries what it offers (`pitch:<id>:1` to mark, `:0` to take
   back), not a toggle: a tap on a copy drawn before the last change — one
   `/last` drew, say — changes nothing and brings that copy up to date.
 
-The mark lives in `orders.pitched`, apart from the payload stage 2 parsed,
-and the mark and its count are written
-in one transaction. The mark keeps the feed and the day it was counted under,
-so taking it back takes the count off that same row. The cards of one order
-are redrawn one pass at a time, each from what the store holds when its turn
-comes, so a tap, the tap that takes it back and a repost cannot leave copies
-showing a mark that is no longer there; a copy that went out while the order
-was being marked is redrawn once the rest are sent. A card older than the order retention window can no longer
-be marked; the counts it already added stay, like every other counter.
+Marks live in the `marks` table, one row per order and user, written in one
+transaction with both counts. A mark keeps where it was counted — the feed,
+the order's day, the day of the tap and the kinds of the user's numbers — so
+taking it back takes the counts off those same rows, whatever the user's
+niches say by then. A card older than the order retention window can no
+longer be marked, and its marks are pruned with it; the counts they added
+stay, like every other counter. The `orders.pitched` column, where an older
+version kept one shared mark per order, is no longer written; it is still
+there, and `scripts/dump_all.py` still reads it.
 
 ## «Блок»: authors whose posts are not read
 
 Some of what reaches the feed is bots: the same fake order, posted into every
 chat they are in, reworded just enough to get past dedup. Every card whose
-order knows its author carries a **🚫 Блок** button next to «Отписал».
+order knows its author carries, in an admin's own chat, a **🚫 Блок** button
+next to «Отписал».
 
-* Admins only. A block quietly costs the whole team whatever that author posts
-  next, and anybody can `/start` the bot; anyone else is told so.
+* Admins only, and only on an admin's card: a block quietly costs every user
+  whatever that author posts next, and anybody can `/start` the bot. A user's
+  card has no «Блок» and says nothing of blocks; a tap on one an older
+  version drew is told it is for admins.
 * From then on the author's posts stop at the sink: claimed, so they are not
   offered again, counted as `blocked` under their feed, journalled as
   `blocked`, and never queued — no model is billed for a bot. A post already
@@ -312,9 +316,11 @@ order knows its author carries a **🚫 Блок** button next to «Отписа
   can share a display name, and a bot changes its own. A channel's own posts
   and an anonymous admin's have the chat itself as the sender and get no
   button — blocking that is `/remove`. Reddit's `[deleted]` gets none either.
-* Every card of that author's still in the database is redrawn with
+* The card tapped, and every admin's copy of that author's cards still in
+  the database, is redrawn with
   `🚫 Автор в блоке: заблокировал(а) <name> · <time>`, and the button turns
-  into **🔓 Разблокировать**, which lifts the block — a thumb slips. Like
+  into **🔓 Разблокировать**, which lifts the block — a thumb slips. Users'
+  copies are never edited for it. Like
   «Отписал», it carries what it offers (`ban:<id>:1` / `:0`), so a tap on a
   copy drawn before the last change only brings that copy up to date.
 * Blocks live in the `blocked` table and are never pruned. `/blocked` lists
@@ -337,8 +343,8 @@ order knows its author carries a **🚫 Блок** button next to «Отписа
   names. A list is blocked whole or not at all: one entry that names nobody,
   or several authors, is answered with what each entry would block, and
   nobody is. A key typed whole wins over a namesake — Hacker News handles
-  keep their case. Any card of theirs still on disk is redrawn as the button
-  would, and `/unblock` takes the same id or handle back.
+  keep their case. Any admin's card of theirs still on disk is redrawn as
+  the button would, and `/unblock` takes the same id or handle back.
 * `/block` looks names up in the journal: with `JOURNAL_DAYS=0` it has
   nothing to look in and says so; the button still works.
 

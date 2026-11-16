@@ -534,19 +534,15 @@ def gibberish(seed: int, words: int = 8) -> str:
 
 
 @contextlib.contextmanager
-def wired(sent: list, refreshed: list | None = None):
+def wired(sent: list):
     """Cards into a list: what a check of the journal needs from the rest of
     the pipeline."""
     async def deliver(order_id, payload, links):
         sent.append(order_id)
 
-    async def refresh(order_id, payload, links):
-        if refreshed is not None:
-            refreshed.append(order_id)
-
-    saved = notify.deliver, notify.refresh
-    notify.deliver, notify.refresh = deliver, refresh
+    saved = notify.deliver
+    notify.deliver = deliver
     try:
         yield
     finally:
-        notify.deliver, notify.refresh = saved
+        notify.deliver = saved

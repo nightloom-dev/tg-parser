@@ -1,14 +1,14 @@
 """Everything the bot says to its users, in one place, so that it can be read
 and reworded together: the greeting, every setup and settings screen and its
 buttons, the summary, the answers to /pause, /resume and /stop, the refusal a
-banned user gets, the invitation the old feed's subscribers get, /help and the
-command menu.
+banned user gets, the invitation the old feed's subscribers get, the words on
+a card and its buttons, the answers to «Отписал», /help and the command menu.
 
 Russian, short, on «ты», one question per screen. Niches and countries are
 named from their catalogs (core/niches.py, core/users.py), never here: a niche
 added there shows up on every screen without a line changing in this file.
-The admins' texts — /status, /stats, the alerts, the cards — stay with the code
-that draws them in telegram.py.
+The admins' texts — /status, /stats, the alerts, the lines only an admin's
+card carries — stay with the code that draws them in telegram.py.
 """
 
 from ..core import niches as catalog
@@ -240,6 +240,59 @@ def invitation() -> str:
     )
 
 
+# --- the card ----------------------------------------------------------------
+
+# Under the title, before the niche: which section the post is in.
+CARD_SECTIONS = {"order": "📝 Заказ", "vacancy": "💼 Вакансия"}
+# An order that names no budget says so; a vacancy with no salary says nothing.
+NO_BUDGET = "💰 Бюджет не указан"
+# A vacancy's format.
+WORK_FORMATS = {"remote": "🏠 удалённо", "office": "🏢 офис", "hybrid": "🏢 гибрид"}
+# Under a card whose post is only a title (a LinkedIn alert's listing): the
+# rest is behind the link, not in the letter.
+TITLE_ONLY_ORDER = "📭 <i>В письме только название — что нужно сделать, смотри по кнопке «Пост»</i>"
+TITLE_ONLY_VACANCY = ("📭 <i>В письме только должность, компания и место — "
+                      "подробности по кнопке «Пост»</i>")
+# Over the post's own words, folded at the bottom of the card.
+ORIGINAL = "📄 <i>Текст поста:</i>"
+
+
+def reposts(more: int, links_html: list[str]) -> str:
+    """The copies of the post in `more` other chats, by number: «🔁 Ещё в 2
+    чатах: 1 · 2 · 3», and past the links shown, how many are not: «+40»."""
+    rest = more + 1 - len(links_html)
+    return (f"🔁 Ещё в {more} {_chats(more)}: " + " · ".join(links_html)
+            + (f" +{rest}" if rest > 0 else ""))
+
+
+def _chats(n: int) -> str:
+    return plural(n, "чате", "чатах", "чатах")
+
+
+POST_BUTTON = "🔗 Пост"
+PITCH_BUTTON = "📨 Отписал"
+PITCHED_BUTTON = "✅ Отписал"
+
+PITCH_ON = "Отмечено: ты написал(а) клиенту. Нажал(а) по ошибке — нажми ещё раз."
+PITCH_OFF = "Отметка снята."
+PITCH_ALREADY_ON = "Уже отмечено — карточка обновлена."
+PITCH_ALREADY_OFF = "Отметки уже нет — карточка обновлена."
+
+
+def order_gone(days: int) -> str:
+    return f"Заказ не найден — в базе они живут {days} дн."
+
+
+def plural(n: int, one: str, few: str, many: str) -> str:
+    """The Russian form for `n`: 1 карточка, 2 карточки, 5 карточек."""
+    n = abs(n)
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
 # --- the command menu and /help ----------------------------------------------
 
 # What a user sees in Telegram's menu, and in /help, in this order.
@@ -270,7 +323,7 @@ def help_html(commands: list[str]) -> str:
         "<h4>Кнопки под карточкой</h4>"
         + _ul([
             "<b>🔗 Пост</b> — открыть заказ там, где его нашли",
-            ("<b>📨 Отписал</b> — отметить, что написал(а) клиенту; "
+            ("<b>📨 Отписал</b> — отметить, что написал(а) клиенту: видно только тебе, "
              "нажми ещё раз, чтобы снять отметку"),
         ])
         + "<h4>Команды</h4>" + _ul(commands)

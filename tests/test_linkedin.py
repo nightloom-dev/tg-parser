@@ -11,6 +11,7 @@ import sqlite3
 from src.tgparser.core import llm, notify, pipeline, store
 from src.tgparser.core.models import Post
 from src.tgparser.delivery import telegram as bot
+from src.tgparser.delivery import texts
 from src.tgparser.sources.mail import adapter as mail
 from src.tgparser.sources.mail import store as mail_store
 from tests.helpers import (
@@ -248,8 +249,8 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
     assert (role["company"], role["country"], role["niches"]) == (
         "Globex", "GB", {"dev": ["automation"]}), role
     shown = bot.render(role, ["https://www.linkedin.com/jobs/view/4610000002/"])
-    assert shown.startswith("💼 <b>Вакансия · Разработчик в штат"), shown
-    assert bot.TITLE_ONLY_VACANCY_NOTE in shown and guessed not in shown, shown
+    assert shown.startswith("<b>Разработчик в штат") and "\n💼 Вакансия" in shown, shown
+    assert texts.TITLE_ONLY_VACANCY in shown and guessed not in shown, shown
     assert "Globex\nUnited Kingdom</blockquote>" in shown, "the listing is quoted as it came"
 
     card = json.loads(store.get_order(contract["order_id"])["payload"])
@@ -257,7 +258,7 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
     assert card["description"] == listings[2].text, \
         "what the card quotes is the listing, not the guess"
     shown = bot.render(card, ["https://www.linkedin.com/jobs/view/4610000003/"])
-    assert bot.TITLE_ONLY_NOTE in shown and guessed not in shown, shown
+    assert texts.TITLE_ONLY_ORDER in shown and guessed not in shown, shown
     assert "Initech\nUnited Kingdom</blockquote>" in shown, "the listing is quoted as it came"
     assert shown.startswith("<b>n8n-разработчик на контракт</b>"), shown
     kept = json.loads(store.get_order(other["order_id"])["payload"])

@@ -59,7 +59,7 @@ def test_the_journal_says_what_became_of_every_post():
         "nothing": "нужен совет, просто спрашиваю",       # not an offer of work
         "empty": "нужен пустой ответ модели",             # an order with no fields: still a card
     }
-    sent, refreshed = [], []
+    sent = []
 
     async def create(**kw):
         return judge(kw)
@@ -75,7 +75,7 @@ def test_the_journal_says_what_became_of_every_post():
         await _settle(lambda: not queued(feed))
         await _restart(worker)
 
-    with provider(create), quick_pipeline(), wired(sent, refreshed):
+    with provider(create), quick_pipeline(), wired(sent):
         asyncio.run(go())
 
     got = {key: journalled(feed, key) for key in texts}
@@ -174,7 +174,7 @@ def test_a_parse_with_nothing_in_it_still_makes_a_card():
     assert role["tier"] == "v" and role["title"] == "Senior Widget Engineer", role
     assert role["description"] == listings["role"][0]
     card = bot.render(role, ["https://t.me/c/43/role"])
-    assert card.startswith("💼 <b>Вакансия · Senior Widget Engineer</b>"), card
+    assert card.startswith("<b>Senior Widget Engineer</b>\n💼 Вакансия"), card
     assert "Acme Widgets" in card, "the company and the place are on the card"
 
     title = cards["long"]["title"]
@@ -230,13 +230,13 @@ def test_an_order_keeps_where_its_card_went_and_no_model_is_asked_after_stage_2(
         await _restart(worker)
 
     llm._remembered.clear()
-    saved = notify.deliver, notify.refresh, cfg.dry_run
+    saved = notify.deliver, cfg.dry_run
     notify.deliver, cfg.dry_run = deliver, False
     try:
         with provider(create), quick_pipeline():
             asyncio.run(go())
     finally:
-        notify.deliver, notify.refresh, cfg.dry_run = saved
+        notify.deliver, cfg.dry_run = saved
 
     good, also = journalled(feed, "good"), journalled(feed, "also")
     assert good["outcome"] == also["outcome"] == "order" and len(sent) == 2

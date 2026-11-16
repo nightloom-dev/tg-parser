@@ -57,9 +57,7 @@ from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
 
 # The same wiring __main__ does. Under DRY_RUN the delivery module logs the card
 # it would have sent, which is the entire output of a replay.
-notify.deliver, notify.refresh, notify.alert = (
-    delivery.deliver, delivery.refresh, delivery.alert
-)
+notify.deliver, notify.alert = delivery.deliver, delivery.alert
 
 reader = tg.TelegramSource()
 

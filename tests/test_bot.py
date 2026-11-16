@@ -291,12 +291,13 @@ def test_last_redraws_the_newest_orders():
     cards = []
 
     async def catch(chat_id, thread_id, text, markup=None):
-        cards.append(text)
+        cards.append((text, markup.inline_keyboard[-1][0].text))
         return object()
 
     first = store.insert_order("n1", dict(ORDER, role="Самый старый"), ["https://t.me/a/1"])
     newest = store.insert_order("n2", dict(BOT_ORDER), ["https://t.me/a/2"])
-    store.pitch(newest, {"by": 5, "name": "Ops", "at": store.now()})
+    store.mark(newest, 7, True)
+    store.mark(first, 5, True)
     saved = bot._send
     bot._send = catch
     try:
@@ -304,11 +305,13 @@ def test_last_redraws_the_newest_orders():
         asyncio.run(bot.cmd_last(m, args("2")))
     finally:
         bot._send = saved
+        store.mark(newest, 7, False)
+        store.mark(first, 5, False)
 
     assert len(cards) == 2, "two asked for, two redrawn"
-    assert "Telegram-ботов" in cards[-1], "the newest card ends up at the bottom"
-    assert "📨 Отписано: Ops" in cards[-1] and "Отписано" not in cards[0], \
-        "a redrawn card keeps its mark"
+    assert "Telegram-ботов" in cards[-1][0], "the newest card ends up at the bottom"
+    assert [button for _, button in cards] == ["📨 Отписал", "✅ Отписал"], \
+        "a redrawn card keeps the admin's own mark, and shows nobody else's"
     assert store.last_orders(1)[0]["id"] > first, "and last_orders is newest first"
 
 

@@ -11,6 +11,7 @@ from datetime import datetime
 from src.tgparser.core import config, dedup, llm, notify, pipeline, store
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import telegram as bot
+from src.tgparser.delivery import texts
 from tests.helpers import (
     BOT_ORDER,
     MATCHED,
@@ -19,8 +20,10 @@ from tests.helpers import (
     SHOP_ORDER,
     Msg,
     args,
+    balanced,
     card_readers,
     journalled,
+    patched,
     post,
 )
 
@@ -69,53 +72,69 @@ def test_a_button_an_older_version_drew_is_answered_not_left_spinning():
     assert answers == ["Эта кнопка больше не работает."] * 2, answers
 
 
-def test_a_pitch_is_counted_once_under_the_order_s_feed_and_day():
-    """«Отписал» is what /stats reads to say where the orders we went for came
-    from: one per order, on the day the order did, and taken back whole."""
+def test_a_pitch_is_counted_per_mark_under_the_order_s_feed_and_day():
+    """«Отписал» is each user's own mark, and what /stats reads to say where
+    the orders users went for came from: one per mark, on the day the order
+    arrived, and taken back whole. The user's own numbers (/me) count it on
+    the day of the tap, under what `match.counted` names."""
     feed, today = "telegram:-1009090", store.day()
     order_id = store.insert_order("pitch fixture", dict(ORDER, source=feed), ["l"])
-    mark = {"by": 5, "name": "Ops", "at": store.now()}
+    kinds = ["pitched", "pitched:order", "pitched:niche:dev"]
 
     def count(on: str = today) -> int:
         return store.stats_between(on, on).get(feed, {}).get("pitched", 0)
 
-    assert store.pitch(order_id, mark) is True and count() == 1
-    assert store.pitched(order_id) == dict(mark, source=feed, day=today), \
-        "the mark keeps where it was counted"
-    assert store.pitch(order_id, dict(mark, by=6)) is False and count() == 1, \
-        "a second mark is not a second order written to"
-    assert store.pitched(order_id)["by"] == 5, "and does not take the first one's place"
-    # What the day would be worked out as now no longer matters: a mark is
-    # taken back off the row it went into.
-    store.conn().execute("UPDATE orders SET created_at = ? WHERE id = ?",
-                         (store.now() - 5 * 86400, order_id))
-    store.conn().commit()
-    assert store.pitch(order_id, None) is True and count() == 0 and store.pitched(order_id) is None
-    assert feed not in store.stats_between(store.day(-5), store.day(-5)), "no -1 anywhere else"
-    assert store.pitch(order_id, None) is False and count() == 0, "nothing to take back twice"
-    assert store.pitch(10**9, mark) is None, "a pruned order is said to be gone"
+    def mine(user_id: int) -> dict[str, int]:
+        return store.user_numbers(user_id, today, today)
 
-    # Filed on the order's day, not the tap's: an order from the 1st written to
-    # on the 2nd is still one of the 1st's — and taking it back finds it there.
-    old = store.insert_order("pitch fixture old", dict(OTHER, source=feed), ["l"])
-    store.conn().execute("UPDATE orders SET created_at = ? WHERE id = ?",
-                         (store.now() - 3 * 86400, old))
-    store.conn().commit()
-    assert store.pitch(old, mark) is True
-    assert count(store.day(-3)) == 1 and count() == 0, "counted where the order is"
-    assert store.pitch(old, None) is True and count(store.day(-3)) == 0
+    try:
+        assert store.mark(order_id, 9105, True, kinds) is True and count() == 1
+        assert store.marked(order_id, 9105) and not store.marked(order_id, 9106), \
+            "a mark is the user's own"
+        assert mine(9105) == dict.fromkeys(kinds, 1)
+        assert store.mark(order_id, 9105, True, kinds) is False and count() == 1, \
+            "a second tap of the same user is no second mark"
+        assert store.mark(order_id, 9106, True, kinds) is True and count() == 2, \
+            "another user's mark counts too: per mark, not per order"
+        # What the day would be worked out as now no longer matters: a mark is
+        # taken back off the rows it went into.
+        store.conn().execute("UPDATE orders SET created_at = ? WHERE id = ?",
+                             (store.now() - 5 * 86400, order_id))
+        store.conn().commit()
+        assert store.mark(order_id, 9105, False) is True and count() == 1
+        assert not store.marked(order_id, 9105) and mine(9105) == {}, "nothing left of it"
+        assert feed not in store.stats_between(store.day(-5), store.day(-5)), "no -1 anywhere else"
+        assert store.mark(order_id, 9105, False) is False and count() == 1, \
+            "nothing to take back twice"
+        assert store.mark(10**9, 9105, True) is None, "a pruned order is said to be gone"
 
-    nowhere = store.insert_order("pitch fixture no feed", dict(BOT_ORDER), ["l"])
-    assert store.pitch(nowhere, mark) is True and store.pitched(nowhere)["by"] == 5, \
-        "an order from before the payload named its feed still takes the mark"
-    assert store.pitch(nowhere, None) is True, "and gives it back"
-    store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
-    store.conn().commit()
+        # Filed on the order's day, not the tap's: an order from the 1st written
+        # to on the 2nd is still one of the 1st's — and taking it back finds it there.
+        old = store.insert_order("pitch fixture old", dict(OTHER, source=feed), ["l"])
+        store.conn().execute("UPDATE orders SET created_at = ? WHERE id = ?",
+                             (store.now() - 3 * 86400, old))
+        store.conn().commit()
+        assert store.mark(old, 9105, True, kinds) is True
+        assert count(store.day(-3)) == 1 and count() == 1, "counted where the order is"
+        assert mine(9105)["pitched"] == 1, "and in the user's numbers on the day of the tap"
+        assert store.mark(old, 9105, False) is True and count(store.day(-3)) == 0
+
+        nowhere = store.insert_order("pitch fixture no feed", dict(BOT_ORDER), ["l"])
+        assert store.mark(nowhere, 9105, True) is True and store.marked(nowhere, 9105), \
+            "an order from before the payload named its feed still takes the mark"
+        assert store.mark(nowhere, 9105, False) is True, "and gives it back"
+    finally:
+        store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
+        store.conn().execute("DELETE FROM marks WHERE user_id IN (9105, 9106)")
+        store.conn().execute("DELETE FROM user_days WHERE user_id IN (9105, 9106)")
+        store.conn().commit()
 
 
-def test_pitch_button_marks_every_copy_and_answers_whoever_taps_it():
-    """Routed through the real dispatcher, like the stale button: the filter, the
-    callback data, the answers and the edits of every copy of the card."""
+def test_pitch_button_is_each_user_s_own():
+    """Routed through the real dispatcher, like the stale button: the filter,
+    the callback data, the answer — and only the tapped copy redrawn. One
+    user's «Отписал» changes nobody else's card, and nobody is shown who
+    else wrote."""
     from datetime import datetime
 
     from aiogram import Bot
@@ -123,11 +142,11 @@ def test_pitch_button_marks_every_copy_and_answers_whoever_taps_it():
 
     feed, today = "reddit:pitchtest", store.day()
     order_id = store.insert_order(
-        "pitch button fixture", dict(SHOP_ORDER, source=feed), ["https://t.me/c/2/9"]
+        "pitch button fixture", dict(SHOP_ORDER, **MATCHED, source=feed), ["https://t.me/c/2/9"]
     )
-    group = -1005555555555
-    store.record_delivery(order_id, group, 7, 77)
-    store.record_delivery(order_id, 4242, 0, 78)
+    alice, bob = 9201, 9202
+    store.record_delivery(order_id, alice, 0, 77)
+    store.record_delivery(order_id, bob, 0, 78)
     edits, answers = [], []
 
     class FakeBot(Bot):
@@ -140,12 +159,12 @@ def test_pitch_button_marks_every_copy_and_answers_whoever_taps_it():
 
     fake = FakeBot(token=os.environ["BOT_TOKEN"])
 
-    def tap(user_id: int, data: str, message_id: int = 77) -> Update:
+    def tap(user_id: int, data: str, message_id: int) -> Update:
         user = User(id=user_id, is_bot=False, first_name=f"Ops{user_id}")
         return Update(update_id=1, callback_query=CallbackQuery(
             id="1", from_user=user, chat_instance="ci", data=data,
             message=Message(message_id=message_id, date=datetime.now(),
-                            chat=Chat(id=group, type="supergroup"), from_user=user),
+                            chat=Chat(id=user_id, type="private"), from_user=user),
         ))
 
     def count() -> int:
@@ -157,55 +176,40 @@ def test_pitch_button_marks_every_copy_and_answers_whoever_taps_it():
         await bot.dp.feed_update(fake, update)
         return {(c, m) for c, m, *_ in edits}
 
-    every = {(group, 77), (4242, 78)}
     mark, take_back = f"pitch:{order_id}:1", f"pitch:{order_id}:0"
 
     async def taps():
-        assert await feed_one(tap(5, mark)) == every, \
-            "every copy of the card is redrawn, the tapped one once"
+        assert await feed_one(tap(alice, mark, 77)) == {(alice, 77)}, \
+            "the tapped copy alone: nobody else's card changes"
         text, alert = answers[-1]
         assert text.startswith("Отмечено") and "ещё раз" in text and not alert, \
             "a toast, and how to take it back"
-        assert count() == 1
-        assert all("📨 Отписано: Ops5" in text and button.callback_data == take_back
-                   for *_, text, button in edits)
+        assert count() == 1 and store.marked(order_id, alice) and not store.marked(order_id, bob)
+        (_, _, card, button), = edits
+        assert (button.text, button.callback_data) == ("✅ Отписал", take_back)
+        assert "Ops" not in card and "Отписано" not in card, "no names on a card"
 
         # A copy drawn before the mark — one /last drew — still offers to mark.
-        assert await feed_one(tap(5, mark, message_id=99)) == {(group, 99)}, \
+        assert await feed_one(tap(alice, mark, 99)) == {(alice, 99)}, \
             "an out-of-date copy is brought up to date, alone"
         assert "Уже отмечено" in answers[-1][0] and count() == 1, \
             "and a tap on it is no tap taking the mark back"
 
-        for data in (mark, take_back):
-            assert await feed_one(tap(6, data)) == {(group, 77)}
-            text, alert = answers[-1]
-            assert alert and "Ops5" in text, "a teammate is told who already wrote"
-            assert count() == 1, "and takes nothing back"
-
-        # A repost redraws the card from the store, mark and all, whatever the
-        # caller had in hand.
-        edits.clear()
-        await bot.refresh(order_id, {}, [])
-        assert {(c, m) for c, m, *_ in edits} == every
-        assert all("📨 Отписано: Ops5" in text and "Верстальщик" in text
-                   for *_, text, _ in edits)
-
-        assert await feed_one(tap(5, take_back, message_id=99)) == every | {(group, 99)}, \
-            "a copy /last drew is redrawn too, though no delivery row knows it"
-        assert answers[-1] == ("Отметка снята.", False) and count() == 0
-        assert all("Отписано" not in text and button.callback_data == mark
-                   for *_, text, button in edits)
-        assert await feed_one(tap(5, take_back)) == {(group, 77)}
-        assert "Отметки уже нет" in answers[-1][0] and count() == 0, "a double tap undoes nothing"
-
-        await feed_one(tap(5, mark))
-        await feed_one(tap(7, take_back))
-        text, alert = answers[-1]
-        assert alert and "Ops5" in text and count() == 0, \
-            "an admin may take back anybody's mark, and hears whose it was"
+        assert await feed_one(tap(bob, mark, 78)) == {(bob, 78)}
+        assert answers[-1][0].startswith("Отмечено") and not answers[-1][1], \
+            "a second user's mark is theirs, not a teammate's already taken"
+        assert count() == 2, "counted per mark"
+        assert await feed_one(tap(bob, take_back, 78)) == {(bob, 78)}
+        assert answers[-1] == ("Отметка снята.", False) and count() == 1
+        assert edits[0][3].callback_data == mark and store.marked(order_id, alice), \
+            "Bob's taking his back leaves Alice's where it was"
+        assert await feed_one(tap(bob, take_back, 78)) == {(bob, 78)}
+        assert "Отметки уже нет" in answers[-1][0] and count() == 1, "a double tap undoes nothing"
+        assert store.user_numbers(alice, today, today).get("pitched") == 1
+        assert store.user_numbers(bob, today, today).get("pitched") is None
 
         for data in ("pitch:424242424:1", "pitch:²:1", f"pitch:{order_id}"):
-            await feed_one(tap(5, data))
+            await feed_one(tap(alice, data, 77))
             assert "не найден" in answers[-1][0] and answers[-1][1], data
         await fake.session.close()
 
@@ -215,40 +219,9 @@ def test_pitch_button_marks_every_copy_and_answers_whoever_taps_it():
     finally:
         bot.bot = real
         store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
+        store.conn().execute("DELETE FROM marks WHERE order_id = ?", (order_id,))
+        store.conn().execute("DELETE FROM user_days WHERE user_id IN (?, ?)", (alice, bob))
         store.conn().commit()
-
-
-def test_a_card_marked_while_its_copies_go_out_is_redrawn():
-    """The topic copy goes first; somebody marks it there while the DMs are
-    still on their way. Those went out unmarked, and the tap's redraw knew
-    only the copies sent by then."""
-    from aiogram import Bot
-
-    order_id = store.insert_order("pitch race fixture", dict(OTHER, source="reddit:race"), ["l"])
-    edits = []
-
-    class FakeBot(Bot):
-        async def edit_message_text(self, text, chat_id=None, message_id=None, **kw):
-            edits.append((chat_id, message_id, text))
-
-    async def send(chat_id, thread_id, text, markup=None, silent=False):
-        if chat_id == 4241:
-            store.pitch(order_id, {"by": 5, "name": "Ops", "at": store.now()})
-        return type("Sent", (), {"message_id": chat_id + 1000})()
-
-    fake = FakeBot(token=os.environ["BOT_TOKEN"])
-    saved = bot.bot, bot._send, bot._destinations, cfg.dry_run
-    bot.bot, bot._send, cfg.dry_run = fake, send, False
-    bot._destinations = lambda payload: [4241, 4242]
-    try:
-        asyncio.run(bot.deliver(order_id, dict(OTHER, source="reddit:race"), ["l"]))
-        asyncio.run(fake.session.close())
-    finally:
-        bot.bot, bot._send, bot._destinations, cfg.dry_run = saved
-        store.conn().execute("DELETE FROM stats WHERE source = 'reddit:race'")
-        store.conn().commit()
-    assert {(c, m) for c, m, _ in edits} == {(4241, 5241), (4242, 5242)}, edits
-    assert all("📨 Отписано: Ops" in text for *_, text in edits), "every copy shows the mark"
 
 
 def test_card_buttons():
@@ -263,8 +236,8 @@ def test_card_buttons():
         "«Отписал» on a row of its own, under what a card is opened for"
     assert [[b.text for b in row] for row in bot._keyboard(42, ORDER, ["l"]).inline_keyboard] \
         == [["📨 Отписал"]], "a link Telegram would refuse is left out"
-    marked = bot._keyboard(42, ORDER, [], {"by": 5, "name": "Ops", "at": 1}).inline_keyboard
-    assert (marked[-1][0].text, marked[-1][0].callback_data) == ("✅ Отписано", "pitch:42:0"), \
+    marked = bot._keyboard(42, ORDER, [], marked=True).inline_keyboard
+    assert (marked[-1][0].text, marked[-1][0].callback_data) == ("✅ Отписал", "pitch:42:0"), \
         "a marked card says so on the button, which offers to take it back"
     assert bot._keyboard(0, ORDER, []) is None, "and nothing to mark without an order"
 
@@ -282,7 +255,7 @@ def test_vacancies_reach_the_users():
 
         card = bot.render(dict(ORDER, title="Python-разработчик в офис", tier="v",
                                section="vacancy"), [])
-        assert card.startswith("💼 <b>Вакансия · Python-разработчик в офис</b>"), card
+        assert card.startswith("<b>Python-разработчик в офис</b>\n💼 Вакансия"), card
         assert "Спорное" not in card
 
         source = "telegram:-1006"
@@ -316,23 +289,19 @@ def test_vacancies_reach_the_users():
         text = "Hiring a Go developer, full-time, on-site in Berlin."
         same = dict(ORDER, title="Go-разработчик в штат", is_order=True,
                     description="Ищем Go-разработчика в штат, офис в Берлине, оклад.")
-        folded = []
-
-        async def refresh(order_id, payload, links):
-            folded.append(order_id)
-
-        saved = notify.deliver, notify.refresh
-        notify.deliver, notify.refresh = deliver, refresh
+        saved = notify.deliver
+        notify.deliver = deliver
         try:
             for tier, n in (("a", "v2"), ("v", "v3")):
                 asyncio.run(pipeline._publish(
                     dict(same, tier=tier, section="vacancy" if tier == "v" else "order"),
                     post(source, n, text, f"l{n}"), dedup.fingerprint(text)))
         finally:
-            notify.deliver, notify.refresh = saved
+            notify.deliver = saved
         assert [p["tier"] for p in sent] == ["v", "a"], "the order got a card of its own"
-        assert len(folded) == 1 and store.get_order(folded[0])["payload"].count('"v"'), \
-            "and the vacancy repost went onto the vacancy's card"
+        folded = store.get_order(journalled(source, "v3")["dup"]["order"])
+        assert json.loads(folded["payload"])["tier"] == "v" and "lv3" in folded["links"], \
+            "and the vacancy repost went onto the vacancy's order"
 
         # Verbatim, from another chat, before stage 2 is asked: the repost check
         # folds only into an order, so stage 2 reads it again.
@@ -346,13 +315,13 @@ def test_vacancies_reach_the_users():
                         evidence="Rust-разработчика", stack=["Rust"], client="@kazan_hr")
             return dict(data, tier=llm.tier(data, candidate))
 
-        saved = llm.parse, notify.deliver, notify.refresh
-        llm.parse, notify.deliver, notify.refresh = parse_by_turn, deliver, refresh
+        saved = llm.parse, notify.deliver
+        llm.parse, notify.deliver = parse_by_turn, deliver
         try:
             asyncio.run(pipeline._handle(post(source, "r1", words, "lr1")))
             asyncio.run(pipeline._handle(post("telegram:-1007", "r2", words, "lr2")))
         finally:
-            llm.parse, notify.deliver, notify.refresh = saved
+            llm.parse, notify.deliver = saved
         assert [p["tier"] for p in sent[2:]] == ["v", "a"], \
             "a verbatim copy read as an order is not folded into the vacancy before stage 2"
 
@@ -368,17 +337,19 @@ def test_vacancies_reach_the_users():
 
         vacancy = dict(ORDER, **MATCHED, title="Go-разработчик в штат")
         vacancy.update(tier="v", section="vacancy")
+        stored = store.insert_order("vacancy through the bot", vacancy, ["l"])
         saved = bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.active_users
         bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
         try:
-            asyncio.run(bot.deliver(10**9, vacancy, ["l"]))
+            asyncio.run(bot.deliver(stored, vacancy, ["l"]))
             assert [c for c, _, _ in sent_to] == bot._destinations(vacancy)
             assert 4243 in [c for c, _, _ in sent_to], "a user gets the vacancy in DM"
-            assert sent_to[0][2].startswith("💼 <b>Вакансия · Go-разработчик в штат</b>")
+            assert sent_to[0][2].startswith("<b>Go-разработчик в штат</b>\n💼 Вакансия")
             assert told == [], "it went somewhere: nothing to tell"
             store.active_users = list
             for n in (1, 2):
-                asyncio.run(bot.deliver(10**9 + n, vacancy, ["l"]))
+                asyncio.run(bot.deliver(store.insert_order(f"vacancy to nobody {n}", vacancy, ["l"]),
+                                        vacancy, ["l"]))
         finally:
             bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.active_users = saved
         assert len(told) == 1 and "/start" in told[0] and "/bind" not in told[0], \
@@ -403,63 +374,147 @@ def test_a_vacancy_in_russia_or_belarus_is_no_longer_marked():
     finally:
         llm._json_call = saved
     assert data["tier"] == "v", data
-    head = bot.render(data, []).split("\n", 1)[0]
-    assert head == "💼 <b>Вакансия · Python-разработчик</b>", head
+    head = bot.render(data, []).split("\n")[:2]
+    assert head == ["<b>Python-разработчик</b>", "💼 Вакансия"], head
     old = dict(ORDER, title="Python-разработчик", tier="v", reject="vacancy", market="РФ")
     assert "РФ" not in bot.render(old, []), "an older order's marker is not drawn"
     assert not hasattr(llm, "PRIVATE_MARKETS")
 
-def test_render():
-    one = bot.render(ORDER, ["https://t.me/chat1/10"])
-    assert "💰 1500$ · 🧩 Python, FastAPI, PostgreSQL" in one
-    assert "</b>\n\n💰" in one and "</blockquote>\n\n👤" in one, "a blank line between blocks"
-    assert "⚠️ сроки не названы" in one
-    assert "<blockquote expandable>Нужно допилить" in one, "the retelling folds away"
-    assert "Найдено в" not in one, "one link is the button"
-    assert "💰 не указан" in bot.render(dict(ORDER, budget=None), []), "no budget is news too"
-    wide = bot.render(dict(ORDER, stack=list("abcdefg"), red_flags=["x", "y"]), [])
-    assert "🧩 a, b, c, d, e +2" in wide and "⚠️ x · y" in wide
+# The cards the UX bar is held to: an order, one with no budget, a vacancy, a
+# vacancy that is only a title, and one with a very long post. Each is read on
+# a phone in two seconds: the title first, then what kind and which niche,
+# then how much; the retelling under it; who and where at the foot; the post's
+# own words folded last.
+AT = int(datetime(2026, 9, 29, 20, 28, tzinfo=config.tz()).timestamp())
+CARD = dict(ORDER, tier="a", section="order", title="Допилить REST API магазина",
+            niches={"dev": ["backend"]}, budget="1500$", budget_usd=1500,
+            source="reddit:forhire", posted_at=AT,
+            description="Нужно допилить REST API интернет-магазина. Покрыть тестами. "
+                        "Сдать до пятницы. Потом поддержка.")
 
-    many = bot.render(ORDER, ["https://t.me/a/1", "https://t.me/b/2"])
-    assert "Найдено в 2 чатах" in many
 
-    long = bot.render(dict(ORDER, description="д" * 9000), [])
-    assert len(long) <= 4096 and long.count("<blockquote") == long.count("</blockquote>"), \
-        "cut before the quote, not through it"
+def _drawn(payload: dict, links: list[str] | None = None, text: str | None = None,
+           **kw) -> str:
+    with patched(bot, "source_titles", lambda: {"reddit:forhire": "r/forhire"}):
+        card = bot.render(payload, links or [], text, **kw)
+    assert bot._units(card) <= 4096 and balanced(card), card
+    return card
 
-    saved = bot.source_titles
-    bot.source_titles = lambda: {"reddit:forhire": "r/forhire"}
-    try:
-        at = int(datetime(2026, 9, 29, 20, 28, tzinfo=config.tz()).timestamp())
-        footer = bot.render(dict(ORDER, source="reddit:forhire", posted_at=at), []).split("\n")[-1]
-        assert footer == "👤 @someclient · r/forhire · 🕐 29.09 20:28", footer
-    finally:
-        bot.source_titles = saved
-    assert bot.render(dict(ORDER, title="Бот записи", role="x"), []).startswith("<b>Бот записи"), \
-        "the task, and the role only on a card from before there was one"
-    looped = bot.render(dict(ORDER, title="бот " * 2000), [])
+
+def test_an_order_card_says_what_how_much_which_niche_and_where():
+    card = _drawn(CARD, ["https://reddit.com/r/forhire/1"],
+                  "Hi! Need my <shop> API & tests finished by Friday.")
+    assert card.split("\n") == [
+        "<b>Допилить REST API магазина</b>",
+        "📝 Заказ · 💻 Разработка: Бэкенд",
+        "💰 1500$",
+        "",
+        "Нужно допилить REST API интернет-магазина. Покрыть тестами. Сдать до пятницы.",
+        "🛠 Python, FastAPI, PostgreSQL",
+        "⚠️ сроки не названы",
+        "",
+        "👤 @someclient",
+        "👽 Reddit · r/forhire · 🕐 29.09 20:28",
+        "",
+        "📄 <i>Текст поста:</i>",
+        "<blockquote expandable>Hi! Need my &lt;shop&gt; API &amp; tests finished by Friday."
+        "</blockquote>",
+    ], card
+    assert len(card) < 600, "a phone screen, not a page"
+    assert "http" not in card, "one link is the button"
+
+
+def test_an_order_with_no_budget_says_so():
+    card = _drawn(dict(CARD, budget=None, budget_usd=None))
+    assert card.split("\n")[2] == "💰 Бюджет не указан", "no budget is news too"
+    rub = _drawn(dict(CARD, budget="50 000 ₽", budget_usd=550, currency="RUB"))
+    assert "💰 50 000 ₽ (≈ $550)" in rub.split("\n"), "as written, and in dollars"
+
+
+def test_a_vacancy_card_says_where_and_how():
+    vacancy = dict(CARD, tier="v", section="vacancy", title="Python-разработчик",
+                   company="Acme <GmbH>", work_format="hybrid", location="Берлин",
+                   budget="5000 €", budget_usd=5400, currency="EUR", budget_per="month")
+    lines = _drawn(vacancy, ["https://reddit.com/x"], "We are hiring").split("\n")
+    assert lines[:4] == [
+        "<b>Python-разработчик</b>",
+        "💼 Вакансия · 💻 Разработка: Бэкенд",
+        f"🏛 Acme &lt;GmbH&gt; · {texts.WORK_FORMATS['hybrid']} · 📍 Берлин",
+        "💰 5000 € (≈ $5 400)",
+    ], lines
+    unpaid = _drawn(dict(vacancy, budget=None, budget_usd=None, work_format="remote"))
+    assert "💰" not in unpaid, "a vacancy that names no salary says nothing of it"
+    assert texts.WORK_FORMATS["remote"] in unpaid.split("\n")[2]
+
+
+def test_a_title_only_vacancy_is_a_compact_card_with_the_link():
+    listing = {"tier": "v", "section": "vacancy", "niches": {"design": []},
+               "title": "Senior Designer", "company": "Globex", "location": "United Kingdom",
+               "title_only": True, "description": "Senior Designer\nGlobex\nUnited Kingdom",
+               "source": "mail:li"}
+    card = _drawn(listing, ["https://www.linkedin.com/jobs/view/1"])
+    lines = card.split("\n")
+    assert lines[:3] == ["<b>Senior Designer</b>", "💼 Вакансия · 🎨 Дизайн",
+                         "🏛 Globex · 📍 United Kingdom"], lines
+    assert texts.TITLE_ONLY_VACANCY in lines, "it says why there is nothing more"
+    assert "💰" not in card and "🛠" not in card, "nothing it does not know"
+    assert len(lines) <= 12 and len(card) < 400, "compact"
+    keyboard = bot._keyboard(1, listing, ["https://www.linkedin.com/jobs/view/1"])
+    assert keyboard.inline_keyboard[0][0].url == "https://www.linkedin.com/jobs/view/1", \
+        "and the link is the first button"
+
+
+def test_a_very_long_post_is_cut_to_fit():
+    card = _drawn(CARD, [f"https://t.me/c/{i}/1" for i in range(3)], "д" * 9000)
+    assert 4000 < bot._units(card) <= 4096, "as much of the post as fits, and no more"
+    assert card.endswith("…</blockquote>"), "cut inside the quote, and said so"
+    assert card.startswith("<b>Допилить REST API магазина</b>"), "the head is never what goes"
+    assert "🔁 Ещё в 2 чатах" in card, "the first link is the button, the rest are reposts"
+    wide = _drawn(CARD, [], "&<>" * 3000)
+    assert wide.endswith("…</blockquote>") and "&amp;&lt;&gt;" in wide, \
+        "escaping, which only lengthens it, is measured too"
+    emoji = _drawn(CARD, [], "🔥" * 5000)
+    assert bot._units(emoji) <= 4096, "an emoji is two of Telegram's characters"
+    tiny = _drawn(CARD, [f"https://t.me/c/{i}/1" for i in range(200)], "слово " * 2000)
+    assert "<blockquote" not in tiny or tiny.endswith("</blockquote>"), \
+        "a quote with no room is left out, never left open"
+    looped = _drawn(dict(CARD, title="бот " * 2000))
     assert looped.count("<b>") == looped.count("</b>"), "a runaway title never leaves <b> open"
+    gist = _drawn(dict(CARD, description="д" * 9000))
+    assert "…" in gist.split("\n")[4] and len(gist.split("\n")[4]) <= bot.GIST_CHARS + 1, \
+        "one endless sentence is cut to the gist's length"
+    assert "<blockquote expandable>ддд" in gist, \
+        "and with no post kept, the retelling it cut is folded whole"
+
+
+def test_a_card_escapes_everything_it_was_told():
+    hostile = dict(CARD, title="<b>inject</b>", client="<a href='x'>me</a>",
+                   stack=["<i>st", "&"], red_flags=["<u>rf"], description="<script>",
+                   niches={"dev": ["<b>"]}, budget="<1$>")
+    card = _drawn(hostile, ["https://t.me/c/1/1\"><b>x</b>", "https://t.me/c/2/1"], "<pre>")
+    assert "<b>inject" not in card and "&lt;b&gt;inject" in card
+    for raw in ("<a href='x'>", "<i>st", "<u>rf", "<script>", "<pre>", "<1$>", '"><b>x'):
+        assert raw not in card, raw
     for odd in (1790700000000, "вчера", -5):
-        assert "🕐" not in bot.render(dict(ORDER, posted_at=odd), []), odd
+        assert "🕐" not in _drawn(dict(CARD, posted_at=odd)), odd
+    assert _drawn(dict(CARD, title=None, role="Бэкендер")).startswith("<b>Бэкендер</b>"), \
+        "the role only on a card from before there was a title"
+    many = _drawn(dict(CARD, stack=list("abcdefg"), red_flags=["x", "y"]))
+    assert "🛠 a, b, c, d, e +2" in many and "⚠️ x · y" in many
 
-    escaped = bot.render(dict(ORDER, role="<b>inject</b>"), [])
-    assert "&lt;b&gt;inject" in escaped, "user text must be HTML-escaped"
 
-    doubtful = bot.render(dict(ORDER, tier="b", reject="vacancy"), [])
-    assert "Спорное" in doubtful and "вакансия" in doubtful, "tier B must say why"
-    assert "подписчикам не уходит" in doubtful, "and /last, the one place it is drawn, why there"
-    assert "Спорное" not in one, "a clean order carries no banner"
-
-    at = int(datetime(2026, 10, 1, 14, 32, tzinfo=config.tz()).timestamp())
-    taken = bot.render(ORDER, [], {"by": 5, "name": "Ops <Team>", "at": at})
-    assert taken.split("\n")[-1] == "📨 Отписано: Ops &lt;Team&gt; · 01.10 14:32", \
-        "who wrote to the client, escaped, last on the card"
-    assert "Отписано" not in one, "an unmarked card says nothing about it"
-    assert bot.render(ORDER, [], {"by": 5, "at": "вчера"}).endswith("📨 Отписано: кто-то"), \
-        "a mark with no name or an odd time still renders"
-    reposted = bot.render(ORDER, [f"https://t.me/c/{i}/1" for i in range(200)], {"name": "Ops"})
-    assert len(reposted) <= 4096 and "📨 Отписано: Ops" in reposted, \
-        "a long run of reposts costs links before it costs who wrote"
+def test_what_only_an_admin_s_card_says():
+    doubtful = _drawn(dict(CARD, tier="b", reject="vacancy"))
+    assert "Спорное — подписчикам не уходит" in doubtful and "вакансия" in doubtful, \
+        "tier B says why, and /last, the one place it is drawn, why there"
+    assert "Спорное" not in _drawn(CARD), "a clean order carries no banner"
+    nowhere = dict(CARD, niches={})
+    assert "🧩 <i>Без ниши — никому не уходит</i>" in _drawn(nowhere, admin=True).split("\n")
+    assert "Без ниши" not in _drawn(nowhere), "a user is never sent one to be told so"
+    reposted = _drawn(CARD, [f"https://t.me/c/{i}/1" for i in range(200)])
+    assert "🔁 Ещё в 199 чатах" in reposted and reposted.count("<a href") == bot.REPOSTS_SHOWN \
+        and f"+{200 - bot.REPOSTS_SHOWN}" in reposted, "a bot's burst is a count, not a wall"
+    assert "Отписано" not in reposted and "Ops" not in reposted, "no marks, no names"
 
 
 def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
@@ -478,21 +533,17 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
                     evidence=quote, client="@blaster", niches={"dev": ["automation"]})
         return dict(data, tier=llm.tier(data, candidate))
 
-    sent_to, told, redrawn = [], [], []
+    sent_to, told = [], []
 
     async def fake_send(chat_id, thread_id, body, markup=None):
         sent_to.append((chat_id, body))
         return type("M", (), {"message_id": len(sent_to)})()
 
-    async def refresh(order_id, payload, links):
-        redrawn.append(order_id)
-
     async def catch(body):
         told.append(body)
 
-    saved = (llm.parse, notify.deliver, notify.refresh, bot._send, bot.alert, cfg.dry_run,
-             bot._unsent_told)
-    llm.parse, notify.deliver, notify.refresh = parse_by_turn, bot.deliver, refresh
+    saved = llm.parse, notify.deliver, bot._send, bot.alert, cfg.dry_run, bot._unsent_told
+    llm.parse, notify.deliver = parse_by_turn, bot.deliver
     bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
     try:
         with card_readers(subscriber):
@@ -500,8 +551,7 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
                 asyncio.run(pipeline._handle(post(source, f"b{n}", text,
                                                   f"https://t.me/c/91/{n}")))
     finally:
-        (llm.parse, notify.deliver, notify.refresh, bot._send, bot.alert, cfg.dry_run,
-         bot._unsent_told) = saved
+        llm.parse, notify.deliver, bot._send, bot.alert, cfg.dry_run, bot._unsent_told = saved
 
     first, second, third = (journalled(source, f"b{n}") for n in (1, 2, 3))
     doubtful = store.get_order(first["order_id"])
@@ -521,7 +571,9 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
     assert third["outcome"] == "dup" and third["dup"]["order"] == second["order_id"], \
         "a third copy folds into the clean card, which went out"
     assert third["dup"].get("before_stage_2"), "before stage 2: no third read"
-    assert redrawn == [second["order_id"]], "and its card gets the new link"
+    assert json.loads(store.get_order(second["order_id"])["links"]) == \
+        ["https://t.me/c/91/2", "https://t.me/c/91/3"], \
+        "and the order keeps its link, for /last and the cards still to go out"
 
     today = store.day()
     counted = store.stats_between(today, today)[source]

@@ -91,7 +91,7 @@ to go.
 
 A vacancy with no reason is tier V, quote or not, as it always was: its role
 is the work, and a listing that is only a title has nothing else to quote.
-Its card opens with «💼 Вакансия» and goes to the users, like an order (see
+Its card is tagged «💼 Вакансия» and goes to the users, like an order (see
 [Users](bot.md#users-setup-settings-and-who-gets-cards)). With nobody set up it
 is stored and counted and goes nowhere:
 `/status` says so, and the admins get a DM about it once a day. Dedup keeps to
@@ -166,11 +166,33 @@ a city, a country, the labour law of the contract, the citizenship asked for —
 never the currency, which is its own fact, and never the language: a foreign
 company hiring remotely, posted in Russian, is not `RU`.
 
-The card shows the niche under its title («🎨 Дизайн: Логотипы и фирменный
-стиль»), the pay with what it comes to in dollars when it is in another
-currency («💰 50 000 ₽ (≈ $550)», per the unit written), and for a vacancy its
-company, format and place («🏛 Northwind Labs · 🏢 гибрид · 📍 Алматы»). A
-vacancy that names no salary says nothing of it; an order says «💰 не указан».
+**The card** is drawn in one place, `telegram.render`, and read on a phone in
+two seconds: what, how much, which niche, where. In blocks, a blank line
+between them:
+
+1. the title in bold; the section and the niches under it («📝 Заказ ·
+   🎨 Дизайн: Логотипы и фирменный стиль»); for a vacancy its company, format
+   and place («🏛 Northwind Labs · 🏢 гибрид · 📍 Алматы»); the pay as
+   written, with what it comes to in dollars when it is in another currency
+   («💰 50 000 ₽ (≈ $550)», per the unit written). An order with no budget
+   says «💰 Бюджет не указан»; a vacancy that names no salary says nothing
+   of it;
+2. the gist — the first two or three sentences of stage 2's retelling, about
+   400 characters — then the stack and the red flags. A post that is only a
+   title says so instead («📭 В письме только должность, компания и место —
+   подробности по кнопке «Пост»»);
+3. the client, then the platform, the feed and the time posted («👽 Reddit ·
+   r/forhire · 🕐 29.09 20:28»), and the links to the post's other copies,
+   ten at most and a count of the rest;
+4. the post's own words (`orders.text`) folded in a `<blockquote expandable>`,
+   cut with «…» to whatever room the card has left under Telegram's 4096
+   characters. A card from before the text was kept folds the retelling
+   instead, where the gist cut it short, and a title-only post its listing.
+
+The post itself is the first button, «🔗 Пост»; «📨 Отписал» is under it.
+Everything a post or a model wrote is escaped. What only an admin's card
+says — why a doubtful card or one with no niche went to nobody, who blocked
+its author — is never on a user's.
 
 ## Who gets a post
 
@@ -243,6 +265,10 @@ The last pass takes `DEDUP_RATIO_CLIENT` (0.6) instead of `DEDUP_RATIO` (0.72)
 when both orders name the same client: one person reposting their own task
 rewrites more of it than a copy-paste between two chats does.
 
-A repost never re-sends a card. It is appended to the original's link list and
-the card already sent is edited in place — which matters most exactly when the
-first message was deleted, since that link is now dead.
+A repost never re-sends a card, and reaches nobody a second time. It is
+appended to the original's link list and counted (`dupes`); the cards already
+sent are not edited for it. With every user's card a copy of its own, one
+repost was an edit per user, and Telegram's limits went on edits that told
+nobody anything new. The links show on every card that goes out after the
+fold and on `/last`, where an admin finds the live link when the first
+message was deleted.

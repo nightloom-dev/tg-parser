@@ -108,14 +108,40 @@ CREATE TABLE IF NOT EXISTS orders (
     client    TEXT,
     -- The message as posted, whole. The payload only has stage 2's retelling,
     -- and the original outlives a message the client deleted and reads the
-    -- same from a chat the reader is not a member of. No card shows it now;
-    -- dump_all.py exports it, and the card is meant to carry it again.
+    -- same from a chat the reader is not a member of. The card folds it under
+    -- its last line; dump_all.py exports it.
     text      TEXT,
-    -- «Отписал»: json {by, name, at} of whoever wrote to the client, NULL
-    -- until somebody does. A column of its own, not a payload key: the payload
-    -- is what stage 2 parsed, and a person's mark is no part of it. See pitch().
+    -- The shared «Отписал» an older version kept: json {by, name, at, source,
+    -- day}. Read by dump_all.py for the orders that have it, and written by
+    -- nothing now: a mark is each user's own (`marks`).
     pitched   TEXT
 );
+
+-- «Отписал»: a user's own mark that they wrote to an order's client. Only
+-- they see it, on their own card. `filed` is json {source, day, user_day,
+-- kinds}: where its counts went — `pitched` under the order's feed and day,
+-- the user's own numbers on the day of the tap — so that taking it back takes
+-- back those very counts. Kept as long as the order is. See mark().
+CREATE TABLE IF NOT EXISTS marks (
+    order_id INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,
+    at       INTEGER NOT NULL,
+    filed    TEXT NOT NULL,
+    PRIMARY KEY (order_id, user_id)
+) WITHOUT ROWID;
+
+-- Each user's own numbers, per day: the cards they got and the ones they
+-- marked «Отписал», by section and niche (match.counted). Never pruned, unlike
+-- the orders and deliveries they count — /me reads a month of them, and the
+-- owner's view the whole history. See bump_user().
+CREATE TABLE IF NOT EXISTS user_days (
+    user_id INTEGER NOT NULL,
+    day     TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
+    kind    TEXT NOT NULL,       -- cards | cards:<section> | cards:niche:<niche>
+                                 -- | pitched | pitched:<section> | pitched:niche:<niche>
+    n       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day, kind)
+) WITHOUT ROWID;
 
 -- Where each order was posted, so a later repost can edit instead of re-send.
 CREATE TABLE IF NOT EXISTS deliveries (
@@ -557,6 +583,8 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     sent = _db.execute(
         "DELETE FROM deliveries WHERE order_id NOT IN (SELECT id FROM orders)"
     ).rowcount
+    # A mark lives as long as its order: its counts stay, like every counter.
+    _db.execute("DELETE FROM marks WHERE order_id NOT IN (SELECT id FROM orders)")
     # A post still queued after as long as its claim is kept has been tried
     # all week and never answered — and past this point its source could hand
     # it over again anyway. Named one by one: this is the only place a queued
@@ -709,6 +737,34 @@ def user_stats(first_day: str, last_day: str) -> dict[str, int]:
     return {row["kind"]: int(row["n"]) for row in rows}
 
 
+def _bump_user(user_id: int, kinds: Iterable[str], n: int = 1, on: str | None = None) -> None:
+    """Add `n` to each of the user's `kinds` on day `on` (today by default).
+    Part of the caller's transaction: no commit here."""
+    _db.executemany(
+        "INSERT INTO user_days (user_id, day, kind, n) VALUES (?,?,?,?)"
+        " ON CONFLICT(user_id, day, kind) DO UPDATE SET n = n + excluded.n",
+        [(user_id, on or day(), kind, n) for kind in kinds],
+    )
+
+
+def user_numbers(user_id: int, first_day: str, last_day: str) -> dict[str, int]:
+    """{kind: n} of one user's own numbers over an inclusive range of days:
+    what /me reads."""
+    rows = _db.execute(
+        "SELECT kind, SUM(n) n FROM user_days WHERE user_id = ? AND day BETWEEN ? AND ?"
+        " GROUP BY kind", (user_id, first_day, last_day))
+    return {row["kind"]: int(row["n"]) for row in rows if row["n"]}
+
+
+def all_user_numbers(first_day: str, last_day: str) -> dict[str, int]:
+    """{kind: n} of every user's own numbers together over a range: the
+    cards delivered and marked, by section and niche, for the owner's view."""
+    rows = _db.execute(
+        "SELECT kind, SUM(n) n FROM user_days WHERE day BETWEEN ? AND ? GROUP BY kind",
+        (first_day, last_day))
+    return {row["kind"]: int(row["n"]) for row in rows if row["n"]}
+
+
 # --- orders ------------------------------------------------------------------
 
 # An order whose author is blocked is nobody's to fold into: a bot that copied
@@ -803,60 +859,61 @@ def last_orders(limit: int = 5) -> list[sqlite3.Row]:
     """The newest orders, whole, so the bot can redraw a card that scrolled
     away. Bounded by prune_seen like everything else in this table."""
     return _db.execute(
-        "SELECT id, payload, links, pitched FROM orders ORDER BY id DESC LIMIT ?", (limit,)
+        "SELECT id, payload, links, text FROM orders ORDER BY id DESC LIMIT ?", (limit,)
     ).fetchall()
 
 
-def pitch(order_id: int, mark: dict | None) -> bool | None:
-    """Set the order's «Отписал» mark — or, with None, take it back — and count it.
+def mark(order_id: int, user_id: int, on: bool, kinds: Iterable[str] = ()) -> bool | None:
+    """Set the user's own «Отписал» on an order — or, with `on` False, take it
+    back — and count it.
 
-    The count is `pitched`, filed under the order's own feed and on the day the
-    order arrived: the row its `orders` or `maybe` went into. So for any range
-    of days it says how many of that range's orders somebody actually wrote to,
-    feed by feed, and a mark taken back takes back the very count it added. The
-    mark and its count go in one transaction: one without the other would have
-    the card and /stats disagree for good.
+    Counted twice, in one transaction with the mark: as `pitched` under the
+    order's own feed on the day the order arrived (the row its `orders` went
+    into), one per mark, so a feed whose orders users write to stands out; and
+    in the user's own numbers (`user_days`) on the day of the tap, as `kinds`
+    (match.counted). Where each count went is written down with the mark and
+    read back off it when the mark is taken back, so the very rows it added to
+    lose it again, whatever RECAP_TZ or the user's niches say by then.
 
-    None when the order is gone. False when it already was as asked — a second
-    mark is not a second order written to. True when it changed.
+    None when the order is gone. False when it already was as asked. True when
+    it changed.
     """
-    row = _db.execute(
-        "SELECT payload, created_at, pitched FROM orders WHERE id=?", (order_id,)
-    ).fetchone()
+    row = _db.execute("SELECT payload, created_at FROM orders WHERE id=?",
+                      (order_id,)).fetchone()
     if row is None:
         return None
-    then = json.loads(row["pitched"]) if row["pitched"] is not None else None
-    if (then is not None) == (mark is not None):
+    then = _db.execute("SELECT filed FROM marks WHERE order_id=? AND user_id=?",
+                       (order_id, user_id)).fetchone()
+    if (then is not None) == on:
         return False
-    # Where the count goes is written down with the mark and read back off it
-    # when the mark is taken back: the very row it went into, whatever
-    # RECAP_TZ says by then.
-    filed = then if then is not None else {
-        "source": str(json.loads(row["payload"]).get("source") or ""),
-        "day": day_at(row["created_at"]),
-    }
-    if mark is not None:
-        mark = {**mark, "source": filed["source"], "day": filed["day"]}
+    if on:
+        filed = {"source": str(json.loads(row["payload"]).get("source") or ""),
+                 "day": day_at(row["created_at"]), "user_day": day(), "kinds": list(kinds)}
+    else:
+        filed = json.loads(then["filed"])
+    n = 1 if on else -1
     with _db:
-        _db.execute(
-            "UPDATE orders SET pitched=? WHERE id=?",
-            (json.dumps(mark, ensure_ascii=False) if mark is not None else None, order_id),
-        )
+        if on:
+            _db.execute("INSERT INTO marks (order_id, user_id, at, filed) VALUES (?,?,?,?)",
+                        (order_id, user_id, now(), json.dumps(filed, ensure_ascii=False)))
+        else:
+            _db.execute("DELETE FROM marks WHERE order_id=? AND user_id=?", (order_id, user_id))
         # Orders from before the payload named its feed have nowhere to be
         # counted: the card still takes the mark.
         if ":" in str(filed.get("source") or "") and filed.get("day"):
             _db.execute(
                 "INSERT INTO stats (day, source, kind, n) VALUES (?,?,'pitched',?)"
                 " ON CONFLICT(day, source, kind) DO UPDATE SET n = n + excluded.n",
-                (filed["day"], filed["source"], 1 if mark is not None else -1),
+                (filed["day"], filed["source"], n),
             )
+        _bump_user(user_id, filed.get("kinds") or [], n, filed.get("user_day") or day())
     return True
 
 
-def pitched(order_id: int) -> dict | None:
-    """The order's «Отписал» mark, if it has one."""
-    row = _db.execute("SELECT pitched FROM orders WHERE id=?", (order_id,)).fetchone()
-    return json.loads(row["pitched"]) if row and row["pitched"] else None
+def marked(order_id: int, user_id: int) -> bool:
+    """Whether the user marked this order «Отписал»."""
+    return _db.execute("SELECT 1 FROM marks WHERE order_id=? AND user_id=?",
+                       (order_id, user_id)).fetchone() is not None
 
 
 def orders_by(author: str, limit: int = 20) -> list[int]:
@@ -944,12 +1001,16 @@ def authors_seen(names: Iterable[str], ids: Iterable[str]) -> list[dict]:
     return sorted(authors.values(), key=lambda a: (-a["posts"], -a["last"]))
 
 
-def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int) -> None:
-    _db.execute(
-        "INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)",
-        (order_id, chat_id, thread_id, message_id),
-    )
-    _db.commit()
+def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int,
+                    kinds: Iterable[str] = ()) -> None:
+    """A card that reached a chat, and — for a user's DM — what it counts as
+    in their own numbers (match.counted), in one transaction."""
+    with _db:
+        _db.execute(
+            "INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)",
+            (order_id, chat_id, thread_id, message_id),
+        )
+        _bump_user(chat_id, kinds)
 
 
 def list_deliveries(order_id: int) -> list[sqlite3.Row]:

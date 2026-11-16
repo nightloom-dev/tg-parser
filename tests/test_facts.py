@@ -197,10 +197,10 @@ def test_five_posts_come_out_with_their_facts():
     assert got["design"]["company"] is None, "an order carries no vacancy's facts"
 
     card = bot.render(got["design"], ["https://t.me/c/77/design"])
-    assert card.split("\n")[1] == "🎨 Дизайн: Логотипы и фирменный стиль", card
+    assert card.split("\n")[1] == "📝 Заказ · 🎨 Дизайн: Логотипы и фирменный стиль", card
     assert "💰 15 000 ₽ (≈ $165)" in card, "the dollars beside a budget in another currency"
     vacancy = bot.render(got["design_job"], ["https://t.me/c/77/design_job"])
-    assert vacancy.startswith("💼 <b>Вакансия · UI/UX-дизайнер в штат</b>\n🎨 Дизайн: UI/UX"), \
+    assert vacancy.startswith("<b>UI/UX-дизайнер в штат</b>\n💼 Вакансия · 🎨 Дизайн: UI/UX"), \
         vacancy
     assert "🏛 Northwind Labs · 🏢 гибрид · 📍 Алматы" in vacancy, vacancy
     video = bot.render(got["video"], ["l"])

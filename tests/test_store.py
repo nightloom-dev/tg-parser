@@ -35,10 +35,11 @@ def test_orders_from_before_the_mark_take_one():
         old.commit()
         old.close()
         with other_database(path):
-            assert store.last_orders(1)[0]["pitched"] is None
-            assert store.pitch(1, {"by": 5, "name": "Ops", "at": store.now()}) is True
+            assert "pitched" in store._columns("orders"), "the old shared mark's column"
+            assert store.mark(1, 5, True, ["pitched"]) is True and store.marked(1, 5)
             today = store.day()
             assert store.stats_between(today, today)["reddit:old"]["pitched"] == 1
+            assert store.user_numbers(5, today, today) == {"pitched": 1}
 
 
 def test_the_first_queue_is_migrated_not_crashed_on():
@@ -241,7 +242,9 @@ def test_a_database_from_the_team_s_feed_opens_with_everything_in_it():
                 "SELECT id, norm FROM orders")}
             assert len(store.last_orders(5)) == 2, "/last finds both"
             assert json.loads(orders["scored"]["payload"]) == scored, "the payload as it was"
-            assert store.pitched(orders["scored"]["id"]) == mark, "and the mark on it"
+            assert json.loads(orders["scored"]["pitched"]) == mark, \
+                "and the shared mark an older version put on it, still readable"
+            assert not store.marked(orders["scored"]["id"], 5), "though nobody's own mark"
             assert store.list_deliveries(orders["scored"]["id"]), "and where it went"
             assert store.blocked("telegram:42")["name"] == "@spam_bot"
             assert store.stats_between(today, today)[feed] == counters, "every counter"
@@ -249,8 +252,9 @@ def test_a_database_from_the_team_s_feed_opens_with_everything_in_it():
             assert json.loads(said["score"])["result"] == {"n": 5} and \
                 json.loads(said["reply"])["text"] == "Hi there!", "the journal's history"
 
-            card = bot.render(scored, ["https://t.me/c/5/1"], mark)
-            assert "📨 Отписано: Ops" in card and "Hi there" not in card
+            card = bot.render(scored, ["https://t.me/c/5/1"], orders["scored"]["text"])
+            assert "Ops" not in card and "Hi there" not in card, \
+                "a card shows nobody's mark, and no draft"
             assert "🙈 <i>Не доставлено: оценка 2 из 5</i>" in bot.render(hidden, []), \
                 "/last says why an older version kept it from every chat"
             report = plain_all(bot.render_stats(

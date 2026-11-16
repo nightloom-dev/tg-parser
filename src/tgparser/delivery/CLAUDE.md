@@ -6,7 +6,7 @@ alert and recap goes out through it. `account.py` is the users' side of it —
 that turns a banned user away, the old subscribers' invitation — on a router
 `telegram.py` includes, and imports nothing of `telegram.py`; `texts.py` is
 every word a user reads. The core reaches the bot only through the hooks in
-`core/notify.py` (`deliver`, `refresh`, `alert`), which `__main__._wire`
+`core/notify.py` (`deliver`, `alert`), which `__main__._wire`
 fills in; nothing in `core/` imports this package. Commands,
 buttons, `/status` and the logs are in [bot.md](../../../docs/bot.md),
 `/stats` and the recap in [stats.md](../../../docs/stats.md), and what a card
@@ -46,6 +46,10 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
 - **`DRY_RUN`:** cards, card edits, the recap, alerts and the old
   subscribers' invitation go to the log instead of Telegram; commands and the
   settings screens still answer.
+- **A card is its reader's:** `render` draws it in one place, `_card` for one
+  viewer — their own «Отписал» (`store.marks`), and on an admin's card «Блок»
+  and what only admins see. A tap redraws the tapped copy, and a block the
+  admins' copies; nothing edits every copy of a card, and a repost edits none.
 - **A card button carries what it offers** (`pitch:<id>:1` or `:0`,
   `ban:<id>:1` or `:0`), not a toggle, so a tap on a stale copy only brings
   that copy up to date.

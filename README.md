@@ -26,8 +26,8 @@ but never delivered.
 Every order that survives all of that and turns out to be new makes a card,
 as stage 2 read it: no model is asked anything more about it. The message
 itself is kept whole with the order, in `orders.text`. Whoever writes to the client
-presses [«Отписал»](docs/bot.md#отписал-written-to-the-client) on the card, and `/stats`
-counts per feed how many orders the team actually went for. A card that is a
+presses [«Отписал»](docs/bot.md#отписал-written-to-the-client) on their own card, and `/stats`
+counts per feed how often users actually went for its orders. A card that is a
 bot's gets [«Блок»](docs/bot.md#блок-authors-whose-posts-are-not-read) from an admin, and
 nothing its author posts on that platform is read again.
 

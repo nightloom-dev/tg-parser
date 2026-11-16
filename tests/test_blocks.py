@@ -102,7 +102,7 @@ def test_a_blocked_author_is_never_read():
         return store.stats_between(today, today).get(feed, {}).get(kind, 0)
 
     early = by("early", "666", "нужен бот-спамер " + gibberish(401))
-    sent, refreshed = [], []
+    sent = []
 
     async def go():
         drain()
@@ -123,7 +123,7 @@ def test_a_blocked_author_is_never_read():
         await _settle(lambda: not queued(feed))
         await _restart(worker)
 
-    with provider(create), quick_pipeline(), wired(sent, refreshed):
+    with provider(create), quick_pipeline(), wired(sent):
         asyncio.run(go())
     try:
         late = journalled(feed, "late")
@@ -253,33 +253,41 @@ def test_a_blocked_author_s_card_takes_no_reposts():
 
 
 def test_a_card_offers_a_block_only_when_it_knows_whom():
+    """«Блок» is an admin's: on an admin's own card, next to «Отписал», and
+    only when the order knows its author. A user's card says nothing of
+    blocks, neither the button nor who blocked."""
     author = {"key": "telegram:4242", "name": "@spam"}
-    last = bot._keyboard(42, dict(ORDER, author=author), []).inline_keyboard[-1]
+    last = bot._keyboard(42, dict(ORDER, author=author), [], admin=True).inline_keyboard[-1]
     assert [(b.text, b.callback_data) for b in last] == \
         [("📨 Отписал", "pitch:42:1"), ("🚫 Блок", "ban:42:1")], "next to «Отписал»"
+    users_row = bot._keyboard(42, dict(ORDER, author=author), []).inline_keyboard[-1]
+    assert [b.text for b in users_row] == ["📨 Отписал"], "a user never sees «Блок»"
     at = int(datetime(2026, 10, 1, 14, 32, tzinfo=config.tz()).timestamp())
     ban = {"by": 7, "by_name": "Admin <A>", "at": at}
-    lifted = bot._keyboard(42, dict(ORDER, author=author), [], None, ban).inline_keyboard[-1]
+    lifted = bot._keyboard(42, dict(ORDER, author=author), [], admin=True, ban=ban)
+    lifted = lifted.inline_keyboard[-1]
     assert (lifted[-1].text, lifted[-1].callback_data) == ("🔓 Разблокировать", "ban:42:0"), \
         "a blocked author's card offers to lift it"
     for nobody in (ORDER, dict(ORDER, author={"key": "no-platform"}), dict(ORDER, author="@x")):
-        assert len(bot._keyboard(42, nobody, []).inline_keyboard[-1]) == 1, \
+        assert len(bot._keyboard(42, nobody, [], admin=True).inline_keyboard[-1]) == 1, \
             "nobody to block on an order that does not know its author"
 
-    text = bot.render(dict(ORDER, author=author), [], {"by": 5, "name": "Ops", "at": at}, ban)
-    assert text.split("\n")[-2:] == [
-        "📨 Отписано: Ops · 01.10 14:32",
-        "🚫 Автор в блоке: заблокировал(а) Admin &lt;A&gt; · 01.10 14:32",
-    ], "who blocked, escaped, under who wrote"
-    assert "в блоке" not in bot.render(dict(ORDER, author=author), []), "nothing without a block"
-    reposted = bot.render(ORDER, [f"https://t.me/c/{i}/1" for i in range(200)], None, ban)
+    text = bot.render(dict(ORDER, author=author), [], admin=True, ban=ban)
+    assert "🚫 Автор в блоке: заблокировал(а) Admin &lt;A&gt; · 01.10 14:32" in text.split("\n"), \
+        "who blocked, escaped, on a line of its own"
+    assert "в блоке" not in bot.render(dict(ORDER, author=author), [], admin=True), \
+        "nothing without a block"
+    assert "в блоке" not in bot.render(dict(ORDER, author=author), [], ban=ban), \
+        "and nothing on a user's card"
+    reposted = bot.render(ORDER, [f"https://t.me/c/{i}/1" for i in range(200)], admin=True, ban=ban)
     assert len(reposted) <= 4096 and "🚫 Автор в блоке" in reposted, \
         "a long run of reposts costs links before it costs the block"
 
 
 def test_block_button_blocks_the_author_and_marks_every_card():
-    """Routed through the real dispatcher, like «Отписал»: admins only, every
-    card of the author's redrawn, and the same button lifts it."""
+    """Routed through the real dispatcher, like «Отписал»: admins only; the
+    tapped copy and every admin's copy of the author's cards redrawn, no
+    user's; and the same button lifts it."""
     from aiogram import Bot
     from aiogram.exceptions import TelegramBadRequest
     from aiogram.types import CallbackQuery, Chat, Message, Update, User
@@ -290,10 +298,14 @@ def test_block_button_blocks_the_author_and_marks_every_card():
                                ["https://t.me/c/2/19"])
     second = store.insert_order("block button two", dict(OTHER, source=feed, author=author), ["l"])
     nobody = store.insert_order("block button nobody", dict(BOT_ORDER, source=feed), ["l"])
+    # The admin's own copies in their DM (7, 180 and 181), and a user's copy
+    # (4242), which says nothing of blocks and is never edited for one. The
+    # taps come from a copy in a chat of its own (group, 177): whatever copy
+    # was tapped is the one brought up to date first.
     group = -1005555555556
-    store.record_delivery(first, group, 7, 177)
+    store.record_delivery(first, 7, 0, 180)
     store.record_delivery(first, 4242, 0, 178)
-    store.record_delivery(second, group, 7, 179)
+    store.record_delivery(second, 7, 0, 181)
     edits, answers = [], []
     late = {"answer": False}
 
@@ -323,7 +335,7 @@ def test_block_button_blocks_the_author_and_marks_every_card():
         await bot.dp.feed_update(fake, update)
         return {(c, m) for c, m, *_ in edits}
 
-    every = {(group, 177), (4242, 178), (group, 179)}
+    every = {(group, 177), (7, 180), (7, 181)}
     block, lift = f"ban:{first}:1", f"ban:{first}:0"
 
     async def taps():
@@ -332,13 +344,15 @@ def test_block_button_blocks_the_author_and_marks_every_card():
         assert store.blocked(key) is None, "and blocks nobody"
 
         assert await feed_one(tap(7, block)) == every, \
-            "every card of the author's still on disk is redrawn, not only this order's"
+            "every admin's card of the author's still on disk is redrawn, not only this" \
+            " order's, and no user's"
         text, alert = answers[-1]
         assert text.startswith("u/SpamBot в блоке") and "Разблокировать" in text and not alert
         assert len(text) <= 200, "within what Telegram takes in an answer"
         assert store.blocked(key)["by"] == 7 and store.blocked(key)["order_id"] == first
         assert all("🚫 Автор в блоке: заблокировал(а) Ops7" in text for *_, text, _ in edits)
         assert {row[-1].callback_data for *_, row in edits} == {f"ban:{first}:0", f"ban:{second}:0"}
+        assert (4242, 178) not in {(c, m) for c, m, *_ in edits}
         assert all(row[0].callback_data.startswith("pitch:") for *_, row in edits), \
             "«Отписал» stays where it was"
 
@@ -476,7 +490,7 @@ def test_block_command_finds_an_author_with_no_card():
         ["l"])
     redrawn = []
 
-    async def refresh(order_id, payload, links, *_, **__):
+    async def redraw_admins(order_id):
         redrawn.append(order_id)
 
     def block(arg: str | None, user_id: int = 7) -> str:
@@ -488,7 +502,7 @@ def test_block_command_finds_an_author_with_no_card():
     def blocked() -> set[str]:
         return {r["author"] for r in store.list_blocked()}
 
-    saved, bot.refresh = bot.refresh, refresh
+    saved, bot._redraw_admins = bot._redraw_admins, redraw_admins
     try:
         assert "только для админов" in block("@CmdFlooder", user_id=999)
         assert blocked() == set(), "a stranger blocks nobody"
@@ -534,7 +548,8 @@ def test_block_command_finds_an_author_with_no_card():
             "a key picks one forum, a key typed whole the one whose case it has, and a" \
             " LinkedIn key keeps its space"
         assert store.blocked("reddit:cmdtrainer")["name"] == "u/CmdTrainer"
-        assert redrawn == [card], "a card of theirs still on disk says so, as the button's would"
+        assert redrawn == [card], \
+            "an admin's card of theirs still on disk says so, as the button's would"
         assert "уже в блоке — заблокировал(а) Admin &amp; Co" in text
         assert balanced(text)
         text = block("@CmdFlooder telegram:55501")
@@ -557,7 +572,7 @@ def test_block_command_finds_an_author_with_no_card():
         finally:
             cfg.journal_days = saved_days
     finally:
-        bot.refresh = saved
+        bot._redraw_admins = saved
         for key in keys:
             store.block(key, None)
         store.conn().executemany("DELETE FROM journal WHERE source = ? AND external_id = ?", rows)
