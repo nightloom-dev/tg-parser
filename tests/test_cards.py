@@ -244,9 +244,8 @@ def test_card_buttons():
 
 
 def test_vacancies_reach_the_users():
-    """A vacancy is a section of its own, «💼 Вакансия», and goes to every user
-    who gets cards, as an order does: there are no group feeds, and until cards
-    are matched to each user's settings everyone gets every card."""
+    """A vacancy is a section of its own, «💼 Вакансия», and goes to the users
+    whose settings take it, as an order does: there are no group feeds."""
     assert "vacancy" not in llm.REJECT_REASONS, "a section, never a reason to drop"
     assert "vacancies on staff" in llm.CLASSIFY_PROMPT, "so stage 1 lets them through"
     with card_readers(4243):
@@ -326,7 +325,7 @@ def test_vacancies_reach_the_users():
         assert [p["tier"] for p in sent[2:]] == ["v", "a"], \
             "a verbatim copy read as an order is not folded into the vacancy before stage 2"
 
-        # Through the bot itself: the card reaches every user who gets cards.
+        # Through the bot itself: the card reaches every user it matches.
         told = []
 
         async def catch(text):
@@ -608,3 +607,47 @@ def test_destinations_are_the_users_dms():
             assert all(chat > 0 for chat in bot._destinations(payload)), \
                 "a DM, never a group or a topic"
     assert 777 not in bot._destinations(MATCHED)
+
+
+def test_last_says_where_each_card_went():
+    """/last marks what the admins need to see: the doubtful card and the one
+    with no niche, held back and why, and for every other card how many users
+    have it, are still owed it, and lost it — or that nobody's settings asked
+    for it."""
+    readers = [4401, 4402, 4403]
+    sent = dict(ORDER, **MATCHED, title="Дошла до двоих")
+    nobody = dict(ORDER, **MATCHED, title="Никому не подошла")
+    doubtful = dict(ORDER, **MATCHED, title="Спорная")
+    doubtful["tier"] = "b"
+    nicheless = dict(ORDER, **MATCHED, title="Без ниши")
+    nicheless["niches"] = {}
+    ids = {payload["title"]: store.insert_order(f"last reach {payload['title']}", payload, ["l"])
+           for payload in (sent, nobody, doubtful, nicheless)}
+    went = ids["Дошла до двоих"]
+    store.record_delivery(went, readers[0], 0, 1)
+    store.record_delivery(went, readers[1], 0, 2)
+    store.outbox_add([readers[2]], batch=f"order:{went}", order_id=went)
+    store.outbox_add([4404], batch=f"order:{went}", order_id=went)
+    (lost,) = [r["id"] for r in store.conn().execute(
+        "SELECT id FROM outbox WHERE order_id = ? AND chat_id = 4404", (went,))]
+    store.outbox_lost(lost, "TelegramBadRequest: can't parse entities")
+    drawn = {}
+
+    async def catch(chat_id, thread_id, text, markup=None):
+        drawn[text.split("</b>")[0].removeprefix("<b>")] = text.split("\n")
+        return object()
+
+    try:
+        with patched(bot, "_send", catch):
+            asyncio.run(bot.cmd_last(Msg(user_id=7), args("4")))
+        assert "📤 получили 2 · в очереди 1 · ⚠️ не доставлено 1" in drawn["Дошла до двоих"]
+        assert "📭 <i>Никому не подошло</i>" in drawn["Никому не подошла"]
+        assert any("Спорное — подписчикам не уходит" in line for line in drawn["Спорная"])
+        assert not any(line.startswith(("📤", "📭")) for line in drawn["Спорная"]), \
+            "a card held back on purpose says why, not that it reached nobody"
+        assert "🧩 <i>Без ниши — никому не уходит</i>" in drawn["Без ниши"]
+        assert drawn["Дошла до двоих"][1].startswith("📝 Заказ"), "under the tags"
+    finally:
+        store.conn().execute("DELETE FROM outbox WHERE order_id = ?", (went,))
+        store.conn().execute("DELETE FROM deliveries WHERE order_id = ?", (went,))
+        store.conn().commit()

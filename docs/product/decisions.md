@@ -347,3 +347,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   user sees at once what their feed will look like; the newest five, because
   the oldest of a day are the most likely to be taken already, and oldest
   first, because a chat reads downwards and the newest belongs at the bottom.
+- **M4: `/last` says where each card went** — «📤 получили N · в очереди M ·
+  ⚠️ не доставлено K», or «📭 Никому не подошло» — from `deliveries` and the
+  outbox; a doubtful card or one with no niche says why instead. — With
+  every card matched per user, "did anyone get it" is the question an admin
+  asks of a card, and the answer is on the card.

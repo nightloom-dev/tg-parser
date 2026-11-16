@@ -14,7 +14,7 @@
 | `/llm [days]` | anywhere | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
 | `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
 | `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
-| `/last [n]` | anywhere | admin | redraw the newest order cards, the doubtful ones nobody was sent included |
+| `/last [n]` | anywhere | admin | redraw the newest order cards, the doubtful ones and those with no niche included, each marked with how many users got it, are still owed it or lost it |
 | `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
 | `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
@@ -174,8 +174,14 @@ transaction, and `delivery/outbox.py` sends them:
 
 Under `DRY_RUN` nothing is queued: `deliver` logs the card, and a row queued
 before is logged and dropped when its turn comes. The commands' answers,
-alerts, `/last` and the recap do not go through the outbox: they go to one
-chat, or a few admins, at a time.
+alerts and `/last` do not go through the outbox: they go to one chat, or the
+admins. The recap does not either, yet: it still goes straight to every user
+who gets cards, once a day, until M5 makes it the admins' alone.
+
+`/last` marks, under each card's tags, where it went: «📤 получили N · в
+очереди M · ⚠️ не доставлено K», or «📭 Никому не подошло» for a card no
+user's settings asked for. A doubtful card and one with no niche say instead
+why they went to nobody.
 
 `/add` and `/remove` go to whichever source the argument belongs to: `r/…`,
 `/r/…`, a reddit URL or a `reddit:` key is Reddit's, anything else is a

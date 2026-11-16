@@ -1131,13 +1131,15 @@ async def alert(text: str) -> None:
             log.exception("alert to %s failed", user_id)
 
 
-def _card(order_id: int, row: sqlite3.Row, viewer: int) -> tuple[str, InlineKeyboardMarkup | None]:
+def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = ()
+          ) -> tuple[str, InlineKeyboardMarkup | None]:
     """The card of a stored order as `viewer` sees it: their own «Отписал»,
-    and on an admin's card what only admins see and «Блок»."""
+    and on an admin's card what only admins see and «Блок». `notes`: lines
+    /last adds under the tags."""
     payload, links = json.loads(row["payload"]), json.loads(row["links"])
     admin = viewer in ADMINS
     ban = _ban(payload) if admin else None
-    text = render(payload, links, row["text"], admin=admin, ban=ban)
+    text = render(payload, links, row["text"], admin=admin, ban=ban, notes=notes)
     return text, _keyboard(order_id, payload, links, marked=store.marked(order_id, viewer),
                            admin=admin, ban=ban)
 
@@ -2121,9 +2123,26 @@ async def cmd_last(m: Message, command: CommandObject) -> None:
         await m.answer(f"Заказов нет — в базе они живут {ORDER_DAYS} дн.")
         return
     for row in reversed(rows):  # oldest first, so the newest ends up at the bottom
-        # As the admin's own card: their mark, the block, and why a card
-        # nobody else got was held back.
-        await _send(m.chat.id, m.message_thread_id or 0, *_card(row["id"], row, m.from_user.id))
+        # As the admin's own card: their mark, the block, why a card nobody
+        # else got was held back, and where it went.
+        note = _reach(row["id"], json.loads(row["payload"]))
+        await _send(m.chat.id, m.message_thread_id or 0,
+                    *_card(row["id"], row, m.from_user.id, [note] if note else []))
+
+
+def _reach(order_id: int, payload: dict) -> str:
+    """/last's line on where a card went: how many users have it, how many
+    are still owed it, how many it was given up on — or that it matched
+    nobody. Nothing for a card held back on purpose: its banner says why."""
+    if not match.deliverable(payload):
+        return ""
+    reach = store.reach(order_id)
+    parts = [f"{label} {reach[key]}" for key, label in
+             (("sent", "получили"), ("queued", "в очереди"), ("lost", "⚠️ не доставлено"))
+             if reach[key]]
+    if not parts:
+        return "📭 <i>Никому не подошло</i>"
+    return "📤 " + " · ".join(parts)
 
 
 # A bare number is a Telegram sender id: the one platform whose authors are

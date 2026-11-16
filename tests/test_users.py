@@ -513,9 +513,9 @@ def test_the_old_subscribers_are_carried_over_and_invited_once():
 # --- who gets cards ----------------------------------------------------------
 
 def test_cards_go_to_set_up_active_users_only():
-    """Until cards are matched to each user's settings, every card goes to
-    every user who finished setup and is not paused, stopped, banned or
-    unreachable — and to nobody who has not finished setup."""
+    """A card goes only to users who finished setup and are not paused,
+    stopped, banned or unreachable — whatever their settings — and to nobody
+    who has not finished setup."""
     ids = (6150, 6151, 6152, 6153, 6154, 6155)
     with nobody(*ids):
         for user_id in ids:

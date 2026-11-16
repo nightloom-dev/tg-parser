@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 from collections import Counter, defaultdict
+from itertools import pairwise
 
 from aiogram.exceptions import (
     TelegramBadRequest,
@@ -98,7 +99,7 @@ def test_five_hundred_users_get_a_card_each_within_telegram_s_limits():
             for at, chat, _ in sent:
                 by_chat[chat].append(at)
             assert all(b - a >= outbox.PER_CHAT for times in by_chat.values()
-                       for a, b in zip(times, times[1:], strict=False)), \
+                       for a, b in pairwise(times)), \
                 "never two in one chat within a second"
             assert moments[-1] - moments[0] < 1000 / 25 + 2, "and no slower than that"
 
@@ -450,4 +451,27 @@ def test_a_user_who_has_just_set_up_gets_the_last_day_s_posts_for_them():
                                         (reader,)).fetchone()[0] == 0, "DRY_RUN queues nothing"
         finally:
             store.block("telegram:720899", None)
+            _clean(reader)
+
+
+def test_a_card_with_a_very_long_post_still_sends():
+    """Through the outbox to a Telegram that refuses anything over 4096 of its
+    characters, as the real one does: the post's own words are cut to fit."""
+    reader = 720_900
+    order_id, payload = _order("длинный")
+    store.conn().execute("UPDATE orders SET text = ? WHERE id = ?",
+                         ("Очень длинный пост. " * 1500 + "🔥" * 500, order_id))
+    store.conn().commit()
+
+    async def telegram(chat_id, text, markup):
+        if bot._units(text) > 4096:
+            raise TelegramBadRequest(METHOD, "Bad Request: message is too long")
+        return 1
+
+    with card_readers(reader):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            flush(telegram)
+            assert store.delivered(order_id, reader) and store.reach(order_id)["lost"] == 0
+        finally:
             _clean(reader)
