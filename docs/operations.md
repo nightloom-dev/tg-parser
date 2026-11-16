@@ -20,8 +20,10 @@ the posts, `scripts/llmprobe.py` tries it.
 
 > **An `.env` from the team's feed** may still set `SCORE_TIERS`, `SCORE_MIN`,
 > `SCORE_TIMEOUT`, `MODEL_SCORE`, `VACANCY_CHECK`, `REPLY_TIERS`,
-> `REPLY_TIMEOUT`, `REPLY_MAX_CHARS`, `MODEL_REPLY`, `PROFILE_DIR` or
-> `LLM_HEDGE_AFTER`. Nothing reads them any more (`config.REMOVED`): the start
+> `REPLY_TIMEOUT`, `REPLY_MAX_CHARS`, `MODEL_REPLY`, `PROFILE_DIR`,
+> `LLM_HEDGE_AFTER` or `DROP_REASONS` (every reject reason is dropped now, and
+> a vacancy is a section of the feed, not a reason). Nothing reads them any
+> more (`config.REMOVED`): the start
 > logs one warning naming the ones it found, rather than stop over lines that
 > do nothing, and they can be taken out at leisure.
 
@@ -145,7 +147,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `reason` | stage 2's reject, or why a source skipped it |
 | `post` | the post: text, link, author, time, `about` — without the platform's raw payload, and without its context, which is other posts' rows |
 | `stage1` | the model that answered, the prompt's version, which batch, its size and the post's place in it; `fallback` when stage 1 could not answer and passed the batch through, `struck_out` when it kept failing on this post alone |
-| `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `reject`, the verbatim `dev_evidence`, the tier and the fields |
+| `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `section`, `reject`, the verbatim `evidence` (`dev_evidence` in older rows), the tier and the fields |
 | `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
 | `score`, `reply` | older rows only: what an older version asked a model about a new order after stage 2. Nothing is asked after stage 2 now, and nothing is written here |
 | `card` | where the card went: how many DMs have it (`topics`, the group feeds an older version posted into, is always 0 now), `held` when it was sent to nobody on purpose (`doubtful`: tier B), and `dry_run`. `order` says the order was stored; none of either and no `held` is a card nobody saw |
@@ -157,7 +159,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `queued`, `passed` | waiting for stage 1, or through it and waiting for stage 2 |
 | `stage1` | stage 1 said no |
 | `not_order` | stage 2: nobody offering work at all |
-| `rejected` | stage 2: a reason in `DROP_REASONS` |
+| `rejected` | stage 2: a reject reason (`reason`), or `title_only`: a staff vacancy that is only a title |
 | `empty` | older rows only: stage 2 called it an order and filled in nothing to identify it by, and the post was dropped. Such a post is an `order` (or a `dup`) now, its card made of its own text, and `note` says so |
 | `unparsed` | stage 2 struck out on it; still tried every 6 hours |
 | `dup` | folded into an order already sent |
@@ -171,8 +173,8 @@ still in `pending`; the self-check holds the pipeline to that through a
 provider that fails at random and three restarts. The prompt's version is a
 hash of its text, so the same post read before and after an edit says what
 the edit did; the `prompts` table keeps the text behind every version a model
-has answered under — stage 1's depends on `DROP_REASONS`, so the repo alone
-cannot say. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
+has answered under — an older stage 1's depended on `DROP_REASONS`, and the
+catalog of niches is written into stage 2's, so the repo alone cannot say. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
 claim is kept 7 — and `0` keeps none; a row is never swept while its post is
 still queued. A write the database will not take is logged and costs the post
 nothing.
@@ -209,19 +211,23 @@ asks each link of the chains on its own, since in production whichever is up
 answers; `--runs` repeats it and flags the posts whose verdict moves;
 `--shuffle SEED` reorders the stage-1 batches, each post keeping its context;
 `--min-recall 0.95` exits 1 below that, or when nothing could be measured, for
-holding a prompt edit to a number. A tier-B card counts as no delivery,
-since the bot sends it to nobody: an `order` read as doubtful is a miss, and a
-reason label the configuration does not drop is expected to get no card —
-except `vacancy`, expected as tier V unless, when stage 2 is run, its post is
-`title_only`, which the pipeline never sends. A LinkedIn row written before posts carried that key is read as
+holding a prompt edit to a number. A row is labelled `order`, `vacancy`,
+`not_order` or one of stage 2's reasons. An `order` and a `vacancy` are
+expected as a card of their own kind — an order read as a vacancy, or the
+other way round, is a miss, since it reaches the wrong readers — but for a
+vacancy whose post is `title_only`, which the pipeline never sends when stage
+2 is run. A tier-B card counts as no delivery, since the bot sends it to
+nobody: an `order` read as doubtful is a miss, and a reason is expected to get
+no card. A LinkedIn row written before posts carried that key is read as
 `title_only` all the same (`capture.posts`), so a week's journal replays the
-way the bot reads it now.
+way the bot reads it now. `tests/test_eval.py` loads the seed set the way a
+run does, so a label the run would refuse is caught by the self-check.
 What an answer means for delivery is read through `pipeline.stage_2_outcome`,
 the same function the pipeline uses.
 
 `evals/hard_cases.jsonl` is a seed: the edge cases the gates are most likely
 to get wrong — an order at the end of a long post, past stage 1's 1500
-characters; one split across two messages; automation for a non-IT team;
+characters; one split across two messages; automation for a team outside the niches;
 project work paid monthly; a digest with one real order in it — each with a
 `note` on why it is labelled so. Real ones belong next to it: the orders the
 journal shows as rejected, once somebody has read them.

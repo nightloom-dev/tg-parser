@@ -1,40 +1,67 @@
 # The pipeline: the strict gate and dedup
 
-## The strict gate
+The feed is for freelancers and for people after a staff job in three niches —
+development, design and video, with the sub-niches of `core/niches.py` — and
+has two sections, orders and vacancies. Copywriting, SMM, targeting, SEO and
+marketing are not niches: posts about them are turned away for everyone.
 
-Stage 2 sees one message with its context on the expensive model, so it is where
-the criteria belong. It returns two extra fields:
+## The two gates
+
+Stage 1 reads bare messages in batches on the cheap model and is tuned for
+recall: yes to anything that might be an order or a vacancy in one of the
+three niches, no to self-promotion and CVs, ads, digests, chatter, bait and
+every role outside them. Stage 2 sees one message with its context on the
+expensive model, so it is where the criteria belong. Besides what the card
+shows, it returns:
+
+* `section` — `order`, work for a set result or term (a project, fixed price,
+  hourly, a contract, ГПХ, B2B, outstaffing, even part-time and paid monthly),
+  or `vacancy`, a hire onto the employer's own staff (an open-ended salaried
+  position, full-time or part-time, office or remote). When unsure, it is an
+  order, and an answer with a section the code does not know is read as one.
 
 * `reject` — the first criterion the message fails, or null:
 
   | Reason | What it catches |
   |---|---|
-  | `not_dev` | SMM, ads, copywriting, SEO, mass-mailing, standalone/presentation design, marketplace managers, support — but building an automation *for* any of those (n8n, Make, Zapier) is development |
-  | `ad` | course or channel promos, service offers, affiliate posts, and mass recruiting for AI-training, data-annotation or "remote tasks" platforms, whatever role it names |
-  | `self_promo` | a freelancer or studio advertising themselves, or a CV |
+  | `not_niche` | work in none of the three niches: SMM, ads, copywriting, SEO, marketing, mass-mailing, marketplace managers, support, sales — but building an automation *for* any of those (n8n, Make, Zapier) is development, and making their visuals or editing their videos is design or video |
+  | `ad` | course, school or channel promos (a design or video course too), service offers, affiliate posts, and mass recruiting for AI-training, data-annotation or "remote tasks" platforms, whatever role it names |
+  | `self_promo` | a freelancer, designer, video editor or studio advertising themselves or their portfolio, or a CV |
   | `digest` | several unrelated openings from different employers or clients in one post — not one order. One company hiring for several roles is not a digest |
-  | `no_task` | money and urgency but no stated kind of work: the classic bait. A post that names the IT role or the technology it hires for is not bait however short it is |
-  | `vacancy` | a hire onto the client's own staff — an open-ended salaried position, full-time or part-time, office or remote — even for a developer. Work for a set term or result (a project, N months, hourly or fixed-price, a contract, ГПХ, B2B, outstaffing) is an order whatever else it says, and when unsure it is an order. Last on purpose: it is the one reason delivered, so a digest of openings, a recruiter's ad or bait dressed as a job takes its own reason first |
+  | `no_task` | money and urgency but no stated kind of work: the classic bait. A post that names the role or the work it hires for is not bait however short it is |
+  | `closed` | the post itself says the work is taken or the hiring is over: «уже нашли», «неактуально», "position filled" |
+  | `no_pay` | the work is not paid in money: for free, for a review, a portfolio piece or experience, a free test task or a contest in place of pay, equity, a revenue share or a commission alone. A paid order or vacancy that also asks for a test task is not this reason; stage 2 notes the test in `red_flags` |
 
-* `dev_evidence` — a fragment copied verbatim out of the message that names the
-  thing to build or the stack to build it with.
+  Every reason is dropped: no card, a `rej:<reason>` counter in `/stats` and a
+  `rejected` row in the journal with stage 2's whole answer. Nobody wants any
+  of these in either section, so there is no setting to keep some as a
+  doubtful card any more (`DROP_REASONS` is gone). An answer in an older
+  prompt's words is read in the new ones: `not_dev` is `not_niche`, and
+  `vacancy` named as a reason, the way the prompt asked before vacancies were
+  a section, is the vacancy section.
+
+* `evidence` — a fragment copied verbatim out of the message that names the
+  work to do: the thing to build, design or film, or the technology, tool or
+  format to do it with («лендинг на Tilda», «логотип для кофейни»,
+  «смонтировать ролики для Reels»).
 
 `is_order: false` means nobody is offering work at all, and the post ends
 there — unless the same answer names a reason. The prompt keeps `is_order`
 true for anything that fails the criteria, so a reason is the model saying it
-did see an offer of work, and the reason is what counts: a vacancy answered
-`false` and `vacancy` at once still gets its card. A verbatim quote with no
-reason does not count the same way — a question names the technology it asks
+did see an offer of work, and the reason is what counts: a post answered
+`false` and `digest` at once is counted as a digest. A section is no such
+word, since every answer carries one — a job seeker's CV is about a job too —
+and neither is a verbatim quote: a question names the technology it asks
 about too.
 
 Chatter, news, a question or a CV is nobody offering work. A business owner
 asking whom to hire, or which agency or freelancer to pick, to build or fix
-their own site, app or bot is not that kind of question. Stage 1 says yes to it
-as a client with a task, and stage 2 sets `is_order` true for an owner asking
-how or whom to hire to build their own product, so it is judged by the reasons
-like any other offer of work. Stage 1 also lets through a request that bundles
-SEO or marketing with building or rebuilding the site, for the build; stage 2
-then weighs it like any other.
+their own site, app or bot, or to make their design or video, is not that
+kind of question. Stage 1 says yes to it as a client with a task, and stage 2
+sets `is_order` true for it, so it is judged by the reasons like any other
+offer of work. Stage 1 also lets through a request that bundles SEO or
+marketing with building or rebuilding the site, for the build; stage 2 then
+weighs it like any other.
 
 An answer with no title, stack and description — a Hacker News post that
 hires for several roles, or a LinkedIn contract that is only a role, a company
@@ -48,10 +75,12 @@ read to it as one repost. `/stats` counts these `empty`, so a prompt that quietl
 stops filling the fields shows up there; they used to be dropped, and counted
 as `rej:vacancy`, which read as the gate working.
 
-A card reaches tier A only when `reject` is null **and** the quote is found in
-the text the model was actually shown. That second half is the part a model
-cannot fake: an ad for WhatsApp-blasting work has no buildable deliverable to
-cite, so it lands in tier B however confidently it was written.
+## Tiers
+
+An order reaches tier A only when `reject` is null **and** the quote is found
+in the text the model was actually shown. That second half is the part a model
+cannot fake: an ad for WhatsApp-blasting work names no work to cite, so it
+lands in tier B however confidently it was written.
 
 Tier B, doubtful, is stored and counted (`maybe`) and sent to nobody
 (`pipeline.UNSENT_TIERS`): users judge a feed by its worst cards, and nothing
@@ -60,23 +89,13 @@ is lost by holding these back. An admin's `/last` draws them, marked
 `held: doubtful`, so a card held back on purpose is told from one that failed
 to go.
 
-Reasons in `DROP_REASONS` (default: all but `vacancy`) end delivery there —
-the counter still moves, no card is sent. Set the variable to nothing to
-keep every reject as tier B, stored and sent to nobody, and deliver `vacancy`
-as tier V (but for a vacancy that
-is only a title, below). What is left in tier B by default is a card with
-no reject and no verbatim quote.
-
-`vacancy` is tier V instead: a staff role in IT — full-time, part-time, office
-or remote — is not work the team takes as it stands, but an employer looking
-for one is a client to offer a contractor. Its card opens with
-«💼 Вакансия» and goes to the DM subscribers, like an order. With nobody
-subscribed it is stored and counted and goes nowhere: `/status` says so, and
-the admins get a DM about it once a day. Putting `vacancy` back in `DROP_REASONS` turns
-what stage 1's prompt says of vacancies back to what it was — always no — so
-stage 2 is not billed for them either. Dedup keeps to one side
-of that line: a vacancy repeats only a vacancy and an order only an order (see
-[Reposts and duplicates](#reposts-and-duplicates)).
+A vacancy with no reason is tier V, quote or not, as it always was: its role
+is the work, and a listing that is only a title has nothing else to quote.
+Its card opens with «💼 Вакансия» and goes to the DM subscribers, like an
+order. With nobody subscribed it is stored and counted and goes nowhere:
+`/status` says so, and the admins get a DM about it once a day. Dedup keeps to
+one side of that line: a vacancy repeats only a vacancy and an order only an
+order (see [Reposts and duplicates](#reposts-and-duplicates)).
 
 A vacancy whose post is only a title, a company and a place (`Post.title_only`:
 a LinkedIn alert's listing, see [LinkedIn job alerts](mail.md#linkedin-job-alerts-by-mail))
@@ -87,8 +106,7 @@ cards its alerts made (46 to 63 on each full day), a digest's six at a time,
 and the description stage 2 wrote for them was the title again or a guess.
 `pipeline.stage_2_outcome` rejects it as `title_only`: counted in
 `rej:title_only` («вакансия без описания: только должность и компания»),
-journalled as `rejected` with stage 2's own answer beside it. (With `vacancy`
-in `DROP_REASONS` it is dropped as `vacancy`, like any other.) Both stages are
+journalled as `rejected` with stage 2's own answer beside it. Both stages are
 still asked about it, since stage 2 is what tells a vacancy from a contract:
 the drop saves the topic, not the model calls.
 

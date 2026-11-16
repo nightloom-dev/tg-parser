@@ -81,7 +81,7 @@ def test_the_journal_says_what_became_of_every_post():
     got = {key: journalled(feed, key) for key in texts}
     assert {k: (v["outcome"], v["reason"]) for k, v in got.items()} == {
         "order": ("order", None), "repost": ("dup", None), "chatter": ("stage1", None),
-        "smm": ("rejected", "not_dev"), "nothing": ("not_order", None),
+        "smm": ("rejected", "not_niche"), "nothing": ("not_order", None),
         "empty": ("order", None),
     }, got
     assert got["empty"]["note"] == pipeline.FROM_TEXT_NOTE, "and the journal says how it was made"
@@ -92,7 +92,7 @@ def test_the_journal_says_what_became_of_every_post():
         "which batch, how big, and where in it"
     second = got["smm"]["stage2"]
     assert second["model"] == cfg.model_smart and second["prompt"] == llm.PROMPTS["parse"]
-    assert second["answer"]["reject"] == "not_dev", "the answer as the model gave it"
+    assert second["answer"]["reject"] == "not_niche", "the answer as the model gave it"
     assert got["nothing"]["stage2"]["answer"]["is_order"] is False, \
         "a post that is no order at all keeps the answer that said so"
     assert got["order"]["stage2"]["answer"]["tier"] == "a"
@@ -129,16 +129,16 @@ def test_a_parse_with_nothing_in_it_still_makes_a_card():
         "bare": "🔥🔥🔥",
         "bare2": "👍👍",
     }
-    vacancy = {"is_order": True, "reject": "vacancy", "title": None, "description": "",
-               "stack": []}
-    order = {"is_order": True, "reject": None, "dev_evidence": None, "title": "", "stack": [],
+    vacancy = {"is_order": True, "section": "vacancy", "reject": None, "title": None,
+               "description": "", "stack": []}
+    order = {"is_order": True, "reject": None, "evidence": None, "title": "", "stack": [],
              "description": None}
 
     async def fake_json_call(model, system, user, check=None):
         candidate = user.split("CANDIDATE:\n", 1)[1]
         return dict(vacancy if any(t == candidate for t, _ in listings.values()) else order)
 
-    assert pipeline.stage_2_outcome(dict(vacancy, tier="v")) == ("order", "vacancy")
+    assert pipeline.stage_2_outcome(dict(vacancy, tier="v")) == ("order", None)
     assert pipeline.stage_2_outcome(dict(order, tier="b")) == ("order", None), \
         "an answer with nothing in it is kept as an order, a doubtful one"
     posts = {key: post(feed, key, text, f"https://t.me/c/43/{key}", author)

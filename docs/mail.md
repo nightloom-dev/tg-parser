@@ -46,12 +46,12 @@ with the forum's signature block cut off; the topic link from `List-Archive`;
 the forum handle as the author; the letter's `Date` as when it was posted; and
 an `about` line naming the board, the way an HN comment carries its thread's
 title. It is shown to stage 2 as where the post was made and kept out of the
-`dev_evidence` check: every post from the board carries the same words
+`evidence` check: every post from the board carries the same words
 ("n8n work"), and a quote of them would pass anything as tier A. From there it is the pipeline's: stage 1, the strict stage-2
 gate, dedup against every other feed and the ordinary order card — or, for
 tier B, one with no quote say, a card stored and sent to nobody. Both prompts name
 workflow automation and integrations (n8n, Make, Zapier) as development
-outright, or the whole board would read as `not_dev` and be dropped without a
+outright, or the whole board would read as `not_niche` and be dropped without a
 card. Nothing outside a watched section ever reaches a model: the rest of the
 inbox stops at the headers.
 

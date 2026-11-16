@@ -21,7 +21,7 @@ class MySource:
 | `external_id` | the platform's own id for the post, unique within `source` |
 | `text`, `url`, `author`, `created_at` | the post itself |
 | `context` | preceding messages, for stage 2. Empty where a platform has none |
-| `about` | where it was posted — an HN thread's title, a forum board — shown to stage 2 as the setting, and never accepted as the `dev_evidence` quote |
+| `about` | where it was posted — an HN thread's title, a forum board — shown to stage 2 as the setting, and never accepted as the `evidence` quote |
 | `raw` | the platform's payload, kept for debugging. Core never reads it |
 | `author_id` | who wrote it, as the platform tells people apart — Telegram's numeric sender id, the handle where that is the id. What [«Блок»](bot.md#блок-authors-whose-posts-are-not-read) is keyed by (`author_key`, `<platform>:<author_id>`); `None` where nobody can be told apart, and the card has no «Блок» |
 

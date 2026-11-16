@@ -179,20 +179,6 @@ def test_list_survives_a_wall_of_chats():
         "an unknown name says which ones there are"
 
 
-def test_status_shows_the_drop_gate_as_it_runs():
-    """A typo in DROP_REASONS is ignored by the gate, so /status showing the
-    raw list reported a gate that was not there."""
-    saved = cfg.drop_reasons, llm.DROP_REASONS
-    cfg.drop_reasons = frozenset({"not-dev", "ad"})
-    llm.DROP_REASONS = frozenset(x for x in cfg.drop_reasons if x in llm.REJECT_REASONS)
-    try:
-        admin = Msg(user_id=7)
-        asyncio.run(bot.cmd_status(admin))
-    finally:
-        cfg.drop_reasons, llm.DROP_REASONS = saved
-    assert "не доставляются: ad · не понял: not-dev" in admin.replies[0], admin.replies[0]
-
-
 def test_a_command_tells_a_stranger_that_it_exists():
     """Every admin command used to exit through a bare `return`: from the other
     side that is indistinguishable from a typo."""

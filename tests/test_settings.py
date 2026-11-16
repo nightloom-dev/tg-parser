@@ -27,11 +27,12 @@ def test_a_setting_of_a_removed_feature_starts_with_a_warning_not_a_stop():
     "true" — now do nothing, and the start says which lines to take out."""
     for name in ("SCORE_TIERS", "SCORE_MIN", "SCORE_TIMEOUT", "MODEL_SCORE", "VACANCY_CHECK",
                  "REPLY_TIERS", "REPLY_TIMEOUT", "REPLY_MAX_CHARS", "MODEL_REPLY",
-                 "PROFILE_DIR", "LLM_HEDGE_AFTER"):
+                 "PROFILE_DIR", "LLM_HEDGE_AFTER", "DROP_REASONS"):
         assert name in config.REMOVED, name
     old = {"SCORE_TIERS": "true", "SCORE_MIN": "five", "VACANCY_CHECK": "maybe",
            "REPLY_TIERS": "true", "MODEL_SCORE": "", "MODEL_REPLY": "nowhere:model",
-           "PROFILE_DIR": "/nowhere", "LLM_HEDGE_AFTER": "soon"}
+           "PROFILE_DIR": "/nowhere", "LLM_HEDGE_AFTER": "soon",
+           "DROP_REASONS": "not_dev ad self_promo digest no_task"}
     saved = {name: os.environ.get(name) for name in config.REMOVED}
     kept, level = _Kept(), config.log.level
     config.log.addHandler(kept)

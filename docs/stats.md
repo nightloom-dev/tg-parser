@@ -13,7 +13,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `smart` | got a verdict from stage 2 on the expensive model |
 | `orders` | became a new tier-A order |
 | `maybe` | became a new tier-B card: doubtful, stored and sent to nobody, drawn by `/last` |
-| `vacancies` | became a new tier-V card: a staff vacancy |
+| `vacancies` | became a new tier-V card: a vacancy, the section of staff jobs |
 | `hidden` | older days only: of `orders`, `maybe` and `vacancies`, the ones an older version's filter stored and sent nowhere. Nothing counts it now, and the days before still show it |
 | `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](pipeline.md#the-strict-gate)) |
 | `replies` | older days only: the cards an older version drafted a first message to the client for. Nothing counts it now, and the days before still show it |
@@ -23,7 +23,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
 | `failed` | was an order, and the card never reached a destination; only the mailbox's old direct path counted this, and older days keep what it did |
-| `rej:<reason>` | why it was refused — stage 2's reason, the mailbox's header verdict, or `title_only` for a staff vacancy that is only a title; a vacancy delivered to its own feed is `vacancies`, not `rej:vacancy` |
+| `rej:<reason>` | why it was refused — stage 2's reason (`not_niche`, `ad`, `self_promo`, `digest`, `no_task`, `closed`, `no_pay`; see [The two gates](pipeline.md#the-two-gates)), the mailbox's header verdict, or `title_only` for a staff vacancy that is only a title. Older days also hold `not_dev`, what `not_niche` was called while development was the only niche, and `vacancy`, a staff vacancy turned away before vacancies were a section; `/stats` still labels both, as an old reason |
 
 `failed` is deliberately not `dropped`: those above it were never orders, this
 one was and was lost on the way out, and counting the two together is how an

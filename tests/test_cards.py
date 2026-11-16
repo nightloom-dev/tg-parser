@@ -268,18 +268,18 @@ def test_card_buttons():
 
 
 def test_vacancies_reach_the_dm_subscribers():
-    """A staff vacancy in IT is a card of its own, «💼 Вакансия», and goes to
-    every DM subscriber, as an order does: there are no group feeds, and until
-    cards are matched to each user's settings everyone gets every card."""
-    assert "vacancy" not in llm.DROP_REASONS, "delivered, out of the box"
-    assert "Also yes for a vacancy" in llm.CLASSIFY_PROMPT, "so stage 1 lets them through"
+    """A vacancy is a section of its own, «💼 Вакансия», and goes to every DM
+    subscriber, as an order does: there are no group feeds, and until cards
+    are matched to each user's settings everyone gets every card."""
+    assert "vacancy" not in llm.REJECT_REASONS, "a section, never a reason to drop"
+    assert "vacancies on staff" in llm.CLASSIFY_PROMPT, "so stage 1 lets them through"
     store.add_subscriber(4243)
     try:
         assert (4243, 0) in bot._destinations("v")
         assert bot._destinations("v") == bot._destinations("a"), "the same people as an order"
 
         card = bot.render(dict(ORDER, title="Python-разработчик в офис", tier="v",
-                               reject="vacancy"), [])
+                               section="vacancy"), [])
         assert card.startswith("💼 <b>Вакансия · Python-разработчик в офис</b>"), card
         assert "Спорное" not in card
 
@@ -287,7 +287,7 @@ def test_vacancies_reach_the_dm_subscribers():
         sent = []
 
         async def fake_parse(context, candidate, about=""):
-            data = dict(ORDER, title="Go-разработчик в штат", reject="vacancy", is_order=True,
+            data = dict(ORDER, title="Go-разработчик в штат", section="vacancy", is_order=True,
                         description="Ищем Go-разработчика в штат, офис в Берлине, оклад.")
             return dict(data, tier=llm.tier(data, candidate))
 
@@ -324,7 +324,7 @@ def test_vacancies_reach_the_dm_subscribers():
         try:
             for tier, n in (("a", "v2"), ("v", "v3")):
                 asyncio.run(pipeline._publish(
-                    dict(same, tier=tier, reject="vacancy" if tier == "v" else None),
+                    dict(same, tier=tier, section="vacancy" if tier == "v" else "order"),
                     post(source, n, text, f"l{n}"), dedup.fingerprint(text)))
         finally:
             notify.deliver, notify.refresh = saved
@@ -335,13 +335,13 @@ def test_vacancies_reach_the_dm_subscribers():
         # Verbatim, from another chat, before stage 2 is asked: the repost check
         # folds only into an order, so stage 2 reads it again.
         words = "Ищем Rust-разработчика: штат, офис в Казани, оклад, ДМС."
-        reads = iter(["vacancy", None])
+        reads = iter(["vacancy", "order"])
 
         async def parse_by_turn(context, candidate, about=""):
-            reason = next(reads)
-            data = dict(ORDER, title="Rust-разработчик", reject=reason, is_order=True,
-                        description="Rust-разработчик в Казань, оклад и ДМС.",
-                        dev_evidence="Rust-разработчика", stack=["Rust"], client="@kazan_hr")
+            section = next(reads)
+            data = dict(ORDER, title="Rust-разработчик", section=section, is_order=True,
+                        reject=None, description="Rust-разработчик в Казань, оклад и ДМС.",
+                        evidence="Rust-разработчика", stack=["Rust"], client="@kazan_hr")
             return dict(data, tier=llm.tier(data, candidate))
 
         saved = llm.parse, notify.deliver, notify.refresh
@@ -364,7 +364,7 @@ def test_vacancies_reach_the_dm_subscribers():
         async def catch(text):
             told.append(text)
 
-        vacancy = dict(ORDER, title="Go-разработчик в штат", tier="v", reject="vacancy")
+        vacancy = dict(ORDER, title="Go-разработчик в штат", tier="v", section="vacancy")
         saved = bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.list_subscribers
         bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
         try:
@@ -393,7 +393,7 @@ def test_a_vacancy_in_russia_or_belarus_is_no_longer_marked():
     async def fake_json_call(model, system, user, check=None):
         return dict(answer)
 
-    answer.update({"is_order": True, "reject": "vacancy", "title": "Python-разработчик",
+    answer.update({"is_order": True, "section": "vacancy", "title": "Python-разработчик",
                    "country": "RU", "budget": "200 000 ₽", "market": "РФ"})
     saved = llm._json_call
     llm._json_call = fake_json_call
@@ -474,7 +474,7 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
         kind = next(reads)
         quote = "рассылку в WhatsApp" if kind == "a" else "разработка бота"
         data = dict(ORDER, title="Рассылка в WhatsApp", is_order=True, reject=None,
-                    dev_evidence=quote, client="@blaster")
+                    evidence=quote, client="@blaster")
         return dict(data, tier=llm.tier(data, candidate))
 
     sent_to, told, redrawn = [], [], []

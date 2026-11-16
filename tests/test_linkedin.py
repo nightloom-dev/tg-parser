@@ -190,17 +190,17 @@ def test_linkedin_staff_vacancy_with_only_a_title_makes_no_card():
         text = user.split("CANDIDATE:\n", 1)[1]
         if text.startswith("Contract"):
             return answered(json.dumps({
-                "is_order": True, "reject": None, "dev_evidence": "Contract n8n Developer",
+                "is_order": True, "reject": None, "evidence": "Contract n8n Developer",
                 "title": "n8n-разработчик на контракт", "stack": ["n8n"],
                 "description": guessed, "red_flags": []}))
         return answered(json.dumps({
-            "is_order": True, "reject": "vacancy", "dev_evidence": None,
+            "is_order": True, "section": "vacancy", "reject": None, "evidence": None,
             "title": "Разработчик в штат " + gibberish(613, 3), "stack": [], "red_flags": [],
             "description": staff_words}))
 
-    vacancy = {"is_order": True, "reject": "vacancy", "tier": "v"}
+    vacancy = {"is_order": True, "section": "vacancy", "reject": None, "tier": "v"}
     assert pipeline.stage_2_outcome(vacancy, title_only=True) == ("rejected", pipeline.TITLE_ONLY)
-    assert pipeline.stage_2_outcome(vacancy) == ("order", "vacancy")
+    assert pipeline.stage_2_outcome(vacancy) == ("order", None)
     assert pipeline.stage_2_outcome({"reject": None, "tier": "a"}, True) == ("order", None)
     assert pipeline.stage_2_outcome(None, True) == ("not_order", None)
 
@@ -222,7 +222,7 @@ def test_linkedin_staff_vacancy_with_only_a_title_makes_no_card():
     rival = got["4610000004"]
     for row in vacancies:
         assert (row["outcome"], row["reason"]) == ("rejected", "title_only"), row
-        assert row["stage2"]["answer"]["reject"] == "vacancy", "the model's answer as it gave it"
+        assert row["stage2"]["answer"]["section"] == "vacancy", "the model's answer as it gave it"
         assert row["order_id"] is None
     assert contract["outcome"] == "order" and contract["order_id"], contract
     assert rival["outcome"] == "order" and rival["order_id"] != contract["order_id"], \

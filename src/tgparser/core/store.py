@@ -174,7 +174,8 @@ CREATE TABLE IF NOT EXISTS journal (
 CREATE INDEX IF NOT EXISTS journal_updated ON journal (updated);
 
 -- The text behind every prompt version the journal names (llm._version). Not
--- in the repo alone: stage 1's depends on DROP_REASONS. A row per version,
+-- in the repo alone: an older stage 1's depended on DROP_REASONS, and stage 2's
+-- is written from the catalog of niches. A row per version,
 -- written the first time a model
 -- answers under it; never pruned, there are a handful.
 CREATE TABLE IF NOT EXISTS prompts (

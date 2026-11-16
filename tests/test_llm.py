@@ -37,38 +37,40 @@ BLAST = """Специалист по WhatsApp-рассылкам
 
 def test_tier_needs_a_quote_from_the_text():
     """A card only reaches the clean feed if the model can cite the task."""
-    quoted = {"reject": None, "dev_evidence": "телеграм-бот на python с оплатой через юкассу"}
+    quoted = {"reject": None, "evidence": "телеграм-бот на python с оплатой через юкассу"}
     assert llm.tier(quoted, REAL) == "a"
 
     # Nothing buildable to cite: the model either invents a quote or returns none.
-    assert llm.tier({"reject": None, "dev_evidence": None}, BLAST) == "b"
-    assert llm.tier({"reject": None, "dev_evidence": "разработка бота"}, BLAST) == "b", \
+    assert llm.tier({"reject": None, "evidence": None}, BLAST) == "b"
+    assert llm.tier({"reject": None, "evidence": "разработка бота"}, BLAST) == "b", \
         "a quote that is not in the message must not pass"
 
     # Whitespace and case differ between the message and the quote all the time.
-    assert llm.tier({"reject": None, "dev_evidence": "Телеграм-бот   НА Python"}, REAL) == "a"
+    assert llm.tier({"reject": None, "evidence": "Телеграм-бот   НА Python"}, REAL) == "a"
     # So does punctuation: a model copies "телеграм-бот" with a non-breaking
     # hyphen, or drops the markdown around a phrase. The words are still there.
-    assert llm.tier({"reject": None, "dev_evidence": "**телеграм‑бот на python**"}, REAL) == "a"
+    assert llm.tier({"reject": None, "evidence": "**телеграм‑бот на python**"}, REAL) == "a"
 
-    # A stated reason outranks any quote — that is the digest and vacancy case.
-    assert llm.tier({"reject": "digest", "dev_evidence": "веб-дизайнер"}, REAL) == "b"
-    assert llm.tier({"reject": "vacancy", "dev_evidence": "телеграм-бот на python"}, REAL) == "v", \
-        "a staff vacancy is a feed of its own, quote or not"
+    # A stated reason outranks any quote — that is the digest case.
+    assert llm.tier({"reject": "digest", "evidence": "веб-дизайнер"}, REAL) == "b"
+    assert llm.tier({"reject": "digest", "section": "vacancy"}, REAL) == "b", \
+        "a digest of vacancies is a digest"
+    assert llm.tier({"reject": None, "section": "vacancy", "evidence": None}, REAL) == "v", \
+        "a vacancy is a section of its own, quote or not"
     assert llm.tier(
-        {"reject": "nonsense", "dev_evidence": "телеграм-бот на python"}, REAL
+        {"reject": "nonsense", "evidence": "телеграм-бот на python"}, REAL
     ) == "a", "an unknown reason is not a reason"
 
 
 def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
     """Every post from a board carries the board's line, and "n8n work" is in
-    all of them. Quoted as dev_evidence it passed the tier-A check on anything,
+    all of them. Quoted as evidence it passed the tier-A check on anything,
     so the model is shown it and the check is not."""
     sent = []
 
     async def fake_json_call(model, system, user, check=None):
         sent.append(user)
-        return {"is_order": True, "reject": None, "dev_evidence": "hire for n8n work",
+        return {"is_order": True, "reject": None, "evidence": "hire for n8n work",
                 "stack": {"backend": ["Django"]}, "red_flags": "срок вчера"}
 
     saved = llm._json_call, cfg.context_size
@@ -94,7 +96,9 @@ def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
 def test_a_reason_outweighs_is_order_false():
     """The prompt keeps is_order true for anything that fails the criteria, so
     a model that answers false and a reason at once has still named one. Read
-    as "no offer of work at all", a vacancy answered that way lost its card."""
+    as "no offer of work at all", a post turned away so would not be counted
+    for its reason. A section alone is no such word: every answer has one, a
+    CV's too."""
     answer = {}
 
     async def fake_json_call(model, system, user, check=None):
@@ -109,35 +113,43 @@ def test_a_reason_outweighs_is_order_false():
     llm._json_call = fake_json_call
     try:
         vacancy = parsed(is_order=False, reject="vacancy", title="Техлид по автоматизации")
-        assert vacancy is not None and vacancy["tier"] == "v", vacancy
-        assert pipeline.stage_2_outcome(vacancy) == ("order", "vacancy")
+        assert vacancy is not None and vacancy["tier"] == "v", \
+            "a vacancy named as a reason, the way the prompt used to ask, is a vacancy"
+        assert vacancy["section"] == "vacancy" and vacancy["reject"] is None, vacancy
+        assert pipeline.stage_2_outcome(vacancy) == ("order", None)
         assert pipeline.stage_2_outcome(parsed(is_order="false", reject="digest")) == \
             ("rejected", "digest"), "turned away for its reason, not as no offer of work"
+        assert pipeline.stage_2_outcome(parsed(is_order=True, reject="not_dev")) == \
+            ("rejected", "not_niche"), "the old name of the reason is still that reason"
         assert parsed(is_order=False, reject=None) is None
+        assert parsed(is_order=False, reject=None, section="vacancy") is None, \
+            "a section is no reason: a job seeker's CV is about a job too"
         assert parsed(is_order=False, reject="Vacancy") is None, "not a reason it knows"
-        assert parsed(is_order=False, reject=None, dev_evidence="process automation") is None, \
+        assert parsed(is_order=False, reject=None, evidence="process automation") is None, \
             "a quote is no reason: a question names the technology it asks about too"
     finally:
         llm._json_call = saved
 
 
 def test_junk_is_never_delivered():
-    """Self-promo, ads and non-dev roles are counted but never sent anywhere.
-    A doubtful card is left only for an order with no quote; a staff vacancy
-    goes on, to the vacancies' own feed."""
+    """Every reason stage 2 gives is counted and never sent anywhere. A
+    doubtful card is left only for an order with no quote; a vacancy goes on,
+    to the vacancies' own section."""
     sent = []
     orig_parse, orig_publish = llm.parse, pipeline._publish
 
     async def fake_parse(context, candidate, about=""):
         reason = candidate.removeprefix("причина:").strip() or None
+        if reason == "vacancy":
+            return dict(ORDER, tier="v", reject=None, section="vacancy", is_order=True)
         return dict(ORDER, tier="b", reject=reason, is_order=True)
 
     async def fake_publish(payload, post, text_hash):
-        sent.append(payload["reject"])
+        sent.append(payload.get("section") or payload["reject"])
 
     llm.parse, pipeline._publish = fake_parse, fake_publish
     try:
-        for reason in ("self_promo", "not_dev", "no_task", "vacancy", None):
+        for reason in (*llm.REJECT_REASONS, "vacancy", None):
             # A real text, because dedup now hashes it before anything else runs.
             asyncio.run(pipeline._handle(
                 post(reader.source_key(-1009), f"r{reason}", f"причина:{reason or ''}", "l")
@@ -498,6 +510,24 @@ def test_an_empty_answer_is_no_answer():
 
 def test_both_gates_count_workflow_automation_as_development():
     """The mailed boards are n8n and Make work. A gate that does not name it
-    reads the whole board as not_dev, and not_dev is dropped without a card."""
+    reads the whole board as not_niche, which is dropped without a card."""
     for prompt in (llm.CLASSIFY_PROMPT, llm.PARSE_PROMPT):
         assert "n8n" in prompt and "Make" in prompt and "automation" in prompt
+
+
+def test_both_gates_read_three_niches_orders_and_vacancies():
+    """The feed is for freelancers and job seekers in development, design and
+    video, not one team's: both gates name the three niches and let
+    vacancies through, stage 2 answers in the section and reasons the code
+    knows, and nothing speaks of a team taking the work any more."""
+    for prompt in (llm.CLASSIFY_PROMPT, llm.PARSE_PROMPT):
+        low = prompt.lower()
+        assert all(word in low for word in ("development", "design", "video", "vacanc")), prompt
+        assert "the team" not in low and "we offer" not in low and "we take" not in low
+        assert "copywriting" in low and "smm" in low, "named as outside the niches"
+    for reason in llm.REJECT_REASONS:
+        assert f'"{reason}"' in llm.PARSE_PROMPT, reason
+    assert '"order" | "vacancy"' in llm.PARSE_PROMPT
+    assert '"vacancy"' not in llm.PARSE_PROMPT.split('"reject":', 1)[1].split("\n", 1)[0], \
+        "a vacancy is a section, not a reason"
+

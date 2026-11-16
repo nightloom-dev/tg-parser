@@ -116,3 +116,33 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   `market` keeps it, and nothing draws it. — Country and currency are facts
   each user filters on (M4); a marker would repeat the filter's work for
   everyone.
+- **M2: `DROP_REASONS` is gone and every reject reason is dropped.** — Its one
+  use was keeping vacancies out or in, and some reasons as a doubtful card
+  nobody is sent; vacancies are a section now, always wanted, and the journal
+  keeps every rejected post with stage 2's answer for whoever wants to read
+  them. An `.env` that still sets it starts with the warning of
+  `config.REMOVED`. A doubtful card (tier B) is now only an order with no
+  verbatim quote of its work.
+- **M2: `not_dev` is `not_niche`; `closed` and `no_pay` are new reasons.**
+  Counters of older days keep `rej:not_dev` and `rej:vacancy`, which `/stats`
+  labels «(старая причина)»; an answer that still says `not_dev` is read as
+  `not_niche`, and one that names `vacancy` as a reason as the vacancy
+  section. The unpaid reason is `no_pay`, not `unpaid`, because the mailbox's
+  header filter already counts questions that name no pay in `rej:unpaid`.
+- **M2: `no_pay` is work paid nothing in money** — for free, for a review or
+  a portfolio, a free test or a contest in place of pay, equity or a revenue
+  share or commission alone. A paid order or vacancy that also asks for a test
+  task is delivered, with the unpaid test among its red flags. — A test task
+  is how most staff hiring works; rejecting every post that mentions one would
+  empty the vacancies.
+- **M2: a vacancy needs no verbatim quote of the work; an order still does.**
+  — As before M2: a vacancy's role is the work, and a LinkedIn listing has
+  nothing else to quote. A vacancy turned away for a reason is dropped like
+  an order.
+- **M2: `section` alone does not make an answer with `is_order: false` an
+  offer of work; a reason still does.** — Every answer carries a section, a
+  job seeker's CV included, so it says nothing about whether work is offered.
+- **M2: stage 2's quote is `evidence`, no longer `dev_evidence`.** — It proves
+  a design or a video as much as code. Journal rows from before keep the old
+  key.
+

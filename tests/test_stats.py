@@ -5,7 +5,7 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 
-from src.tgparser.core import store
+from src.tgparser.core import llm, store
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.reddit import adapter as reddit
 from tests.helpers import ORDER, OTHER, Msg, args, plain_all
@@ -45,6 +45,23 @@ def test_recap_is_claimed_once():
     assert store.claim_recap("2026-01-02") is True
 
 
+def test_every_reject_reason_reads_in_russian():
+    """Each of stage 2's reasons has its words in /stats, and so has every
+    reason the counters of older days still hold: `not_dev` from before there
+    were three niches, `vacancy` from before vacancies were a section."""
+    for reason in llm.REJECT_REASONS:
+        assert reason in bot.REJECT_LABELS, reason
+    counters = {"rej:not_niche": 5, "rej:no_pay": 4, "rej:closed": 3, "rej:not_dev": 2,
+                "rej:vacancy": 1, "orders": 9}
+    assert bot._rejects(counters) == [
+        ("не наша ниша: не разработка, дизайн или видео", 5),
+        ("без оплаты: бесплатно, за отзыв, тестовое, доля", 4),
+        ("уже закрыто: исполнителя нашли", 3),
+        ("не разработка (старая причина)", 2),
+        ("вакансия в штат (старая причина)", 1),
+    ]
+
+
 def test_render_stats():
     data = {"telegram:-1001": {"seen": 40, "cheap": 40, "passed": 6, "smart": 6, "orders": 2,
                                "maybe": 3, "pitched": 2, "dupes": 1, "dropped": 2,
@@ -63,7 +80,8 @@ def test_render_stats():
     assert "спорных 3" in text and "мимо 2" in text, "the new counters show up in the summary"
     assert "отписали 2" in text, "and how many orders somebody wrote to"
     assert "Отписали" in bot._plain(reports[1]), "a column of its own in the platform's table"
-    assert "не разработка · 6" in text, "reject reasons are summed across sources"
+    assert "не разработка (старая причина) · 6" in text, \
+        "reject reasons are summed across sources, an old reason's counters too"
     overview = bot._plain(reports[0])
     assert "Итого: прочитано 49 · разобрано 6" in overview and "Не в ленте: дублей 1 · мимо 2" \
         in overview, "the funnel in one line, what stayed out of the feeds in the next"
@@ -123,7 +141,7 @@ def test_stats_for_one_source_shows_what_the_table_has_no_room_for():
     text = bot._plain(blocks)
     assert "n8n · Jobs" in text and "mail:n8n" in text, "the key too, to feed it back to /stats"
     assert "дублей · 2" in text and "мимо · 3" in text, "counters the wide table has no column for"
-    assert "самопиар или резюме · 3" in text, "and the reject buckets of this feed alone"
+    assert "самопиар, портфолио или резюме · 3" in text, "and the reject buckets of this feed alone"
     assert "01.01" in text and "02.01" in text, "day rows say when a feed went quiet"
     assert "ничего не найдено" in bot._plain(bot.render_source_stats("x", {}, {}, {})).lower()
 

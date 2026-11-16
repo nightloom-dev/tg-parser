@@ -145,15 +145,22 @@ async def _admin_only(m: Message) -> bool:
 
 # --- rendering ---------------------------------------------------------------
 
-# Why stage 2 refused to call something an order. Shown on a tier-B card when
-# the reason is outside DROP_REASONS, and in /stats for every reason.
+# Why stage 2 turned a post away (llm.REJECT_REASONS), in /stats; and on the
+# doubtful card of an older order /last draws, stored with its reason when
+# some reasons were kept rather than dropped.
 REJECT_LABELS = {
-    "not_dev": "не разработка",
-    "vacancy": "вакансия в штат, не заказ",
+    "not_niche": "не наша ниша: не разработка, дизайн или видео",
     "ad": "реклама",
-    "self_promo": "самопиар или резюме",
+    "self_promo": "самопиар, портфолио или резюме",
     "digest": "дайджест из нескольких вакансий",
     "no_task": "нет задачи, только обещание денег",
+    "closed": "уже закрыто: исполнителя нашли",
+    "no_pay": "без оплаты: бесплатно, за отзыв, тестовое, доля",
+    # What an older prompt called things, still in the counters of the days it
+    # ran: `not_dev` was `not_niche` while development was the only niche, and
+    # a staff vacancy was turned away before vacancies were a section.
+    "not_dev": "не разработка (старая причина)",
+    "vacancy": "вакансия в штат (старая причина)",
     # Not stage 2's: the pipeline's, for a staff vacancy whose post is only a
     # title, a company and a place (pipeline.TITLE_ONLY).
     "title_only": "вакансия без описания: только должность и компания",
@@ -459,7 +466,7 @@ COUNTER_LABELS = (
     ("smart", "разобрано"),
     ("orders", "заказов"),
     ("maybe", "спорных"),
-    # Staff vacancies in IT: a card of their own, marked as a vacancy.
+    # Vacancies, the section of staff jobs: a card of their own, marked as one.
     ("vacancies", "вакансий"),
     # Of the three above, the ones an older version's filter stored and sent
     # nowhere. Nothing counts it now; the days before still show it.
@@ -1732,11 +1739,6 @@ def status_lines() -> list[str]:
     settings = [
         f"источники: {e(', '.join(cfg.sources))}",
         f"DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
-        # The gate as it runs, which is llm's: an unknown word in DROP_REASONS
-        # is ignored there, and showing it here would report a gate that is off.
-        f"не доставляются: {e(', '.join(sorted(llm.DROP_REASONS))) or '—'}"
-        + (f" · не понял: {e(', '.join(sorted(ignored)))}"
-           if (ignored := cfg.drop_reasons - llm.DROP_REASONS) else ""),
         f"итоги дня в {cfg.recap_hour}:00 ({e(cfg.recap_tz)})",
         # Values, never secrets: this message lands in a chat that outlives it.
         "ключи: " + " · ".join(f"{name} {_secret(value)}" for name, value in _secrets()),

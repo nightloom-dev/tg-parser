@@ -478,14 +478,14 @@ def judge(kw) -> object:
         return answered(json.dumps({"ids": keep}))
     text = user.split("CANDIDATE:\n", 1)[1]
     if "SMM" in text:
-        return answered(json.dumps({"is_order": True, "reject": "not_dev", "dev_evidence": None,
+        return answered(json.dumps({"is_order": True, "reject": "not_niche", "evidence": None,
                                     "title": "SMM", "stack": [], "description": "Вести соцсети."}))
     if "просто" in text or "нужен" not in text:
         return answered('{"is_order": false, "reject": null}')
     if "пустой" in text:
-        return answered(json.dumps({"is_order": True, "reject": None, "dev_evidence": None,
+        return answered(json.dumps({"is_order": True, "reject": None, "evidence": None,
                                     "title": "", "stack": [], "description": ""}))
-    return answered(json.dumps({"is_order": True, "reject": None, "dev_evidence": text[:40],
+    return answered(json.dumps({"is_order": True, "reject": None, "evidence": text[:40],
                                 "title": text[:40], "stack": [], "description": text,
                                 "red_flags": []}))
 

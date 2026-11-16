@@ -24,8 +24,6 @@ os.environ.update(
     BOT_TOKEN="123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
     ADMIN_IDS="7", LLM_API_KEY="x", DB_PATH=":memory:",
 )
-# Whatever the shell says, so the default is what gets checked.
-os.environ.pop("DROP_REASONS", None)
 
 import importlib  # noqa: E402
 import inspect  # noqa: E402

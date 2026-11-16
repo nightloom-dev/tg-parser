@@ -1,9 +1,9 @@
 """Queue consumer: batch classify -> parse -> dedup -> notify.
 
 Stage 2 tiers what it parses: tier A is a clean order, tier B is doubtful and
-tier V is a staff vacancy. A and V go to the DM subscribers; B is stored and
-counted and sent to nobody (UNSENT_TIERS). Anything rejected for a reason in
-llm.DROP_REASONS is not stored at all.
+tier V is a vacancy, a section of its own. A and V go to the DM subscribers; B
+is stored and counted and sent to nobody (UNSENT_TIERS). Anything stage 2
+rejects for a reason is not stored at all.
 
 Dedup runs twice, on purpose. The exact hash of the message is checked *before*
 the expensive model, because the repost that used to slip through is a message
@@ -165,11 +165,11 @@ def stage_2_outcome(payload: dict | None, title_only: bool = False) -> tuple[str
     if payload is None:
         return "not_order", None
     reason = payload.get("reject")
-    if reason in llm.DROP_REASONS:
+    if reason in llm.REJECT_REASONS:
         return "rejected", reason
-    if title_only and reason == "vacancy":
+    if title_only and payload.get("section") == "vacancy":
         return "rejected", TITLE_ONLY
-    return "order", reason
+    return "order", None
 
 
 # The journal's note on a post whose card stage 2 gave nothing to fill.
@@ -384,7 +384,7 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                  post.source, existing, len(links or []))
         await _show_links(existing, links)
         return
-    _journal(post, "order", order_id=order_id, reason=payload.get("reject"), **_noted(payload))
+    _journal(post, "order", order_id=order_id, **_noted(payload))
     log.info("order %s from %s · tier %s · %s", order_id, post.source,
              payload.get("tier", "a"), str(payload.get("title") or payload.get("role") or "?")[:60])
     await _complete(order_id, payload, post)
@@ -465,18 +465,14 @@ async def _handle(post: Post) -> None:
         store.bump(post.source, "dropped")
         log.info("%s: not an offer of work", post.source)
         return
-    if reason:
-        if outcome != "order" or reason != "vacancy":
-            # Per-reason, so /stats can show what the strict gate is actually
-            # catching. A vacancy on its way to its own feed is no catch: it is
-            # counted `vacancies` once it turns out to be new.
-            store.bump(post.source, f"rej:{reason}")
-        if outcome == "rejected":
-            # Not work we take: self-promo, ads, digests, bait, non-dev roles,
-            # staff vacancies with nothing but a title. Counted, not delivered
-            # — nobody wants these in either feed.
-            log.info("%s: rejected as %s, not delivered", post.source, reason)
-            return
+    if outcome == "rejected":
+        # Per-reason, so /stats can show what the strict gate is actually
+        # catching: work outside the niches, self-promo, ads, digests, bait,
+        # closed or unpaid work, staff vacancies with nothing but a title.
+        # Counted, not delivered — nobody wants these in either section.
+        store.bump(post.source, f"rej:{reason}")
+        log.info("%s: rejected as %s, not delivered", post.source, reason)
+        return
     payload.setdefault("client", None)
     payload["client"] = payload.get("client") or post.author
     # For the card's footer: which feed, and when the client posted — which is

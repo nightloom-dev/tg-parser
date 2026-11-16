@@ -13,15 +13,16 @@ threads find themselves every month; the mailbox reads whatever the account is
 subscribed to. They share everything downstream of the read:
 one normalised post, one classifier, one strict gate, one dedup ledger, one feed.
 
-Stage 1 is tuned for recall on IT orders and lets almost anything development-\
-shaped through, staff vacancies in IT included. Stage 2 is the strict gate: a
-clean order and a staff vacancy each make a card for the DM subscribers — a
-vacancy's card says so, and marks one hired in Russia or Belarus; a doubtful
-one is stored and counted and sent to nobody, though an admin's `/last` shows
-it — and anything it rejects as not work we take
-(self-promo, ads, digests, bait, non-dev roles, a staff vacancy that is only a
-title, as LinkedIn's alerts list them) is counted in `/stats` but never
-delivered.
+The feed is for freelancers and job seekers in three niches — development,
+design and video — and has two sections, orders and vacancies. Stage 1 is
+tuned for recall and lets through almost anything that might be an order or a
+vacancy in those niches. Stage 2 is the strict gate: a clean order and a
+vacancy each make a card for the DM subscribers — a vacancy's card says so; a
+doubtful order is stored and counted and sent to nobody, though an admin's
+`/last` shows it — and anything it rejects (work outside the niches,
+self-promo, ads, digests, bait, closed or unpaid work, a staff vacancy that is
+only a title, as LinkedIn's alerts list them) is counted in `/stats` but
+never delivered.
 
 Every order that survives all of that and turns out to be new makes a card,
 as stage 2 read it: no model is asked anything more about it. The message
@@ -117,7 +118,7 @@ the one for the part you touch rather than all of them; paths are under
 | [mail.md](docs/mail.md) | the read-only mailbox: forum topics picked by their headers, LinkedIn alerts checked by DKIM and read by the line, roles, the cursor, alerts, `mailprobe.py` | `sources/mail/`, `scripts/mailprobe.py` |
 | [bot.md](docs/bot.md) | every command and card button, the command menu, `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок» | `delivery/telegram.py`, `core/notify.py`, `core/logs.py` |
 | [stats.md](docs/stats.md) | the `stats` counters per feed, per platform and per model, the shapes of `/stats`, the daily recap, how long counters and orders are kept | a counter, `/stats` or the recap |
-| [pipeline.md](docs/pipeline.md) | stage 2's strict gate: the reject reasons, `dev_evidence`, tiers A, B and V, `DROP_REASONS`, title-only vacancies; the three dedup passes | `core/pipeline.py`, `core/dedup.py`, the stage prompts in `core/llm.py` |
+| [pipeline.md](docs/pipeline.md) | the three niches and the two sections; stage 2's strict gate: the reject reasons, `evidence`, tiers A, B and V, title-only vacancies; the three dedup passes | `core/pipeline.py`, `core/dedup.py`, the stage prompts in `core/llm.py` |
 | [llm.md](docs/llm.md) | providers and `MODEL_*` chains, going around a failing model, the reserve and what it costs; what happens when every model is down | the calls in `core/llm.py`, the providers in `core/config.py`, `scripts/llmprobe.py` |
 | [operations.md](docs/operations.md) | `DRY_RUN`, the model settings and the upgrade note; deploying, by hand and on every push to `main`; the journal; `scripts/eval.py`; the self-check | `scripts/deploy.sh`, `deploy/`, `.github/`, the journal, `scripts/eval.py`, `scripts/dump_all.py`, the tests |
 

@@ -7,13 +7,12 @@ Rows are scripts/capture.py's — a chat capture row, a normalised post, or a
 row of dump_all.py's journal.jsonl — plus:
 
   label   "order"      a post the bot must deliver, as a clean order's card
+          "vacancy"    a post the bot must deliver as a vacancy's card (but for
+                       one that is only a title, which it never sends)
           "not_order"  nobody trying to get work done: chatter, news, a question
-          a reason     one of stage 2's rejects ("vacancy", "digest", ...): work,
-                       but not work the team takes. Turned away when the reason
-                       is in DROP_REASONS, kept as tier B when it is not, which
-                       is sent to nobody — and "vacancy" makes a vacancy's card
-                       when it is not; the run expects whichever this
-                       configuration does
+          a reason     one of stage 2's rejects ("not_niche", "digest", ...):
+                       work, but not work anybody's feed should carry. Turned
+                       away, so the run expects no card
   accept  optional: other reasons that count as right for a reason label, where
           the prompt's own order of reasons makes either defensible
   note    optional: why it is labelled so
@@ -68,7 +67,7 @@ from src.tgparser.core.config import cfg  # noqa: E402
 
 log = logging.getLogger("eval")
 
-LABELS = ("order", "not_order", *llm.REJECT_REASONS)
+LABELS = ("order", "vacancy", "not_order", *llm.REJECT_REASONS)
 # Stage 2 calls at once. The bot runs five; a free model's rate limit is the
 # usual ceiling here, and the chain goes round a model that says so anyway.
 PARALLEL = 4
@@ -90,12 +89,11 @@ def _labelled(rows: list[dict]) -> list[int]:
 
 
 def _wanted(label: str, title_only: bool = False) -> bool:
-    """Whether the bot, as configured, should deliver a post labelled so. A
-    staff vacancy that is only a title it never delivers (pipeline.TITLE_ONLY),
-    and any other reason it keeps is tier B, which is sent to nobody
-    (pipeline.UNSENT_TIERS)."""
+    """Whether the bot should deliver a post labelled so. A staff vacancy that
+    is only a title it never delivers (pipeline.TITLE_ONLY), and every reason
+    is turned away."""
     if label == "vacancy":
-        return not title_only and label not in llm.DROP_REASONS
+        return not title_only
     return label == "order"
 
 
@@ -144,8 +142,9 @@ async def _stage_2(posts, deadline: float) -> list[dict]:
                 # The model's own reason, which `reason` is not for a vacancy
                 # that is only a title: what "reject reason as labelled" counts.
                 "reject": (payload or {}).get("reject"),
+                "section": (payload or {}).get("section"),
                 "tier": (payload or {}).get("tier"),
-                "evidence": (payload or {}).get("dev_evidence"),
+                "evidence": (payload or {}).get("evidence"),
                 "title": (payload or {}).get("title"),
             }
 

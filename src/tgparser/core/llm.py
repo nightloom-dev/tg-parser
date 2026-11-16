@@ -60,134 +60,153 @@ def client(provider: str = config.DEFAULT_PROVIDER) -> AsyncOpenAI:
     return made
 
 
-_CLASSIFY = """\
-You screen messages from freelance chats and job boards. Decide which ones are a \
-CLIENT LOOKING TO HIRE for IT work (development, design, devops, QA, data).
+CLASSIFY_PROMPT = """\
+You screen messages from freelance chats and job boards for a feed of paid work \
+in three niches: software development, design and video. Decide which ones are \
+someone LOOKING TO HIRE in one of them, for an order (a project, a task, a \
+contract) or for a job on their own staff (a vacancy).
 
-Only software development counts: backend, frontend, mobile, devops, QA, data, \
-Telegram bots, game dev, embedded, workflow automation and integrations (n8n, \
-Make, Zapier, API and webhook glue), and other engineering roles. Building an \
-automation counts even when what it automates does not: an n8n workflow for a \
-sales team is development, doing the sales is not. UI/UX and product design \
-count only when bundled with frontend work. Everything outside IT is no, \
-however well paid: SMM, targeting and ads, SEO, copywriting, presentation or \
-graphic design, marketplace and Avito managers, support, moderation, sales, \
-mass-mailing, account farming, cold calls, manual data entry.
+The niches:
+- Development: backend, frontend, fullstack, mobile, Telegram and other bots, \
+workflow automation and integrations (n8n, Make, Zapier, API and webhook glue), \
+sites on WordPress, Tilda, Webflow or Shopify, Web3, devops, AI and LLM \
+integrations, parsing and data, QA, game dev, embedded. Building an automation \
+counts even when what it automates does not: an n8n workflow for a sales team is \
+development, doing the sales is not.
+- Design: UI/UX and web design, logos and brand identity, graphics and social \
+media visuals, presentations, marketplace product cards and infographics, \
+illustration.
+- Video: editing, short vertical video (Reels, Shorts, TikTok), motion design, \
+3D and animation.
+Everything else is no, however well paid: SMM, targeting and ads, SEO, \
+copywriting, marketing, marketplace and Avito managers, support, moderation, \
+sales, mass-mailing, account farming, cold calls, manual data entry.
 
-Say yes for: freelance orders/project work, "ищу разработчика", project \
-briefs, RFPs, and fragments that look like the start or continuation of one. \
-Also yes for a business owner or founder asking whom to hire, or which agency or \
-freelancer to pick, to build or fix their own site, app or bot — a question \
-like that is a client with a task, not chatter. A request that bundles SEO or \
+Say yes for: freelance orders and project work, "ищу разработчика", "нужен \
+дизайнер", "нужен монтажёр", project briefs, RFPs, vacancies on staff in these \
+niches — full-time or part-time, office or remote — and fragments that look like \
+the start or continuation of one. Also yes for a business owner or founder \
+asking whom to hire, or which agency or freelancer to pick, to build or fix \
+their own site, app or bot, or to make their design or video — a question like \
+that is a client with a task, not chatter. A request that bundles SEO or \
 marketing with building or rebuilding the site is yes for the build. A job \
-listing of only a title, a company and a place is judged by the title alone.{yes}
-Say no, even when unsure, for: freelancers or studios advertising themselves, \
-portfolio and price-list posts, job-seeker CVs, course and channel ads, digests \
-of several openings, chatter, memes, and any non-IT role above{non_it}. Also no for \
-posts that promise money with no stated task ("лёгкий заработок", "подробности \
-в личке").{no}
+listing of only a title, a company and a place is judged by the title alone.
+Say no, even when unsure, for: freelancers, designers, video editors or studios \
+advertising themselves, portfolio and price-list posts, job-seeker CVs, course \
+and channel ads, digests of several openings, chatter, memes, and any role \
+outside the three niches. Also no for posts that promise money with no stated \
+task ("лёгкий заработок", "подробности в личке").
 
-Within IT orders, recall matters more than precision: when a message might be a \
-development order, say yes. That leniency never extends to the categories above.
+Within the three niches, recall matters more than precision: when a message \
+might be an order or a vacancy in one of them, say yes. That leniency never \
+extends to the categories above.
 
-Return JSON only: {{"ids": [<id of every message that qualifies>]}}"""
-
-# Stage 1's word on staff vacancies follows DROP_REASONS: an IT vacancy is let
-# through only while stage 2's `vacancy` is delivered (tier v), so a setup that
-# drops them does not pay stage 2 to drop every one. Dropped, what the prompt
-# says of vacancies is word for word what it said before they had a feed of
-# their own.
-CLASSIFY_PROMPT = _CLASSIFY.format(**{
-    "yes": "", "non_it": "",
-    "no": " Full-time/office/in-house vacancies are ALWAYS no, even for a dev \
-role — only orders or project-based engagements qualify.",
-} if "vacancy" in cfg.drop_reasons else {
-    "yes": " Also yes for a vacancy in an IT role of any kind — employment on staff, \
-full-time or part-time, office or remote: we offer such employers a contractor instead.",
-    "non_it": " — a vacancy for one included", "no": "",
-})
+Return JSON only: {"ids": [<id of every message that qualifies>]}"""
 
 PARSE_PROMPT = """\
-Extract the client's order from the CANDIDATE message. The PRECEDING messages are \
-context from the same chat and may hold parts of the same order. POSTED IN, when \
-present, names the board or thread the message was posted in: it is the setting, \
-not part of the message, and never a source for "dev_evidence".
+Read the CANDIDATE message for a feed of paid work in three niches — software \
+development, design and video — read by freelancers and by people looking for a \
+staff job. The PRECEDING messages are context from the same chat and may hold \
+parts of the same post. POSTED IN, when present, names the board or thread the \
+message was posted in: it is the setting, not part of the message, and never a \
+source for "evidence".
 
-Stage 1 was deliberately loose, so most of what reaches you is not an order. You \
-are the strict gate: apply the criteria below literally, never stretch them to fit.
+Stage 1 was deliberately loose, so most of what reaches you does not qualify. \
+You are the strict gate: apply the criteria below literally, never stretch them \
+to fit.
 
-QUALIFIES: a client with a concrete software task, looking to pay someone to build \
-it — freelance orders, project work, fixed-term contracts (hourly, monthly or \
-fixed-price, part-time or full-time), briefs, RFPs. Software development only: \
-backend, frontend, mobile, devops, QA, data, Telegram bots, game dev, embedded, \
-workflow automation and integrations (n8n, Make, Zapier, API and webhook glue). \
-UI/UX and product design count only when bundled with the frontend work they belong to.
-
-DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
-  "not_dev"    — the work is not software development: SMM, targeting and ads, \
-copywriting, SEO, WhatsApp or Telegram mass-mailing, cold calls, account farming, \
-standalone graphic or presentation design, marketplace/Avito management, manual \
-data entry, moderation, support, sales. Building an automation or an integration \
-FOR any of these is development and does not take this reason.
-  "ad"         — advertising: a course or channel promo, a service offer, \
-a roundup of other channels, an affiliate or referral post, and mass recruiting \
-for AI-training, data-annotation or "remote tasks" platforms, whatever role it \
-names ("Python developers wanted for AI Training, $50/hr").
-  "self_promo" — a freelancer or studio advertising themselves, or a CV.
-  "digest"     — several unrelated openings or offers from different employers \
-or clients bundled into one post. It is not a single order, so it cannot be parsed \
-as one, even if one entry looks like dev work. One company hiring for several \
-roles is not a digest.
-  "no_task"    — money, urgency or secrecy but no stated kind of work: "лёгкий \
-заработок", "временная работа, высокая оплата", "подробности в личке". Classic bait. \
-A post that names the IT role or the technology it hires for ("need a web \
-developer, paid", "Go/Python freelance, remote", "Data Engineer, 12 months, \
-$30/h") is not no_task however short it is: judge it by the other reasons, and \
-when none applies it qualifies.
-  "vacancy"    — a hire onto the client's own staff: an open-ended position paid \
+QUALIFIES: somebody paying for concrete work in one of the niches, in either \
+"section":
+  "order"   — work for a set result or term: freelance orders, project work, \
+fixed-term contracts (hourly, monthly or fixed-price, part-time or full-time), \
+briefs, RFPs; a contractor, freelance, B2B, ГПХ, самозанятый or ИП, outstaffing \
+or subcontracting — even when it also says part-time, remote, monthly pay or \
+"join our team".
+  "vacancy" — a hire onto the employer's own staff: an open-ended position paid \
 as a salary, full-time or part-time, office or remote, with a probation period, \
 benefits, an employment contract (трудоустройство, оформление по ТК) or a fixed \
-schedule. Applies even to developer roles. NOT a vacancy: work for a set term or a \
-set result — a project, an engagement of N weeks or months, hourly, per-task or \
-fixed-price pay, a contract, contractor, freelance, B2B, ГПХ, самозанятый or ИП, \
-outstaffing or subcontracting — even when it also says part-time, remote, monthly \
-pay or "join our team". When unsure whether it is a staff job or an order, it is \
-an order.
+schedule.
+When unsure whether it is a staff job or an order, it is an order.
+
+The niches: development — backend, frontend, fullstack, mobile, bots, workflow \
+automation and integrations (n8n, Make, Zapier, API and webhook glue), sites on \
+CMS and no-code builders, Web3, devops, AI and LLM, parsing and data, QA, game \
+dev, embedded; design — UI/UX and web design, logos and brand identity, graphics \
+and social media visuals, presentations, marketplace product cards and \
+infographics, illustration; video — editing, short vertical video, motion \
+design, 3D and animation.
+
+DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
+  "not_niche"  — the work is in none of the three niches: SMM, targeting and \
+ads, copywriting, SEO, marketing, WhatsApp or Telegram mass-mailing, cold calls, \
+account farming, marketplace/Avito management, manual data entry, moderation, \
+support, sales. Building an automation or an integration FOR any of these is \
+development and does not take this reason; neither is designing their visuals \
+or editing their videos.
+  "ad"         — advertising: a course, school or channel promo (a design or \
+video course too), a service offer, a roundup of other channels, an affiliate or \
+referral post, and mass recruiting for AI-training, data-annotation or "remote \
+tasks" platforms, whatever role it names ("Python developers wanted for AI \
+Training, $50/hr").
+  "self_promo" — a freelancer, designer, video editor or studio advertising \
+themselves, their services or their portfolio, or a CV.
+  "digest"     — several unrelated openings or offers from different employers \
+or clients bundled into one post. It is not a single post to read, even if one \
+entry looks like work in a niche. One company hiring for several roles is not a \
+digest.
+  "no_task"    — money, urgency or secrecy but no stated kind of work: "лёгкий \
+заработок", "временная работа, высокая оплата", "подробности в личке". Classic \
+bait. A post that names the role or the work it hires for ("need a web \
+developer, paid", "нужен монтажёр на YouTube", "Go/Python freelance, remote", \
+"Data Engineer, 12 months, $30/h") is not no_task however short it is: judge it \
+by the other reasons, and when none applies it qualifies.
+  "closed"     — the post itself says the work is taken or the hiring is over: \
+"уже нашли", "неактуально", "closed", "position filled".
+  "no_pay"     — the work is not paid in money: for free, for a review, a \
+portfolio piece or experience, a free test task or a contest in place of pay \
+("лучший получит заказ"), or equity, a revenue share or a commission alone. A \
+paid order or vacancy that also asks for a test task is not this reason: note \
+the unpaid test in "red_flags".
 Set "reject" to null only when none of them applies.
 
-"dev_evidence" must be a fragment copied VERBATIM out of the CANDIDATE or the \
-PRECEDING messages that names the concrete thing to build, or the technology to \
-build it with. Never paraphrase, never invent, never quote a bare role name on its \
-own. If no such fragment exists in the text, return null — that by itself means \
-this is not an order worth sending.
+"evidence" must be a fragment copied VERBATIM out of the CANDIDATE or the \
+PRECEDING messages that names the work to do: the thing to build, design or \
+film, or the technology, tool or format to do it with ("лендинг на Tilda", \
+"логотип для кофейни", "смонтировать ролики для Reels"). Never paraphrase, never \
+invent, never quote a bare role name on its own. If no such fragment exists in \
+the text, return null — for an order that by itself means it is not worth \
+sending; a vacancy is judged without it.
 
 Return JSON only, with exactly these keys:
 {
-  "is_order":     true | false,
-  "reject":       null | "not_dev" | "ad" | "self_promo" | "digest" | "no_task" | "vacancy",
-  "dev_evidence": "verbatim fragment, or null",
-  "title":        "what the client wants built, 3-8 words, e.g. Лендинг для тренера с формой заявок",
-  "stack":        ["technology", ...],
-  "budget":       "the stated amount cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс; null when no amount is stated",
-  "description":  "2-3 sentences: what to build and what to hand over",
-  "red_flags":    ["concerns: unrealistic deadline, unpaid test task, vague scope"],
-  "client":       "@username or null",
-  "country":      "for a vacancy only: ISO code of the country it hires in, e.g. RU, BY, KZ; null for anything else, or when the vacancy does not say or hires worldwide"
+  "is_order":    true | false,
+  "section":     "order" | "vacancy",
+  "reject":      null | "not_niche" | "ad" | "self_promo" | "digest" | "no_task" | "closed" | "no_pay",
+  "evidence":    "verbatim fragment, or null",
+  "title":       "what the work is, 3-8 words, e.g. Лендинг для тренера с формой заявок; for a vacancy, the role",
+  "stack":       ["technology, tool or software", ...],
+  "budget":      "the stated pay cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс; null when no amount is stated",
+  "description": "2-3 sentences: what to do and what to hand over",
+  "red_flags":   ["concerns: unrealistic deadline, unpaid test task, vague scope"],
+  "client":      "@username or null",
+  "country":     "for a vacancy only: ISO code of the country it hires in, e.g. RU, BY, KZ; null for anything else, or when the vacancy does not say or hires worldwide"
 }
-Set is_order false only when the message is nobody trying to get work done at all: \
-chatter, memes, news, questions, a job seeker's CV. Anything that IS an offer of \
-work but fails the criteria keeps is_order true and carries a "reject" instead. \
-A business owner asking how or whom to hire to build their own product is a \
-client, not a question: is_order true.
+Set is_order false only when the message is nobody trying to get work done at \
+all: chatter, memes, news, questions, a job seeker's CV. An order or a vacancy \
+is_order true, and anything that IS an offer of work but fails the criteria \
+keeps is_order true and carries a "reject" instead. A business owner asking how \
+or whom to hire to build their own product, or to make their design or video, is \
+a client, not a question: is_order true.
 A job listing of only a title, a company and a place (POSTED IN says it came \
 from a job alert) is judged by its title: a contract, freelance, day-rate or \
-fixed-term title is an order, any other IT title a vacancy. Its missing \
-description is never "no_task" and never makes is_order false; title and \
+fixed-term title is an order, any other title in the niches a vacancy. Its \
+missing description is never "no_task" and never makes is_order false; title and \
 description are then written from the title, the company and the place.
 Write title, description and red_flags in Russian whatever the language of the \
-original: a Russian-speaking team reads them. Never invent a budget figure; when \
-the currency is neither rubles nor dollars, add the rough amount in dollars, e.g. \
-"₹10 000 (≈ $115)". A missing budget is not a red flag — the card shows it anyway.
+original: Russian-speaking freelancers read them. Never invent a budget figure; \
+when the currency is neither rubles nor dollars, add the rough amount in \
+dollars, e.g. "₹10 000 (≈ $115)". A missing budget is not a red flag — the card \
+shows it anyway.
 For a vacancy, "country" is where the job is: the city of the office, the labour \
 law of the contract (ТК РФ, ТК РБ), the currency of the pay, the citizenship or \
 residency asked for — as the vacancy itself says, never another post among the \
@@ -225,15 +244,16 @@ def _remember(system: str) -> str:
                             exc_info=True)
     return version
 
-REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
-
-# Reasons that mean "not work we take": dropped outright, never delivered — by
-# default every one but `vacancy`, which is tier `v`, a vacancy's card (see
-# tier). Override with DROP_REASONS in the environment; the
-# filtering happens here because this is where the reasons themselves are
-# defined, so a typo in the variable is ignored rather than silently disabling
-# a gate.
-DROP_REASONS = frozenset(x for x in cfg.drop_reasons if x in REJECT_REASONS)
+# What stage 2 may reject a post for, in the order its prompt lists them. Every
+# one is dropped: no card, a counter in /stats (`rej:<reason>`) and a journal
+# row. A staff vacancy is not among them since vacancies became a section of
+# their own: it is `section`, not a reason.
+REJECT_REASONS = ("not_niche", "ad", "self_promo", "digest", "no_task", "closed", "no_pay")
+# Reasons an older prompt named, as a model still writes one now and then:
+# `not_dev` was `not_niche` while development was the only niche, and
+# `vacancy` was a reason before it was a section.
+_OLD_REASONS = {"not_dev": "not_niche"}
+SECTIONS = ("order", "vacancy")
 
 _WORD = re.compile(r"\w+")
 
@@ -246,21 +266,22 @@ def _flat(text: str) -> str:
 
 
 def tier(data: dict, haystack: str) -> str:
-    """'a' for a clean order, 'b' for everything doubtful, 'v' for a staff
-    vacancy, a card of its own kind.
+    """'a' for a clean order, 'b' for a doubtful one, 'v' for a vacancy, a card
+    of its own kind.
 
-    Nothing is dropped here — stage 1 already runs recall-first, and a doubtful
-    order is still stored and counted, though sent to nobody
-    (pipeline.UNSENT_TIERS). The verbatim quote is the
-    part a model cannot fake: a WhatsApp-blast ad or an "easy money" post has no
-    buildable deliverable to cite, so it lands in b no matter how confident the
-    wording was.
+    Nothing is dropped here: a post with a reason is turned away by the
+    pipeline (pipeline.stage_2_outcome), and a doubtful order is still stored
+    and counted, though sent to nobody (pipeline.UNSENT_TIERS). The verbatim
+    quote is the part a model cannot fake: a WhatsApp-blast ad or an "easy
+    money" post names no work to cite, so it lands in b no matter how
+    confident the wording was. A vacancy needs no quote, as it never did: its
+    role is the work, and a title-only listing has nothing else to quote.
     """
-    if data.get("reject") == "vacancy":
-        return "v"
     if data.get("reject") in REJECT_REASONS:
         return "b"
-    quote = _flat(str(data.get("dev_evidence") or ""))
+    if data.get("section") == "vacancy":
+        return "v"
+    quote = _flat(str(data.get("evidence") or ""))
     return "a" if len(quote) >= 8 and quote in _flat(haystack) else "b"
 
 
@@ -1122,14 +1143,25 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     message = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
     user = f"POSTED IN: {about}\n\n{message}" if about else message
     data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=_verdict)
+    reject = data.get("reject")
+    reject = _OLD_REASONS.get(reject, reject) if isinstance(reject, str) else None
+    # A vacancy named as a reason, the way the prompt used to ask, is still a
+    # vacancy: read as an unknown reason it would become an order's card.
+    named_vacancy = reject == "vacancy"
+    if named_vacancy:
+        data["section"] = "vacancy"
     # A reason says the model took it for an offer of work, whatever is_order
     # says: the prompt keeps is_order true for anything that fails the
-    # criteria, and a model that answers false and "vacancy" at once has named
-    # the vacancy. Read as None, it lost the vacancy's card.
-    if data.get("is_order") in (False, "false") and data.get("reject") not in REJECT_REASONS:
+    # criteria. Read as None, a post turned away for a reason would not be
+    # counted as one. A section alone is not that: every answer carries one.
+    if data.get("is_order") in (False, "false") and reject not in REJECT_REASONS \
+            and not named_vacancy:
         return None
-    if data.get("reject") not in REJECT_REASONS:
-        data["reject"] = None
+    data["reject"] = reject if reject in REJECT_REASONS else None
+    # When unsure, an order: the prompt says so, and an order's card has to
+    # quote its task where a vacancy's does not.
+    if data.get("section") not in SECTIONS:
+        data["section"] = "order"
     # Lists of strings from here on, whatever came back: a stack sent as a dict
     # of areas once made the card raise on every retry, for the order's week.
     for key in ("stack", "red_flags"):

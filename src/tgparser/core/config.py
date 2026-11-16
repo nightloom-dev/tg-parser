@@ -139,11 +139,14 @@ def links(spec: str) -> tuple[Link, ...]:
 # a vacancy check, a drafted reply, the team's profile they read and the race
 # that kept them within their time — and the product does not. An .env written
 # for them may still carry them. Nothing reads them any more, and the start
-# says so rather than stop over a line that does nothing.
+# says so rather than stop over a line that does nothing. DROP_REASONS chose
+# which of stage 2's reasons were dropped and which kept as a doubtful card,
+# and whether a staff vacancy was delivered: every reason is dropped now, and
+# a vacancy is a section, always delivered.
 REMOVED = (
     "SCORE_TIERS", "SCORE_MIN", "SCORE_TIMEOUT", "MODEL_SCORE", "VACANCY_CHECK",
     "REPLY_TIERS", "REPLY_TIMEOUT", "REPLY_MAX_CHARS", "MODEL_REPLY", "PROFILE_DIR",
-    "LLM_HEDGE_AFTER",
+    "LLM_HEDGE_AFTER", "DROP_REASONS",
 )
 
 
@@ -217,14 +220,6 @@ class Config:
     # Twice the week a claim is kept, so a week's posts can be read back against
     # the week before. 0 keeps no journal at all.
     journal_days = int(os.environ.get("JOURNAL_DAYS", "14"))
-
-    # --- what stage 2's verdicts mean ---
-    # Reasons that mean "not work we take": dropped outright, never delivered.
-    # Not `vacancy`: a staff role in IT is delivered as a vacancy's card. Add
-    # it back to drop vacancies as before. Validated against
-    # llm.REJECT_REASONS at import of that module, which is where the list
-    # itself lives.
-    drop_reasons = frozenset(words("DROP_REASONS", "not_dev ad self_promo digest no_task"))
 
     # --- daily recap, to the DM subscribers ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
