@@ -21,7 +21,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `core/store.py` | the doc of the table: [pipeline.md](docs/pipeline.md), [stats.md](docs/stats.md), [bot.md](docs/bot.md), [the journal](docs/operations.md#the-journal) |
 | `core/config.py`, `.env.example` | the doc of the setting's area |
 | `core/notify.py`, `core/logs.py` | [bot.md](docs/bot.md) |
-| `delivery/telegram.py` | [bot.md](docs/bot.md), [stats.md](docs/stats.md); what a card says in [pipeline.md](docs/pipeline.md), its source-text link in [scoring.md](docs/scoring.md) |
+| `delivery/telegram.py` | [bot.md](docs/bot.md), [stats.md](docs/stats.md); what a card says in [pipeline.md](docs/pipeline.md) |
 | `sources/telegram/`, `scripts/login.py` | [sources.md](docs/sources.md#reading-modes-telegram) |
 | `sources/reddit/` | [reddit.md](docs/reddit.md) |
 | `sources/hn/`, `scripts/hnprobe.py` | [hn.md](docs/hn.md) |

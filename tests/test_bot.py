@@ -221,44 +221,30 @@ def test_help_names_every_command_and_works_in_a_group():
     assert balanced(bot.help_text(admin=True)) and balanced(bot.help_text(admin=False))
 
 
-def test_text_link_sends_the_message_and_subscribes_nobody():
-    """The card's text link is a signed `/start text_<id>_<sig>`. Whoever taps
-    it in a group feed wants that one message — not every order in their DM
-    from then on — and nobody gets one by counting ids up from one."""
+def test_an_old_card_s_text_link_is_answered_and_subscribes_nobody():
+    """Cards used to carry a signed `/start text_<id>_<sig>` link that sent the
+    message an order was read from. Nothing sends it now, and a tap on one
+    still in a chat says so instead of quietly subscribing whoever tapped:
+    they wanted one message, not every order in their DM from then on."""
     from aiogram import Bot
     from aiogram.types import Chat, Message, Update, User
 
-    long = "Нужен бот & мини-апп 🚀. " + "Требования к боту 🔥. " * 400
     order_id = store.insert_order(
-        "text link fixture", {"role": "Бот-разработчик"}, ["https://t.me/c/9/1"], text=long
+        "text link fixture", {"role": "Бот-разработчик"}, ["https://t.me/c/9/1"],
+        text="Нужен бот & мини-апп",
     )
-    bare = store.insert_order("text link fixture old", {"role": "Старый заказ"}, ["l"])
-    signed = bot.text_ref(order_id)
     them = Msg(user_id=5151, chat_id=5151)
-    for ref in (signed, bot.text_ref(bare), bot.text_ref(999999)):
+    for ref in (f"text_{order_id}_0123456789ab", "text_abc", "text_"):
         asyncio.run(bot.cmd_start(them, args(ref)))
-    whole, old, gone = them.replies
-    assert "Бот-разработчик" in whole and "бот &amp; мини-апп" in whole
-    assert 'href="https://t.me/c/9/1"' in whole, "and where it was posted"
-    assert len(whole.encode("utf-16-le")) // 2 <= 4096, \
-        "a long post is cut to Telegram's limit even counted in UTF-16, emoji and all"
-    assert whole.endswith("…"), "and says it was cut"
-    assert "не сохранён" in old, "an order from before the text was kept says so"
-    assert "не найден" in gone, "a signed link to a pruned order"
-
-    forged = (f"text_{order_id}", f"{signed[:-1]}0" if signed[-1] != "0" else f"{signed[:-1]}1",
-              f"text_{bare}_{signed.rsplit('_', 1)[1]}", "text_²_000000000000",
-              "text_99999999999999999999_000000000000", "text_abc")
-    them.replies.clear()
-    for ref in forged:
-        asyncio.run(bot.cmd_start(them, args(ref)))
-    assert len(them.replies) == len(forged)
-    assert all("не подходит" in reply for reply in them.replies), \
-        "an unsigned, tampered or borrowed signature reads nothing, and never crashes"
+    assert len(them.replies) == 3
+    assert all("больше не работает" in reply for reply in them.replies), them.replies
+    assert not any("мини-апп" in reply for reply in them.replies), "the text is not sent"
     assert 5151 not in store.list_subscribers(), "a tap on a card is not a subscription"
     asyncio.run(bot.cmd_start(them, args(None)))
     assert 5151 in store.list_subscribers(), "a plain /start still subscribes"
     store.remove_subscriber(5151)
+    assert not hasattr(bot, "text_ref") and not hasattr(bot, "BOT_USERNAME"), \
+        "nothing signs a link, and nothing learns the bot's name for one"
 
     # Once through the real dispatcher: that the deep link's argument reaches
     # the handler is the part that only breaks in production otherwise.
@@ -275,12 +261,12 @@ def test_text_link_sends_the_message_and_subscribes_nobody():
     async def tap():
         await bot.dp.feed_update(fake, Update(update_id=1, message=Message(
             message_id=1, date=datetime.now(), chat=Chat(id=5152, type="private"),
-            from_user=user, text=f"/start {signed}",
+            from_user=user, text=f"/start text_{order_id}_0123456789ab",
         )))
         await fake.session.close()
 
     asyncio.run(tap())
-    assert answers and "Бот-разработчик" in answers[0]
+    assert answers and "больше не работает" in answers[0]
     assert 5152 not in store.list_subscribers()
 
 

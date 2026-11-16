@@ -20,7 +20,6 @@
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: every copy of the card shows who and when, and `/stats` counts it; tap again to take it back (yours, or anyone's if you are an admin) |
 | 🚫 «Блок» on a card | anywhere | admin | the author is a bot: nothing they post on that platform is read from now on, and every card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
-| 📄 «исходный текст» on a card | anywhere | anyone | the message the order was read from, whole, in your DM (a signed `/start text_<id>_<sig>`, which subscribes nobody) |
 
 The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the public
@@ -152,7 +151,9 @@ scrolled out of a busy feed does not have to be hunted for in the chat history.
 An order an older version's filter kept from every chat is among them, marked
 `🙈 Не доставлено` with why. A button an older version drew on a card still in
 a chat answers «Эта кнопка больше не работает» instead of spinning, and the
-next redraw of the card takes it away.
+next redraw of the card takes it away. The «📄 Текст» link such a card carries,
+a `/start text_…` into the bot, is answered that it no longer works, and
+subscribes nobody: whoever tapped it wanted one message, not every card.
 
 ## «Отписал»: written to the client
 

@@ -5,7 +5,6 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import os
-import re
 from datetime import datetime
 
 from src.tgparser.core import config, dedup, llm, notify, pipeline, store
@@ -246,32 +245,21 @@ def test_a_card_marked_while_its_copies_go_out_is_redrawn():
 
 
 def test_card_buttons():
-    saved = bot.BOT_USERNAME
-    try:
-        bot.BOT_USERNAME = "orders_bot"
-        # A payload an older version stored with its drafted reply draws no
-        # button for it: there is nothing behind one now.
-        buttons = bot._keyboard(42, dict(ORDER, reply="Привет!"), ["https://t.me/chat1/10"])
-        post, text = buttons.inline_keyboard[0]
-        ref = bot.text_ref(42)
-        assert post.url == "https://t.me/chat1/10"
-        assert text.url == f"https://t.me/orders_bot?start={ref}"
-        assert re.fullmatch(r"text_42_[0-9a-f]{12}", ref), "signed, within Telegram's alphabet"
-        assert bot.text_ref(43) != f"text_43_{ref.rsplit('_', 1)[1]}", "per order"
-        only = bot._keyboard(42, ORDER, ["l"]).inline_keyboard[0]
-        assert [b.text for b in only] == ["📄 Текст"], "a link Telegram would refuse is left out"
-        (pitch,) = buttons.inline_keyboard[1]
-        assert (pitch.text, pitch.callback_data) == ("📨 Отписал", "pitch:42:1"), \
-            "«Отписал» on a row of its own, under what a card is opened for"
-        marked = bot._keyboard(42, ORDER, [], {"by": 5, "name": "Ops", "at": 1}).inline_keyboard
-        assert (marked[-1][0].text, marked[-1][0].callback_data) == ("✅ Отписано", "pitch:42:0"), \
-            "a marked card says so on the button, which offers to take it back"
-        bot.BOT_USERNAME = ""
-        assert [[b.text for b in row] for row in bot._keyboard(42, ORDER, []).inline_keyboard] \
-            == [["📨 Отписал"]], "no text link before the bot knows its name"
-        assert bot._keyboard(0, ORDER, []) is None, "and nothing to mark without an order"
-    finally:
-        bot.BOT_USERNAME = saved
+    # A payload an older version stored with its drafted reply draws no
+    # button for it: there is nothing behind one now.
+    buttons = bot._keyboard(42, dict(ORDER, reply="Привет!"), ["https://t.me/chat1/10"])
+    (post,) = buttons.inline_keyboard[0]
+    assert (post.text, post.url) == ("🔗 Пост", "https://t.me/chat1/10"), \
+        "the post, and no link to its text: the bot no longer sends one"
+    (pitch,) = buttons.inline_keyboard[1]
+    assert (pitch.text, pitch.callback_data) == ("📨 Отписал", "pitch:42:1"), \
+        "«Отписал» on a row of its own, under what a card is opened for"
+    assert [[b.text for b in row] for row in bot._keyboard(42, ORDER, ["l"]).inline_keyboard] \
+        == [["📨 Отписал"]], "a link Telegram would refuse is left out"
+    marked = bot._keyboard(42, ORDER, [], {"by": 5, "name": "Ops", "at": 1}).inline_keyboard
+    assert (marked[-1][0].text, marked[-1][0].callback_data) == ("✅ Отписано", "pitch:42:0"), \
+        "a marked card says so on the button, which offers to take it back"
+    assert bot._keyboard(0, ORDER, []) is None, "and nothing to mark without an order"
 
 
 def test_vacancies_reach_the_dm_subscribers():

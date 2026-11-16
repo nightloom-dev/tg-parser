@@ -24,7 +24,7 @@ delivered.
 
 Every order that survives all of that and turns out to be new makes a card,
 as stage 2 read it: no model is asked anything more about it. The message
-itself is kept whole, one tap away from the card. Whoever writes to the client
+itself is kept whole with the order, in `orders.text`. Whoever writes to the client
 presses [«Отписал»](docs/bot.md#отписал-written-to-the-client) on the card, and `/stats`
 counts per feed how many orders the team actually went for. A card that is a
 bot's gets [«Блок»](docs/bot.md#блок-authors-whose-posts-are-not-read) from an admin, and
@@ -117,7 +117,6 @@ the one for the part you touch rather than all of them; paths are under
 | [bot.md](docs/bot.md) | every command and card button, the command menu, `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок» | `delivery/telegram.py`, `core/notify.py`, `core/logs.py` |
 | [stats.md](docs/stats.md) | the `stats` counters per feed, per platform and per model, the shapes of `/stats`, the daily recap, how long counters and orders are kept | a counter, `/stats` or the recap |
 | [pipeline.md](docs/pipeline.md) | stage 2's strict gate: the reject reasons, `dev_evidence`, tiers A, B and V, `DROP_REASONS`, title-only vacancies, vacancies in Russia and Belarus; the three dedup passes | `core/pipeline.py`, `core/dedup.py`, the stage prompts in `core/llm.py` |
-| [scoring.md](docs/scoring.md) | the signed source-text link on a card | the source-text link in `delivery/telegram.py` |
 | [llm.md](docs/llm.md) | providers and `MODEL_*` chains, going around a failing model, the reserve and what it costs; what happens when every model is down | the calls in `core/llm.py`, the providers in `core/config.py`, `scripts/llmprobe.py` |
 | [operations.md](docs/operations.md) | `DRY_RUN`, the model settings and the upgrade note; deploying, by hand and on every push to `main`; the journal; `scripts/eval.py`; the self-check | `scripts/deploy.sh`, `deploy/`, `.github/`, the journal, `scripts/eval.py`, `scripts/dump_all.py`, the tests |
 

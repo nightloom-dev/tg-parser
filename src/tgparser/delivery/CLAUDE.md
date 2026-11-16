@@ -6,8 +6,7 @@ hooks in `core/notify.py` (`deliver`, `refresh`, `alert`), which
 `__main__._wire` fills in; nothing in `core/` imports this package. Commands,
 buttons, `/status` and the logs are in [bot.md](../../../docs/bot.md),
 `/stats` and the recap in [stats.md](../../../docs/stats.md), and what a card
-says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies) and
-[scoring.md](../../../docs/scoring.md) (the source text).
+says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
 
 ## Before editing
 
@@ -34,5 +33,4 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies) and
   `ban:<id>:1` or `:0`), not a toggle, so a tap on a stale copy only brings
   that copy up to date.
 - **Nothing secret in a message:** `/status` says whether a secret is set,
-  never its value, and the `/start text_<id>_<sig>` link is signed with an
-  HMAC keyed off `BOT_TOKEN`.
+  never its value.

@@ -91,9 +91,9 @@ CREATE TABLE IF NOT EXISTS orders (
     -- lower similarity bar — that is the repost people actually make.
     client    TEXT,
     -- The message as posted, whole. The payload only has stage 2's retelling,
-    -- and the original is what a card's "исходный текст" link sends — it
-    -- outlives a message the client deleted, and reads the same from a chat
-    -- the reader is not a member of.
+    -- and the original outlives a message the client deleted and reads the
+    -- same from a chat the reader is not a member of. No card shows it now;
+    -- dump_all.py exports it, and the card is meant to carry it again.
     text      TEXT,
     -- «Отписал»: json {by, name, at} of whoever wrote to the client, NULL
     -- until somebody does. A column of its own, not a payload key: the payload
