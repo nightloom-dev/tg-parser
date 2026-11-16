@@ -103,8 +103,7 @@ CREATE TABLE IF NOT EXISTS orders (
     text      TEXT,
     -- «Отписал»: json {by, name, at} of whoever wrote to the client, NULL
     -- until somebody does. A column of its own, not a payload key: the payload
-    -- is the pipeline's, and its rewrite when a score lands must not take a
-    -- person's mark with it. See pitch().
+    -- is what stage 2 parsed, and a person's mark is no part of it. See pitch().
     pitched   TEXT
 );
 
@@ -171,19 +170,18 @@ CREATE TABLE IF NOT EXISTS journal (
     order_id    INTEGER,
     dup         TEXT,               -- json: the order it was folded into, how, ratio
     tries       INTEGER NOT NULL DEFAULT 0,  -- attempts that ended without a verdict
-    -- An order's own, after the verdict: the score and the draft as asked
-    -- (model, prompt, the answer — null when the call gave none), and where
-    -- the card went. `order` says the order was stored, not that anybody saw it.
-    score       TEXT,               -- json: model, prompt, answer, result
-    reply       TEXT,               -- json: model, prompt, text
+    -- An order's own, after the verdict: where the card went. `order` says
+    -- the order was stored, not that anybody saw it.
+    score       TEXT,               -- no longer written: an older version's,
+    reply       TEXT,               -- kept for the rows it wrote
     card        TEXT,               -- json: topics, dms, dry_run
     UNIQUE (source, external_id)
 );
 CREATE INDEX IF NOT EXISTS journal_updated ON journal (updated);
 
 -- The text behind every prompt version the journal names (llm._version). Not
--- in the repo alone: stage 1's depends on DROP_REASONS, the score's and the
--- draft's on profile/. A row per version, written the first time a model
+-- in the repo alone: stage 1's depends on DROP_REASONS. A row per version,
+-- written the first time a model
 -- answers under it; never pruned, there are a handful.
 CREATE TABLE IF NOT EXISTS prompts (
     version TEXT PRIMARY KEY,
@@ -194,9 +192,9 @@ CREATE TABLE IF NOT EXISTS prompts (
 
 # Every value `journal.outcome` takes. A post the pipeline was handed ends in
 # one of FINAL, or is still in `pending`; one a source turned away is `skipped`.
-# `empty` is no longer written — such a post makes a card now — and stays for
-# the rows written before. `hidden` is an order stored with no card: its score
-# was under SCORE_MIN, or a vacancy failed its check (pipeline._complete).
+# `empty` and `hidden` are no longer written and stay for the rows written
+# before: `empty` was a post with nothing parsed, which makes a card now, and
+# `hidden` an order an older version's filter stored with no card.
 JOURNAL_OUTCOMES = (
     "skipped", "queued", "stage1", "passed", "not_order", "rejected", "empty",
     "unparsed", "dup", "order", "hidden", "blocked", "gave_up", "unreadable",
@@ -207,8 +205,8 @@ JOURNAL_FINAL = frozenset({
 })
 # The columns journal() writes, and which of them hold JSON.
 _JOURNAL_FIELDS = frozenset({"reason", "note", "post", "stage1", "stage2", "order_id", "dup",
-                             "tries", "score", "reply", "card"})
-_JOURNAL_JSON = frozenset({"stage1", "stage2", "dup", "score", "reply", "card"})
+                             "tries", "card"})
+_JOURNAL_JSON = frozenset({"stage1", "stage2", "dup", "card"})
 
 _db: sqlite3.Connection
 
@@ -629,39 +627,33 @@ def _side(vacancy: bool | None) -> tuple[str, tuple]:
     return " AND (json_extract(payload, '$.tier') IS 'v') = ?", (int(vacancy),)
 
 
-def _foldable(*again: str) -> str:
-    """Orders a repost may be folded into, as SQL: not one the score hid for
-    what that copy of it lacked (llm._held's `again`) — another copy may not
-    lack it, and folded into a card nobody was sent, a 5 would be lost. Such a
-    repost is read on its own instead."""
-    kinds = ", ".join(f"'{kind}'" for kind in again)
-    return (" AND NOT (json_extract(payload, '$.hidden') IS NOT NULL"
-            f" AND IFNULL(json_extract(payload, '$.score.again'), '') IN ({kinds}))")
+# An order stored and sent to nobody (`hidden` in its payload: an older
+# version's filter kept it from every chat) is no fold target either: folded
+# into a card nobody was sent, a repost would reach nobody too. Read on its
+# own, it gets a card of its own.
+_FOLDABLE = " AND json_extract(payload, '$.hidden') IS NULL"
 
 
 def recent_orders(window: int, limit: int = 600, vacancy: bool | None = None
                   ) -> list[sqlite3.Row]:
-    """Dedup candidates, newest first — the most likely match is the most recent.
-    A reworded repost may add the budget or the scope its original was hidden
-    for not having, and is read fresh, too."""
+    """Dedup candidates, newest first — the most likely match is the most recent."""
     side, args = _side(vacancy)
     return _db.execute(
         f"SELECT id, norm, client FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}{side}"
-        f"{_foldable('age', 'copy')} ORDER BY id DESC LIMIT ?",
+        f"{_FOLDABLE} ORDER BY id DESC LIMIT ?",
         (now() - window, *args, limit),
     ).fetchall()
 
 
 def order_by_hash(text_hash: str, window: int, vacancy: bool | None = None) -> int | None:
     """The order this exact message already produced, if it is still in window
-    and its author is not blocked. The same words say the same of the budget
-    and the scope: only an original hidden for its age is passed over."""
+    and its author is not blocked."""
     if not text_hash:
         return None
     side, args = _side(vacancy)
     row = _db.execute(
         f"SELECT id FROM orders WHERE text_hash=? AND created_at > ? AND {_NOT_BLOCKED}{side}"
-        f"{_foldable('age')} ORDER BY id DESC LIMIT 1",
+        f"{_FOLDABLE} ORDER BY id DESC LIMIT 1",
         (text_hash, now() - window, *args),
     ).fetchone()
     return int(row["id"]) if row else None
@@ -685,15 +677,6 @@ def insert_order(
                 "UPDATE pending SET order_id = ? WHERE id = ?", (cur.lastrowid, pending_id)
             )
     return int(cur.lastrowid)
-
-
-def update_payload(order_id: int, payload: dict) -> None:
-    """Rewrite the parsed fields of an order — used when a score or a draft lands."""
-    _db.execute(
-        "UPDATE orders SET payload=? WHERE id=?",
-        (json.dumps(payload, ensure_ascii=False), order_id),
-    )
-    _db.commit()
 
 
 def get_order(order_id: int) -> sqlite3.Row | None:

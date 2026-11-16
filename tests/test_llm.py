@@ -148,10 +148,10 @@ def test_junk_is_never_delivered():
     assert sent == ["vacancy", None], f"only a vacancy and an unquoted order pass, got {sent}"
 
 
-def test_stage_2_cannot_answer_for_the_calls_that_come_after_it():
-    """A key stage 2's answer brings under the name of a later call would stand
-    for that call, or route the card: an office vacancy carrying its own
-    "check": {"ok": true} skipped the check and reached the vacancies' topic."""
+def test_stage_2_cannot_write_what_is_ours_to_write():
+    """A key stage 2's answer brings under the name of one the pipeline sets
+    would route the card: a "market" of its own heads a vacancy's card, and
+    "hidden" marks a card as one nobody was sent."""
     answer = {}
 
     async def fake_json_call(model, system, user, **kw):
@@ -161,12 +161,11 @@ def test_stage_2_cannot_answer_for_the_calls_that_come_after_it():
     llm._json_call = fake_json_call
     try:
         answer.update(is_order=True, reject="vacancy", title="Go-разработчик",
-                      check={"ok": True}, score={"n": 5}, reply="Hi", hidden="x",
-                      unjudged=True, market="Europe")
+                      hidden="x", market="Europe")
         data = asyncio.run(llm.parse((), "Hiring a Go developer, on-site in Berlin"))
     finally:
         llm._json_call = saved
-    assert not {"check", "score", "reply", "hidden", "unjudged", "market"} & set(data), data
+    assert not {"hidden", "market"} & set(data), data
 
 
 def test_llm_alerts_after_repeated_failures():
@@ -422,10 +421,10 @@ def test_a_provider_that_is_down_is_asked_by_one_call_at_a_time():
 
 
 def test_one_models_trouble_is_its_own():
-    """A free model on its daily limit for the drafts used to trip the one
-    counter every model shared: a 🚨 and a ✅ per order, all day."""
+    """A free model on its daily limit used to trip the one counter every
+    model shared: a 🚨 and a ✅ per order, all day."""
     async def create(**kw):
-        if kw["model"] == "reply-model":
+        if kw["model"] == "other-model":
             raise api_error(400, {"error": {"message": "nope"}})
         return answered('{"ids": []}')
 
@@ -436,13 +435,13 @@ def test_one_models_trouble_is_its_own():
             async def day():
                 for _ in range(4):
                     with contextlib.suppress(openai.BadRequestError):
-                        await llm._json_call("reply-model", "s", "u")
+                        await llm._json_call("other-model", "s", "u")
                     await llm._json_call(cfg.model_cheap, "s", "u")
             asyncio.run(day())
             assert len(alerts) == 1, alerts
-            assert "reply-model" in alerts[0] and "без оценки и черновика" in alerts[0], \
-                "and says what it costs: the cards go out without the draft, nothing waits"
-            assert llm.state() == [("reply-model", 4, False)]
+            assert "other-model" in alerts[0] and "сообщения не теряются" in alerts[0], \
+                "and says what it costs: the posts wait in the queue, nothing is lost"
+            assert llm.state() == [("other-model", 4, False)]
     finally:
         cfg.llm_alert_after = saved
 

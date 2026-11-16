@@ -33,8 +33,8 @@ one file to copy off the box.
                   a live WAL database copied by hand can be torn
   journal.jsonl   the `journal` table, every source: each post's text, what
                   each stage made of it, which model said so, under which
-                  prompt — the rejected ones included — and for an order its
-                  score, its draft and where its card went
+                  prompt — the rejected ones included — and for an order
+                  where its card went
   orders.jsonl    the `orders` table: what got through, its text and payload,
                   and `card`, how many topics and DMs it reached
   pending.jsonl   the queue as it stands: stage, tries, strikes, when next
@@ -48,8 +48,8 @@ one file to copy off the box.
 `prod` is read out of the production database, which is opened read-only:
 
   order     it became an order, or was folded into one (`order_id`, `tier`);
-            `outcome` is `hidden` for one stored without a card — its score
-            under SCORE_MIN, or a vacancy that failed its check
+            `outcome` is `hidden` for one an older version stored without a
+            card
   queued    still in `pending`, waiting for a verdict
   rejected  read, and dropped by stage 1 or stage 2, or its author was blocked
             — `outcome` says which when the journal has it (`blocked` for a
@@ -128,7 +128,7 @@ from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
 # runs hourly and the claim is written a poll after the message.
 HORIZON = store.CLAIM_KEEP - 2 * store.PRUNE_INTERVAL
 # The funnel as /stats reads it, in pipeline order.
-FUNNEL = ("seen", "cheap", "passed", "smart", "orders", "maybe", "hidden", "pitched",
+FUNNEL = ("seen", "cheap", "passed", "smart", "orders", "maybe", "vacancies", "pitched",
           "dupes", "blocked", "dropped", "unparsed", "failed")
 # A flood wait longer than Telethon sleeps through on its own (120 s) is slept
 # once more, up to this, and the chat read again; beyond it the chat is skipped.
@@ -787,6 +787,7 @@ def _journal(db: sqlite3.Connection, out: Path) -> Counter:
             return outcomes
         for row in db.execute("SELECT * FROM journal ORDER BY id"):
             item = dict(row)
+            # `score` and `reply` only on the rows an older version wrote.
             for key in ("post", "stage1", "stage2", "dup", "score", "reply", "card"):
                 if item.get(key):
                     item[key] = json.loads(item[key])

@@ -19,7 +19,6 @@
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then topics and subscriber count; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
-| ✍️ button on a card | anywhere | anyone | the drafted reply, sent to your own DM |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: every copy of the card shows who and when, and `/stats` counts it; tap again to take it back (yours, or anyone's if you are an admin) |
 | 🚫 «Блок» on a card | anywhere | admin | the author is a bot: nothing they post on that platform is read from now on, and every card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
 | 📄 «исходный текст» on a card | anywhere | anyone | the message the order was read from, whole, in your DM (a signed `/start text_<id>_<sig>`, which subscribes nobody) |
@@ -152,14 +151,16 @@ data, and this is a recent-history view rather than an archive.
 Cards can also be brought back: `/last [n]` redraws the newest orders still in
 the database, with their buttons and their «Отписал» marks, so a card that
 scrolled out of a busy feed does not have to be hunted for in the chat history.
-An order the score kept from every chat is among them, marked
-`🙈 Не доставлено` with why: the one place to see what the minimum keeps out.
+An order an older version's filter kept from every chat is among them, marked
+`🙈 Не доставлено` with why. A button an older version drew on a card still in
+a chat answers «Эта кнопка больше не работает» instead of spinning, and the
+next redraw of the card takes it away.
 
 ## «Отписал»: written to the client
 
 `orders` and `maybe` say where orders were found; they do not say which of them
 were worth writing to. Every card carries a **📨 Отписал** button on a row of
-its own, under the post, the text and the draft: whoever wrote to the client
+its own, under the post and the text: whoever wrote to the client
 presses it.
 
 * Every copy of the card — the bound topic and every DM it reached, plus the
@@ -178,8 +179,8 @@ presses it.
   back), not a toggle: a tap on a copy drawn before the last change — one
   `/last` drew, say — changes nothing and brings that copy up to date.
 
-The mark lives in `orders.pitched`, apart from the payload the pipeline
-rewrites when a score or a draft lands, and the mark and its count are written
+The mark lives in `orders.pitched`, apart from the payload stage 2 parsed,
+and the mark and its count are written
 in one transaction. The mark keeps the feed and the day it was counted under,
 so taking it back takes the count off that same row. The cards of one order
 are redrawn one pass at a time, each from what the store holds when its turn

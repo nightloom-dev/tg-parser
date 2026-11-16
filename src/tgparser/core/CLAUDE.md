@@ -3,7 +3,6 @@
 The platform-neutral middle: everything between a source handing over a
 `Post` and the bot sending its card. Read
 [pipeline.md](../../../docs/pipeline.md) for stage 2 and dedup,
-[scoring.md](../../../docs/scoring.md) for stage 3 and the draft,
 [llm.md](../../../docs/llm.md) for the models and
 [the journal](../../../docs/operations.md#the-journal); the root
 [CLAUDE.md](../../../CLAUDE.md) maps each module to its doc.
@@ -29,10 +28,10 @@ The platform-neutral middle: everything between a source handing over a
 - `models.py` — `Post`, the one shape every source produces.
 - `config.py` — settings, providers and model chains, fail-fast validation.
 - `store.py` — SQLite: claims, `pending`, orders, deliveries, blocks, stats, the journal.
-- `pipeline.py` — the sink, batching, dedup, score and draft, what reaches no chat, publish.
-- `llm.py` — stages 1 to 3, the vacancy check, the drafter and their prompts; the fallback along each chain.
+- `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
+- `llm.py` — stages 1 and 2 and their prompts; the fallback along each chain. Nothing
+  is asked of a model about an order after stage 2.
 - `dedup.py` — text hash, stemmed word overlap, fuzzy match.
-- `profile.py` — reads `profile/team.md` and `portfolio.md` for the score and the draft.
 - `registry.py` — the `Source` protocol, loading by name, the supervisor and `beat`.
 - `notify.py` — `deliver`, `refresh` and `alert`, the hooks to the bot.
 - `logs.py` — the log line rules and the ring buffer `/logs` reads.

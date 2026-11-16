@@ -70,31 +70,16 @@ Some NIM models refuse `response_format` with a 400; such a model is asked
 again without it, and from then on never with. A reasoning model's
 `<think>…</think>` is cut before the answer is read.
 
-The score, the vacancy check and the draft are waited for, `SCORE_TIMEOUT` and
-`REPLY_TIMEOUT`, and for them the chain is raced rather than walked: a model
-that has not answered in `LLM_HEDGE_AFTER` seconds (5) is left to go on, the
-next one is asked as well, and the first answer that reads wins — the calls
-still out are called off, which pauses nobody. The same score takes a free NIM
-model three seconds in the morning and a minute in the evening: asked one at a
-time, the first model to hang spent the whole budget while the next, idle,
-would have answered in four, and cutting each short instead would lose the
-slow ones that work. An answer with no JSON in a race is one more refusal; the
-models still thinking go on. Half of the budget is kept for the reserve: it
-joins the race the moment the free half is over, and before that only once no
-free model is left with the request. A reserve that is down — out of credits,
-say — keeps nothing, and the free models have the whole budget.
-`LLM_HEDGE_AFTER=0` asks one model at a time, as before: a free one is then cut
-short at half the budget, and that time-out only sends the call on — it does
-not pause the model.
+Every call is one of the two stages, and a post waits for its stage however
+long the chain takes: no call has a deadline to keep, so the chain is walked
+one model at a time and never raced.
 
 **What it costs.** While the reserve alone answers — every model in front of it
 down — for longer than `LLM_FALLBACK_ALERT_AFTER` (30 minutes), the admins get
 one 🟡 message: the free models are out, and this is being billed. One more
 when a free model answers again. Put a spending limit on the OpenRouter key as
 well: over it, OpenRouter answers 403, and the chain waits instead of paying.
-`/stats`, the recap and `/llm` show the reserve's share of the answers. A race
-spends free requests: one score can be out with every free model at once, and
-a provider counts the calls called off against its limits all the same.
+`/stats`, the recap and `/llm` show the reserve's share of the answers.
 
 ## When the provider dies
 
@@ -115,7 +100,7 @@ it is gone around instead (see [models and providers](#models-and-providers)).
 moderation metadata) or a retired model (410) pauses the calls to that model
 instead of failing them.
 The pause is per model, because limits are: a free model's daily cap does not
-hold up the paid one the score runs on. One call at a time goes out to see
+hold up the paid one behind it. One call at a time goes out to see
 whether it is back, `LLM_RETRY_MIN` seconds later (default 15), doubling up to
 `LLM_RETRY_MAX` (default 600). When the provider names its reset —
 `Retry-After`, or OpenRouter's `X-RateLimit-Reset` in the error body — that
@@ -145,9 +130,7 @@ A card Telegram would not take is set aside the same way and sent on the next
 try. The only place a queued post is ever given up is the retention sweep, a
 week after it arrived, with an error in the log. Stage 1 also keeps its old
 fallback: a batch whose answer is refused or unreadable three times goes
-through to stage 2 whole. The draft, the score and the vacancy check give up
-after `LLM_JSON_ATTEMPTS`, as before: a card is waiting on them, and goes out
-without them — without its score or its check, to private chats only.
+through to stage 2 whole.
 
 A single request may take `LLM_TIMEOUT` seconds (default 120), or its
 provider's own `<NAME>_TIMEOUT`; the SDK's own retries are off, so the rules
@@ -156,9 +139,7 @@ paused, and the queue depth; `/llm` the details.
 
 After `LLM_ALERT_AFTER` consecutive failed requests to a model (default 3) the
 admins get a DM with the error text, the model, what happens meanwhile — the
-posts wait, or the cards go out without a score and a draft, and so only to
-private chats — how many posts
-are queued and, when the provider said, when its limit resets. On a chain it
+posts wait in the queue — how many posts are queued and, when the provider said, when its limit resets. On a chain it
 comes only when no model of it is left to answer, and names each of them with
 its last error. It is repeated every `LLM_ALERT_EVERY` seconds (default 1800)
 while it lasts, and once more when a model of it answers again. A chain that

@@ -15,14 +15,13 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | Code | Read |
 |---|---|
 | `core/models.py`, `core/registry.py`, `__main__.py`, a new platform | [sources.md](docs/sources.md) |
-| `core/pipeline.py` | [pipeline.md](docs/pipeline.md), [scoring.md](docs/scoring.md), [the journal](docs/operations.md#the-journal) |
-| `core/llm.py` | [llm.md](docs/llm.md) + [pipeline.md](docs/pipeline.md); the score, vacancy check and draft in [scoring.md](docs/scoring.md) |
+| `core/pipeline.py` | [pipeline.md](docs/pipeline.md), [the journal](docs/operations.md#the-journal) |
+| `core/llm.py` | [llm.md](docs/llm.md) + [pipeline.md](docs/pipeline.md) |
 | `core/dedup.py` | [pipeline.md](docs/pipeline.md#reposts-and-duplicates) |
 | `core/store.py` | the doc of the table: [pipeline.md](docs/pipeline.md), [stats.md](docs/stats.md), [bot.md](docs/bot.md), [the journal](docs/operations.md#the-journal) |
-| `core/profile.py`, `profile/` | [scoring.md](docs/scoring.md) |
 | `core/config.py`, `.env.example` | the doc of the setting's area |
 | `core/notify.py`, `core/logs.py` | [bot.md](docs/bot.md) |
-| `delivery/telegram.py` | [bot.md](docs/bot.md), [stats.md](docs/stats.md); what a card says in [pipeline.md](docs/pipeline.md) and [scoring.md](docs/scoring.md) |
+| `delivery/telegram.py` | [bot.md](docs/bot.md), [stats.md](docs/stats.md); what a card says in [pipeline.md](docs/pipeline.md), its source-text link in [scoring.md](docs/scoring.md) |
 | `sources/telegram/`, `scripts/login.py` | [sources.md](docs/sources.md#reading-modes-telegram) |
 | `sources/reddit/` | [reddit.md](docs/reddit.md) |
 | `sources/hn/`, `scripts/hnprobe.py` | [hn.md](docs/hn.md) |

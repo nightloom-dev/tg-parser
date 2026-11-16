@@ -71,8 +71,8 @@ full `href` (HN cuts the visible text of a long URL short, and that is where the
 application form is) — with the thread's title as its `about`, so stage 2
 knows it is reading a hiring thread. The link on the card is the
 comment itself. HN has no private messages: the author on the card is a handle,
-and the post says how to reach them. Cards and drafts come out in English, like
-any order written in English.
+and the post says how to reach them. Cards come out in English, like any order
+written in English.
 
 408, 429, 5xx, timeouts, dropped connections and a 200 that is not a search
 response (`notjson`, rather than an empty month) are retried twice, honouring

@@ -48,8 +48,7 @@ an `about` line naming the board, the way an HN comment carries its thread's
 title. It is shown to stage 2 as where the post was made and kept out of the
 `dev_evidence` check: every post from the board carries the same words
 ("n8n work"), and a quote of them would pass anything as tier A. From there it is the pipeline's: stage 1, the strict stage-2
-gate, dedup against every other feed, the score, the draft and the ordinary
-order card — tier B, one with no quote say, to private chats only. Both prompts name
+gate, dedup against every other feed and the ordinary order card — tier B, one with no quote say, to private chats only. Both prompts name
 workflow automation and integrations (n8n, Make, Zapier) as development
 outright, or the whole board would read as `not_dev` and be dropped without a
 card. Nothing outside a watched section ever reaches a model: the rest of the
@@ -160,8 +159,8 @@ gate](pipeline.md#the-strict-gate)): it made six cards a letter, each naming a r
 task. A contract, freelance or fixed-term title still makes a card, since the
 title alone says there is paid work, and there are few of them. What stage 2
 wrote as its description from three lines is the title again or a guess, so
-the listing's own lines replace it: the score and the draft read them, and the
-card quotes them with this line under them:
+the listing's own lines replace it, and the card quotes them with this line
+under them:
 
 > 📭 _В письме больше ничего нет: описание задачи — по кнопке «Пост»_
 

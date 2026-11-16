@@ -113,8 +113,8 @@ def test_stats_rank_the_feeds_that_were_written_to_first():
 
 
 def test_stats_for_one_source_shows_what_the_table_has_no_room_for():
-    """Five columns describe the Telegram pipeline. cheap, smart, replies,
-    dupes and dropped were counted per source and shown only as a grand total."""
+    """Five columns describe the Telegram pipeline. cheap, smart, dupes and
+    dropped were counted per source and shown only as a grand total."""
     data = {"mail:n8n": {"seen": 9, "passed": 4, "dupes": 2, "dropped": 3, "rej:self_promo": 3}}
     blocks = bot.render_source_stats(
         "«mail» за 7 дн.", data, {"mail:n8n": "n8n · Jobs"},

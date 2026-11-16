@@ -15,11 +15,10 @@ scripts/mailprobe.py -o for the forum boards in the mailbox.
 It is safe to run with the production .env sourced for the provider key: the
 run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env says.
 
-Replay drives the actual pipeline module — batching, both LLM stages, dedup, the
-score and the drafted reply — so what it prints is what the bot would have
-posted, each post scored as if read ten minutes after it was posted rather
-than days later (llm.READ_AFTER). Nothing is sent. At the end it reads the journal back: how many posts
-ended where, and for a capture of normalised posts, what became of each one.
+Replay drives the actual pipeline module — batching, both LLM stages and
+dedup — so what it prints is what the bot would have posted.
+Nothing is sent. At the end it reads the journal back: how many posts ended
+where, and for a capture of normalised posts, what became of each one.
 The journal in the scratch database has the rest — which model said what. To
 measure the gates against a labelled set instead, see scripts/eval.py.
 """
@@ -52,7 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import logging  # noqa: E402
 
 import capture  # noqa: E402
-from src.tgparser.core import llm, notify, pipeline, profile, store  # noqa: E402
+from src.tgparser.core import notify, pipeline, store  # noqa: E402
 from src.tgparser.delivery import telegram as delivery  # noqa: E402
 from src.tgparser.sources.telegram import adapter as tg  # noqa: E402
 
@@ -63,11 +62,6 @@ notify.deliver, notify.refresh, notify.alert = (
 )
 
 reader = tg.TelegramSource()
-
-# A capture is days old by the time it is replayed, and the score holds an
-# order back for its age: each post is scored as the bot would have scored it,
-# read ten minutes after it was posted.
-llm.READ_AFTER = 600
 
 
 async def dump(ref: str, limit: int, out: Path) -> None:
@@ -89,7 +83,7 @@ async def dump(ref: str, limit: int, out: Path) -> None:
                 "username": getattr(entity, "username", None),
                 "msg_id": msg.id,
                 "sender": tg._sender_handle(msg),
-                # When it was posted: the score reads it to tell a stale order.
+                # When it was posted: the card's footer says so.
                 "date": int(msg.date.timestamp()) if msg.date else 0,
                 "text": text,
             }, ensure_ascii=False) + "\n")
@@ -100,7 +94,6 @@ async def dump(ref: str, limit: int, out: Path) -> None:
 
 async def run(path: Path) -> None:
     store.connect()
-    profile.validate()
     # The scratch database outlives a run, and a run cut short leaves its queue
     # behind: this run reads this capture and nothing else. Its orders too — left
     # in, a second replay of the same capture folds every post into the first
@@ -121,8 +114,8 @@ async def run(path: Path) -> None:
 
     print(f"replaying {len(rows)} messages from {len(feeds)} feed(s)\n")
     worker = asyncio.create_task(pipeline.run())
-    # A post leaves the queue only once it is finished with — stage 2, the
-    # draft, the score and the card logged — so an empty queue is the end of
+    # A post leaves the queue only once it is finished with — stage 2 and the
+    # card logged — so an empty queue is the end of
     # the run, not the end of stage 1. A provider that is down holds it here
     # until it is back, the same as it holds the bot. A post stage 2 struck out
     # on would be tried again in hours; the run does not wait for those.
@@ -149,27 +142,19 @@ def _verdicts(rows: list[dict]) -> None:
     """
     if not rows:
         return
-    print("\n=== per post: order · tier · score, or the stage that stopped it ===")
+    print("\n=== per post: order · tier, or the stage that stopped it ===")
     for row in rows:
         first = (row["text"].splitlines() or [""])[0][:90]
         said = store.journal_row(row["source"], str(row["external_id"]))
         if said is None:
             print(f"  {'?':<22} {first}")
             continue
-        if said["order_id"] and said["outcome"] in ("order", "dup", "hidden"):
+        if said["order_id"] and said["outcome"] in ("order", "dup"):
             order = store.get_order(said["order_id"])
             payload = json.loads(order["payload"]) if order else {}
-            score = (payload.get("score") or {}).get("n", "?")
-            mark = f"#{said['order_id']} {payload.get('tier', 'a')} · {score}/5"
-            if payload.get("tier") == "v":
-                check = payload.get("check")
-                mark = f"#{said['order_id']} v · {'?' if not check else 'ok' if check['ok'] else 'no'}"
+            mark = f"#{said['order_id']} {payload.get('tier', 'a')}"
             if said["outcome"] == "dup":
                 mark = f"dup of #{said['order_id']}"
-            elif said["outcome"] == "hidden":
-                # Stored, and no card: under SCORE_MIN, or a vacancy that
-                # failed its check. The note says which.
-                mark += " · hidden"
             print(f"  {mark:<22} {first}")
             continue
         why = said["outcome"] + (f":{said['reason']}" if said["reason"] else "")

@@ -7,7 +7,6 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import contextlib
 import json
-import pathlib
 import random
 import re
 import sqlite3
@@ -83,32 +82,6 @@ SHOP_ORDER = {
 
 
 REAL = """Нужен телеграм-бот на python с оплатой через юкассу, бюджет 40к, срок 2 недели."""
-
-
-# --- stage 3: the score -------------------------------------------------------
-
-SOLIDITY = {
-    "role": "Solidity-разработчик",
-    "stack": ["Solidity", "Hardhat"],
-    "description": "Стейкинг-контракт ERC-20 с таймлоком: написать, покрыть тестами, задеплоить.",
-}
-STAKING = "Нужен стейкинг-контракт ERC-20 на Solidity с таймлоком, тесты и деплой, бюджет 2000$."
-
-
-@contextlib.contextmanager
-def profile_dir(team: str, portfolio: str | None = None):
-    """A throwaway PROFILE_DIR, so no check depends on what the team wrote."""
-    import tempfile
-    saved = cfg.profile_dir
-    with tempfile.TemporaryDirectory() as d:
-        (pathlib.Path(d) / "team.md").write_text(team, encoding="utf-8")
-        if portfolio is not None:
-            (pathlib.Path(d) / "portfolio.md").write_text(portfolio, encoding="utf-8")
-        cfg.profile_dir = d
-        try:
-            yield
-        finally:
-            cfg.profile_dir = saved
 
 
 # --- a provider that is down -------------------------------------------------
@@ -488,7 +461,7 @@ def journalled(source: str, external_id: str) -> dict:
     row = store.journal_row(source, external_id)
     assert row is not None, f"no journal row for {source}/{external_id}"
     out = dict(row)
-    for key in ("post", "stage1", "stage2", "dup", "score", "reply", "card"):
+    for key in ("post", "stage1", "stage2", "dup", "card"):
         if out[key]:
             out[key] = json.loads(out[key])
     return out
@@ -526,8 +499,8 @@ def gibberish(seed: int, words: int = 8) -> str:
 
 @contextlib.contextmanager
 def wired(sent: list, refreshed: list | None = None):
-    """Cards into a list, no draft and no score: what a check of the journal
-    needs from the rest of the pipeline."""
+    """Cards into a list: what a check of the journal needs from the rest of
+    the pipeline."""
     async def deliver(order_id, payload, links):
         sent.append(order_id)
 
@@ -535,13 +508,9 @@ def wired(sent: list, refreshed: list | None = None):
         if refreshed is not None:
             refreshed.append(order_id)
 
-    async def nothing(*args, **kwargs):
-        return None
-
-    saved = notify.deliver, notify.refresh, llm.draft_reply, cfg.score_tiers
-    notify.deliver, notify.refresh, llm.draft_reply = deliver, refresh, nothing
-    cfg.score_tiers = frozenset()
+    saved = notify.deliver, notify.refresh
+    notify.deliver, notify.refresh = deliver, refresh
     try:
         yield
     finally:
-        notify.deliver, notify.refresh, llm.draft_reply, cfg.score_tiers = saved
+        notify.deliver, notify.refresh = saved

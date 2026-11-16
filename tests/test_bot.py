@@ -372,7 +372,7 @@ def test_last_redraws_the_newest_orders():
         return object()
 
     first = store.insert_order("n1", dict(ORDER, role="Самый старый"), ["https://t.me/a/1"])
-    newest = store.insert_order("n2", dict(BOT_ORDER, reply="привет"), ["https://t.me/a/2"])
+    newest = store.insert_order("n2", dict(BOT_ORDER), ["https://t.me/a/2"])
     store.pitch(newest, {"by": 5, "name": "Ops", "at": store.now()})
     saved = bot._send
     bot._send = catch
@@ -439,11 +439,8 @@ def test_the_log_answers_why_a_source_produced_nothing():
             return dict(fresh, tier="b", reject="ad", is_order=True)
         return dict(fresh, tier="a", reject=None, is_order=True)
 
-    async def fake_draft(payload, text):
-        return None
-
-    saved = llm.parse, llm.draft_reply, notify.deliver, bot._destinations
-    llm.parse, llm.draft_reply, notify.deliver = fake_parse, fake_draft, bot.deliver
+    saved = llm.parse, notify.deliver, bot._destinations
+    llm.parse, notify.deliver = fake_parse, bot.deliver
     # Nothing bound and nobody subscribed: the state a fresh deployment is in,
     # and the one that looks exactly like "the sources found nothing today".
     bot._destinations = lambda tier="a": []
@@ -453,7 +450,7 @@ def test_the_log_answers_why_a_source_produced_nothing():
             source, "2", "Нужен человек привести логи в порядок.", "https://t.me/c/7/2"
         )))
     finally:
-        llm.parse, llm.draft_reply, notify.deliver, bot._destinations = saved
+        llm.parse, notify.deliver, bot._destinations = saved
 
     tail = "\n".join(logs.tail("", 40))
     assert f"{source}: rejected as ad, not delivered" in tail, \

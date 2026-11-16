@@ -7,8 +7,7 @@ hooks in `core/notify.py` (`deliver`, `refresh`, `alert`), which
 buttons, `/status` and the logs are in [bot.md](../../../docs/bot.md),
 `/stats` and the recap in [stats.md](../../../docs/stats.md), and what a card
 says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies) and
-[scoring.md](../../../docs/scoring.md) (the score line, the draft, the source
-text).
+[scoring.md](../../../docs/scoring.md) (the source text).
 
 ## Before editing
 

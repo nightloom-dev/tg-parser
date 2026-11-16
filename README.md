@@ -23,15 +23,9 @@ only — and anything it rejects as not work we take
 title, as LinkedIn's alerts list them) is counted in `/stats` but never
 delivered.
 
-Every order that survives all of that and turns out to be new gets a score
-from 1 to 5 on how well it fits the team, read against the team's own
-[profile](docs/scoring.md#order-scoring), and only a 4 or a 5 makes a card. A 5 is a scope, a
-budget from $100, a post under a day old, our stack and nothing the team never
-takes; a 4 is ours with one of those missing, most often the budget. A
-card that goes out carries a drafted first message to the client, one
-button-tap away. A staff vacancy is checked instead of scored: remote, our
-stack, open to Ukraine and Czechia, or no card. The message itself is
-kept whole, one tap away from the card too. Whoever writes to the client
+Every order that survives all of that and turns out to be new makes a card,
+as stage 2 read it: no model is asked anything more about it. The message
+itself is kept whole, one tap away from the card. Whoever writes to the client
 presses [«Отписал»](docs/bot.md#отписал-written-to-the-client) on the card, and `/stats`
 counts per feed how many orders the team actually went for. A card that is a
 bot's gets [«Блок»](docs/bot.md#блок-authors-whose-posts-are-not-read) from an admin, and
@@ -54,10 +48,9 @@ both know about the core, the core knows about neither. Paths below are under
 | `core/models.py` | `Post` — the one shape every source produces |
 | `core/config.py` | neutral settings, the LLM providers and model chains, fail-fast validation |
 | `core/store.py` | SQLite schema, the claim ledger, orders, stats, the [journal](docs/operations.md#the-journal) |
-| `core/llm.py` | stage 1 batch classifier, stage 2 parser, stage 3 score and vacancy check, reply drafter; the fallback along each model chain |
-| `core/profile.py` | reads the team profile and portfolio the score is judged against |
+| `core/llm.py` | stage 1 batch classifier, stage 2 parser and their prompts; the fallback along each model chain |
 | `core/dedup.py` | fingerprint, word overlap, fuzzy match |
-| `core/pipeline.py` | the sink, batching, dedup, scoring and drafting, what reaches no chat, publish |
+| `core/pipeline.py` | the sink, batching, dedup, what reaches no chat, publish |
 | `core/registry.py` | the `Source` protocol, loading by name, the supervisor |
 | `core/notify.py` | the three hooks the core reaches the outside world through |
 | `core/logs.py` | the log line rules and the ring buffer `/logs` reads |
@@ -79,7 +72,6 @@ both know about the core, the core knows about neither. Paths below are under
 | `scripts/capture.py` | the capture format `replay.py`, `eval.py` and `dump_all.py` share |
 | `evals/` | labelled sets for `eval.py`; `hard_cases.jsonl` is the edge cases the gates are most likely to get wrong (repo root) |
 | `scripts/llmprobe.py` | try every model the chains name: listed, JSON mode, latency, rate-limit headers, `--burst` for the real limit |
-| `profile/` | `team.md` and `portfolio.md`: who we are, for the score (repo root) |
 | `docs/` | one document per area, listed in the [docs index](#docs-index), and the design plans behind the bigger features, with the numbers they were decided on (repo root) |
 | `.github/workflows/` | `test.yml` runs the self-check on every push, `deploy.yml` deploys every push to `main` (repo root) |
 | `test_pipeline.py`, `tests/` | self-check, no framework: `test_pipeline.py` is the runner, the checks live in `tests/test_<area>.py` and the shared fakes in `tests/helpers.py` (repo root) |
@@ -126,8 +118,8 @@ the one for the part you touch rather than all of them; paths are under
 | [bot.md](docs/bot.md) | every command and card button, the command menu, `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок» | `delivery/telegram.py`, `core/notify.py`, `core/logs.py` |
 | [stats.md](docs/stats.md) | the `stats` counters per feed, per platform and per model, the shapes of `/stats`, the daily recap, how long counters and orders are kept | a counter, `/stats` or the recap |
 | [pipeline.md](docs/pipeline.md) | stage 2's strict gate: the reject reasons, `dev_evidence`, tiers A, B and V, `DROP_REASONS`, title-only vacancies, vacancies in Russia and Belarus; the three dedup passes | `core/pipeline.py`, `core/dedup.py`, the stage prompts in `core/llm.py` |
-| [scoring.md](docs/scoring.md) | stage 3: the 1–5 score against `profile/`, `SCORE_MIN`, the facts that hold the number, the vacancy check, the signed source-text link; the drafted reply and its template | the score, the vacancy check or the draft in `core/llm.py`, `core/profile.py`, `profile/` |
-| [llm.md](docs/llm.md) | providers and `MODEL_*` chains, going around a failing model, the race for the score and the draft, the reserve and what it costs; what happens when every model is down | the calls in `core/llm.py`, the providers in `core/config.py`, `scripts/llmprobe.py` |
+| [scoring.md](docs/scoring.md) | the signed source-text link on a card | the source-text link in `delivery/telegram.py` |
+| [llm.md](docs/llm.md) | providers and `MODEL_*` chains, going around a failing model, the reserve and what it costs; what happens when every model is down | the calls in `core/llm.py`, the providers in `core/config.py`, `scripts/llmprobe.py` |
 | [operations.md](docs/operations.md) | `DRY_RUN`, the model settings and the upgrade note; deploying, by hand and on every push to `main`; the journal; `scripts/eval.py`; the self-check | `scripts/deploy.sh`, `deploy/`, `.github/`, the journal, `scripts/eval.py`, `scripts/dump_all.py`, the tests |
 
 ## Design history
@@ -136,9 +128,9 @@ The `docs/*-plan.md` files are the plans the bigger features were built from,
 written in Russian, with the measurements and the decisions behind them. They
 describe how those features were decided, not how they work now, and may not
 match current behaviour: where a plan and an area doc disagree, the area doc
-is right.
+is right. Some of what they build on has since been removed (see
+[decisions](docs/product/decisions.md)).
 
 - [hn-orders-plan.md](docs/hn-orders-plan.md) — Hacker News as a source of orders.
 - [linkedin-alerts-plan.md](docs/linkedin-alerts-plan.md) — LinkedIn job alerts, read through the mailbox.
 - [multi-provider-plan.md](docs/multi-provider-plan.md) — free providers in front, a paid OpenRouter model in reserve.
-- [order-scoring-plan.md](docs/order-scoring-plan.md) — stage 3, scoring an order 1 to 5 against the team profile.

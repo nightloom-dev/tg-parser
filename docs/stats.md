@@ -14,15 +14,15 @@ platforms sit in one report and each chat still keeps its own row:
 | `orders` | became a new tier-A order |
 | `maybe` | became a new tier-B card (DMs only) |
 | `vacancies` | became a new tier-V card: a staff vacancy, to the vacancies' topics only |
-| `hidden` | of `orders`, `maybe` and `vacancies`, the ones stored and sent nowhere: a score under `SCORE_MIN`, or a vacancy that failed its check (see [Order scoring](scoring.md#order-scoring)) |
+| `hidden` | older days only: of `orders`, `maybe` and `vacancies`, the ones an older version's filter stored and sent nowhere. Nothing counts it now, and the days before still show it |
 | `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](pipeline.md#the-strict-gate)) |
-| `replies` | got a drafted reply to the client |
+| `replies` | older days only: the cards an older version drafted a first message to the client for. Nothing counts it now, and the days before still show it |
 | `pitched` | somebody pressed «Отписал» on it — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
 | `dupes` | collapsed into an order already seen — reposted, or found elsewhere |
 | `blocked` | its author was blocked with «Блок» or `/block`: never read — stopped at the sink, or dropped on its way through the pipeline if it was queued before the block |
 | `dropped` | stage 2 found no offer of work at all |
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
-| `failed` | was an order, and the card never reached a destination: a card the score or the check could not be had for, sent to private chats only, with nobody there (see [Order scoring](scoring.md#order-scoring)); before that, only the mailbox's old direct path counted this |
+| `failed` | was an order, and the card never reached a destination; only the mailbox's old direct path counted this, and older days keep what it did |
 | `rej:<reason>` | why it was refused — stage 2's reason, the mailbox's header verdict, or `title_only` for a staff vacancy that is only a title; a vacancy delivered to its own feed is `vacancies`, not `rej:vacancy` |
 
 `failed` is deliberately not `dropped`: those above it were never orders, this
@@ -110,7 +110,7 @@ line in a long `/stats` range only reflects orders still on disk.
 
 Each message of the report is sent with `sendRichMessage`: a heading, the
 totals — the funnel in one line, what stayed out of the feeds by design
-(the score's minimum, reposts, blocked authors, the drop gate) in the next, and what may have been
+(reposts, blocked authors, the drop gate) in the next, and what may have been
 lost (no verdict, not delivered) marked ⚠️ in a third, when there is any — the tables,
 the reject reasons and the platform's own counters as two-column tables, the
 models collapsed under their total, and a footer. If the server rejects it,

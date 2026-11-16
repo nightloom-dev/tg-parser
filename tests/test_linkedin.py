@@ -163,8 +163,8 @@ def test_linkedin_staff_vacancy_with_only_a_title_makes_no_card():
     for what role, and nothing of the work: the letter has no description, and
     linkedin.com is not read. Such a vacancy is rejected as `title_only`,
     counted and journalled, and leaves the queue. A contract title still makes
-    a card, which says where the task is instead of what stage 2 guessed, and
-    whose score and draft read the listing rather than the guess. Two
+    a card, which says where the task is instead of what stage 2 guessed and
+    quotes the listing rather than the guess. Two
     employers' contracts for one role stay two cards. A vacancy from anywhere
     else keeps its feed."""
     jobs = (
@@ -244,7 +244,7 @@ def test_linkedin_staff_vacancy_with_only_a_title_makes_no_card():
     card = json.loads(store.get_order(contract["order_id"])["payload"])
     assert card["title_only"] is True and card["tier"] == "a", card
     assert card["description"] == listings[2].text, \
-        "what the score and the draft read is the listing, not the guess"
+        "what the card quotes is the listing, not the guess"
     shown = bot.render(card, ["https://www.linkedin.com/jobs/view/4610000003/"])
     assert bot.TITLE_ONLY_NOTE in shown and guessed not in shown, shown
     assert "Initech\nUnited Kingdom</blockquote>" in shown, "the listing is quoted as it came"

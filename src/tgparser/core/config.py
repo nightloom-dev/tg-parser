@@ -7,11 +7,14 @@ another. `req`, `ids` and `words` are shared with the adapters for that.
 """
 
 import contextlib
+import logging
 import os
 import re
 from typing import NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+log = logging.getLogger(__name__)
 
 
 def req(name: str) -> str:
@@ -132,20 +135,16 @@ def links(spec: str) -> tuple[Link, ...]:
     return tuple(link(w) for w in spec.replace(",", " ").split())
 
 
-TIERS = ("a", "b")
-DEFAULT_SCORE_TIERS = "a b"
-DEFAULT_REPLY_TIERS = "a"
-SCORE_LEVELS = range(1, 6)
-DEFAULT_SCORE_MIN = "4"
-# On and off, for a setting that is on unless it says otherwise: anything else
-# stops the start rather than quietly reading as one of the two.
-_ON, _OFF = ("1", "true", "yes", "on"), ("", "0", "false", "no", "off")
-
-
-def _score_min(raw: str) -> int:
-    """SCORE_MIN as a level, or 0 when it is not one — validate() says so."""
-    raw = raw.strip()
-    return int(raw) if raw.isascii() and raw.isdigit() and int(raw) in SCORE_LEVELS else 0
+# Settings of what ran after stage 2 when the feed was one team's — a score,
+# a vacancy check, a drafted reply, the team's profile they read and the race
+# that kept them within their time — and the product does not. An .env written
+# for them may still carry them. Nothing reads them any more, and the start
+# says so rather than stop over a line that does nothing.
+REMOVED = (
+    "SCORE_TIERS", "SCORE_MIN", "SCORE_TIMEOUT", "MODEL_SCORE", "VACANCY_CHECK",
+    "REPLY_TIERS", "REPLY_TIMEOUT", "REPLY_MAX_CHARS", "MODEL_REPLY", "PROFILE_DIR",
+    "LLM_HEDGE_AFTER",
+)
 
 
 class Config:
@@ -165,9 +164,6 @@ class Config:
     # again. A single bare name is one model on LLM_BASE_URL, as it always was.
     model_cheap = os.environ.get("MODEL_CHEAP") or "gpt-4o-mini"
     model_smart = os.environ.get("MODEL_SMART") or "gpt-4o"
-    # Drafting a reply is a writing task, not a judgement call — the smart model
-    # by default, but worth pointing at a cheaper one if the bill says so.
-    model_reply = os.environ.get("MODEL_REPLY") or model_smart
     # A dead provider (expired key, expired subscription, endpoint down) looks
     # exactly like a run of failed requests. Tell the admins instead of filling
     # the log for hours, and keep reminding them while it stays down.
@@ -194,11 +190,6 @@ class Config:
     # hung call held a post for half an hour before anything here saw it. The
     # default for every provider; <NAME>_TIMEOUT sets one of them apart.
     llm_timeout = float(os.environ.get("LLM_TIMEOUT", "120"))
-    # The score, the vacancy check and the draft wait a set time for the whole
-    # chain (SCORE_TIMEOUT, REPLY_TIMEOUT). A model of it that has not answered
-    # in this many seconds is left to go on, and the next one is asked as well:
-    # the first answer wins (see core.llm._race). 0 asks one model at a time.
-    llm_hedge_after = max(0.0, float(os.environ.get("LLM_HEDGE_AFTER", "5")))
 
     # --- Behaviour knobs ---
     db_path = os.environ.get("DB_PATH", "tgparser.db")
@@ -236,38 +227,6 @@ class Config:
     # itself lives.
     drop_reasons = frozenset(words("DROP_REASONS", "not_dev ad self_promo digest no_task"))
 
-    # --- auto-drafted replies ---
-    # Which tiers get a ready-to-send first message to the client. Empty turns
-    # the feature off entirely; 'a b' drafts for doubtful cards too.
-    reply_tiers = frozenset(x.lower() for x in words("REPLY_TIERS", DEFAULT_REPLY_TIERS)
-                            if x.lower() in TIERS)
-    reply_timeout = float(os.environ.get("REPLY_TIMEOUT", "45"))
-    reply_max_chars = int(os.environ.get("REPLY_MAX_CHARS", "1200"))
-
-    # --- stage 3: how well a new order fits the team, 1..5 ---
-    # Which tiers get a score. Both, out of the box: doubtful cards are the ones
-    # read by hand, so the ones a score saves the most time on. 'a' scores clean
-    # orders only; empty turns it off. Anything else stops the start (validate).
-    score_tiers = frozenset(x.lower() for x in words("SCORE_TIERS", DEFAULT_SCORE_TIERS)
-                            if x.lower() in TIERS)
-    # A judgement against the profile, not a writing task: the smart model.
-    model_score = os.environ.get("MODEL_SCORE") or model_smart
-    score_timeout = float(os.environ.get("SCORE_TIMEOUT", "30"))
-    # The lowest score whose card is delivered. Four out of the box: a 5 alone
-    # kept out every order that names no budget, and those are most of the ones
-    # worth answering. Anything under it is stored, counted `hidden` and sent
-    # nowhere. 1 delivers every card, as before there was a minimum. An order
-    # the score could not be had for goes to private chats only (llm.judged).
-    score_min = _score_min(os.environ.get("SCORE_MIN", DEFAULT_SCORE_MIN))
-    # Each new staff vacancy is checked against the profile on MODEL_SCORE
-    # before its card goes out: remote only, our stack, open to Ukraine and
-    # Czechia. On unless this says 0; one that fails is stored, counted
-    # `hidden` and sent nowhere.
-    vacancy_check = os.environ.get("VACANCY_CHECK", "1").strip().lower() not in _OFF
-    # team.md and portfolio.md. Relative to the working directory, which the
-    # systemd unit sets to the checkout.
-    profile_dir = os.environ.get("PROFILE_DIR", "profile")
-
     # --- daily recap (direct messages only, never groups) ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")
@@ -300,15 +259,9 @@ def tz() -> ZoneInfo:
 
 
 def chains() -> list[tuple[str, str]]:
-    """(variable, chain) for every role that runs: the two stages always, the
-    score and the draft only when some tier gets them — the score's chain also
-    when vacancies are checked, which runs on it."""
-    out = [("MODEL_CHEAP", cfg.model_cheap), ("MODEL_SMART", cfg.model_smart)]
-    if cfg.score_tiers or cfg.vacancy_check:
-        out.append(("MODEL_SCORE", cfg.model_score))
-    if cfg.reply_tiers:
-        out.append(("MODEL_REPLY", cfg.model_reply))
-    return out
+    """(variable, chain) for every role that runs: the two stages, and
+    nothing after them."""
+    return [("MODEL_CHEAP", cfg.model_cheap), ("MODEL_SMART", cfg.model_smart)]
 
 
 def _undeclared(one: Link) -> str | None:
@@ -365,23 +318,13 @@ def validate() -> None:
         raise SystemExit(f"RECAP_HOUR must be 0-23, got {cfg.recap_hour}")
     if cfg.journal_days < 0:
         raise SystemExit(f"JOURNAL_DAYS is a number of days, 0 for none; got {cfg.journal_days}")
-    # Scoring is on unless this says otherwise, so a value it cannot read —
-    # `true`, `1`, `yes` — must not quietly read as "off".
-    if bad := [x for x in words("SCORE_TIERS", DEFAULT_SCORE_TIERS) if x.lower() not in TIERS]:
-        raise SystemExit(
-            f"SCORE_TIERS takes the tiers to score, 'a' and/or 'b', or nothing to"
-            f" turn scoring off; got {' '.join(bad)!r}"
-        )
-    if not _score_min(raw := os.environ.get("SCORE_MIN", DEFAULT_SCORE_MIN)):
-        raise SystemExit(f"SCORE_MIN is the lowest score a card is delivered with, 1 to 5;"
-                         f" got {raw!r}")
-    if (raw := os.environ.get("VACANCY_CHECK", "1").strip().lower()) not in _ON + _OFF:
-        raise SystemExit(f"VACANCY_CHECK is 1 to check vacancies before their card goes out,"
-                         f" 0 to send them unchecked; got {raw!r}")
-    # Same for the drafts: `true` or `A B` used to read as no drafts at all.
-    if bad := [x for x in words("REPLY_TIERS", DEFAULT_REPLY_TIERS) if x.lower() not in TIERS]:
-        raise SystemExit(
-            f"REPLY_TIERS takes the tiers to draft a reply for, 'a' and/or 'b', or"
-            f" nothing to turn drafts off; got {' '.join(bad)!r}"
-        )
     tz()
+    if left := removed():
+        log.warning("%s no longer do anything: the features they set are gone."
+                    " Take them out of .env", ", ".join(left))
+
+
+def removed() -> list[str]:
+    """The settings in REMOVED that the environment still names, empty or not:
+    an .env copied from an old .env.example carries `MODEL_SCORE=` too."""
+    return [name for name in REMOVED if name in os.environ]

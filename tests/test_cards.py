@@ -1,10 +1,9 @@
-"""Cards: what one says, its buttons, drafted replies, pitches and where it goes.
+"""Cards: what one says, its buttons, pitches and where it goes.
 
 Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
-import json
 import os
 import re
 from datetime import datetime
@@ -12,207 +11,39 @@ from datetime import datetime
 from src.tgparser.core import config, dedup, llm, notify, pipeline, store
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import telegram as bot
-from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import (
     BOT_ORDER,
     ORDER,
     OTHER,
-    REAL,
     SHOP_ORDER,
     other_database,
     post,
-    profile_dir,
 )
 
-LANDING = """Нужно сверстать 5 страниц по макету из фигмы, адаптив обязателен."""
+def test_a_button_an_older_version_drew_is_answered_not_left_spinning():
+    """Cards still in the chats carry buttons an older version drew, and no
+    handler takes them now: a tap gets an answer instead of a spinner.
 
-
-def test_draft_reply_rides_along_with_the_order():
-    """A new order gets a first message to the client, stored with the card."""
-    sent = []
-
-    async def fake_parse(context, candidate, about=""):
-        return dict(SHOP_ORDER, tier="a", reject=None, is_order=True, client="@shop")
-
-    async def fake_draft(payload, text):
-        assert "Верстальщик" in json.dumps(payload, ensure_ascii=False), "fields reach the model"
-        assert text == LANDING, "and so does the client's own wording"
-        return "Привет! Увидел задачу на вёрстку пяти страниц по макету — это к нам."
-
-    async def fake_deliver(order_id, payload, links):
-        sent.append((order_id, payload))
-
-    saved = llm.parse, llm.draft_reply, notify.deliver
-    llm.parse, llm.draft_reply, notify.deliver = fake_parse, fake_draft, fake_deliver
-    try:
-        asyncio.run(pipeline._handle(
-            post(reader.source_key(-1013), "1", LANDING, "https://t.me/c/2/1", "@shop")
-        ))
-    finally:
-        llm.parse, llm.draft_reply, notify.deliver = saved
-
-    assert len(sent) == 1
-    order_id, payload = sent[0]
-    assert payload["reply"].startswith("Привет! Увидел задачу на вёрстку")
-    stored = json.loads(store.get_order(order_id)["payload"])
-    assert stored["reply"] == payload["reply"], "a restart must not lose the draft"
-    today = store.day()
-    assert store.stats_between(today, today)[reader.source_key(-1013)]["replies"] == 1
-
-    # The card carries a button, not the draft: a bound topic is read by a whole
-    # team and only one of them writes to the client.
-    keyboard = bot._keyboard(order_id, payload, [])
-    assert keyboard.inline_keyboard[0][-1].callback_data == f"reply:{order_id}"
-    bare = bot._keyboard(order_id, dict(payload, reply=None), []).inline_keyboard
-    assert [[b.callback_data for b in row] for row in bare] == [[f"pitch:{order_id}:1"]], \
-        "no draft, no button — «Отписал» is all that is left"
-    assert "Привет" not in bot.render(payload, ["https://t.me/c/2/1"])
-
-
-def test_draft_is_only_drafted_for_the_configured_tiers():
-    """Doubtful cards are the bulk of the feed. Drafting for them by default
-    would double the bill for orders nobody is going to answer."""
-    assert cfg.reply_tiers == frozenset({"a"}), "clean orders only, out of the box"
-    drafted = []
-
-    async def fake_parse(context, candidate, about=""):
-        return dict(OTHER, tier="b", reject=None, is_order=True, client="@hr")
-
-    async def fake_draft(payload, text):
-        drafted.append(text)
-        return "не должно случиться"
-
-    saved = llm.parse, llm.draft_reply, notify.deliver
-    llm.parse, llm.draft_reply = fake_parse, fake_draft
-
-    async def fake_deliver(order_id, payload, links):
-        assert "reply" not in payload
-
-    notify.deliver = fake_deliver
-    try:
-        asyncio.run(pipeline._handle(
-            post(reader.source_key(-1014), "1", "Нужен редизайн, детали в личку.",
-                 "https://t.me/c/3/1", "@hr")
-        ))
-    finally:
-        llm.parse, llm.draft_reply, notify.deliver = saved
-    assert drafted == [], "tier b is outside REPLY_TIERS by default"
-
-
-def test_draft_reply_fills_the_template_from_the_order():
-    """Every draft keeps the operators' template and fills its slots from this
-    order: the client's name, a detail from the post, a portfolio project when
-    one is close. What goes over the wire is the product here, so it is worth
-    pinning down."""
-    seen = {}
-    body = {"reply": "Hi there! I'm Artem from Nightloom Development. " + "и так далее. " * 300}
-
-    def responder(*_):
-        class Fake:
-            class chat:
-                class completions:
-                    @staticmethod
-                    async def create(model, messages, **kw):
-                        seen.update(model=model, system=messages[0]["content"],
-                                    user=messages[1]["content"])
-                        return type("R", (), {"choices": [type("C", (), {
-                            "message": type("M", (), {
-                                "content": json.dumps(body, ensure_ascii=False)})})]})
-        return Fake
-
-    orig = llm.client
-    llm.client = responder
-    try:
-        with profile_dir("# Кто мы\nБоты.", "## Бот записи\nЧто: запись и оплата\n"
-                         "<!-- заметка для себя -->"):
-            draft = asyncio.run(llm.draft_reply(ORDER, REAL))
-        assert len(draft) == cfg.reply_max_chars, "a draft nobody will read is trimmed"
-        assert seen["model"] == cfg.model_reply
-        system = seen["system"]
-        assert llm.REPLY_TEMPLATE in system, "the operators' template reaches the model whole"
-        for fixed in ("I'm Artem from Nightloom Development, a team of four developers",
-                      "The first piece is fixed-price, so you can judge the work before the rest.",
-                      "Artem · nightloom-dev.com"):
-            assert fixed in system, f"the fixed text is in the template ({fixed})"
-        assert "word for word" in system, "and the model is told to keep it"
-        assert "## Бот записи" in system, "a project it may mention comes from portfolio.md"
-        assert "заметка для себя" not in system, "and the file's notes stay out"
-        assert "Never ask what" in system, "no asking what the post already answers"
-        assert str(cfg.reply_max_chars) in system
-        assert REAL in seen["user"], "the client's own wording, where the detail is"
-        assert "FastAPI" in seen["user"], "and the parsed fields"
-        assert "@someclient" in seen["user"], "and who to greet"
-
-        with profile_dir("# Кто мы\nБоты."):
-            asyncio.run(llm.draft_reply(ORDER, REAL))
-        assert "leave the optional line out" in seen["system"], \
-            "no portfolio, no project to mention: the draft is still written"
-
-        # The detail the reply picks up can sit anywhere in a long brief, so
-        # the model sees the same window stage 2 reads, not a 2000-character cut.
-        brief = "Нужно мобильное приложение доставки. " + "Подробности требований. " * 130
-        assert len(brief) > 3000
-        asyncio.run(llm.draft_reply(ORDER, brief))
-        assert brief in seen["user"], "a long brief reaches the model whole"
-
-        body["reply"] = "   "
-        assert asyncio.run(llm.draft_reply(ORDER, REAL)) is None, "an empty draft is no draft"
-    finally:
-        llm.client = orig
-        llm._gates.clear()
-
-
-def test_draft_reply_never_holds_up_the_card():
-    """Delivery waits on the draft, so a provider that hangs must lose the race,
-    not the order."""
-    async def hang(model, messages, **kw):
-        await asyncio.sleep(5)
-
-    class Stuck:
-        class chat:
-            class completions:
-                create = staticmethod(hang)
-
-    orig_client, orig_timeout = llm.client, cfg.reply_timeout
-    llm.client, cfg.reply_timeout = lambda *_: Stuck, 0.05
-    try:
-        assert asyncio.run(llm.draft_reply(ORDER, REAL)) is None
-    finally:
-        llm.client, cfg.reply_timeout = orig_client, orig_timeout
-        llm._gates.clear()
-
-
-def test_draft_button_delivers_to_whoever_taps_it():
-    """A whole team reads a bound topic, so the draft is pulled, not pushed.
-
-    Routed through the real dispatcher: the filter, the callback data and the
-    three answers are the part that only breaks in production otherwise.
+    Routed through the real dispatcher: the filter and the order the handlers
+    are tried in are the part that only breaks in production otherwise.
     """
     from datetime import datetime
 
     from aiogram import Bot
-    from aiogram.exceptions import TelegramForbiddenError
     from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
-    order_id = store.insert_order(
-        "draft fixture", {"role": "Верстальщик", "reply": "Привет!"}, ["l"]
-    )
-    sent, answers = [], []
+    order_id = store.insert_order("stale button fixture", {"role": "Верстальщик"}, ["l"])
+    answers = []
 
     class FakeBot(Bot):
-        async def send_message(self, chat_id, text, **kw):
-            if chat_id == 999:  # never pressed /start, so the bot cannot write first
-                raise TelegramForbiddenError(method=None, message="bot was blocked")
-            sent.append((chat_id, text))
-
         async def __call__(self, method, request_timeout=None):
             answers.append(getattr(method, "text", None))  # answerCallbackQuery
             return True
 
     fake = FakeBot(token=os.environ["BOT_TOKEN"])
 
-    def tap(user_id: int, data: str) -> Update:
-        user = User(id=user_id, is_bot=False, first_name="Ops")
+    def tap(data: str) -> Update:
+        user = User(id=7, is_bot=False, first_name="Ops")
         chat = Chat(id=-1005555555555, type="supergroup")
         return Update(update_id=1, callback_query=CallbackQuery(
             id="1", from_user=user, chat_instance="ci", data=data,
@@ -220,9 +51,8 @@ def test_draft_button_delivers_to_whoever_taps_it():
         ))
 
     async def taps():
-        for update in (tap(7, f"reply:{order_id}"), tap(999, f"reply:{order_id}"),
-                       tap(7, "reply:424242")):
-            await bot.dp.feed_update(fake, update)
+        for data in (f"reply:{order_id}", "whatever"):
+            await bot.dp.feed_update(fake, tap(data))
         await fake.session.close()
 
     real, bot.bot = bot.bot, fake
@@ -231,11 +61,7 @@ def test_draft_button_delivers_to_whoever_taps_it():
     finally:
         bot.bot = real
 
-    assert len(sent) == 1 and sent[0][0] == 7, "the draft goes to the one who asked, in DM"
-    assert "<pre>Привет!</pre>" in sent[0][1]
-    assert answers[0] == "Черновик в личке."
-    assert "/start" in answers[1], "a team member who never started the bot is told why"
-    assert "не найден" in answers[2], "a pruned order fails politely, not with a traceback"
+    assert answers == ["Эта кнопка больше не работает."] * 2, answers
 
 
 def test_a_pitch_is_counted_once_under_the_order_s_feed_and_day():
@@ -254,8 +80,6 @@ def test_a_pitch_is_counted_once_under_the_order_s_feed_and_day():
     assert store.pitch(order_id, dict(mark, by=6)) is False and count() == 1, \
         "a second mark is not a second order written to"
     assert store.pitched(order_id)["by"] == 5, "and does not take the first one's place"
-    store.update_payload(order_id, dict(ORDER, source=feed, score={"n": 4}))
-    assert store.pitched(order_id)["by"] == 5, "a score landing does not wipe a person's mark"
     # What the day would be worked out as now no longer matters: a mark is
     # taken back off the row it went into.
     store.conn().execute("UPDATE orders SET created_at = ? WHERE id = ?",
@@ -285,7 +109,7 @@ def test_a_pitch_is_counted_once_under_the_order_s_feed_and_day():
 
 
 def test_pitch_button_marks_every_copy_and_answers_whoever_taps_it():
-    """Routed through the real dispatcher, like the draft: the filter, the
+    """Routed through the real dispatcher, like the stale button: the filter, the
     callback data, the answers and the edits of every copy of the card."""
     from datetime import datetime
 
@@ -422,22 +246,17 @@ def test_a_card_marked_while_its_copies_go_out_is_redrawn():
     assert all("📨 Отписано: Ops" in text for *_, text in edits), "every copy shows the mark"
 
 
-def test_draft_is_rendered_as_a_copy_block():
-    text = bot.render_draft({"role": "Верстальщик", "reply": "Привет!\n1. <b>Макет</b>?"})
-    assert "<pre>" in text and "Верстальщик" in text
-    assert "&lt;b&gt;Макет&lt;/b&gt;" in text, "a draft is text, never markup"
-
-
 def test_card_buttons():
     saved = bot.BOT_USERNAME
     try:
         bot.BOT_USERNAME = "orders_bot"
+        # A payload an older version stored with its drafted reply draws no
+        # button for it: there is nothing behind one now.
         buttons = bot._keyboard(42, dict(ORDER, reply="Привет!"), ["https://t.me/chat1/10"])
-        post, text, draft = buttons.inline_keyboard[0]
+        post, text = buttons.inline_keyboard[0]
         ref = bot.text_ref(42)
         assert post.url == "https://t.me/chat1/10"
         assert text.url == f"https://t.me/orders_bot?start={ref}"
-        assert draft.callback_data == "reply:42"
         assert re.fullmatch(r"text_42_[0-9a-f]{12}", ref), "signed, within Telegram's alphabet"
         assert bot.text_ref(43) != f"text_43_{ref.rsplit('_', 1)[1]}", "per order"
         only = bot._keyboard(42, ORDER, ["l"]).inline_keyboard[0]
@@ -458,8 +277,8 @@ def test_card_buttons():
 
 def test_vacancies_have_a_feed_of_their_own():
     """A staff vacancy in IT goes to the topics bound with /bind vacancies and
-    nowhere else — not the orders' feed, not a DM — without a score or a draft:
-    the team offers that employer a contractor, and neither is written for it."""
+    nowhere else — not the orders' feed, not a DM: the team offers that
+    employer a contractor."""
     import sqlite3
     import tempfile
 
@@ -483,31 +302,27 @@ def test_vacancies_have_a_feed_of_their_own():
         card = bot.render(dict(ORDER, title="Python-разработчик в офис", tier="v",
                                reject="vacancy"), [])
         assert card.startswith("💼 <b>Вакансия · Python-разработчик в офис</b>"), card
-        assert "Спорное" not in card and "без оценки" not in card
+        assert "Спорное" not in card
 
         source = "telegram:-1006"
-        sent, asked = [], []
+        sent = []
 
         async def fake_parse(context, candidate, about=""):
             data = dict(ORDER, title="Go-разработчик в штат", reject="vacancy", is_order=True,
                         description="Ищем Go-разработчика в штат, офис в Берлине, оклад.")
             return dict(data, tier=llm.tier(data, candidate))
 
-        async def never(*a, **kw):
-            asked.append(a)
-
         async def deliver(order_id, payload, links):
             sent.append(payload)
 
-        saved = llm.parse, llm.score_order, llm.draft_reply, notify.deliver
-        llm.parse, llm.score_order, llm.draft_reply, notify.deliver = \
-            fake_parse, never, never, deliver
+        saved = llm.parse, notify.deliver
+        llm.parse, notify.deliver = fake_parse, deliver
         try:
             asyncio.run(pipeline._handle(post(
                 source, "v1", "Hiring a Go developer, full-time, on-site in Berlin.", "l")))
         finally:
-            llm.parse, llm.score_order, llm.draft_reply, notify.deliver = saved
-        assert [p["tier"] for p in sent] == ["v"] and asked == [], "no score, no draft"
+            llm.parse, notify.deliver = saved
+        assert [p["tier"] for p in sent] == ["v"]
         today = store.day()
         counted = store.stats_between(today, today)[source]
         assert counted.get("vacancies") == 1 and "maybe" not in counted, counted
@@ -524,17 +339,15 @@ def test_vacancies_have_a_feed_of_their_own():
         async def refresh(order_id, payload, links):
             folded.append(order_id)
 
-        # The order's card asks for a score and a draft: not of a real provider.
-        saved = notify.deliver, notify.refresh, llm.score_order, llm.draft_reply
-        notify.deliver, notify.refresh, llm.score_order, llm.draft_reply = \
-            deliver, refresh, never, never
+        saved = notify.deliver, notify.refresh
+        notify.deliver, notify.refresh = deliver, refresh
         try:
             for tier, n in (("a", "v2"), ("v", "v3")):
                 asyncio.run(pipeline._publish(
                     dict(same, tier=tier, reject="vacancy" if tier == "v" else None),
                     post(source, n, text, f"l{n}"), dedup.fingerprint(text)))
         finally:
-            notify.deliver, notify.refresh, llm.score_order, llm.draft_reply = saved
+            notify.deliver, notify.refresh = saved
         assert [p["tier"] for p in sent] == ["v", "a"], "the order got a card of its own"
         assert len(folded) == 1 and store.get_order(folded[0])["payload"].count('"v"'), \
             "and the vacancy repost went onto the vacancy's card"
@@ -551,14 +364,13 @@ def test_vacancies_have_a_feed_of_their_own():
                         dev_evidence="Rust-разработчика", stack=["Rust"], client="@kazan_hr")
             return dict(data, tier=llm.tier(data, candidate))
 
-        saved = llm.parse, llm.score_order, llm.draft_reply, notify.deliver, notify.refresh
-        llm.parse, llm.score_order, llm.draft_reply, notify.deliver, notify.refresh = \
-            parse_by_turn, never, never, deliver, refresh
+        saved = llm.parse, notify.deliver, notify.refresh
+        llm.parse, notify.deliver, notify.refresh = parse_by_turn, deliver, refresh
         try:
             asyncio.run(pipeline._handle(post(source, "r1", words, "lr1")))
             asyncio.run(pipeline._handle(post("telegram:-1007", "r2", words, "lr2")))
         finally:
-            llm.parse, llm.score_order, llm.draft_reply, notify.deliver, notify.refresh = saved
+            llm.parse, notify.deliver, notify.refresh = saved
         assert [p["tier"] for p in sent[2:]] == ["v", "a"], \
             "a verbatim copy read as an order is not folded into the vacancy before stage 2"
 
@@ -705,7 +517,7 @@ def test_render():
         bot.source_titles = saved
     assert bot.render(dict(ORDER, title="Бот записи", role="x"), []).startswith("<b>Бот записи"), \
         "the task, and the role only on a card from before there was one"
-    looped = bot.render(dict(ORDER, title="бот " * 2000, score={"n": 4}), [])
+    looped = bot.render(dict(ORDER, title="бот " * 2000), [])
     assert looped.count("<b>") == looped.count("</b>"), "a runaway title never leaves <b> open"
     for odd in (1790700000000, "вчера", -5):
         assert "🕐" not in bot.render(dict(ORDER, posted_at=odd), []), odd

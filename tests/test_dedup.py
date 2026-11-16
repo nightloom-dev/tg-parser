@@ -140,17 +140,14 @@ def test_exact_repost_never_reaches_the_expensive_model():
         parsed.append(candidate)
         return dict(BOT_ORDER, tier="a", reject=None, is_order=True, client="@botclient")
 
-    async def fake_draft(payload, text):
-        return None
-
     async def fake_deliver(order_id, payload, links):
         delivered.append(order_id)
 
     async def fake_refresh(order_id, payload, links):
         edited.append(links)
 
-    saved = llm.parse, llm.draft_reply, notify.deliver, notify.refresh
-    llm.parse, llm.draft_reply = fake_parse, fake_draft
+    saved = llm.parse, notify.deliver, notify.refresh
+    llm.parse = fake_parse
     notify.deliver, notify.refresh = fake_deliver, fake_refresh
     try:
         def seen(msg_id):
@@ -161,7 +158,7 @@ def test_exact_repost_never_reaches_the_expensive_model():
         _age(delivered[0], 3600)
         asyncio.run(pipeline._handle(seen(2)))
     finally:
-        llm.parse, llm.draft_reply, notify.deliver, notify.refresh = saved
+        llm.parse, notify.deliver, notify.refresh = saved
 
     assert len(parsed) == 1, "an hour-old exact repost must not be parsed again"
     assert len(delivered) == 1, "and must not open a second card"
@@ -186,9 +183,6 @@ def test_a_repost_whose_card_cannot_be_edited_is_still_a_repost():
                     description="Бот записи в барбершоп с оплатой и напоминаниями.",
                     tier="a", reject=None, is_order=True, client="@barber")
 
-    async def nothing(*args, **kwargs):
-        return None
-
     async def fake_deliver(order_id, payload, links):
         delivered.append(order_id)
 
@@ -196,14 +190,14 @@ def test_a_repost_whose_card_cannot_be_edited_is_still_a_repost():
         edits.append(links)
         raise RuntimeError("telegram is down")
 
-    saved = llm.parse, llm.draft_reply, llm.score_order, notify.deliver, notify.refresh
-    llm.parse, llm.draft_reply, llm.score_order = fake_parse, nothing, nothing
+    saved = llm.parse, notify.deliver, notify.refresh
+    llm.parse = fake_parse
     notify.deliver, notify.refresh = fake_deliver, down
     try:
         asyncio.run(pipeline._handle(post(chat, "1", text, "https://t.me/c/71/1", "@barber")))
         asyncio.run(pipeline._handle(post(chat, "2", text, "https://t.me/c/71/2", "@barber")))
     finally:
-        llm.parse, llm.draft_reply, llm.score_order, notify.deliver, notify.refresh = saved
+        llm.parse, notify.deliver, notify.refresh = saved
 
     assert len(delivered) == 1 and len(parsed) == 1, "one card, one stage-2 bill"
     assert edits == [["https://t.me/c/71/1", "https://t.me/c/71/2"]], "the edit was tried"

@@ -63,10 +63,7 @@ no reject and no verbatim quote.
 or remote — is not work the team takes as it stands, but an employer looking
 for one is a client to offer a contractor. Its card opens with
 «💼 Вакансия» and goes to the topics bound with `/bind vacancies`, never to the
-orders' feed or a DM. It gets no score — the profile reads a staff role as 1/5
-— and no draft, but a check of its own before the card goes out (see
-[Order scoring](scoring.md#order-scoring)): a vacancy that is not remote, not in our
-stack or closed to Ukraine and Czechia reaches nobody. With no such topic bound it is stored and counted and goes
+orders' feed or a DM. With no such topic bound it is stored and counted and goes
 nowhere: `/status` says so, and the admins get a DM about it once a day. Putting `vacancy` back in `DROP_REASONS` turns
 what stage 1's prompt says of vacancies back to what it was — always no — so
 stage 2 is not billed for them either. Dedup keeps to one side

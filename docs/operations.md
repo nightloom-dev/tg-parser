@@ -6,8 +6,8 @@
 read, judged and stored, but cards, card edits, the recap and alerts go to the
 log instead of Telegram. Commands still answer, and `/status` shows it on top.
 
-The models are `MODEL_CHEAP`, `MODEL_SMART` and, optionally, `MODEL_SCORE` and
-`MODEL_REPLY`. Each is one model on `LLM_BASE_URL`, as it always was, or a
+The models are `MODEL_CHEAP` and `MODEL_SMART`, one for each stage. Each is
+one model on `LLM_BASE_URL`, as it always was, or a
 chain of free models with a paid one behind them — see
 [models and providers](llm.md#models-and-providers). Before trusting a new model with
 the posts, `scripts/llmprobe.py` tries it.
@@ -17,6 +17,13 @@ the posts, `scripts/llmprobe.py` tries it.
 > external_id)`, carrying every existing row over. Nothing is replayed into the
 > feed and yesterday's numbers survive. It runs once, automatically — but take a
 > copy of the database first, as with any migration.
+
+> **An `.env` from the team's feed** may still set `SCORE_TIERS`, `SCORE_MIN`,
+> `SCORE_TIMEOUT`, `MODEL_SCORE`, `VACANCY_CHECK`, `REPLY_TIERS`,
+> `REPLY_TIMEOUT`, `REPLY_MAX_CHARS`, `MODEL_REPLY`, `PROFILE_DIR` or
+> `LLM_HEDGE_AFTER`. Nothing reads them any more (`config.REMOVED`): the start
+> logs one warning naming the ones it found, rather than stop over lines that
+> do nothing, and they can be taken out at leisure.
 
 ## Deployment
 
@@ -140,7 +147,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `stage1` | the model that answered, the prompt's version, which batch, its size and the post's place in it; `fallback` when stage 1 could not answer and passed the batch through, `struck_out` when it kept failing on this post alone |
 | `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `reject`, the verbatim `dev_evidence`, the tier and the fields |
 | `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
-| `score`, `reply` | a new order's score and draft as asked: the model, the prompt's version, the answer (the score's as the model gave it and as the card shows it, `held` included; the draft's text) — all null when the call got no answer, and no key at all when the tier is not scored or drafted. A vacancy's check goes under `score` |
+| `score`, `reply` | older rows only: what an older version asked a model about a new order after stage 2. Nothing is asked after stage 2 now, and nothing is written here |
 | `card` | where the card went: how many group topics and DMs have it, and `dry_run`. `order` says the order was stored; none of either is a card nobody saw |
 | `tries`, `note` | attempts without a verdict, and the last error |
 
@@ -155,7 +162,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `unparsed` | stage 2 struck out on it; still tried every 6 hours |
 | `dup` | folded into an order already sent |
 | `order` | a new order; `order_id`, and the tier in `stage2` |
-| `hidden` | a new order stored with no card: its score under `SCORE_MIN`, or a vacancy that failed its check; why in `note` |
+| `hidden` | older rows only: a new order an older version's filter stored with no card; why in `note` |
 | `blocked` | its author was blocked with «Блок» or `/block`: stopped at the sink, or dropped on its way through the pipeline; the key in `note` |
 | `gave_up`, `unreadable` | a week in the queue without a verdict, or a queued row that could not be read back |
 
@@ -164,8 +171,8 @@ still in `pending`; the self-check holds the pipeline to that through a
 provider that fails at random and three restarts. The prompt's version is a
 hash of its text, so the same post read before and after an edit says what
 the edit did; the `prompts` table keeps the text behind every version a model
-has answered under — stage 1's depends on `DROP_REASONS`, the score's, the
-vacancy check's and the draft's on `profile/`, so the repo alone cannot say. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
+has answered under — stage 1's depends on `DROP_REASONS`, so the repo alone
+cannot say. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
 claim is kept 7 — and `0` keeps none; a row is never swept while its post is
 still queued. A write the database will not take is logged and costs the post
 nothing.

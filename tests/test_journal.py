@@ -197,24 +197,18 @@ def test_a_parse_with_nothing_in_it_still_makes_a_card():
     assert store.stats_between(today, today)[feed]["empty"] == 8, "and counts nothing again"
 
 
-def test_an_order_keeps_its_score_its_draft_and_where_its_card_went():
-    """The score and the draft as asked — model, prompt, answer — and the
-    topics and DMs the card reached: `order` alone says it was stored, not
-    that anybody saw it. Every prompt answered under keeps its text."""
+def test_an_order_keeps_where_its_card_went_and_no_model_is_asked_after_stage_2():
+    """The topics and DMs the card reached: `order` alone says it was stored,
+    not that anybody saw it. Every prompt answered under keeps its text. And
+    the two stages are the only calls an order costs: nothing is asked of a
+    model about it once stage 2 has read it."""
     feed = "journal:card"
-    texts = {"good": "нужен " + gibberish(301), "mute": "нужен " + gibberish(302)}
-    sent = []
+    texts = {"good": "нужен " + gibberish(301), "also": "нужен " + gibberish(302)}
+    sent, asked = [], []
 
     async def create(**kw):
-        system, user = kw["messages"][0]["content"], kw["messages"][1]["content"]
-        if system in (llm.CLASSIFY_PROMPT, llm.PARSE_PROMPT):
-            return judge(kw)
-        if gibberish(302) in user:
-            return answered("no JSON here")
-        if system == llm.score_prompt():
-            return answered(json.dumps({"fit": ["Python"], "gaps": [], "cases": [],
-                                        "stale": False, "score": 4}))
-        return answered(json.dumps({"reply": "Hi! Fixed price first."}))
+        asked.append(kw["messages"][0]["content"])
+        return judge(kw)
 
     async def deliver(order_id, payload, links):
         sent.append(order_id)
@@ -230,37 +224,24 @@ def test_an_order_keeps_its_score_its_draft_and_where_its_card_went():
         await _restart(worker)
 
     llm._remembered.clear()
-    # A 4 has a card here: the minimum is checked on its own, and this is
-    # about what the journal keeps of a card that went out.
-    saved = (notify.deliver, notify.refresh, cfg.score_tiers, cfg.reply_tiers, cfg.dry_run,
-             cfg.score_min)
-    notify.deliver, cfg.score_tiers, cfg.reply_tiers, cfg.dry_run, cfg.score_min = \
-        deliver, frozenset({"a"}), frozenset({"a"}), False, 4
+    saved = notify.deliver, notify.refresh, cfg.dry_run
+    notify.deliver, cfg.dry_run = deliver, False
     try:
         with provider(create), quick_pipeline():
             asyncio.run(go())
     finally:
-        (notify.deliver, notify.refresh, cfg.score_tiers, cfg.reply_tiers, cfg.dry_run,
-         cfg.score_min) = saved
+        notify.deliver, notify.refresh, cfg.dry_run = saved
 
-    good, mute = journalled(feed, "good"), journalled(feed, "mute")
-    assert good["outcome"] == mute["outcome"] == "order" and len(sent) == 2
-    score = good["score"]
-    assert score["model"] == cfg.model_score and score["prompt"] == llm._version(llm.score_prompt())
-    assert score["answer"]["score"] == 4 and score["result"]["n"] == 4, score
-    assert good["reply"] == {"model": cfg.model_reply, "prompt": llm._version(llm.reply_prompt()),
-                             "text": "Hi! Fixed price first."}, good["reply"]
-    assert good["card"] == {"topics": 1, "dms": 1}, good["card"]
-    assert mute["score"] == {"model": None, "prompt": None, "answer": None, "result": None}, \
-        "asked and never answered: said so, not left out"
-    assert mute["reply"]["text"] is None and mute["card"] == {"topics": 1, "dms": 1}, \
-        "the card went out without either"
+    good, also = journalled(feed, "good"), journalled(feed, "also")
+    assert good["outcome"] == also["outcome"] == "order" and len(sent) == 2
+    assert good["card"] == also["card"] == {"topics": 1, "dms": 1}, good["card"]
+    assert good["score"] is None and good["reply"] is None, "nothing asked, nothing kept"
+    assert set(asked) <= {llm.CLASSIFY_PROMPT, llm.PARSE_PROMPT}, \
+        "no model is asked anything about an order after stage 2"
+    assert asked.count(llm.PARSE_PROMPT) == 2, "stage 2 once per post, and that is the last call"
     kept = dict(store.conn().execute("SELECT version, text FROM prompts").fetchall())
     for name, text in llm.prompts().items():
-        if name == "vacancy":
-            continue  # no vacancy here to check
         assert kept.get(llm._version(text)) == text, f"the {name} prompt's text is kept"
-    assert llm.PROMPTS["classify"] in kept and llm.PROMPTS["parse"] in kept
 
 
 def test_no_post_is_lost_to_a_flaky_provider_and_restarts():

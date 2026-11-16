@@ -13,10 +13,9 @@ Tier decides which of the two a card reaches: a clean order goes to both, a
 doubtful one to private chats only, so the group feed stays readable without
 anything being thrown away.
 
-A card carrying a drafted reply gets a button instead of the draft itself: the
-text is long, and whoever taps it gets it in their own DM, so a shared feed does
-not turn into two messages per order for everyone. The message an order was read
-from is pulled the same way, through a button of its own.
+The message an order was read from is a button that pulls it into the DM of
+whoever taps it: the text is long, and a shared feed does not turn into two
+messages per order for everyone.
 
 «Отписал» is a button that writes: whoever wrote to the client says so,
 every copy of the card shows it, and /stats counts it under the order's feed —
@@ -73,7 +72,7 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, llm, logs, profile, registry, store
+from ..core import config, llm, logs, registry, store
 from ..core.config import cfg
 
 log = logging.getLogger(__name__)
@@ -190,12 +189,6 @@ REJECT_LABELS = {
 }
 
 
-# Stage 3's verdict, first thing on the card: it is what decides whether the
-# rest is worth reading.
-SCORE_MARKS = {5: "🟢", 4: "🟢", 3: "🟡", 2: "🟠", 1: "🔴"}
-# At or under this a card is a couple of lines and arrives without a sound:
-# still there to check the model against, not worth a buzz on arrival.
-QUIET_SCORE = 2
 # Past this many the stack line says how many more: the card is for deciding,
 # the whole list is in the text.
 STACK_SHOWN = 5
@@ -219,47 +212,14 @@ def _title(payload: dict) -> str:
     return str(payload.get("title") or payload.get("role") or "Заказ")[:200]
 
 
-def _quiet(payload: dict) -> bool:
-    n = (payload.get("score") or {}).get("n")
-    return isinstance(n, int) and n <= QUIET_SCORE
-
-
 def _head(payload: dict) -> str:
-    """The score and what the order is: the line a notification shows."""
+    """What the order is: the line a notification shows."""
     title = html.escape(_title(payload))
     if payload.get("tier") == "v":
         # Why it came to a private chat and not the vacancies' topic.
         market = f"{html.escape(str(m))} · " if (m := payload.get("market")) else ""
-        if payload.get("unjudged"):
-            market += "без проверки · "
         return f"💼 <b>Вакансия · {market}{title}</b>"
-    if score := payload.get("score"):
-        n = score.get("n")
-        # ⏳ next to the score it qualifies: at the end of a long title it
-        # wrapped onto a line of its own.
-        stale = " ⏳" if score.get("stale") else ""
-        return f"{SCORE_MARKS.get(n, '⚪')} <b>{html.escape(str(n))}/5{stale} · {title}</b>"
-    if payload.get("tier", "a") in cfg.score_tiers:
-        # Scored tiers always lead with a verdict; without one this card would
-        # read like it came from some other bot.
-        return f"⚪ <b>без оценки · {title}</b>"
     return f"<b>{title}</b>"
-
-
-def _why(score: dict) -> list[str]:
-    """Stage 3's reasons, a line each: what matched, then what did not — on
-    one line the two lists ran together on a phone. `summary` is what it
-    wrote before fit and gaps."""
-    e = lambda v: html.escape(str(v))  # noqa: E731
-    lines = []
-    if fit := score.get("fit"):
-        lines.append("✅ " + e(", ".join(map(str, fit))))
-    # What the facts held it back for first: the reason it is not a 5.
-    if gaps := list(dict.fromkeys([*score.get("held", ()), *score.get("gaps", ())])):
-        lines.append("❌ " + e(", ".join(map(str, gaps))))
-    if not lines and (summary := score.get("summary")):
-        lines.append(f"<i>{e(summary)}</i>")
-    return lines
 
 
 def _footer(payload: dict) -> str:
@@ -345,7 +305,7 @@ def _text_url(order_id: int | None) -> str:
 def render(
     payload: dict, links: list[str], mark: dict | None = None, ban: dict | None = None,
 ) -> str:
-    """The card. The post, its text and the draft are buttons: _keyboard.
+    """The card. The post and its text are buttons: _keyboard.
     `mark` is store.pitched(): whoever wrote to the client, under the footer;
     `ban` is store.blocked() of its author, under that."""
     e = lambda v: html.escape(str(v))  # noqa: E731
@@ -354,27 +314,20 @@ def render(
         reason = REJECT_LABELS.get(payload.get("reject"), NO_QUOTE)
         head.append(f"🤔 <i>Спорное: {e(reason)}</i>")
     if hidden := payload.get("hidden"):
-        # Only /last draws such a card: it never went to any chat.
+        # An order an older version stored and kept from every chat: only
+        # /last draws it, and says so.
         head.append(f"🙈 <i>Не доставлено: {e(hidden)}</i>")
-    score = payload.get("score") or {}
-    why = _why(score)
-    # A low score is a card to glance at, not to read: why, and who.
-    body, quote = list(why), []
-    if not _quiet(payload):
-        facts = [f"💰 {e(payload.get('budget') or 'не указан')}"]
-        if stack := payload.get("stack"):
-            more = f" +{len(stack) - STACK_SHOWN}" if len(stack) > STACK_SHOWN else ""
-            facts.append(f"🧩 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
-        body = [" · ".join(facts), *why]
-        if cases := score.get("cases"):
-            label = "Похожий кейс" if len(cases) == 1 else "Похожие кейсы"
-            body.append(f"📁 {label}: {e('; '.join(cases))}")
-        if flags := payload.get("red_flags"):
-            body.append("⚠️ " + e(" · ".join(map(str, flags))))
-        if desc := payload.get("description"):
-            quote = [f"<blockquote expandable>{e(_cut_units(str(desc), DESC_UNITS))}</blockquote>"]
-        if payload.get("title_only"):
-            quote.append(TITLE_ONLY_NOTE)
+    facts = [f"💰 {e(payload.get('budget') or 'не указан')}"]
+    if stack := payload.get("stack"):
+        more = f" +{len(stack) - STACK_SHOWN}" if len(stack) > STACK_SHOWN else ""
+        facts.append(f"🧩 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
+    body, quote = [" · ".join(facts)], []
+    if flags := payload.get("red_flags"):
+        body.append("⚠️ " + e(" · ".join(map(str, flags))))
+    if desc := payload.get("description"):
+        quote = [f"<blockquote expandable>{e(_cut_units(str(desc), DESC_UNITS))}</blockquote>"]
+    if payload.get("title_only"):
+        quote.append(TITLE_ONLY_NOTE)
     # The marks before the links: _clip drops lines from the end, and a card
     # with a long run of reposts must lose links before it loses who wrote.
     foot = [_footer(payload), _pitched(mark), _banned(ban)]
@@ -474,21 +427,18 @@ def _keyboard(
     order_id: int, payload: dict, links: list[str], mark: dict | None = None,
     ban: dict | None = None,
 ) -> InlineKeyboardMarkup | None:
-    """The post, its text and the draft: what a card is opened for, as buttons —
-    a thumb finds a button where it misses a link inside a line of text. Under
-    them, on a row of their own, «Отписал» and «Блок»: the ones pressed after,
+    """The post and its text: what a card is opened for, as buttons — a thumb
+    finds a button where it misses a link inside a line of text. Under them,
+    on a row of their own, «Отписал» and «Блок»: the ones pressed after,
     «Блок» only when the order knows its author.
 
-    The draft's callback data is just the order id: the text itself lives in the
-    payload and outlives a restart. Telegram refuses a whole message over one
-    button URL it does not like, so only a web link becomes one."""
+    Telegram refuses a whole message over one button URL it does not like, so
+    only a web link becomes one."""
     row = []
     if links and links[0].startswith(("https://", "http://")):
         row.append(InlineKeyboardButton(text="🔗 Пост", url=links[0]))
     if url := _text_url(order_id):
         row.append(InlineKeyboardButton(text="📄 Текст", url=url))
-    if payload.get("reply"):
-        row.append(InlineKeyboardButton(text="✍️ Черновик", callback_data=f"reply:{order_id}"))
     rows = [row] if row else []
     if order_id:
         # Green once somebody wrote: the one thing a teammate scrolling the
@@ -505,15 +455,6 @@ def _keyboard(
             ))
         rows.append(after)
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
-
-
-def render_draft(payload: dict) -> str:
-    """The draft as a code block: Telegram gives those a one-tap copy."""
-    return (
-        f"✍️ <b>Черновик ответа</b> — {html.escape(_title(payload))}\n"
-        f"<i>Сгенерирован по шаблону, перечитай перед отправкой.</i>\n\n"
-        f"<pre>{html.escape(str(payload.get('reply') or ''))}</pre>"
-    )
 
 
 def _cut_units(text: str, limit: int) -> str:
@@ -584,14 +525,16 @@ COUNTER_LABELS = (
     ("maybe", "спорных"),
     # Staff vacancies in IT, to their own topics: offered a contractor instead.
     ("vacancies", "вакансий"),
-    # Of the three above, the ones stored and sent nowhere: an order under
-    # SCORE_MIN, a vacancy that is not remote, ours and open to us.
+    # Of the three above, the ones an older version's filter stored and sent
+    # nowhere. Nothing counts it now; the days before still show it.
     ("hidden", "скрыто фильтром"),
     # Cards stage 2 filled in no title, stack or description for, made of the
     # post's own text instead (pipeline._from_text). Each is counted where its
     # card went too, or as a duplicate; a number that grows says the prompt
     # stopped filling those fields.
     ("empty", "пустых разборов"),
+    # The first messages an older version drafted for the cards. Nothing
+    # counts it now; the days before still show it.
     ("replies", "черновиков"),
     # Orders somebody pressed «Отписал» on, filed on the day the order came:
     # how many of this range's orders were worth writing to, not only found.
@@ -743,7 +686,7 @@ def _counts(title: str, rows: Iterable[tuple[str, object]]) -> InputRichBlockTab
 
 
 # What became of a post that reached no feed, each its own line under the
-# funnel: at the end of one long line they were lost. The score's minimum,
+# funnel: at the end of one long line they were lost. What an older filter hid,
 # reposts, blocked authors and the drop gate are by design; no verdict and no
 # delivery may be an order lost, and say so.
 OFF_FEED = ("hidden", "dupes", "blocked", "dropped")
@@ -1071,7 +1014,6 @@ def _destinations(tier: str = "a") -> list[tuple[int, int]]:
 
 async def _send(
     chat_id: int, thread_id: int, text: str, markup: InlineKeyboardMarkup | None = None,
-    silent: bool = False,
 ) -> Message | None:
     try:
         return await bot.send_message(
@@ -1079,7 +1021,6 @@ async def _send(
             message_thread_id=thread_id or None,
             link_preview_options=NO_PREVIEW,
             reply_markup=markup,
-            disable_notification=silent,
         )
     except TelegramRetryAfter as exc:
         # Bursty by nature, and worth a line each: a feed running ten minutes
@@ -1087,7 +1028,7 @@ async def _send(
         log.warning("throttled by Telegram on %s/%s, waiting %ss",
                     chat_id, thread_id, exc.retry_after)
         await asyncio.sleep(exc.retry_after + 1)
-        return await _send(chat_id, thread_id, text, markup, silent)
+        return await _send(chat_id, thread_id, text, markup)
     except TelegramForbiddenError:
         # Blocked, kicked, or the topic was deleted: stop trying forever.
         log.warning("dropping unreachable destination %s/%s", chat_id, thread_id)
@@ -1166,16 +1107,12 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     tier = payload.get("tier", "a")
     # A vacancy in Russia or Belarus (llm.PRIVATE_MARKETS) goes where tier b
     # goes, private chats only: the team offers it no contractor, and the
-    # vacancies' topic is read by all of it. So does a card whose score or
-    # check could not be had (`unjudged`, pipeline._complete): the topics get
-    # only what passed it, and the card is not lost for that.
-    private = (tier == "v" and payload.get("market")) or payload.get("unjudged")
+    # vacancies' topic is read by all of it.
+    private = tier == "v" and payload.get("market")
     route = "b" if private else tier
     markup = _keyboard(order_id, payload, links, mark, ban)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
-        if payload.get("reply"):
-            log.info("[dry-run] draft reply for order %s:\n%s\n", order_id, payload["reply"])
         return
     sent = 0
     # A card finished after a restart (pipeline._resume) may already be in some
@@ -1184,7 +1121,7 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     for chat_id, thread_id in _destinations(route):
         if (chat_id, thread_id) in already:
             continue
-        msg = await _send(chat_id, thread_id, text, markup, _quiet(payload))
+        msg = await _send(chat_id, thread_id, text, markup)
         if msg:
             store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
             sent += 1
@@ -1204,20 +1141,15 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
             "/bind vacancies in a topic" if route == "v" else
             "/start in private" if route == "b" else "/bind a topic or /start in private",
         )
-        if tier == "v" and (route == "v" or payload.get("market")):
+        if tier == "v":
             await _vacancies_unbound(private=route == "b")
-        elif payload.get("unjudged") and tier != "b":
-            # It would have reached a topic had the score answered: a card
-            # lost, so counted where losses are, and said to the admins.
-            store.bump(str(payload.get("source") or "unknown"), "failed")
-            await _unjudged_unbound()
 
 
 # The day the admins were last told cards have nowhere to go, per kind: the
 # vacancies' topic (False), the private chats a vacancy in PRIVATE_MARKETS goes
-# to (True), the private chats a card nobody could score goes to ("unjudged").
-# In memory: a restart may say it once more that day, which is cheaper than a column.
-_unbound_told: dict[bool | str, str] = {}
+# to (True). In memory: a restart may say it once more that day, which is
+# cheaper than a column.
+_unbound_told: dict[bool, str] = {}
 
 
 async def _vacancies_unbound(private: bool = False) -> None:
@@ -1237,20 +1169,6 @@ async def _vacancies_unbound(private: bool = False) -> None:
         "⚠️ <b>Вакансиям некуда идти</b>\nНи одна ветка не привязана через "
         "/bind vacancies: карточки вакансий сохраняются, но никуда не уходят.\n\n"
         "Привяжи ветку или верни vacancy в DROP_REASONS."
-    )
-
-
-async def _unjudged_unbound() -> None:
-    """A card the score or the check could not be had for, that reached
-    nobody: said to the admins once a day, like the vacancies above."""
-    if _unbound_told.get("unjudged") == (today := store.day()):
-        return
-    _unbound_told["unjudged"] = today
-    await alert(
-        "⚠️ <b>Карточкам без оценки некуда идти</b>\nМодель оценки не ответила, и такие "
-        "карточки уходят только в личку, а там никто не подписан: они сохраняются, но "
-        "никуда не уходят. /stats считает их как «не доставлено».\n\n"
-        "Напиши боту /start в личке."
     )
 
 
@@ -1365,33 +1283,6 @@ async def _answer(q: CallbackQuery, text: str, alert: bool = False) -> None:
         await q.answer(text, show_alert=alert)
     except TelegramBadRequest:
         log.info("tap %s answered too late: %s", q.data, text)
-
-
-@dp.callback_query(F.data.startswith("reply:"))
-async def cb_reply(q: CallbackQuery) -> None:
-    """The draft goes to whoever asked for it, privately.
-
-    A card in a bound topic is read by the whole team, but only one of them is
-    going to write to that client — so the draft is pulled, not pushed.
-    """
-    order_id = q.data.removeprefix("reply:")
-    row = store.get_order(int(order_id)) if order_id.isdigit() else None
-    payload = json.loads(row["payload"]) if row else {}
-    if not payload.get("reply"):
-        await q.answer("Черновик не найден — заказ уже выпал из базы.", show_alert=True)
-        return
-    try:
-        await bot.send_message(
-            q.from_user.id, render_draft(payload), link_preview_options=NO_PREVIEW
-        )
-    except TelegramForbiddenError:
-        await q.answer("Сначала напиши мне в личку /start.", show_alert=True)
-        return
-    except Exception:
-        log.exception("draft delivery to %s failed", q.from_user.id)
-        await q.answer("Не удалось отправить черновик, посмотри логи.", show_alert=True)
-        return
-    await q.answer("Черновик в личке.")
 
 
 @dp.callback_query(F.data.startswith(PITCH))
@@ -1529,6 +1420,14 @@ async def cb_ban(q: CallbackQuery) -> None:
         log.exception("order %s: the tapped card could not be redrawn", order_id)
 
 
+@dp.callback_query()
+async def cb_stale(q: CallbackQuery) -> None:
+    """A button no handler above takes: one an older version drew on cards
+    that are still in the chats. Answered, so the tap does not spin until
+    Telegram gives up on it; the next redraw of the card takes it away."""
+    await _answer(q, "Эта кнопка больше не работает.")
+
+
 PUBLIC_COMMANDS = (
     ("start", "подписаться на заказы"),
     ("stop", "не присылать заказы"),
@@ -1563,34 +1462,11 @@ def help_text(admin: bool) -> str:
         "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые, "
         "а вакансии в штат — только в ветки для вакансий.</p>",
     ]
-    if cfg.score_tiers:
-        marks = [
-            "✅ — что совпало, ❌ — что нет",
-            "⏳ — похоже, уже неактуален",
-            "⚪ — оценить не вышло" + (": такая карточка приходит только в личку"
-                                       if cfg.score_min > 1 else ""),
-        ]
-        if cfg.score_min <= QUIET_SCORE:
-            marks.append("заказы на 1–2 приходят короткой карточкой и без звука")
-        out += [
-            "<h4>Карточка</h4>",
-            "<p>Первая строка — оценка от 1 до 5 и суть заказа. Оценка — насколько "
-            "заказ подходит команде и актуален ли он ещё."
-            + (f" Приходят только заказы на {cfg.score_min}/5"
-               + (" и выше" if cfg.score_min < 5 else "")
-               + ": остальные бот хранит, но не присылает." if cfg.score_min > 1 else "")
-            + "</p>",
-            _ul(marks),
-        ]
-    if cfg.vacancy_check:
-        out.append("<p>Вакансии приходят, только если работа удалённая, по нашему стеку "
-                   "и открыта для Украины и Чехии.</p>")
     out += [
         "<h4>Кнопки под карточкой</h4>",
         _ul([
             "<b>🔗 Пост</b> — открывает заказ там, где его нашли",
             "<b>📄 Текст</b> — присылает в личку сообщение заказа целиком",
-            "<b>✍️ Черновик</b> — готовое первое сообщение клиенту",
             "<b>📨 Отписал</b> — нажми, когда написал(а) клиенту: на всех копиях "
             "карточки появится, кто и когда, а /stats посчитает, сколько заказов и "
             "откуда мы реально пытались взять. Нажал(а) по ошибке — нажми ещё раз",
@@ -2037,12 +1913,6 @@ def status_lines() -> list[str]:
     settings = [
         f"источники: {e(', '.join(cfg.sources))}",
         f"DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
-        f"черновики для тиров: {', '.join(sorted(cfg.reply_tiers)) or 'выключено'}",
-        f"оценка для тиров: {', '.join(sorted(cfg.score_tiers)) or 'выключено'}"
-        + (f" · в ленту от {cfg.score_min}/5 · кейсов в портфолио: {len(profile.cases())}"
-           if cfg.score_tiers else ""),
-        "проверка вакансий: " + ("удалёнка, наш стек, открыты для нас"
-                                 if cfg.vacancy_check else "выключена"),
         # The gate as it runs, which is llm's: an unknown word in DROP_REASONS
         # is ignored there, and showing it here would report a gate that is off.
         f"не доставляются: {e(', '.join(sorted(llm.DROP_REASONS))) or '—'}"
@@ -2062,10 +1932,7 @@ def status_lines() -> list[str]:
 
 
 # What each MODEL_* is for, in the words /status and /llm use.
-ROLE_TITLES = {
-    "MODEL_CHEAP": "stage 1", "MODEL_SMART": "stage 2",
-    "MODEL_SCORE": "оценка", "MODEL_REPLY": "черновик",
-}
+ROLE_TITLES = {"MODEL_CHEAP": "stage 1", "MODEL_SMART": "stage 2"}
 # A model's state at a glance, in the order a chain skips them: gone for good,
 # paused, failing, answering.
 LLM_MARKS = (("gone", "⛔"), ("paused", "⏸"), ("fails", "🟡"))
@@ -2077,8 +1944,8 @@ LLM_LEGEND = (
 
 def _llm_roles() -> list[tuple[list[str], list[str], str]]:
     """(roles, their variables, chain) for every role that runs. Roles on the
-    same chain are one entry: the score and the draft default to stage 2's, and
-    three identical lines would read as three sets of models."""
+    same chain are one entry: two identical lines would read as two sets of
+    models."""
     grouped: dict[str, tuple[list[str], list[str]]] = {}
     for var, spec in config.chains():
         roles, names = grouped.setdefault(spec, ([], []))

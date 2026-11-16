@@ -5,13 +5,8 @@ request per ~20 messages instead of one per message. Stage 2 re-reads only the
 survivors with their preceding messages, applies the strict criteria, and
 extracts fields. Whatever fails those criteria is tiered down, never dropped.
 
-Two more calls run only for orders that survived all of that and turned out to
-be new. `score_order` is stage 3: how well the order fits this team, 1 to 5,
-read against the profile in `core.profile`; only an order at SCORE_MIN or above
-gets a card (`judged`). `draft_reply` is the first message to send the client:
-the fixed template in REPLY_TEMPLATE, every slot filled from this particular
-order. A staff vacancy gets `check_vacancy` instead of a score: remote, open to
-where we work from, in our stack — or no card.
+Nothing else is asked of a model about an order once stage 2 has read it:
+what it parsed is what the card says.
 
 Every call runs on a chain of models (MODEL_* and config.links): free ones
 first, a stable paid one last. One that is rate-limited or down is skipped
@@ -36,7 +31,7 @@ from datetime import datetime
 import openai
 from openai import AsyncOpenAI
 
-from . import config, notify, profile, store
+from . import config, notify, store
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -45,8 +40,8 @@ _clients: dict[str, AsyncOpenAI] = {}
 
 # The last answer a _json_call got in this task: {"model": who served it,
 # "data": the object, as the caller goes on to shape it, "prompt": the version
-# of the system prompt it answered}. The journal reads it after classify,
-# parse, the score and the draft, which return only what the pipeline acts on. Per
+# of the system prompt it answered}. The journal reads it after classify and
+# parse, which return only what the pipeline acts on. Per
 # task, so two posts at stage 2 at once never read each other's; set to None
 # by whoever reads it before the call, so a call that got no answer leaves
 # nothing behind to be mistaken for one.
@@ -200,175 +195,6 @@ PRECEDING messages, and never the language it is written in: a foreign company \
 hiring remotely, posted in Russian, is not RU. A move away ("релокация из РФ") or \
 an exclusion ("кроме РФ") names the country it is not."""
 
-# The first message to the client, line for line. Operators own this block:
-# text outside <angle brackets> goes out word for word, each <slot> is filled
-# from the order, and its note says what goes there. A change of wording or of
-# who signs is a change here, not in the prompt below. No line continuations:
-# every line here is a line of the message.
-REPLY_TEMPLATE = """\
-Hi <name>! I'm Artem from Nightloom Development, a team of four developers. <Деталь из их поста и где такое обычно ломается или как бы сделали: 1–2 живые фразы.>
-<Необязательно: одна настоящая вещь по теме, одной фразой.> <Цифра, если пост просит цену; иначе: The first piece is fixed-price, so you can judge the work before the rest.>
-<Один вопрос, на который отвечают одной строкой.>
-
-Artem · nightloom-dev.com"""
-
-# The template fixes the shape; this says how to fill it. The one fact a slot
-# may add about the team comes from portfolio.md, the file stage 3 cites cases
-# from, so a draft never mentions a project the team has not done.
-REPLY_PROMPT = """\
-You write the first message an outsourcing team sends a client who just posted \
-the order below. It follows this template, line for line:
-
-{template}
-
-Text outside <angle brackets> is fixed: keep it word for word, and keep the \
-line breaks and the blank line before the signature where they are. Fill each \
-<slot> from THIS order; the client should feel it was written by someone who \
-read their post, not pasted.
-* <name> — the client's first name, when the post or the order's "client" \
-gives one: "Ivan Petrov", a sign-off "— Mike", "I'm Sarah". A handle only when \
-it plainly is a first name, and never with its "@" or "u/". No name: "Hi there!".
-* The detail, line 1 after the intro — one concrete thing from their post, in their own terms, and \
-where that kind of thing usually breaks or how we would build it. One or two \
-sentences, spoken rather than brochure: something only a person who read this \
-post could have written.
-* The real thing, line 2 first — optional. One sentence about a PORTFOLIO project that is \
-genuinely close to this order: what it does and its scale, in plain words. \
-Nothing close — leave the slot out rather than stretch one. A project whose own \
-note keeps it off the list for clients is never mentioned.
-* The figure, line 2 last — only when the post asks for a price, a rate or a quote: our \
-ballpark for the job as described, fixed-price, in the post's currency, one \
-number or a narrow range. Any other post gets the fixed sentence about the \
-first piece, word for word.
-* The question, line 3 — exactly one, answerable in one line: the thing the post leaves \
-open that most changes the estimate. Never ask what the post already answers \
-— that is the tell of a mass-sent reply.
-
-PORTFOLIO — the only projects the message may mention, one per "##" heading:
-{portfolio}
-
-Hard rules: no promised deadlines, no invented track record, no named past \
-clients, never claim a technology this order does not call for, no links other \
-than the signature, no emoji, no markdown. Plain text, under {max_chars} \
-characters. Write in the language of the client's message: in English the fixed \
-text is exactly the template's; in any other language it is translated \
-faithfully, with "Nightloom Development" and the signature line left as they \
-are. The parsed fields are in Russian for the team; they never decide the \
-language of the reply.
-
-Return JSON only: {{"reply": "<the message, newlines included>"}}"""
-
-# Stage 3. Stages 1 and 2 decide whether a post is an IT order at all; neither
-# knows who we are. This one does, and nothing else: the scale is anchored to
-# conditions the model can check, because without them nearly everything comes
-# back a 4, and what the team takes or refuses lives in the profile, not here.
-# Only an order at SCORE_MIN reaches the feed, so a 5 is a checklist, and the
-# facts it rests on come back as fields of their own: the code holds the number
-# to them (_held) rather than trust that the model held itself to every line.
-SCORE_PROMPT = """\
-You are the last check before an order reaches the people who answer it. The \
-stages before you already decided this is a real IT order; do not judge that \
-again. Your question is a different one: how well does it fit THIS team, and is \
-it still worth answering. Answer on a scale of 1 to 5, and be strict: a 5 is an \
-order we would answer today, and nothing less is.
-
-TEAM — who we are, what we build and with what, what we never take:
-{team}
-
-PORTFOLIO — projects we have done, one per "##" heading:
-{portfolio}
-
-THE SCALE. Pick the highest level whose every condition holds:
-5 — answer it now. All of these hold:
-  * the work is in a direction and a stack TEAM takes, and no part of it is \
-something TEAM never takes;
-  * the post states the scope of the work or lists its requirements: what to \
-build and what it must do, enough to estimate;
-  * it states a budget or a rate, and the work comes to at least ${budget_min} \
-at it;
-  * it was posted less than 24 hours before TODAY;
-  * it is written in {languages};
-  * nothing suggests the order is closed.
-4 — ours, but a condition for a 5 is missing: no budget or one under \
-${budget_min}, a vague scope, a post over a day old, another language.
-3 — doable: we could build it, but it is off our core — part of the stack is not \
-in TEAM, or the direction is one TEAM does not list — or it is ours with a real \
-risk: an unrealistic deadline, an unpaid test task.
-2 — unlikely: mostly a stack or a direction TEAM does not list, or a stale order.
-1 — no: anything TEAM says it never takes, a budget under ${budget_floor}, a post \
-over 3 days old, or an order that is clearly closed or filled.
-
-FRESHNESS. TODAY and POSTED are given. The order is stale when a deadline in it \
-has already passed, when it says the work is taken ("FILLED", "нашли", \
-"закрыто", "неактуально", "found someone", "closed"), or when an urgent task \
-("срочно", "сегодня", "ASAP") was posted days ago. A stale order scores 2 at most.
-
-Judge only by the order, TEAM and PORTFOLIO. Never assume a technology TEAM does \
-not list, never assume the client will pay more than stated, never read "DM me" \
-or "details in private" as a scope. A STAGE 2 FLAG, when there is one, is what \
-already made the order doubtful: weigh it against what TEAM says about it. The \
-language of a post never tells the client's country.
-
-TEAM may list what it takes in order of priority. When an order sits between two \
-levels, the rank of its direction decides: near the top of that list it takes the \
-higher level, near the bottom the lower one. The rank never moves an order further.
-
-Return JSON only, keys in this order — the facts and the reasons first, the \
-number last:
-{{
-  "fit":        ["what matches: direction, stack, domain"],
-  "gaps":       ["what does not match TEAM: direction, stack, budget, scope"],
-  "cases":      ["the exact '##' title of each close PORTFOLIO case, at most 2"],
-  "never":      null | "what TEAM never takes that this order is, in Russian, e.g. WordPress, оплата долей",
-  "scope":      true | false,
-  "budget_usd": null | 750,
-  "language":   "ISO 639-1 code of the language the post is written in, e.g. en",
-  "stale":      true | false,
-  "score":      1 | 2 | 3 | 4 | 5
-}}
-"scope" is true only when the post itself says what the work is: the thing to \
-build, or a list of requirements. A bare role, a stack alone or "details in DM" \
-is false. "budget_usd" is the amount the post states, in US dollars: a fixed \
-budget as it is, the lower end of a range, a rate as what it comes to for the \
-work the post describes (an hourly rate times the hours it names or the work \
-plainly takes, a monthly rate for one month); null when the post states no \
-amount, and never an amount it does not state. "fit" and \
-"gaps" are what the person reading the card sees as the reason for the score: in \
-Russian, two to four words each, at most three of each. "gaps" leaves out the \
-order's own red_flags — the card shows those already."""
-
-# The same last check for a staff vacancy, which is not scored: the team offers
-# that employer a contractor, and the profile reads a staff role as 1/5. Whether
-# its card goes out rests on three facts, each a field the code reads
-# (_vacancy): remote, open to where we work from, and our stack.
-VACANCY_PROMPT = """\
-You are the last check before a staff vacancy reaches a team of contractors, who \
-offer such employers to do the job as a contractor instead of a hire. The stages \
-before you already decided this is an IT vacancy; do not judge that again. That \
-it is a hire, full-time or part-time, is never held against it: that is the very \
-job the team offers to do as a contractor. Read it for three facts, against TEAM.
-
-TEAM — who we are, where we work from, what we build and with what:
-{team}
-
-Return JSON only:
-{{
-  "work":      "remote" | "hybrid" | "office" | "unknown",
-  "closed":    null | "what shuts us out, in Russian, e.g. только США, W-2, гражданство США",
-  "our_stack": true | false,
-  "fit":       ["what matches TEAM: direction, stack"],
-  "gaps":      ["what does not"]
-}}
-"work" is where the job is done, as the vacancy itself says: "remote" only for a \
-fully remote role, "hybrid" for an office some days a week, "unknown" when it \
-does not say. "closed" names what keeps out a contractor working from TEAM's \
-countries: remote from one other country only ("US only", W-2 or 1099, "UK \
-residents"), a citizenship or a security clearance asked for. An overlap of \
-working hours is not that. Null when nothing does. "our_stack" is true when the \
-role's main work is in a direction and a stack TEAM takes, and none of it is \
-something TEAM never takes. "fit" and "gaps" in Russian, two to four words each, \
-at most three of each."""
-
 def _version(prompt: str) -> str:
     return hashlib.blake2s(prompt.encode(), digest_size=4).hexdigest()
 
@@ -386,7 +212,7 @@ def _remember(system: str) -> str:
     """The version of `system`, its text kept for the journal. Never raises:
     bookkeeping, and the answer it is called after is already in. A write
     that fails is tried again on the next call — a version the journal names
-    whose text is lost cannot be rebuilt once profile/ has moved on."""
+    whose text is lost cannot be rebuilt once the prompt has moved on."""
     version = _version(system)
     if version not in _remembered:
         try:
@@ -399,47 +225,7 @@ def _remember(system: str) -> str:
                             exc_info=True)
     return version
 
-SCORE_LEVELS = config.SCORE_LEVELS
-# Whatever the model put in "score", a stale order is never read as worth answering.
-STALE_CAP = 2
-# What a 5 has to have that the code can hold the model to (_held), and what
-# makes a 1 whatever the model said. The money is in dollars, as "budget_usd"
-# comes back; a post's age runs from when it was posted to when it is scored.
-BUDGET_MIN_USD = 100
-BUDGET_FLOOR_USD = 20
-FRESH_FOR = 86400
-OLD_AFTER = 3 * 86400
-# The languages an order is read in, by the ISO 639-1 code stage 3 names.
-LANGUAGES = {"en": "English", "ru": "Russian", "uk": "Ukrainian", "cs": "Czech"}
-# What a model in the chain writes instead of the code it was asked for.
-_LANGUAGE_NAMES = {"english": "en", "russian": "ru", "ukrainian": "uk", "czech": "cs",
-                   "ua": "uk", "cz": "cs"}
-# When set, an order is scored as if it were read this many seconds after it
-# was posted rather than now: scripts/replay.py, whose captures are days old by
-# the time they are replayed, and every one of them would score 1 for its age.
-READ_AFTER: float | None = None
-# A vacancy's "work" as the reason its card is held back.
-WORK_HELD = {"hybrid": "гибрид", "office": "офис", "unknown": "удалёнка не указана"}
-# fit and gaps go on the card whole: a model that writes paragraphs gets cut.
-SCORE_REASONS = 3
-SCORE_REASON_CHARS = 60
-# What stage 3 and the draft are shown of stage 2's parse.
-ORDER_FIELDS = ("title", "stack", "budget", "description", "red_flags")
-
 REJECT_REASONS = ("not_dev", "vacancy", "ad", "self_promo", "digest", "no_task")
-
-# What made stage 2 doubt an order, in the words stage 3 is shown. Every reason
-# is here: which of them get delivered is DROP_REASONS. `vacancy` goes unused
-# while it is tier v, which is never scored.
-STAGE2_FLAGS = {
-    "not_dev": "the work may not be software development",
-    "vacancy": "a hire onto the client's own staff rather than an order",
-    "ad": "may be advertising rather than an order",
-    "self_promo": "may be a freelancer or a studio advertising themselves",
-    "digest": "several unrelated openings in one post",
-    "no_task": "money or urgency, but no stated deliverable",
-    None: "no fragment of the text names the concrete thing to build",
-}
 
 # Reasons that mean "not work we take": dropped outright, never delivered — by
 # default every one but `vacancy`, which is tier `v` and its own feed (see
@@ -490,8 +276,7 @@ def _flat(text: str) -> str:
 def tier(data: dict, haystack: str) -> str:
     """'a' for the clean feed, 'b' for everything doubtful, 'v' for a staff
     vacancy: the topics bound with /bind vacancies and nowhere else — the team
-    offers that employer a contractor instead of a hire. Never scored or drafted
-    for: SCORE_TIERS and REPLY_TIERS take only 'a' and 'b'.
+    offers that employer a contractor instead of a hire.
 
     Nothing is dropped here — stage 1 already runs recall-first, and a rejected
     message still goes to the operator's private chat. The verbatim quote is the
@@ -550,7 +335,7 @@ async def _health(exc: BaseException | None, gate: "_Gate", spec: str | None = N
         alarm.last = now
     await notify.alert(
         f"🚨 <b>LLM не отвечает</b> · {html.escape(gate.model)}\n"
-        f"{alarm.fails} ошибок подряд. {_what_waits(gate, spec)}\n\n"
+        f"{alarm.fails} ошибок подряд. {_what_waits(gate)}\n\n"
         f"<blockquote expandable>{html.escape(f'{type(exc).__name__}: {exc}'[:600])}"
         "</blockquote>\n\n"
         + _chain_note(spec)
@@ -580,20 +365,13 @@ def _alarm(gate: "_Gate", spec: str | None) -> "_Gate | _Alarm":
     return _alarms.setdefault(spec, _Alarm())
 
 
-def _what_waits(gate: "_Gate", spec: str | None = None) -> str:
-    """What the admins are told happens meanwhile — which depends on what the
-    model is for: the posts wait for the two stages, the cards do not wait for
-    the score or the draft."""
-    if (spec or gate.model) in (cfg.model_cheap, cfg.model_smart):
-        text = (
-            f"Разбор ждёт, сообщения не теряются: в очереди {store.pending_count()}. "
-            "Продолжу сам, как только LLM ответит."
-        )
-    else:
-        text = "Карточки уходят без оценки и черновика, пока модель не ответит."
-    if (spec or gate.model) == cfg.model_score and (cfg.score_min > 1 or cfg.vacancy_check):
-        # The score runs on stage 2's chain unless MODEL_SCORE says otherwise.
-        text += " Карточки без оценки или проверки идут только в личку, не в ветки."
+def _what_waits(gate: "_Gate") -> str:
+    """What the admins are told happens meanwhile. Every call is one of the two
+    stages, so it is always the same: the posts wait in the queue."""
+    text = (
+        f"Разбор ждёт, сообщения не теряются: в очереди {store.pending_count()}. "
+        "Продолжу сам, как только LLM ответит."
+    )
     if gate.resume_at is not None:
         at = datetime.fromtimestamp(gate.resume_at, config.tz())
         when = f"{at:%H:%M}" if at.date() == datetime.now(config.tz()).date() else f"{at:%d.%m %H:%M}"
@@ -757,7 +535,7 @@ class _Gate:
     """One model's standing with its provider.
 
     Per model, because limits are: a free model's daily cap says nothing about
-    the paid one the score runs on, and one model's outage must not pause the
+    the paid one stage 2 runs on, and one model's outage must not pause the
     others. And per provider: the same model on two providers is two limits.
     `answered` counts usable answers, ever — the evidence that a request which
     keeps failing is failing on its own (see _request).
@@ -983,29 +761,8 @@ def _refused(gate: _Gate, exc: BaseException, probe: bool) -> None:
                 gate.model, gate.refusals, wait)
 
 
-def _reserve_up(chain: tuple[config.Link, ...], refused: dict, now: float) -> bool:
-    """Whether the last link could take this request now. Half a budget is
-    kept for it only then: a reserve out of credits used to keep it all the
-    same, and the free models in front, up and idle, never got the request."""
-    return chain[-1] not in refused and _usable(_gate(chain[-1]), now)
-
-
-def _open(chain: tuple[config.Link, ...], refused: dict, free_until: float | None,
-          now: float, busy: frozenset | set = frozenset()) -> list[config.Link]:
-    """The links this request may still go to: not the ones that refused it or
-    are asked it already (see _race), and not the free ones once their half of
-    a budget is spent — while the reserve it is kept for can take it. Nor,
-    within that half, the reserve while a free model is still out with the
-    request: it is paid, and asked only once the free ones are."""
-    closed = free_until is not None and now >= free_until and _reserve_up(chain, refused, now)
-    held = free_until is not None and now < free_until and bool(set(busy) - {chain[-1]})
-    return [one for one in chain if one not in refused and one not in busy
-            and (not closed if one != chain[-1] else not held)]
-
-
 async def _pick(
-    chain: tuple[config.Link, ...], avoid: frozenset, refused: dict, free_until: float | None,
-    patience: list, busy: frozenset | set = frozenset(),
+    chain: tuple[config.Link, ...], avoid: frozenset, refused: dict, patience: list,
 ) -> tuple[config.Link | None, bool]:
     """The link a call goes to next, and whether it goes as the probe of a
     model that is down — then marked as probing, which the caller clears.
@@ -1019,12 +776,11 @@ async def _pick(
     A request some model has already refused waits only as long as the
     others were paused when it first had to, and LLM_RETRY_MIN on top — one
     try of each, not their whole outage, which would hold its post. `patience`
-    keeps that moment across the calls of one request; None then. `busy` is
-    the links another lane of the same request is waiting on (see _race).
+    keeps that moment across the calls of one request; None then.
     """
     while True:
         now = time.monotonic()
-        candidates = _open(chain, refused, free_until, now, busy)
+        candidates = [one for one in chain if one not in refused]
         if not candidates:
             return None, False
         ready = [one for one in candidates if _usable(_gate(one), now)]
@@ -1043,9 +799,6 @@ async def _pick(
             if now >= patience[0]:
                 return None, False
             until = patience[0] if until is None else min(until, patience[0])
-        if free_until is not None and now < free_until and candidates[0] != chain[-1]:
-            # The free ones close then, and the reserve may be the one to wait for.
-            until = free_until if until is None else min(until, free_until)
         changed = _change()
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(changed.wait(), None if until is None else max(0.0, until - now))
@@ -1068,15 +821,8 @@ def _count(chain: tuple[config.Link, ...], one: config.Link, resp: object) -> No
         log.warning("could not count a request to %s", one, exc_info=True)
 
 
-class _Idle(Exception):
-    """A lane of a hedged request with no model left to ask: every one the
-    request may still go to is out with another lane (see _race)."""
-
-
 async def _request(
-    spec: str, *, avoid: frozenset = frozenset(), free_until: float | None = None,
-    refused: dict | None = None, busy: set | None = None,
-    judge: Callable[[object, config.Link], None] | None = None, **kw,
+    spec: str, *, avoid: frozenset = frozenset(), **kw,
 ) -> tuple[object, config.Link]:
     """client().chat.completions.create along the chain `spec`, through each
     model's gate. The answer, and the link it came from.
@@ -1102,42 +848,22 @@ async def _request(
 
     `avoid` is the models this request would rather not have again (an answer
     with no JSON, see _json_call): tried after the rest, not never.
-    `free_until` ends the free models' share of a budget: past it, only the
-    last one is asked, and until then none of them may take longer — while
-    the reserve is there to take the rest (_reserve_up).
-
-    `refused`, `busy` and `judge` make this one lane of a hedged request
-    (see _race): what the request was refused and which models it is out
-    with are shared by the lanes, a model is never cut short for a reserve
-    that is asked alongside it anyway, and `judge` raises JSONDecodeError for
-    an answer that is no good — that model refused the request, and the lane
-    goes on to the next instead of handing the answer back.
     """
     chain = config.links(spec)
     started = {one: _gate(one).answered for one in chain}
-    refused = {} if refused is None else refused
+    refused: dict = {}
     patience: list = [None]
     streak = 0
     while True:
-        one, probe = await _pick(chain, avoid, refused, free_until, patience, busy or frozenset())
+        one, probe = await _pick(chain, avoid, refused, patience)
         if one is None:
-            if not refused:
-                raise _Idle()
+            # _pick gives up only on a request some model has refused.
             raise list(refused.values())[-1]
         gate = _gate(one)
-        provider = cfg.providers[one.provider]
         call = dict(kw, model=one.model)
         if not gate.json_mode:
             call.pop("response_format", None)
-        capped = False
-        if busy is not None:
-            busy.add(one)
         try:
-            if (free_until is not None and one != chain[-1] and busy is None
-                    and _reserve_up(chain, refused, time.monotonic())):
-                # The reserve keeps its half of the budget whatever this one does.
-                call["timeout"] = min(provider.timeout, max(1.0, free_until - time.monotonic()))
-                capped = call["timeout"] < provider.timeout
             resp = await client(one.provider).chat.completions.create(**call)
         except Exception as exc:
             if "response_format" in call and _no_json_mode(exc):
@@ -1146,11 +872,8 @@ async def _request(
                     gate.up()
                 log.warning("%s refuses response_format, asking it without: %.200s", one, exc)
                 continue
-            impatient = capped and isinstance(exc, openai.APITimeoutError)
-            if (not _outage(exc) or (not _certain(exc) and gate.answered > started[one])
-                    or impatient):
-                if one != chain[-1] and not impatient:
-                    # Too slow for one call's budget is not refusing it.
+            if not _outage(exc) or (not _certain(exc) and gate.answered > started[one]):
+                if one != chain[-1]:
                     _refused(gate, exc, probe)
                 if probe and isinstance(exc, openai.APIStatusError) and gate.refusals < _STALL_AFTER:
                     # The probe was answered, if only with a refusal. Not any
@@ -1172,16 +895,8 @@ async def _request(
             gate.up()
             gate.error, gate.gone, gate.gone_told = "", 0, False
             _count(chain, one, resp)
-            if judge is not None:
-                try:
-                    judge(resp, one)
-                except json.JSONDecodeError as exc:
-                    refused[one] = exc
-                    continue
             return resp, one
         finally:
-            if busy is not None:
-                busy.discard(one)
             if probe:
                 gate.probing = False
                 _changed()
@@ -1189,12 +904,10 @@ async def _request(
         if _permanent(failure):
             gate.gone = failure.status_code
         now = time.monotonic()
-        if busy or any(_usable(_gate(other), now)
-                       for other in _open(chain, refused, free_until, now, busy or frozenset())
-                       if other != one):
-            # Somewhere else to go — or another lane still waiting on its
-            # model: this model's trouble costs the call nothing, and is only
-            # news when it will not pass by itself.
+        if any(_usable(_gate(other), now)
+               for other in chain if other not in refused and other != one):
+            # Somewhere else to go: this model's trouble costs the call
+            # nothing, and is only news when it will not pass by itself.
             gate.fails += 1
             log.warning(
                 "%s unavailable for %.0fs, the next model takes it: %s: %.300s",
@@ -1212,73 +925,6 @@ async def _request(
             streak += 1
             if streak >= _STALL_AFTER:
                 raise Stalled(f"{type(failure).__name__}: {failure}") from failure
-
-
-async def _race(
-    spec: str, after: float, *, avoid: frozenset, free_until: float | None,
-    judge: Callable[[object, config.Link], None], **kw,
-) -> tuple[object, config.Link]:
-    """_request for a call with a deadline: a model that has not answered in
-    `after` seconds is left to go on, and the request goes to the next one as
-    well — a lane each, sharing what the request was refused and which models
-    it is out with, so no model is asked it twice. The first answer `judge`
-    lets through wins, and the other lanes are called off.
-
-    The same score takes a free NIM model three seconds in the morning and a
-    minute in the evening. Asked one at a time, the first model to hang used
-    up the whole budget while the next one, idle, would have answered in four;
-    cutting each short instead would lose the ones that are slow but working.
-    The reserve joins the moment the free half of the budget is spent, however
-    long ago the last lane started. A lane that runs out of models ends; when
-    the last one does with a model still open — paused, say — another starts
-    and waits for it, as a lone request would. Stalled from a lane ends it all
-    once no other is left, as it would a request asked one model at a time.
-    """
-    chain = config.links(spec)
-    refused: dict = {}
-    busy: set = set()
-    lanes: set[asyncio.Task] = set()
-    last: BaseException | None = None
-    # When the last lane started, and when to look for the next one to start:
-    # `after` on, and `after` again whenever there was nothing to start.
-    begun = check = 0.0
-
-    def lane() -> None:
-        nonlocal begun, check
-        begun = time.monotonic()
-        check = begun + after
-        lanes.add(asyncio.ensure_future(_request(
-            spec, avoid=avoid, free_until=free_until, refused=refused, busy=busy, judge=judge, **kw,
-        )))
-
-    lane()
-    try:
-        while True:
-            now = time.monotonic()
-            wake = min(check, free_until) if free_until is not None and now < free_until else check
-            done, _ = await asyncio.wait(lanes, timeout=max(0.0, wake - now),
-                                         return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                lanes.discard(task)
-                if (exc := task.exception()) is None:
-                    return task.result()
-                if not isinstance(exc, _Idle):
-                    last = exc
-            now = time.monotonic()
-            spare = _open(chain, refused, free_until, now, busy)
-            if not lanes:
-                if not spare or isinstance(last, Stalled):
-                    raise last if last is not None else _Idle()
-                lane()
-            elif now >= check or (free_until is not None and begun < free_until <= now):
-                if any(_usable(_gate(one), now) for one in spare):
-                    lane()
-                else:
-                    check = now + after
-    finally:
-        for task in lanes:
-            task.cancel()
-        await asyncio.gather(*lanes, return_exceptions=True)
 
 
 # A model that answers in prose, or wraps the object in ```json, is still
@@ -1352,7 +998,6 @@ _JSON_ATTEMPTS = cfg.llm_json_attempts
 
 async def _json_call(
     spec: str, system: str, user: str, *, check: Callable[[dict], bool] | None = None,
-    budget: float | None = None,
 ) -> dict:
     """One JSON object from the chain `spec`, shaped the way `check` wants it.
 
@@ -1363,14 +1008,8 @@ async def _json_call(
     will not do it the second time either. Stalled is raised at once: the
     stage looks down, and the post is better off set aside than held here
     (see pipeline._setback).
-
-    `budget` is the time the caller gives the whole call. Half of it is kept
-    for the last model in the chain, so a free one that hangs cannot use it up,
-    and the models are asked in a race (_race) unless LLM_HEDGE_AFTER is 0.
     """
     chain = config.links(spec)
-    free_until = time.monotonic() + budget / 2 if budget and len(chain) > 1 else None
-    hedge = cfg.llm_hedge_after if free_until is not None else 0.0
     avoid: set[config.Link] = set()
     last: Exception | None = None
     blame = chain[-1]
@@ -1398,26 +1037,13 @@ async def _json_call(
             served_by, attempt + 1, _JSON_ATTEMPTS, exc.msg, exc.doc,
         )
 
-    def judge(resp: object, one: config.Link) -> None:
-        # In a race a model whose answer is no good has refused the request,
-        # and the lanes still out go on rather than be called off for it.
-        try:
-            parsed(resp)
-        except json.JSONDecodeError as exc:
-            no_json(one, _served(one, resp), exc)
-            raise
-
     for attempt in range(_JSON_ATTEMPTS):
         # Named before the call: httpx raises JSONDecodeError of its own when a
         # provider answers with a non-JSON body, and that lands in the handler
         # below with none of these assigned.
         one, served_by = None, spec
         try:
-            if hedge:
-                resp, one = await _race(spec, hedge, avoid=frozenset(avoid), free_until=free_until,
-                                        judge=judge, **ask)
-            else:
-                resp, one = await _request(spec, avoid=frozenset(avoid), free_until=free_until, **ask)
+            resp, one = await _request(spec, avoid=frozenset(avoid), **ask)
             served_by = _served(one, resp)
             data = parsed(resp)
         except Stalled:
@@ -1428,10 +1054,9 @@ async def _json_call(
             if one is not None:
                 blame = one
                 no_json(one, served_by, exc)
-            elif not hedge:
+            else:
                 log.warning("%s (attempt %d/%d) returned no JSON: %s: %.200r",
                             served_by, attempt + 1, _JSON_ATTEMPTS, exc.msg, exc.doc)
-            # A race that ends on one has said so already, model by model.
             continue
         except openai.APIError as exc:
             # Every model that could take this one request refused it, or
@@ -1542,353 +1167,16 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     # "found" outside the truncated window counts as not found — and without
     # the POSTED IN line, which is the same words on every post from a board.
     data["tier"] = tier(data, message)
-    # Ours to write, never the model's: a "market" of its own would route the
-    # card (notify.deliver) and head it, and a "score", a "check", a "reply",
-    # "hidden" or "unjudged" would stand for the call the pipeline makes, or
-    # decide where the card goes.
-    for key in ("market", "score", "check", "reply", "hidden", "unjudged"):
+    # Ours to write, never the model's: a "market" of its own would head the
+    # card, and "hidden" would mark the card as one nobody was sent
+    # (store._FOLDABLE).
+    for key in ("market", "hidden"):
         data.pop(key, None)
     if data["tier"] == "v" and (market := _market(data)):
         data["market"] = market
     return data
 
 
-def reply_prompt() -> str:
-    """The draft's system prompt, as it goes out now."""
-    return REPLY_PROMPT.format(
-        template=REPLY_TEMPLATE,
-        portfolio=profile.portfolio() or "(empty: leave the optional line out)",
-        max_chars=cfg.reply_max_chars,
-    )
-
-
-def score_prompt() -> str:
-    """Stage 3's system prompt, as it goes out now. The same string on every
-    call as long as the profile is unchanged, and it goes first: a provider
-    that caches prompt prefixes bills it once."""
-    names = list(LANGUAGES.values())
-    return SCORE_PROMPT.format(
-        team=profile.team() or "(empty)",
-        portfolio=profile.portfolio() or "(empty: judge by TEAM alone)",
-        budget_min=BUDGET_MIN_USD, budget_floor=BUDGET_FLOOR_USD,
-        languages=", ".join(names[:-1]) + " or " + names[-1],
-    )
-
-
-def vacancy_prompt() -> str:
-    """The vacancy check's system prompt, as it goes out now: the profile, and
-    the same string every time, like the score's."""
-    return VACANCY_PROMPT.format(team=profile.team() or "(empty)")
-
-
 def prompts() -> dict[str, str]:
     """Every system prompt as this process would send it now, by name."""
-    return {"classify": CLASSIFY_PROMPT, "parse": PARSE_PROMPT, "score": score_prompt(),
-            "vacancy": vacancy_prompt(), "reply": reply_prompt()}
-
-
-async def draft_reply(payload: dict, text: str) -> str | None:
-    """A ready-to-send first message to the client, or None.
-
-    Called once per *new* order, after dedup — a repost costs nothing here. The
-    model is given both the parsed fields and the original message: the fields
-    say what the task is, the raw text is where the client's own wording, their
-    name and the one question worth asking actually live. The shape is fixed by
-    REPLY_TEMPLATE; what goes into each slot is the model's call.
-    """
-    if not cfg.reply_tiers:
-        return None
-    # "client" too: the post's author when the text names nobody, and the
-    # template opens with the client's name.
-    order = {k: payload.get(k) for k in (*ORDER_FIELDS, "client")}
-    # Same window stage 2 reads: the detail the reply picks up and the question
-    # it must not ask can sit anywhere in a long brief.
-    user = (
-        f"ORDER (parsed):\n{json.dumps(order, ensure_ascii=False, indent=1)}\n\n"
-        f"ORIGINAL MESSAGE:\n{text[:4000]}"
-    )
-    try:
-        data = await asyncio.wait_for(
-            _json_call(cfg.model_reply, reply_prompt(), user, budget=cfg.reply_timeout),
-            cfg.reply_timeout,
-        )
-    except TimeoutError:
-        # Delivery waits on this call, so a hung provider must not hold the card.
-        log.warning("reply draft timed out after %ss", cfg.reply_timeout)
-        return None
-    except Exception:
-        log.exception("reply draft failed")
-        return None
-    draft = str(data.get("reply") or "").strip()
-    if not draft:
-        return None
-    log.info("reply draft: %d chars", len(draft))
-    return draft[:cfg.reply_max_chars]
-
-
-def _posted(at: int, now: datetime) -> str:
-    """POSTED as the model is shown it: the moment, and how long before TODAY."""
-    if not at:
-        return "unknown"
-    posted = datetime.fromtimestamp(at, now.tzinfo)
-    # From the timestamps, not `now - posted`: two datetimes sharing a tzinfo
-    # are subtracted as wall-clock times, an hour off across a DST change.
-    hours = max(0.0, (now.timestamp() - at) / 3600)
-    ago = f"{hours:.0f} h ago" if hours < 48 else f"{hours / 24:.0f} days ago"
-    return f"{posted:%Y-%m-%d %H:%M} ({ago})"
-
-
-def _level(raw: object) -> int | None:
-    """The score as one of 1..5, or None. A whole float and a number sent as a
-    string still count; True does not, though Python would call it 1."""
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, float) and raw.is_integer():
-        raw = int(raw)
-    if isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdigit():
-        raw = int(raw.strip())
-    return raw if isinstance(raw, int) and raw in SCORE_LEVELS else None
-
-
-def _cited(raw: object) -> list[str]:
-    """Portfolio cases the model named that portfolio.md actually has, spelled
-    the way portfolio.md spells them. At most two."""
-    known = {case.casefold(): case for case in profile.cases()}
-    found: list[str] = []
-    for item in raw if isinstance(raw, list) else []:
-        name = str(item).strip().lstrip("#").strip().strip("\"'«»").strip()
-        case = known.get(name.casefold())
-        if case and case not in found:
-            found.append(case)
-    return found[:2]
-
-
-def _reasons(raw: object) -> list[str]:
-    """fit or gaps as the card shows them: short strings, a few of them."""
-    items = (str(x).strip()[:SCORE_REASON_CHARS] for x in raw) if isinstance(raw, list) else ()
-    return [x for x in items if x][:SCORE_REASONS]
-
-
-async def score_order(payload: dict, text: str, posted_at: int = 0) -> dict | None:
-    """Stage 3: how well a new order fits the team, as {"n": 1..5, "fit": [str],
-    "gaps": [str], "cases": [str], "stale": bool, "held": [str]} — `held` is
-    why the facts kept it from a 5, or made it a 1. None when it could not be
-    scored — and then the card goes to private chats only (judged).
-
-    Called once per *new* order, before draft_reply — which is asked only for a
-    card the score lets out — and with the same contract: never raises,
-    whatever breaks — the provider, the answer, the profile on disk — and a
-    provider that hangs loses the score, not the order.
-    """
-    try:
-        return await asyncio.wait_for(_score(payload, text, posted_at), cfg.score_timeout)
-    except TimeoutError:
-        log.warning("score timed out after %ss", cfg.score_timeout)
-    except Exception:
-        log.exception("score failed")
-    return None
-
-
-async def _score(payload: dict, text: str, posted_at: int) -> dict | None:
-    """score_order without the guard. What can be checked here is not taken on
-    trust: the number has to be one of the five, the facts a 5 rests on hold it
-    back (_held), a stale order is capped whatever the model said, and a case
-    is kept only when portfolio.md has a heading by that name."""
-    now = datetime.now(config.tz())
-    if READ_AFTER is not None and posted_at > 0:
-        now = datetime.fromtimestamp(posted_at + READ_AFTER, config.tz())
-    head = [f"TODAY: {now:%Y-%m-%d %H:%M}", f"POSTED: {_posted(posted_at, now)}"]
-    if payload.get("tier") == "b":
-        head.append(f"STAGE 2 FLAG: {STAGE2_FLAGS.get(payload.get('reject'), STAGE2_FLAGS[None])}")
-    order = {k: payload.get(k) for k in ORDER_FIELDS}
-    # Same window stage 2 and the draft read.
-    user = (
-        "\n".join(head)
-        + f"\n\nORDER (parsed):\n{json.dumps(order, ensure_ascii=False, indent=1)}\n\n"
-        f"ORIGINAL MESSAGE:\n{text[:4000]}"
-    )
-    data = await _json_call(cfg.model_score, score_prompt(), user, budget=cfg.score_timeout)
-    n = _level(data.get("score"))
-    if n is None:
-        log.warning("score is not 1..5: %.100r", data.get("score"))
-        return None
-    cap, held, again = _held(data, payload, posted_at, now.timestamp())
-    stale = data.get("stale") in (True, "true")
-    if stale:
-        # Closed, or a deadline gone: about the order, whatever copy says it.
-        cap, again = min(cap, STALE_CAP), None
-    if cap >= cfg.score_min:
-        # The facts did not put it under the minimum: if it is hidden, the
-        # model's own number did, and another copy of it would score the same.
-        again = None
-    n = min(n, cap)
-    cases = _cited(data.get("cases"))
-    log.info("score %d/5%s, %d case(s)%s", n, " (stale)" if stale else "", len(cases),
-             f", held: {', '.join(held)}" if held else "")
-    return {"n": n, "fit": _reasons(data.get("fit")), "gaps": _reasons(data.get("gaps")),
-            "cases": cases, "stale": stale, "held": held, "again": again}
-
-
-# What a model writes for "nothing" when it was asked for null: the reason is
-# a word it chose, so a word that says there is none must not read as one.
-_NOTHING = frozenset({
-    "null", "none", "nil", "no", "n/a", "na", "false", "nothing", "-", "—",
-    "нет", "нету", "ничего", "отсутствует", "отсутствуют", "не применимо",
-    "нет ограничений", "без ограничений", "ограничений нет",
-})
-
-
-def _said(raw: object) -> str:
-    """A field the model fills with a reason or null, as the reason, or "". A
-    model writes its null in words often enough, and its reason as a list."""
-    if isinstance(raw, list):
-        raw = ", ".join(str(x).strip() for x in raw if x and str(x).strip())
-    word = raw.strip() if isinstance(raw, str) else ""
-    bare = word.strip(" .!;:\"'«»()").lower()
-    return "" if bare in _NOTHING else word[:SCORE_REASON_CHARS]
-
-
-# The first figure in a budget written as text, its separators and a "k" or
-# "тыс" after it included.
-_FIGURE = re.compile(r"(\d[\d.,]*)(k|к|тыс)?", re.IGNORECASE)
-# Groups of three after a separator: a thousands separator, whichever it is.
-_GROUPED = re.compile(r"\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*")
-
-
-def _usd(raw: object) -> float | None:
-    """budget_usd as a number of dollars, or None. A figure sent as text still
-    counts the way a person reads it — "$1,500", "1 500", "€1.500", "$5k",
-    "2.5k", the low end of "500–1000" — and True does not."""
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, str):
-        found = _FIGURE.search(raw.replace(" ", "").replace("\u00a0", ""))
-        if not found:
-            return None
-        digits = found.group(1).rstrip(".,")
-        if _GROUPED.fullmatch(digits):
-            value = float(re.sub(r"[.,]", "", digits))
-        elif "," in digits and "." in digits:
-            # The last one is the decimal point: 1,500.50 and 1.500,50 alike.
-            point = max(digits.rfind(","), digits.rfind("."))
-            value = float(re.sub(r"[.,]", "", digits[:point]) + "." + digits[point + 1:])
-        else:
-            value = float(digits.replace(",", "."))
-        raw = value * 1000 if found.group(2) else value
-    return float(raw) if isinstance(raw, int | float) and raw >= 0 else None
-
-
-def _language(raw: object) -> str:
-    """The ISO 639-1 code stage 3 named, however it named it: "en-US", "English"."""
-    code = str(raw or "").strip().lower().replace("_", "-").split("-")[0]
-    return _LANGUAGE_NAMES.get(code, code)
-
-
-def _held(data: dict, payload: dict, posted_at: int, now: float
-          ) -> tuple[int, list[str], str | None]:
-    """The highest score the facts allow, why it is no higher, and whether
-    another copy of the same order could do better.
-
-    1 for what is never answered: what the model itself named as never taken,
-    a post over OLD_AFTER, pay in rubles, a budget under BUDGET_FLOOR_USD. 4 for
-    an order short of a 5: no scope, a budget that is not there or is under
-    BUDGET_MIN_USD, a post over FRESH_FOR or of unknown age, a language not in
-    LANGUAGES. The budget has to be one stage 2 found in the text too: a figure
-    only stage 3 saw is a guess, and so is one it could not put in dollars.
-
-    The last is "age" when only the post's age held it back — a fresh copy of
-    the same words may pass — and "copy" when its scope or its budget did too,
-    which a reworded copy may add; None when anything about the order itself
-    did. A hidden order is no fold target for such a copy (store._FOLDABLE)."""
-    age = now - posted_at if posted_at > 0 else None
-    usd = _usd(data.get("budget_usd"))
-    budget = bool(payload.get("budget"))
-    # What the order is, whichever copy of it was read.
-    never = [x for x in (_said(data.get("never")),) if x]
-    if _RUBLES.search(str(payload.get("budget") or "")):
-        never.append("оплата в рублях")
-    if budget and usd is not None and usd < BUDGET_FLOOR_USD:
-        never.append(f"бюджет под ${BUDGET_FLOOR_USD}")
-    foreign = ([] if _language(data.get("language")) in LANGUAGES
-               else [f"язык: {_said(data.get('language')) or 'не определён'}"])
-    # What this copy lacks, which a fuller one may not.
-    copy = []
-    if data.get("scope") not in (True, "true"):
-        copy.append("нет объёма работ")
-    if not budget or usd is None:
-        copy.append("бюджет не назван")
-    elif usd < BUDGET_MIN_USD:
-        copy.append(f"бюджет под ${BUDGET_MIN_USD}")
-    # How long ago this copy was posted, which a fresher one was not.
-    old = age is not None and age > OLD_AFTER
-    late = ([f"старше {OLD_AFTER // 86400} дней"] if old
-            else ["время поста неизвестно"] if age is None
-            else ["пост старше суток"] if age >= FRESH_FOR else [])
-    again = None if never or foreign else "copy" if copy else "age" if late else None
-    if never or old:
-        # What makes it a 1 is all the card needs to say.
-        return 1, never + (late if old else []), again
-    held = copy + late + foreign
-    return (4 if held else 5), held, again
-
-
-async def check_vacancy(payload: dict, text: str) -> dict | None:
-    """The last check for a new staff vacancy, as {"ok": bool, "work": str,
-    "held": [str], "fit": [str], "gaps": [str]}: ok when it is remote, open to
-    where we work from and in our stack. None when it could not be checked —
-    and then the card goes to private chats only (judged).
-
-    The same contract as score_order: never raises, and a provider that hangs
-    loses the check, not the card."""
-    try:
-        return await asyncio.wait_for(_vacancy(payload, text), cfg.score_timeout)
-    except TimeoutError:
-        log.warning("vacancy check timed out after %ss", cfg.score_timeout)
-    except Exception:
-        log.exception("vacancy check failed")
-    return None
-
-
-async def _vacancy(payload: dict, text: str) -> dict | None:
-    """check_vacancy without the guard. The model reports the facts; whether
-    they let the card out is decided here."""
-    order = {k: payload.get(k) for k in ORDER_FIELDS}
-    user = (f"VACANCY (parsed):\n{json.dumps(order, ensure_ascii=False, indent=1)}\n\n"
-            f"ORIGINAL MESSAGE:\n{text[:4000]}")
-    data = await _json_call(cfg.model_score, vacancy_prompt(), user, budget=cfg.score_timeout)
-    work = str(data.get("work") or "").strip().lower()
-    if work not in ("remote", *WORK_HELD):
-        work = "unknown"
-    held = [WORK_HELD[work]] if work != "remote" else []
-    if closed := _said(data.get("closed")):
-        held.append(closed)
-    if data.get("our_stack") not in (True, "true"):
-        held.append("не наш стек")
-    log.info("vacancy check: %s", ", ".join(held) or "fits")
-    return {"ok": not held, "work": work, "held": held,
-            "fit": _reasons(data.get("fit")), "gaps": _reasons(data.get("gaps"))}
-
-
-def judged(payload: dict) -> bool | None:
-    """Whether a card clears the last check: True to deliver it, False to keep
-    it from every chat, None when the score or the check that decides could not
-    be had. A card judged None goes to private chats only (notify.deliver): the
-    feed gets nothing the check did not pass, and nothing is lost for it."""
-    if payload.get("tier") == "v":
-        if not cfg.vacancy_check:
-            return True
-        check = payload.get("check")
-        return bool(check.get("ok")) if isinstance(check, dict) else None
-    if payload.get("tier", "a") not in cfg.score_tiers or cfg.score_min <= 1:
-        return True
-    n = (payload.get("score") or {}).get("n")
-    return n >= cfg.score_min if isinstance(n, int) and not isinstance(n, bool) else None
-
-
-def held_back(payload: dict) -> str:
-    """Why judged() kept a card from every chat, for the card /last draws and
-    the journal: in Russian, a line."""
-    if payload.get("tier") == "v":
-        return ", ".join((payload.get("check") or {}).get("held") or []) or "не прошла проверку"
-    n = (payload.get("score") or {}).get("n")
-    return f"оценка {n}/5, в ленту идут от {cfg.score_min}/5"
+    return {"classify": CLASSIFY_PROMPT, "parse": PARSE_PROMPT}

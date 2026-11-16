@@ -336,9 +336,6 @@ def test_mail_topics_meet_the_same_gate_as_a_chat_message():
                     reject=None, is_order=True, client=None,
                     description="Перенести очередь self-hosted n8n на Redis и писать заказы в Postgres.")
 
-    async def nothing(*args, **kwargs):
-        return None
-
     async def fake_deliver(order_id, payload, links):
         cards.append((payload, links))
 
@@ -347,15 +344,13 @@ def test_mail_topics_meet_the_same_gate_as_a_chat_message():
         x_discourse_topic_id="55702", subject="[n8n Community] [Jobs] Automation agency",
         body="Check out my services: 200 workflows shipped, DM me.\n",
     ))
-    saved = llm.parse, llm.draft_reply, llm.score_order, notify.deliver
-    llm.parse, llm.draft_reply, llm.score_order, notify.deliver = (
-        fake_parse, nothing, nothing, fake_deliver
-    )
+    saved = llm.parse, notify.deliver
+    llm.parse, notify.deliver = fake_parse, fake_deliver
     try:
         asyncio.run(pipeline._handle(order))
         asyncio.run(pipeline._handle(promo))
     finally:
-        llm.parse, llm.draft_reply, llm.score_order, notify.deliver = saved
+        llm.parse, notify.deliver = saved
 
     assert read[0][0] == mail.FORUMS[0].about, "stage 2 is told which board it reads"
     assert read[0][1].startswith("Need help moving the n8n queue to Redis"), \

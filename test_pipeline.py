@@ -25,9 +25,6 @@ os.environ.update(
     ADMIN_IDS="7", LLM_API_KEY="x", DB_PATH=":memory:",
 )
 # Whatever the shell says, so the default is what gets checked.
-os.environ.pop("SCORE_TIERS", None)
-os.environ.pop("SCORE_MIN", None)
-os.environ.pop("VACANCY_CHECK", None)
 os.environ.pop("DROP_REASONS", None)
 
 import importlib  # noqa: E402
@@ -45,11 +42,9 @@ from src.tgparser.core import (  # noqa: E402, F401
     logs,
     notify,
     pipeline,
-    profile,
     registry,
     store,
 )
-from src.tgparser.core.config import cfg  # noqa: E402
 from src.tgparser.core.models import Post  # noqa: E402, F401
 from src.tgparser.delivery import telegram as bot  # noqa: E402, F401
 from src.tgparser.sources.hn import adapter as hn  # noqa: E402, F401
@@ -72,13 +67,6 @@ hn_store.install()
 # The spacing between requests to Reddit is real time. The tests that are about
 # it set their own; everywhere else it would only be minutes of sleeping.
 reddit.REQUEST_GAP = 0.0
-# Scoring is on out of the box, and every check that takes an order through the
-# pipeline would otherwise call the real provider with a fake key. The checks
-# that are about the score switch it back on; the default itself is checked
-# on the class, which this does not touch.
-cfg.score_tiers = frozenset()
-# The vacancy check too, for the same reason; the checks about it switch it on.
-cfg.vacancy_check = False
 
 # The shared fakes, and the one patch they make, before any area's module.
 import tests.helpers  # noqa: E402, F401

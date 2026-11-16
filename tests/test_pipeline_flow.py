@@ -252,9 +252,6 @@ def test_a_card_telegram_would_not_take_is_sent_later():
         attempts["parse"] += 1
         return dict(fresh, tier="a", reject=None, is_order=True)
 
-    async def fake_draft(payload, text):
-        return None
-
     async def flaky_deliver(order_id, payload, links):
         attempts["deliver"] += 1
         if attempts["deliver"] == 1:
@@ -268,9 +265,8 @@ def test_a_card_telegram_would_not_take_is_sent_later():
         await _settle(lambda: not queued(feed))
         await _restart(worker)
 
-    saved = llm.classify, llm.parse, llm.draft_reply, notify.deliver, cfg.score_tiers
-    llm.classify, llm.parse, llm.draft_reply = fake_classify, fake_parse, fake_draft
-    notify.deliver, cfg.score_tiers = flaky_deliver, frozenset()
+    saved = llm.classify, llm.parse, notify.deliver
+    llm.classify, llm.parse, notify.deliver = fake_classify, fake_parse, flaky_deliver
     quiet = logging.getLogger("src.tgparser.core.pipeline")
     level = quiet.level
     quiet.setLevel(logging.CRITICAL)
@@ -278,7 +274,7 @@ def test_a_card_telegram_would_not_take_is_sent_later():
         with provider(None, retry_min=0.01, retry_max=0.02), quick_pipeline():
             asyncio.run(go())
     finally:
-        llm.classify, llm.parse, llm.draft_reply, notify.deliver, cfg.score_tiers = saved
+        llm.classify, llm.parse, notify.deliver = saved
         quiet.setLevel(level)
     assert len(sent) == 1 and attempts["deliver"] == 2, (sent, attempts)
     assert attempts["parse"] == 1, "the retry goes to the card, not back through stage 2"
@@ -293,7 +289,7 @@ def test_a_restart_goes_on_from_where_the_post_was():
     feed = "restart:feed"
     fresh = dict(ORDER, role="Инженер по восстановлению", stack=["sqlite"],
                  description="Нужно, чтобы бот переживал перезапуск на любом шаге.")
-    hang = {"parse": True, "score": True}
+    hang = {"parse": True, "deliver": True}
     sent, calls = [], Counter()
 
     async def fake_classify(texts):
@@ -306,17 +302,11 @@ def test_a_restart_goes_on_from_where_the_post_was():
             await asyncio.sleep(0.01)
         return dict(fresh, tier="a", reject=None, is_order=True)
 
-    async def fake_score(payload, text, posted_at=0):
-        calls["score"] += 1
-        while hang["score"]:
-            await asyncio.sleep(0.01)
-        return {"n": 5, "summary": "ядро", "cases": [], "stale": False}
-
-    async def fake_draft(payload, text):
-        return None
-
     async def fake_deliver(order_id, payload, links):
-        sent.append((order_id, payload.get("score", {}).get("n")))
+        calls["deliver"] += 1
+        while hang["deliver"]:
+            await asyncio.sleep(0.01)
+        sent.append(order_id)
 
     async def go():
         drain()
@@ -328,26 +318,22 @@ def test_a_restart_goes_on_from_where_the_post_was():
         await _settle(lambda: calls["parse"] == 2)
         assert calls["classify"] == 1, "stage 1 is not asked twice about the same post"
         hang["parse"] = False
-        await _settle(lambda: calls["score"] == 1)
+        await _settle(lambda: calls["deliver"] == 1)
         row = store.conn().execute("SELECT order_id FROM pending").fetchone()
         assert row and row["order_id"], "the order is written against the post it came from"
         worker = await _restart(worker)  # stopped with the order stored and no card sent
-        hang["score"] = False
+        hang["deliver"] = False
         await _settle(lambda: store.pending_count() == 0)
         await _restart(worker)
 
-    saved = (llm.classify, llm.parse, llm.score_order, llm.draft_reply, notify.deliver,
-             cfg.score_tiers)
-    llm.classify, llm.parse, llm.score_order, llm.draft_reply = (
-        fake_classify, fake_parse, fake_score, fake_draft)
-    notify.deliver, cfg.score_tiers = fake_deliver, frozenset({"a"})
+    saved = llm.classify, llm.parse, notify.deliver
+    llm.classify, llm.parse, notify.deliver = fake_classify, fake_parse, fake_deliver
     try:
         with quick_pipeline():
             asyncio.run(go())
     finally:
-        (llm.classify, llm.parse, llm.score_order, llm.draft_reply, notify.deliver,
-         cfg.score_tiers) = saved
-    assert len(sent) == 1 and sent[0][1] == 5, f"the card went out once, scored: {sent}"
+        llm.classify, llm.parse, notify.deliver = saved
+    assert len(sent) == 1, f"the card went out once: {sent}"
     today = store.day()
     counts = store.stats_between(today, today)[feed]
     assert counts["cheap"] == counts["passed"] == counts["smart"] == counts["orders"] == 1, counts
