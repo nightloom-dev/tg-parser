@@ -23,7 +23,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
-from src.tgparser.core import facts, store, users
+from src.tgparser.core import facts, match, store, users
 from src.tgparser.core import niches as catalog
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, texts
@@ -759,8 +759,8 @@ def test_the_user_record_keeps_who_they_are():
 
 def test_users_see_their_commands_and_admins_theirs_too():
     names = [name for name, _ in bot.PUBLIC_COMMANDS]
-    assert names == ["start", "settings", "pause", "resume", "help", "stop"]
-    assert "me" not in names and not set(names) & {n for n, _ in bot.ADMIN_COMMANDS}
+    assert names == ["start", "settings", "me", "pause", "resume", "help", "stop"]
+    assert not set(names) & {n for n, _ in bot.ADMIN_COMMANDS}
 
     published = {}
 
@@ -788,3 +788,67 @@ def test_help_says_what_the_bot_does_in_russian():
         "a user is not shown what only admins can do"
     admin = bot.help_text(admin=True)
     assert "/status" in admin and "Блок" in admin and admin.startswith(text)
+
+
+# --- /me ---------------------------------------------------------------------
+
+def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
+    """The user's own numbers, as delivery and «Отписал» wrote them: cards by
+    section and niche, and the marks, for the last 7 and 30 days."""
+    reader = 6190
+    feed = "telegram:-1006190"
+    label = {n.key: f"{n.icon} {n.label}" for n in catalog.CATALOG}
+    dev = dict(MATCHED, title="Бот на aiogram", source=feed, niches={"dev": ["bots"]})
+    both = dict(dev, title="Лендинг с дизайном", niches={"dev": [], "design": []})
+    vacancy = dict(dev, title="Дизайнер в штат", tier="v", section="vacancy",
+                   niches={"design": []})
+    phone = Phone(reader)
+
+    def me() -> str:
+        (answer,) = phone.send("/me")
+        return answer
+
+    try:
+        assert texts.NOT_SET_UP in me(), "nothing to count before setup"
+        with card_readers(reader), patched(cfg, "dry_run", False):
+            assert "Карточек пока не было" in me()
+            orders = []
+            for n, payload in enumerate((dev, both, vacancy)):
+                orders.append(store.insert_order(f"me fixture {n} {payload['title']}",
+                                                 payload, ["l"]))
+                asyncio.run(bot.deliver(orders[-1], payload, ["l"]))
+            assert sorted(c for c, _, _ in flush() if c == reader) == [reader] * 3
+            settings = store.user(reader).settings
+            assert store.mark(orders[1], reader, True, match.counted(settings, both, "pitched"))
+            # Older days, written as delivery would have: one 10 days ago, in
+            # the month and not the week, and one 40 days ago, in neither.
+            for ago, n in ((10, 5), (40, 100)):
+                store.conn().executemany(
+                    "INSERT INTO user_days (user_id, day, kind, n) VALUES (?,?,?,?)",
+                    [(reader, store.day(-ago), kind, n)
+                     for kind in ("cards", "cards:order", "cards:niche:video")])
+            store.conn().commit()
+
+            lines = me().split("\n")
+            week = lines.index("<b>За 7 дней:</b> 3 карточки · 📨 отписал 1 раз")
+            assert lines[week + 1:week + 3] == [
+                "📝 Заказы 2 · 💼 Вакансии 1",
+                f"{label['dev']} 2 · {label['design']} 2",
+            ], lines
+            month = lines.index("<b>За 30 дней:</b> 8 карточек · 📨 отписал 1 раз")
+            assert lines[month + 1:month + 3] == [
+                "📝 Заказы 7 · 💼 Вакансии 1",
+                f"{label['dev']} 2 · {label['design']} 2 · {label['video']} 5",
+            ], lines
+            assert lines[0] == "📊 <b>Твоя лента</b>" and len("\n".join(lines)) < 600
+
+            store.mark(orders[1], reader, False)
+            assert "отписал 0 раз" in me(), "a mark taken back is taken off"
+            store.set_flag(reader, "paused", True)
+            assert "/resume" in me(), "and a paused feed says how to resume it"
+    finally:
+        store.conn().execute("DELETE FROM user_days WHERE user_id = ?", (reader,))
+        store.conn().execute("DELETE FROM marks WHERE user_id = ?", (reader,))
+        store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
+        store.conn().commit()
+        forget_users(reader)

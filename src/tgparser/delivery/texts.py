@@ -283,6 +283,41 @@ def order_gone(days: int) -> str:
     return f"Заказ не найден — в базе они живут {days} дн."
 
 
+# --- /me ---------------------------------------------------------------------
+
+# The ranges /me shows, in days, today included.
+ME_DAYS = (7, 30)
+
+
+def me_html(spans: list[tuple[int, dict[str, int]]], paused: bool = False) -> str:
+    """/me: for each (days, numbers) — store.user_numbers over those days —
+    the cards that came, by section and by niche, and how many times
+    «Отписал» was pressed. A line each, the counts first: read at a glance.
+    HTML."""
+    lines = ["📊 <b>Твоя лента</b>"]
+    if paused:
+        lines.append("⏸ Сейчас на паузе — карточки не приходят. Включить: /resume")
+    if not any(numbers.get("cards") for _, numbers in spans):
+        lines += ["", "Карточек пока не было: они приходят, как только появляется "
+                      "заказ или вакансия под твои настройки. Поменять их — /settings."]
+        return "\n".join(lines)
+    for days, numbers in spans:
+        cards, pitched = numbers.get("cards", 0), numbers.get("pitched", 0)
+        lines += ["", f"<b>За {days} {plural(days, 'день', 'дня', 'дней')}:</b> "
+                      f"{cards} {plural(cards, 'карточка', 'карточки', 'карточек')}"
+                      f" · 📨 отписал {pitched} {plural(pitched, 'раз', 'раза', 'раз')}"]
+        if not cards:
+            continue
+        sections = [f"{icon} {name} {numbers[f'cards:{key}']}"
+                    for key, (icon, name, _) in SECTIONS.items() if numbers.get(f"cards:{key}")]
+        lines.append(" · ".join(sections))
+        found = [f"{n.icon} {n.label} {numbers[f'cards:niche:{n.key}']}"
+                 for n in catalog.CATALOG if numbers.get(f"cards:niche:{n.key}")]
+        if found:
+            lines.append(" · ".join(found))
+    return "\n".join(lines)
+
+
 def plural(n: int, one: str, few: str, many: str) -> str:
     """The Russian form for `n`: 1 карточка, 2 карточки, 5 карточек."""
     n = abs(n)
@@ -299,6 +334,7 @@ def plural(n: int, one: str, few: str, many: str) -> str:
 COMMANDS = (
     ("start", "настроить ленту"),
     ("settings", "разделы, ниши, бюджет, страны"),
+    ("me", "сколько пришло карточек и сколько раз отписал"),
     ("pause", "поставить ленту на паузу"),
     ("resume", "снова присылать"),
     ("help", "что умеет бот"),

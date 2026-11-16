@@ -335,3 +335,9 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 - **M4: the recap still goes straight to every active user**, not through
   the outbox. — It is M5's to send it to admins only; until then it is one
   message per user a day.
+- **M4: `/me` shows the last 7 and 30 days, today included**: the cards, by
+  section and by niche, and how many times «Отписал» was pressed — one line
+  each, numbers first. A card counts under the post's niches that are the
+  user's own, so the niche lines can add up to more than the cards. The
+  numbers are `user_days`, written with each delivery and mark and never
+  pruned, so M5's product metrics read the same rows.

@@ -1,5 +1,5 @@
 """The user's side of the bot: /start and the setup it opens, /settings,
-/pause, /resume and /stop, the gate that turns a banned user away, and the one
+/me, /pause, /resume and /stop, the gate that turns a banned user away, and the one
 invitation the old feed's subscribers get.
 
 **Screens.** Setup is a walk of screens, one question each, edited in place:
@@ -481,6 +481,23 @@ async def cmd_settings(m: Message) -> None:
         await _send_screen(m, user, WIZARD, "hi")
         return
     await _send_screen(m, user, EDIT, "menu")
+
+
+@router.message(Command("me"))
+async def cmd_me(m: Message) -> None:
+    """The user's own numbers: the cards that came in the last week and month,
+    by section and niche, and how many times they pressed «Отписал»."""
+    if not _private(m):
+        await m.answer(texts.DM_ONLY)
+        return
+    user = store.user(m.from_user.id)
+    if user is None or not user.set_up:
+        await m.answer(texts.NOT_SET_UP)
+        return
+    today = store.day()
+    spans = [(days, store.user_numbers(user.id, store.day(1 - days), today))
+             for days in texts.ME_DAYS]
+    await m.answer(texts.me_html(spans, paused=user.paused or user.stopped))
 
 
 @router.message(Command("pause"))

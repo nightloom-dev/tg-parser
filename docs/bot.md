@@ -6,6 +6,7 @@
 |---|---|---|---|
 | `/start` | DM | anyone | a new user: the greeting and the setup; one who has set up: their settings and the menu, and the feed back on if `/stop` had stopped it |
 | `/settings` | DM | anyone | the menu: sections, niches and sub-niches, budget, countries — each changed on its own — and pause or resume; before setup, the setup |
+| `/me` | DM | anyone | their own numbers for the last 7 and 30 days: the cards that came, by section and by niche, and how many times they pressed «Отписал»; and that the feed is paused, if it is |
 | `/pause`, `/resume` | DM | anyone | no cards for now, settings kept / cards again (`/resume` undoes `/stop` too) |
 | `/stop` | DM | anyone | no cards at all, settings kept; `/start` or `/resume` brings them back |
 | `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, that it is free; plus the admin part if you are one |

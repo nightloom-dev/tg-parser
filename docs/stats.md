@@ -75,8 +75,9 @@ never pruned: `cards`, `cards:<section>` and `cards:niche:<niche>` for every
 card delivered to them, `pitched`, `pitched:<section>` and
 `pitched:niche:<niche>` for every «Отписал» they pressed, on the day of the
 tap. A card counts under the post's niches that are the user's own, or all
-of the post's when none are. `store.user_numbers` reads one user's,
-`store.all_user_numbers` everyone's together.
+of the post's when none are. `store.user_numbers` reads one user's — `/me`
+shows the last 7 and 30 days of them — and `store.all_user_numbers`
+everyone's together, for the owner's numbers to come.
 
 The models are counted the same way, under the process-wide key: an answer
 per model (`llm:<model>`, spelled as `MODEL_*` spells it), its tokens

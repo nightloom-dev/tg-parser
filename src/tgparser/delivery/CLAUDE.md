@@ -2,7 +2,7 @@
 
 `telegram.py` is the bot and the only output: every card, command answer,
 alert and recap goes out through it. `account.py` is the users' side of it —
-`/start` and the setup, `/settings`, `/pause`, `/resume`, `/stop`, the gate
+`/start` and the setup, `/settings`, `/me`, `/pause`, `/resume`, `/stop`, the gate
 that turns a banned user away, the old subscribers' invitation — on a router
 `telegram.py` includes, and imports nothing of `telegram.py`; `texts.py` is
 every word a user reads; `outbox.py` sends whatever is owed to users out of
