@@ -51,3 +51,63 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 ## Taken during implementation
 
 <!-- Agents: append below, one bullet per decision, newest last. -->
+
+- **M1: a removed setting still in `.env` warns and is otherwise ignored**
+  (`config.REMOVED`: the `SCORE_*`, `REPLY_*`, `MODEL_SCORE`, `MODEL_REPLY`,
+  `VACANCY_CHECK`, `PROFILE_DIR`, `LLM_HEDGE_AFTER` settings), one log line
+  naming them all, even when the old value was invalid (a `SCORE_MIN` of
+  "five" used to stop the start). — A deploy must not stop over a line the
+  operator has not got round to deleting. To make them fatal instead, raise
+  in `config.validate` where it warns.
+- **M1: the hedged race between models went with the score and the draft**
+  (`LLM_HEDGE_AFTER`). It only paid for calls with a deadline, which were
+  those two; stage 1 and stage 2 wait out a slow model as they always did. —
+  To bring a deadline back for a new per-order call, it is in the history of
+  `core/llm.py` before M1.
+- **M1: data an older version wrote stays readable, and nothing writes it**:
+  the journal's `score` and `reply` columns, the orders' score and reply
+  payload keys, the `hidden`, `replies` and `failed` counters (still labelled
+  in `/stats`), and the `🙈 Не доставлено` line `/last` draws on a hidden
+  order. — The production database keeps a week of orders and every counter;
+  nothing is dropped. Delete the labels once no day in range has them.
+- **M1: a button an older card carries that nothing handles any more (the
+  draft's) is answered «Эта кнопка больше не работает»**, by a catch-all
+  callback handler, and the `/start text_…` link on older cards is answered
+  that it no longer works and subscribes nobody. — A tap must not spin or
+  quietly subscribe someone. Remove both once no card older than M1 is in a
+  chat that matters.
+- **M1: `docs/order-scoring-plan.md` and `docs/scoring.md` were deleted; the
+  other design-history plans are left as written.** — They describe how the
+  code got here and are dated; scoring and the source-text link no longer
+  exist to be read about.
+- **M1: the stage prompts were changed only where a removal required it.** —
+  They still speak of "the team" and "work we take"; rewriting them for three
+  niches is M2's, measured with `scripts/eval.py`.
+- **M1: the `targets` table is left in an existing database with its rows and
+  is no longer created or read.** — Dropping it gains nothing and loses the
+  record of where the team's feed went. Drop it in a later migration if
+  wanted.
+- **M1: a staff vacancy hired in Russia or Belarus keeps its marker on the
+  card (`· РФ`, `· Беларусь`, `· в рублях`) and goes to every DM subscriber
+  like any other vacancy.** — It used to be kept out of the team's vacancies
+  topic; with no topics, the marker is all that is left. M4's country filter
+  is where to act on it.
+- **M1: with nobody subscribed, a card is stored and counted, the log names
+  `/start`, and the admins get one alert a day** (in memory, so a restart may
+  repeat it). — Silence otherwise looks exactly like a quiet day.
+- **M1: a DM that blocks the bot is unsubscribed on the spot and the admins
+  are told whose it was.** — The same as a gone destination before. With many
+  users it will be noise; M3 or M5 should turn it into a counter.
+- **M1: dedup keeps orders and vacancies apart, and a clean order is never
+  folded into a doubtful card** (`pipeline.FOLDS_INTO`: A into A, B into A or
+  B, V into V; the hash check before stage 2 folds into A only). — A repost
+  folded into a card nobody was sent would be lost. M4's sections and
+  per-user matching may want orders folded across tiers differently.
+- **M1: a doubtful card is journalled with `card.held = "doubtful"`, drawn by
+  `/last` as «🤔 Спорное — подписчикам не уходит», and `scripts/eval.py`
+  counts a tier-B answer as no delivery.** — The bot sends it to nobody, so
+  the eval measures what users get; recall figures from before M1 counted B as
+  delivered and are not comparable. To count B again, drop the
+  `UNSENT_TIERS` check in `eval._delivered`.
+- **M1: the daily recap still goes to every DM subscriber, with the whole
+  service's numbers.** — Unchanged from before; who gets which report is M5's.
