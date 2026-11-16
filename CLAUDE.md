@@ -17,6 +17,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `core/models.py`, `core/registry.py`, `__main__.py`, a new platform | [sources.md](docs/sources.md) |
 | `core/pipeline.py` | [pipeline.md](docs/pipeline.md), [the journal](docs/operations.md#the-journal) |
 | `core/llm.py` | [llm.md](docs/llm.md) + [pipeline.md](docs/pipeline.md) |
+| `core/niches.py`, `core/facts.py` | [pipeline.md](docs/pipeline.md), and [docs/product/](docs/product/) for what users pick |
 | `core/dedup.py` | [pipeline.md](docs/pipeline.md#reposts-and-duplicates) |
 | `core/store.py` | the doc of the table: [pipeline.md](docs/pipeline.md), [stats.md](docs/stats.md), [bot.md](docs/bot.md), [the journal](docs/operations.md#the-journal) |
 | `core/config.py`, `.env.example` | the doc of the setting's area |
