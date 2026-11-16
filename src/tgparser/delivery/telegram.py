@@ -6,10 +6,9 @@ not a source — the core reaches it through core.notify and never imports
 aiogram itself.
 
 Delivery goes to the direct chats of the users: whoever pressed /start and
-finished setting up (account.py, the user's side of the bot) and is not paused,
-stopped, banned or unreachable. Until cards are matched to each user's own
-settings, every order and every staff vacancy that passes the gates goes to
-every one of them. There are no group feeds: the product is a feed per person,
+finished setting up (account.py, the user's side of the bot), is not paused,
+stopped, banned or unreachable, and whose settings the post matches
+(core/match.py). There are no group feeds: the product is a feed per person,
 not one a team reads together.
 
 «Отписал» is a button that writes: whoever wrote to the client says so,
@@ -65,7 +64,7 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, facts, llm, logs, niches, registry, store
+from ..core import config, facts, llm, logs, match, niches, registry, store
 from ..core.config import cfg
 from . import account, texts
 
@@ -980,15 +979,12 @@ def _plain(node: object) -> str:
 
 # --- delivery ----------------------------------------------------------------
 
-def _destinations(payload: dict) -> list[tuple[int, int]]:
-    """(chat_id, thread_id) pairs a card goes to: a user's DM, thread 0.
-
-    For now every user who gets cards at all (store.active_users: set up, and
-    not paused, stopped, banned or unreachable), orders and staff vacancies
-    alike. This is where each post is to be held against each user's settings
-    (users.Settings, matched on the payload's facts): the one place that
-    decides who a card is for."""
-    return [(user.id, 0) for user in store.active_users()]
+def _destinations(payload: dict) -> list[int]:
+    """The users a card goes to, by id — which is also their DM's chat id:
+    every user who gets cards at all (store.active_users: set up, and not
+    paused, stopped, banned or unreachable) whose settings the post matches
+    (core/match.py). The one place that decides who a card is for."""
+    return [user.id for user in match.recipients(store.active_users(), payload)]
 
 
 async def _send(
@@ -1085,13 +1081,13 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     sent = 0
     # A card finished after a restart (pipeline._resume) may already be in some
     # of these: they keep the one they have rather than get a second.
-    already = {(r["chat_id"], r["thread_id"]) for r in store.list_deliveries(order_id)}
-    for chat_id, thread_id in _destinations(payload):
-        if (chat_id, thread_id) in already:
+    already = {r["chat_id"] for r in store.list_deliveries(order_id)}
+    for chat_id in _destinations(payload):
+        if chat_id in already:
             continue
-        msg = await _send(chat_id, thread_id, text, markup)
+        msg = await _send(chat_id, 0, text, markup)
         if msg:
-            store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
+            store.record_delivery(order_id, chat_id, 0, msg.message_id)
             sent += 1
     if sent and (store.pitched(order_id) != mark or _ban(payload) != ban):
         # Marked, or taken back, on a copy that went out while the rest were
@@ -1100,12 +1096,17 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         await refresh(order_id, payload, links)
     if sent:
         log.info("order %s (tier %s) sent to %d destination(s)", order_id, tier, sent)
-    elif not already:
+    elif not already and not store.active_users():
         # Everything upstream worked and the card went nowhere: with nobody
         # set up, silence looks exactly like "no orders today".
         log.warning("order %s (tier %s) reached no user — /start in private and set up",
                     order_id, tier)
         await _nobody_subscribed()
+    elif not already:
+        # Nobody's settings ask for it: a niche nobody follows, a budget under
+        # everyone's minimum — or no niche at all, which goes to nobody.
+        log.info("order %s (tier %s) matches no user's settings%s", order_id, tier,
+                 "" if match.niches_of(payload) else ": it has no niche")
 
 
 # The day the admins were last told cards have nowhere to go. In memory: a

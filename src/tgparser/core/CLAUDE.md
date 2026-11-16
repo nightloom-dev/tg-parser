@@ -33,6 +33,9 @@ The platform-neutral middle: everything between a source handing over a
   codes; the budgets and countries the screens offer; `allows(plan)`, the one
   place that decides what a plan allows. The settings contract the matching
   reads is its docstring.
+- `match.py` — who a post goes to: each user's settings held against its
+  facts, with no model asked; the posts that go to nobody whatever the
+  settings (`deliverable`); what a card counts as in a user's own numbers.
 - `facts.py` — what is read out of every post stage 2 lets through, checked:
   section, niches, the pay in dollars (a fixed table of rates), currency,
   country, a vacancy's company, format and place. Its docstring is the

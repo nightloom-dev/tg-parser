@@ -426,6 +426,12 @@ def everything() -> users.Settings:
                           niches={n.key: users.ALL for n in catalog.CATALOG})
 
 
+# What a post needs for a user who wants everything (`everything`) to be sent
+# it: an order in a niche of the catalog. A payload of a tier alone has no
+# niche, and goes to nobody.
+MATCHED = {"tier": "a", "section": "order", "niches": {"dev": []}}
+
+
 def forget_users(*user_ids: int) -> None:
     """Users gone from the shared database, as if they never pressed /start."""
     store.conn().executemany("DELETE FROM users WHERE user_id = ?", [(u,) for u in user_ids])

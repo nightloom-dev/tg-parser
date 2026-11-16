@@ -32,9 +32,9 @@ their own chat — so the admin commands are never advertised to a group.
 An admin who has never written to the bot has no chat to scope to; they get no
 menu until they do, which is the same reason alerts cannot reach them either.
 
-Cards go to the DMs of the users who get cards (below), every order and every
-staff vacancy alike; there are no group feeds. With nobody set up a card is
-stored and counted and reaches no one, and the admins are told so once a day.
+Cards go to the DMs of the users who get cards (below) and whose settings the
+post matches; there are no group feeds. With nobody set up a card is stored
+and counted and reaches no one, and the admins are told so once a day.
 
 ## Users: setup, settings and who gets cards
 
@@ -127,9 +127,10 @@ second start sends it twice. A legacy user who came back on their own first
 is not invited; under `DRY_RUN` nobody is, and nobody is marked.
 
 **Who gets which card** is decided in one place, `telegram._destinations`:
-for now every user who gets cards gets every order and vacancy; matching each
-post against each user's settings goes there. `account.after_setup` is called
-once a user presses «Готово», for what they should see right then.
+every user who gets cards and whose settings the post matches, by
+`core/match.py` — the filters are in [Who gets a
+post](pipeline.md#who-gets-a-post). `account.after_setup` is called once a
+user presses «Готово», for what they should see right then.
 
 `/add` and `/remove` go to whichever source the argument belongs to: `r/…`,
 `/r/…`, a reddit URL or a `reddit:` key is Reddit's, anything else is a

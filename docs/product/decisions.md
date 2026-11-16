@@ -263,3 +263,16 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 - **M3: the sections are «📝 Заказы» and «💼 Вакансии»** on every screen; 💼
   is the icon a vacancy's card already opens with. A chosen section or niche
   shows ✅ in place of its icon.
+- **M4: a post with no niche of the catalog (`niches: {}`, counted
+  `no_niche`) reaches no user**; it is stored, counted and shown to the admins
+  by `/last`. M2 had left it going to everyone and suggested every user of
+  its section. — A card outside every niche a user picked is the off-topic
+  card the niches exist to keep out; the counter says when the prompt stops
+  naming niches. To send them to every user of their section instead, make
+  `match.fits` pass the niche filter when the post has none.
+- **M4: what a plan does not offer is not applied in the matching** — a plan
+  without the budget and country filters is matched without them, whatever
+  the settings kept, and only the sections and the first niches it allows
+  count. — The settings outlive a plan change; what the screens no longer
+  offer must not keep filtering unseen. `free` allows everything, so nothing
+  changes today.

@@ -32,8 +32,9 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   group. A new command goes into one of the two and into the Commands table
   in bot.md, with who may use it.
 - **Cards go to the users who get cards** (`store.active_users`: set up, not
-  paused, stopped, banned or unreachable), decided in `_destinations` and
-  nowhere else; there are no group feeds. **Alerts go to the admins only,**
+  paused, stopped, banned or unreachable) and whose settings the post matches
+  (`core/match.py`), decided in `_destinations` and nowhere else; there are
+  no group feeds. **Alerts go to the admins only,**
   and a failed alert is logged rather than raised. A user who blocked the bot
   is marked unreachable and counted, never alerted.
 - **A settings button carries what it offers too** (`u:<w|e>:<verb>:<args>`),

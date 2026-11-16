@@ -351,7 +351,7 @@ def test_a_resumed_card_skips_whoever_already_has_it():
 
     saved = bot._send, bot._destinations, cfg.dry_run
     bot._send, cfg.dry_run = fake_send, False
-    bot._destinations = lambda tier="a": [(-100301, 0), (-100302, 0)]
+    bot._destinations = lambda payload: [-100301, -100302]
     try:
         asyncio.run(bot.deliver(order_id, dict(ORDER, tier="a"), ["l"]))
     finally:

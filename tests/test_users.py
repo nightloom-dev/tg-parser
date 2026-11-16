@@ -29,6 +29,7 @@ from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, texts
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
+    MATCHED,
     card_readers,
     everything,
     forget_users,
@@ -525,7 +526,7 @@ def test_cards_go_to_set_up_active_users_only():
         store.set_flag(6154, "reachable", False)
         store.set_flag(6155, "set_up", False)
 
-        assert [c for c, _ in bot._destinations({"tier": "a"}) if c in ids + (6156,)] == [6150]
+        assert [c for c in bot._destinations(MATCHED) if c in ids + (6156,)] == [6150]
         sent_to = []
 
         async def send(chat_id, thread_id, text, markup=None):
@@ -534,10 +535,10 @@ def test_cards_go_to_set_up_active_users_only():
 
         with patched(bot, "_send", send), patched(cfg, "dry_run", False):
             for tier in ("a", "v"):
-                order_id = store.insert_order(f"m3 interim {tier}", {
-                    "title": "Заказ для всех", "tier": tier,
-                    "section": "vacancy" if tier == "v" else "order"}, ["l"])
-                asyncio.run(bot.deliver(order_id, {"title": "Заказ", "tier": tier}, ["l"]))
+                payload = dict(MATCHED, title="Заказ для всех", tier=tier,
+                               section="vacancy" if tier == "v" else "order")
+                order_id = store.insert_order(f"m3 interim {tier}", payload, ["l"])
+                asyncio.run(bot.deliver(order_id, payload, ["l"]))
         assert [c for c in sent_to if c in ids + (6156,)] == [6150, 6150], \
             "an order and a vacancy, to the one user who gets cards"
     forget_users(6156)
@@ -563,15 +564,15 @@ def test_a_user_who_blocked_the_bot_is_marked_unreachable_and_counted():
         with patched(bot, "bot", _types.SimpleNamespace(send_message=refuse)), \
                 patched(bot, "alert", catch):
             asyncio.run(bot._send(5777, 0, "карточка"))
-            assert not store.user(5777).reachable and (5777, 0) not in \
-                bot._destinations({"tier": "a"}), "nothing is sent to them now"
+            assert not store.user(5777).reachable and 5777 not in \
+                bot._destinations(MATCHED), "nothing is sent to them now"
             asyncio.run(bot._send(5777, 0, "карточка"))
             asyncio.run(bot._send(-100777, 5, "ответ на команду в группе"))
         assert alerts == [], "counted, not alerted"
         assert store.user_stats(today, today)["user:unreachable"] == before + 1, \
             "once per user, not once per refusal"
         Phone(5777).send("/help")
-        assert store.user(5777).reachable and (5777, 0) in bot._destinations({"tier": "a"}), \
+        assert store.user(5777).reachable and 5777 in bot._destinations(MATCHED), \
             "a message from them is the proof they unblocked it"
 
 

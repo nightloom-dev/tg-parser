@@ -1,9 +1,10 @@
 """Queue consumer: batch classify -> parse -> dedup -> notify.
 
 Stage 2 tiers what it parses: tier A is a clean order, tier B is doubtful and
-tier V is a vacancy, a section of its own. A and V go to the DM subscribers; B
-is stored and counted and sent to nobody (UNSENT_TIERS). Anything stage 2
-rejects for a reason is not stored at all.
+tier V is a vacancy, a section of its own. A and V go to the users whose
+settings they match (core/match.py); B is stored and counted and sent to
+nobody (UNSENT_TIERS). Anything stage 2 rejects for a reason is not stored at
+all.
 
 Dedup runs twice, on purpose. The exact hash of the message is checked *before*
 the expensive model, because the repost that used to slip through is a message
@@ -30,7 +31,7 @@ import re
 import time
 from collections import Counter
 
-from . import dedup, llm, notify, store
+from . import dedup, llm, match, notify, store
 from .config import cfg
 from .models import Post
 
@@ -73,11 +74,9 @@ STRUCK_OUT_EVERY = 6 * 3600
 
 # What a new order is counted as in `stats`, by its tier.
 TIER_COUNTERS = {"a": "orders", "b": "maybe", "v": "vacancies"}
-# Tiers whose cards are stored, counted and drawn by /last for the admins, but
-# sent to nobody. Tier B is doubtful: no reject reason, and no verbatim proof
-# of the work either. Users judge a feed by its worst cards, and nothing is
-# lost by holding these back, since each is counted `maybe` and kept.
-UNSENT_TIERS = frozenset({"b"})
+# Tiers whose cards are stored, counted and drawn by /last, and sent to
+# nobody: the matching's (match.UNSENT_TIERS), named here for the journal.
+UNSENT_TIERS = match.UNSENT_TIERS
 # The tiers a new order may be folded into, by its own. A repost folded into a
 # card that reached fewer people reaches fewer people itself: a clean order
 # folded into a doubtful card, which went to nobody, would be lost. A vacancy
@@ -366,9 +365,9 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
             )
             store.bump(post.source, TIER_COUNTERS.get(str(payload.get("tier")), "maybe"))
             if not payload.get("niches"):
-                # Stage 2 let it through and named no niche of the catalog. It
-                # still makes a card; counted, so a prompt that stops naming
-                # them shows in /stats before the matching sends them nowhere.
+                # Stage 2 let it through and named no niche of the catalog: it
+                # is stored, and the matching sends it to nobody (/last shows
+                # it). Counted, so a prompt that stops naming them shows.
                 store.bump(post.source, "no_niche")
         # After the order or the fold, not before: a crash in between reads the
         # post again from stage 2. A link the order has already is the same

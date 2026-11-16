@@ -13,6 +13,7 @@ from src.tgparser.core.config import cfg
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
     BOT_ORDER,
+    MATCHED,
     ORDER,
     OTHER,
     SHOP_ORDER,
@@ -238,7 +239,7 @@ def test_a_card_marked_while_its_copies_go_out_is_redrawn():
     fake = FakeBot(token=os.environ["BOT_TOKEN"])
     saved = bot.bot, bot._send, bot._destinations, cfg.dry_run
     bot.bot, bot._send, cfg.dry_run = fake, send, False
-    bot._destinations = lambda payload: [(4241, 0), (4242, 0)]
+    bot._destinations = lambda payload: [4241, 4242]
     try:
         asyncio.run(bot.deliver(order_id, dict(OTHER, source="reddit:race"), ["l"]))
         asyncio.run(fake.session.close())
@@ -275,9 +276,9 @@ def test_vacancies_reach_the_users():
     assert "vacancy" not in llm.REJECT_REASONS, "a section, never a reason to drop"
     assert "vacancies on staff" in llm.CLASSIFY_PROMPT, "so stage 1 lets them through"
     with card_readers(4243):
-        assert (4243, 0) in bot._destinations({"tier": "v"})
-        assert bot._destinations({"tier": "v"}) == bot._destinations({"tier": "a"}), \
-            "the same people as an order"
+        assert 4243 in bot._destinations(dict(MATCHED, tier="v", section="vacancy"))
+        assert bot._destinations(dict(MATCHED, tier="v", section="vacancy")) == \
+            bot._destinations(dict(MATCHED, tier="a")), "the same people as an order"
 
         card = bot.render(dict(ORDER, title="Python-разработчик в офис", tier="v",
                                section="vacancy"), [])
@@ -365,12 +366,13 @@ def test_vacancies_reach_the_users():
         async def catch(text):
             told.append(text)
 
-        vacancy = dict(ORDER, title="Go-разработчик в штат", tier="v", section="vacancy")
+        vacancy = dict(ORDER, **MATCHED, title="Go-разработчик в штат")
+        vacancy.update(tier="v", section="vacancy")
         saved = bot._send, bot.alert, cfg.dry_run, bot._unsent_told, store.active_users
         bot._send, bot.alert, cfg.dry_run, bot._unsent_told = fake_send, catch, False, None
         try:
             asyncio.run(bot.deliver(10**9, vacancy, ["l"]))
-            assert [(c, t) for c, t, _ in sent_to] == [(u.id, 0) for u in store.active_users()]
+            assert [c for c, _, _ in sent_to] == bot._destinations(vacancy)
             assert 4243 in [c for c, _, _ in sent_to], "a user gets the vacancy in DM"
             assert sent_to[0][2].startswith("💼 <b>Вакансия · Go-разработчик в штат</b>")
             assert told == [], "it went somewhere: nothing to tell"
@@ -473,7 +475,7 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
         kind = next(reads)
         quote = "рассылку в WhatsApp" if kind == "a" else "разработка бота"
         data = dict(ORDER, title="Рассылка в WhatsApp", is_order=True, reject=None,
-                    evidence=quote, client="@blaster")
+                    evidence=quote, client="@blaster", niches={"dev": ["automation"]})
         return dict(data, tier=llm.tier(data, candidate))
 
     sent_to, told, redrawn = [], [], []
@@ -554,8 +556,8 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
 def test_destinations_are_the_users_dms():
     with card_readers(777):
         for tier in ("a", "v"):
-            assert (777, 0) in bot._destinations({"tier": tier}), tier
-            assert all(chat > 0 and thread == 0
-                       for chat, thread in bot._destinations({"tier": tier})), \
+            payload = dict(MATCHED, tier=tier, section="vacancy" if tier == "v" else "order")
+            assert 777 in bot._destinations(payload), tier
+            assert all(chat > 0 for chat in bot._destinations(payload)), \
                 "a DM, never a group or a topic"
-    assert (777, 0) not in bot._destinations({"tier": "a"})
+    assert 777 not in bot._destinations(MATCHED)

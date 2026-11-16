@@ -19,6 +19,7 @@ from src.tgparser.sources.reddit import adapter as reddit
 from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import (
     BOT_ORDER,
+    MATCHED,
     ORDER,
     Msg,
     _real_answer_rich,
@@ -268,8 +269,9 @@ def test_there_are_no_group_feeds():
     text = bot.help_text(admin=True)
     assert "/bind" not in text and "ветк" not in text, "nor a word about topics"
     with card_readers(5150):
-        assert bot._destinations({"tier": "a"}) == bot._destinations({"tier": "v"}) == \
-            [(u.id, 0) for u in store.active_users()], "orders and vacancies alike"
+        assert bot._destinations(dict(MATCHED, tier="a")) == bot._destinations(
+            dict(MATCHED, tier="v", section="vacancy")) == [5150], \
+            "orders and vacancies alike, to a user who wants both"
         admin = Msg(user_id=7)
         asyncio.run(bot.cmd_status(admin))
         assert "Получают карточки: 1" in admin.replies[0] and "Привяз" not in admin.replies[0]

@@ -137,9 +137,10 @@ and answers `{"design": ["brand"]}`; the code keeps only keys the catalog has
 order. A sub-niche filed under the wrong niche moves to its own: sub-niche
 keys are unique across the catalog for that reason. A post that spans two
 niches — a design and its layout, a video and its motion graphics — carries
-both. One that passes the gate with no niche the catalog has is still
-delivered, and counted `no_niche` in `/stats`: a number that grows says the
-prompt stopped naming them.
+both. One that passes the gate with no niche the catalog has is stored and
+counted `no_niche` in `/stats`, and reaches no user (see [Who gets a
+post](#who-gets-a-post)); `/last` shows it to the admins. A number that grows
+says the prompt stopped naming them.
 
 **The pay in dollars.** A model is no good at sums, so it only copies the pay
 as written, and the code works out the dollars: the first figure, or the top
@@ -170,6 +171,31 @@ The card shows the niche under its title («🎨 Дизайн: Логотипы 
 currency («💰 50 000 ₽ (≈ $550)», per the unit written), and for a vacancy its
 company, format and place («🏛 Northwind Labs · 🏢 гибрид · 📍 Алматы»). A
 vacancy that names no salary says nothing of it; an order says «💰 не указан».
+
+## Who gets a post
+
+Every post is held against every user's settings once its card is stored, by
+plain filtering on what was read out of it — no model is asked, so a post
+costs the same whether ten users get it or a thousand. `core/match.py` is the
+whole of it, and `telegram._destinations` the one place that calls it. A user
+gets the card when they get cards at all — set up, and not paused, stopped,
+banned or unreachable — and all of these hold:
+
+| Filter | Passes when |
+|---|---|
+| section | the post's `section` is one of the user's sections |
+| niche | some niche of the post is one of the user's, and for it the user takes the whole niche, or the post names no sub-niche of it (`[]`: it could not be told), or they share a sub-niche |
+| budget, orders only | `budget_usd` is at least the user's minimum — a rate is already a month of it — or, with no dollar figure, the user shows orders without a budget. A vacancy's salary is not held to it |
+| country | the post's `country` is not one the user left out; a post that names none passes |
+| currency | the post's `currency` is not one the user left out; a post that names none passes |
+
+The budget and the country filters apply only when the user's plan has them
+(`users.allows`). Some posts reach nobody whatever the settings
+(`match.deliverable`): a doubtful one (tier B), one an older version kept from
+every chat, and one with no niche of the catalog (`niches: {}`) — stored,
+counted (`maybe`, `no_niche`) and shown to the admins by `/last`. A post that
+matches nobody's settings is logged as such; with no user getting cards at
+all, the admins are told once a day.
 
 ## Reposts and duplicates
 
