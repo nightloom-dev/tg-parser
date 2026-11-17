@@ -83,6 +83,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 - **M1: the stage prompts were changed only where a removal required it.** —
   They still speak of "the team" and "work we take"; rewriting them for three
   niches is M2's, measured with `scripts/eval.py`.
+  (Replaced by M2: the prompts were rewritten for the three niches and no
+  longer speak of a team.)
 - **M1: the `targets` table is left in an existing database with its rows and
   is no longer created or read.** — Dropping it gains nothing and loses the
   record of where the team's feed went. Drop it in a later migration if
@@ -92,12 +94,16 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   like any other vacancy.** — It used to be kept out of the team's vacancies
   topic; with no topics, the marker is all that is left. M4's country filter
   is where to act on it.
+  (Replaced by M2: no card carries the marker; each user's country and
+  currency filter, M3–M4, took its place.)
 - **M1: with nobody subscribed, a card is stored and counted, the log names
   `/start`, and the admins get one alert a day** (in memory, so a restart may
   repeat it). — Silence otherwise looks exactly like a quiet day.
 - **M1: a DM that blocks the bot is unsubscribed on the spot and the admins
   are told whose it was.** — The same as a gone destination before. With many
   users it will be noise; M3 or M5 should turn it into a counter.
+  (Replaced by M3: the user is marked unreachable and counted
+  `user:unreachable`, and no admin is alerted.)
 - **M1: dedup keeps orders and vacancies apart, and a clean order is never
   folded into a doubtful card** (`pipeline.FOLDS_INTO`: A into A, B into A or
   B, V into V; the hash check before stage 2 folds into A only). — A repost
@@ -111,6 +117,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   `UNSENT_TIERS` check in `eval._delivered`.
 - **M1: the daily recap still goes to every DM subscriber, with the whole
   service's numbers.** — Unchanged from before; who gets which report is M5's.
+  (Replaced by M3, which sent it to every user who gets cards, and then by
+  M5: it goes to the admins alone.)
 - **M2: no card is marked «РФ», «Беларусь» or «в рублях» any more, and
   `llm.PRIVATE_MARKETS` is gone.** An older order whose payload still carries
   `market` keeps it, and nothing draws it. — Country and currency are facts
@@ -157,6 +165,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   who has its section on, in the spirit of "a post whose sub-niche cannot be
   told goes to every user of its niche"; change that there if the counter
   shows many.
+  (Replaced by M4: such a post reaches no user; it is stored, counted and
+  shown to the admins by `/last`.)
 - **M2: the model copies the pay as written and the code works out the
   dollars** with a fixed table of approximate rates (`facts.RATES`), the
   budget's own currency mark before the model's code. — A model is no good at
@@ -194,6 +204,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   paid work). Kept, so no order is lost by M2; to stop them, reject them in
   `pipeline.stage_2_outcome` when `Post.title_only` and the section is
   `order`.
+  (The card's line was reworded in the review: «Это только заголовок
+  вакансии — описание по кнопке «🔗 Открыть пост»», or «заказа».)
 - **M3: a niche turned on is taken whole** («✅ Все направления» on the next
   screen), a tap on one of its sub-niches narrows it to that one, and taking
   the last one off makes it whole again. — The fastest setup is the one where
@@ -207,6 +219,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   question is refused instead. — One copy of the settings, always whole once
   set up, and a screen drawn from it after any restart. A «Сохранить /
   Отмена» pair would need a draft column and a rule for abandoned drafts.
+  (Changed in the review: a part of one screen is left by a plain «Готово»
+  back to the menu, and the line is gone; every tap is still saved at once.)
 - **M3: the countries and currencies are left out in pairs**: Russia and
   RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT, one button each
   (`users.MARKETS`), stored as two lists of codes. A left-out pair is drawn
@@ -233,6 +247,9 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   pressed /start on their own before it went is not invited, and under
   `DRY_RUN` nobody is, or is marked. — The vision says one message; a second
   one after a restart is the failure people notice.
+  (Changed in the review: it is queued in the outbox in the transaction
+  that marks it, so a restart sends on from the queue rather than losing it,
+  still at most once; whoever has set up by their turn is skipped.)
 - **M3: a user who blocked the bot is marked unreachable, counted
   `user:unreachable` once, and not alerted** (M1 unsubscribed them and
   alerted each). Any message or tap from them makes them reachable again. —
@@ -249,13 +266,17 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   every DM subscriber, and `/help` no longer mentions it to users (only the
   admins' part does). — Who gets which report is M5's; until then the branch
   keeps M1's behaviour with the new recipients. Make it admins-only in M5.
+  (Replaced by M5: the recap goes to the admins alone.)
 - **M3: «Отписал» is still shared until M4** — every copy shows who marked
   it, now to every user who got the card. `/help` describes it as "mark that
   you wrote", true before and after M4. — Personal marks are M4's; nothing is
   deployed between the two.
+  (Replaced by M4: «Отписал» is each user's own mark, and no card names who
+  wrote.)
 - **M3: the user's `/help` names «Пост» and «Отписал» only**; «Блок», the
   shared marks and the recap are in the admins' part. — A user is not shown
   what only admins can do.
+  (The post's button reads «🔗 Открыть пост» since the review.)
 - **M3: the catalog label «Карточки и инфографика для маркетплейсов» is now
   «Карточки для маркетплейсов».** — Forty characters are cut off on a phone's
   button; the key (`marketplace`) and what stage 2 is told fall under it are
@@ -305,6 +326,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 - **M4: a title-only vacancy folds its listing**, the lines the alert had,
   under the note that the rest is behind «Пост». — It is what the letter
   said, and costs nothing folded.
+  (Changed in the review: it folds nothing — the listing was the title, the
+  company and the place the card already shows.)
 - **M4: every card goes through one persistent queue, the `outbox` table**,
   one row per user, written before anything is sent; `deliveries` is written
   in the transaction that takes a card off it. A post leaves `pending` once
@@ -335,6 +358,7 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 - **M4: the recap still goes straight to every active user**, not through
   the outbox. — It is M5's to send it to admins only; until then it is one
   message per user a day.
+  (Replaced by M5: the recap goes to the admins alone.)
 - **M4: `/me` shows the last 7 and 30 days, today included**: the cards, by
   section and by niche, and how many times «Отписал» was pressed — one line
   each, numbers first. A card counts under the post's niches that are the
