@@ -242,7 +242,9 @@ the same function the pipeline uses.
 to get wrong — an order at the end of a long post, past stage 1's 1500
 characters; one split across two messages; automation for a team outside the niches;
 project work paid monthly; a digest with one real order in it; design and video
-orders and vacancies in Russian and English, a paid test task among them; and
+orders and vacancies in Russian and English, a paid test task among them; a
+job board's post of one opening, which ends with the board's own line; an
+order whose task models quote in another case than the post has it; and
 what no feed carries — SMM and copywriting, a designer's and an editor's
 self-promo, a course on editing, a free test task, work for a portfolio or for
 equity, a post whose work is already taken — each with a `note` on why it is
