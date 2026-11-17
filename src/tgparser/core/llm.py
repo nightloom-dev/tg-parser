@@ -176,7 +176,7 @@ sending; a vacancy is judged without it.
 
 Return JSON only, with exactly these keys:
 {
-  "is_order":    true | false,
+  "is_order":    true | false — true for every offer of paid work, a vacancy as much as an order; false only when nobody offers work at all,
   "section":     "order" | "vacancy",
   "reject":      null | "not_niche" | "ad" | "self_promo" | "digest" | "no_task" | "closed" | "no_pay",
   "evidence":    "verbatim fragment, or null",

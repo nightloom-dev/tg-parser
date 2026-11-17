@@ -52,7 +52,11 @@ did see an offer of work, and the reason is what counts: a post answered
 `false` and `digest` at once is counted as a digest. A section is no such
 word, since every answer carries one — a job seeker's CV is about a job too —
 and neither is a verbatim quote: a question names the technology it asks
-about too.
+about too. So the key's own line in the prompt says that a vacancy is an offer
+of work as much as an order: written beside `"section": "order" | "vacancy"`,
+`is_order` read to nemotron-3.5-super as "an order, not a vacancy", and it
+answered `false` for a third of the vacancies in `evals/hard_cases.jsonl`,
+which dropped them, though the paragraph after the keys said otherwise.
 
 Chatter, news, a question or a CV is nobody offering work. A business owner
 asking whom to hire, or which agency or freelancer to pick, to build or fix

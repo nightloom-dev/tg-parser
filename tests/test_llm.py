@@ -537,3 +537,14 @@ def test_both_gates_read_three_niches_orders_and_vacancies():
     assert '"vacancy"' not in llm.PARSE_PROMPT.split('"reject":', 1)[1].split("\n", 1)[0], \
         "a vacancy is a section, not a reason"
 
+
+def test_stage_2_says_on_is_order_s_own_line_that_a_vacancy_is_one():
+    """Beside `"section": "order" | "vacancy"`, a model reads `is_order` as
+    "an order, not a vacancy" and answers false for a staff vacancy, which
+    drops it: nemotron-3.5-super did so for a third of the vacancies in
+    evals/hard_cases.jsonl and for one in a week of Hacker News, though the
+    paragraph after the keys says a vacancy is is_order true. The key's own
+    line is what the model reads as it writes the answer."""
+    line = next(s for s in llm.PARSE_PROMPT.splitlines() if s.lstrip().startswith('"is_order":'))
+    assert "vacancy" in line, line
+
