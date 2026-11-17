@@ -359,8 +359,8 @@ def _span(days: int, numbers: dict[str, int]) -> list[str]:
 
 # --- the owner's view --------------------------------------------------------
 
-# The states besides getting cards, as /users counts them now: one flag
-# each, so a user can be in two.
+# The states besides getting cards, as /users and the product block of /stats
+# count them now: one flag each, so a user can be in two.
 USER_STATES = (
     ("paused", "⏸ на паузе"),
     ("stopped", "⏹ остановили"),

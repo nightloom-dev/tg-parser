@@ -21,7 +21,7 @@
 | `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
-| `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
+| `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the users and their cards, the totals, then one report per platform; with a name, that platform alone (see [stats.md](stats.md)) |
 | `/users` | anywhere | admin | how many users there are, joined today and this week, were active this week, got set up; how many get cards, are paused, stopped, unreachable or banned; what the ones who get cards chose; the ten newest (see [The owner's view](#the-owners-view)) |
 | `/user <id\|@username>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and their cards and «Отписал» for the last 7 and 30 days |
 | `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
@@ -186,9 +186,8 @@ transaction, and `delivery/outbox.py` sends them:
 
 Under `DRY_RUN` nothing is queued: `deliver` logs the card, a broadcast is
 logged, and a row queued before is logged and dropped when its turn comes.
-The commands' answers, alerts and `/last` do not go through the outbox: they
-go to one chat, or the admins. The recap does not either, yet: it still goes
-straight to every user who gets cards, once a day.
+The commands' answers, alerts, `/last` and the daily recap do not go through
+the outbox: they go to one chat, or to the admins, who are a handful.
 
 `/last` marks, under each card's tags, where it went: «📤 получили N · в
 очереди M · ⚠️ не доставлено K», or «📭 Никому не подошло» for a card no

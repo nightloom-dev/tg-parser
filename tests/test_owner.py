@@ -1,4 +1,6 @@
-"""The owner's view: /users, /user, /ban, /unban, /plan and /broadcast.
+"""The owner's view: /users, /user, /ban, /unban, /plan, /broadcast, the
+users and their cards at the top of /stats and of the recap, which goes to
+the admins alone.
 
 Run through test_pipeline.py at the repo root.
 """
@@ -117,7 +119,7 @@ def _fixture() -> None:
     _days(9106, 1, cards=1, cards_vacancy=1, cards_niche_design=1)
 
 
-# --- /users ---------------------------------------------------------------
+# --- /users and the product block ---------------------------------------------
 
 def test_users_counts_every_user_of_a_fixture():
     with alone():
@@ -152,6 +154,73 @@ def test_users_counts_every_user_of_a_fixture():
     assert lines[latest + 4].endswith("📵 заблокировал(а) бота")
     assert lines[latest + 5].endswith("⏸ на паузе") and lines[latest + 7].endswith("🚫 забанен(а)")
     assert len(text) < 4096
+
+
+# The fixture's users as they are now, whatever the period.
+NOW = ("Сейчас: получают карточки 2 · ⏸ на паузе 1 · ⏹ остановили 1 · 📵 заблокировали бота 1"
+       " · 🚫 забанены 1")
+
+
+def test_the_product_block_of_stats_counts_the_fixture():
+    sent = []
+
+    async def rich(chat_id, thread_id, blocks):
+        sent.append(bot._plain(blocks))
+
+    with alone(), patched(bot, "_send_rich", rich):
+        _fixture()
+        # What the outbox and the feeds counted over the week: a card given
+        # up on, under its feed; another message given up on; three dropped.
+        for ago, source, kind, n in ((1, "telegram:-1009100", "undelivered", 1),
+                                     (1, store.GLOBAL, "delivery:lost", 2),
+                                     (2, store.GLOBAL, "delivery:skipped", 3),
+                                     (9, store.GLOBAL, "delivery:skipped", 50)):
+            store.conn().execute("INSERT INTO stats VALUES (?,?,?,?)",
+                                 (store.day(-ago), source, kind, n))
+        store.conn().commit()
+        asyncio.run(bot.cmd_stats(Msg(user_id=ADMIN), args("7")))
+        week = sent[0]
+        sent.clear()
+        asyncio.run(bot.cmd_stats(Msg(user_id=ADMIN), args("")))
+        today = sent[0]
+    assert week.split("\n") == [
+        "Пользователи · Статистика за 7 дн.",
+        "Пользователи: всего 7 · новых 4 (настроили 3) · активных 3 · получали карточки 3",
+        NOW,
+        "Карточки · Получено · Отписал · Доля",
+        "Всего · 6 · 1 · 17 %",
+        "📝 Заказы · 4 · 1 · 25 %",
+        "💼 Вакансии · 2 · 0 · 0 %",
+        f"{LABEL['dev']} · 4 · 1 · 25 %",
+        f"{LABEL['design']} · 1 · 0 · 0 %",
+        f"{LABEL['video']} · 1 · 0 · 0 %",
+        "⚠️ Не доставлено: карточек 1 · других сообщений 1",
+        ("Пропущено: 3 — получатель с тех пор на паузе, остановил бота, забанен или "
+         "заблокировал его"),
+        ("Активные — получили карточку или пользовались ботом. «Отписал» — сколько раз нажали"
+         " за эти дни, доля — от карточек за эти же дни. Карточка считается в нишах получателя,"
+         " так что по нишам сумма бывает больше."),
+    ], week
+    # Today alone: Анна and Дина came, Анна got three cards and used the bot.
+    assert today.split("\n")[1:7] == [
+        "Пользователи: всего 7 · новых 2 (настроили 1) · активных 1 · получали карточки 1",
+        NOW,
+        "Карточки · Получено · Отписал · Доля",
+        "Всего · 3 · 0 · 0 %",
+        "📝 Заказы · 2 · 0 · 0 %",
+        "💼 Вакансии · 1 · 0 · 0 %",
+    ], today
+    assert "Не доставлено" not in today and "Пропущено" not in today
+    assert sent[1].startswith("Статистика за сегодня"), "the totals come after it, as before"
+
+
+def test_a_period_with_no_cards_says_so():
+    product = {"users": dict.fromkeys(("total", "new", "new_set_up", "active", "got_cards",
+                                        "gets_cards", "set_up"), 0),
+               "cards": {}, "delivery": {}, "undelivered": 0}
+    text = bot._plain(bot.render_product("Итоги", product))
+    assert "Карточек за период не было." in text and "Доля" not in text
+    assert "новых 0 ·" in text and "настроили" not in text
 
 
 # --- /user ---------------------------------------------------------------------
@@ -450,3 +519,35 @@ def test_status_shows_the_users_and_a_broadcast_going_out():
         assert "👥 Пользователей: 7 · 📤 Получают карточки: 2" in text, text
         assert "(карточек 0, рассылки 1)" in text
         assert f"📣 Рассылка #{broadcast_id}: доставлено 1 из 2" in text
+
+
+# --- the recap ---------------------------------------------------------------------
+
+def test_the_recap_goes_to_the_admins_and_to_no_user():
+    sent = []
+
+    async def rich(chat_id, thread_id, blocks):
+        sent.append((chat_id, bot._plain(blocks)))
+
+    mornings: list[int] = []
+
+    async def morning():
+        """The recap's hour comes once; the second time the bot stops."""
+        mornings.append(1)
+        if len(mornings) > 1:
+            raise asyncio.CancelledError
+
+    with alone(), patched(bot, "_send_rich", rich), patched(bot, "_sleep_until_recap", morning), \
+            patched(cfg, "dry_run", False):
+        _fixture()
+        _readers(952_000, 5, 5)
+        try:
+            asyncio.run(bot.recap_loop())
+        except asyncio.CancelledError:
+            pass
+    assert sent, "the recap went"
+    assert {chat for chat, _ in sent} == bot.ADMINS, "to the admins, and to no user"
+    assert sent[0][1].startswith(f"Пользователи · Итоги за {bot._day(store.day(-1))}"), \
+        "the users and their cards first"
+    assert "Пользователи: всего 12 · новых 0 · активных 2 · получали карточки 1" in sent[0][1], \
+        "yesterday's: Борис used the bot, Егор got a card"

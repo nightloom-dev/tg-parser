@@ -404,6 +404,19 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   that one is told. A broadcast's losses are not alerted — its report says
   them. — No new state, and a restart no longer repeats it; it would again
   only after the order is pruned, a week on.
+- **M5: the daily recap goes to the admins alone, straight, not through the
+  outbox, with the product block as its first message.** — Users have `/me`;
+  the admins are a handful and a few messages a day each is nothing to
+  Telegram's limits.
+- **M5: the product block is a message of its own, before the totals**, in
+  `/stats`, `/stats N` and the recap: users (all, new and of them set up,
+  active, got a card), the states now, the cards delivered and «Отписал»
+  pressed and the share, in all and by section and niche, then what was not
+  delivered and what was skipped. The share is the period's marks over the
+  period's cards — a mark counts on the day of the tap. Cards lost are the
+  feeds' `undelivered`; other messages lost, `delivery:lost` less those. —
+  `/stats <platform>` and `/stats <key>` stay as they were: the product is
+  not a platform's.
 - **M5: the words of the owner's commands are in `texts.py`**, with the
   users' screens, though they are admins' texts — `/user` shows a user's
   settings in the very lines of their own summary, and `/me`'s numbers. The

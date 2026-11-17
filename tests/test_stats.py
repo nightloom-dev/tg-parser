@@ -180,8 +180,10 @@ def test_stats_routes_a_number_a_word_and_a_source_key():
     bot._send_rich = catch_rich
     try:
         asyncio.run(bot.cmd_stats(Msg(), args("")))
-        assert captured[0].startswith("Статистика за сегодня"), "the totals"
-        assert "routed-model · nim · 3" in captured[0], "and who answered them"
+        assert captured[0].startswith("Пользователи · Статистика за сегодня"), \
+            "the users and their cards first"
+        assert captured[1].startswith("Статистика за сегодня"), "then the totals"
+        assert "routed-model · nim · 3" in captured[1], "and who answered them"
         assert any(c.startswith("demo · Статистика за сегодня") for c in captured), \
             "then each platform"
 

@@ -78,7 +78,7 @@ tap, and `used`, 1 on a day they wrote to the bot or tapped a button. A card
 counts under the post's niches that are the user's own, or all of the post's
 when none are. `store.user_numbers` reads one user's — `/me` shows the last 7
 and 30 days of them, `/user` the same to an admin — and
-`store.all_user_numbers` everyone's together, for the owner's numbers.
+`store.all_user_numbers` everyone's together, for the product block below.
 `store.user_counts` reads the `users` table and `user_days` together: who
 there is and in which state now, and over a range of days who joined, who
 was active (a card or `used`) and who got a card.
@@ -96,7 +96,25 @@ posts at once — and the report shows them as one line, "Модели: nim:… 
 models are carrying the load is the question it answers.
 
 `/stats` reports today by default, `/stats 7` the last seven days. The first
-message is the totals: with more than one platform in the period, a row per
+message is the **product block**, the users and their cards over the period:
+
+* users: how many there are; how many joined in the period and how many of
+  those have set up; how many were active — got a card or used the bot on
+  one of its days; how many got a card;
+* now: how many get cards, and how many are paused, stopped, unreachable or
+  banned (only the states someone is in);
+* a table of the cards delivered and the «Отписал» pressed over the period,
+  and the share marked, in all, then by section and by niche (only the rows
+  that have a number). A card counts under each of the reader's niches it is
+  in, so the niche rows can add up to more than the total. The marks are
+  counted on the day of the tap, the cards on the day of delivery: the share
+  is of the period's own numbers;
+* ⚠️ what was not delivered: the cards given up on (`undelivered` of the
+  feeds) and any other message given up on (`delivery:lost`, less those);
+  and what was dropped because its reader paused, stopped, was banned or
+  blocked the bot since (`delivery:skipped`) — each only when there is any.
+
+The second is the totals: with more than one platform in the period, a row per
 platform — feeds, read, orders, doubtful, written to, duplicates — so the recap compares
 them at a glance, then the top stack and the reject buckets. After it comes one
 message per platform, in `SOURCES` order, each with every feed of that platform
@@ -127,9 +145,11 @@ longer than the order retention window says so in the footer — the counters go
 back further than the orders the top-stack line is computed from.
 
 The same
-report is pushed to every user who gets cards (`store.active_users`: set up,
-and not paused, stopped, banned or unreachable) at `RECAP_HOUR` in
-`RECAP_TZ`, covering the previous full day. The send is
+report — product block first — is pushed to the admins (`ADMIN_IDS`) and to
+nobody else at `RECAP_HOUR` in `RECAP_TZ`, covering the previous full day: a
+user's own numbers are `/me`'s. It goes straight to each admin
+(`telegram.send_recap`), not through the outbox: they are a handful, and a
+few messages a day each is nothing to Telegram's limits. The send is
 claimed atomically per day, so restarting inside the recap hour cannot resend it.
 
 Counters are keyed by day and never pruned (a handful of rows per source per day),

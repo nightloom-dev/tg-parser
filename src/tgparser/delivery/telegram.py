@@ -22,7 +22,8 @@ is read (see pipeline.sink).
 
 The owner's view is at the end: /users, /user, /ban, /unban, /plan and
 /broadcast, which queues one message for every user in the outbox, behind
-the cards.
+the cards. The admins alone get the daily recap, the users and their cards
+first.
 """
 
 import asyncio
@@ -792,9 +793,11 @@ def _by_platform(data: dict[str, dict[str, int]]) -> InputRichBlockTable | None:
 def render_stats(
     header: str, data: dict[str, dict[str, int]], titles: dict[str, str], payloads: list[dict],
     ops: dict[str, dict[str, int]], note: str = "", models: dict[str, int] | None = None,
+    product: dict | None = None,
 ) -> list[list]:
-    """One report shared by /stats and the daily recap: the totals, then one
-    message per platform, each in the columns that fit it. `models` is
+    """One report shared by /stats and the daily recap: the users and their
+    cards (`product`, product_numbers over the same days), the totals, then
+    one message per platform, each in the columns that fit it. `models` is
     store.llm_stats over the same days: who answered, and what the reserve cost.
 
     It used to be one table of 25 rows shared round-robin between platforms,
@@ -803,13 +806,87 @@ def render_stats(
     order = {name: i for i, name in enumerate(cfg.sources)}
     platforms = sorted({_platform(s) for s in data} | set(ops),
                        key=lambda p: (order.get(p, len(order)), p))
-    return [_overview(header, data, payloads, note, models or {})] + [
+    return ([render_product(header, product)] if product is not None else []) + [
+        _overview(header, data, payloads, note, models or {})] + [
         render_platform_stats(
             p, f"{PLATFORM_NAMES.get(p, p)} · {header}",
             {s: c for s, c in data.items() if _platform(s) == p}, ops.get(p, {}), titles, {},
         )
         for p in platforms
     ]
+
+
+def product_numbers(first_day: str, last_day: str, data: dict[str, dict[str, int]]) -> dict:
+    """What the product block reads over an inclusive range of days: the
+    users (store.user_counts), everyone's cards and marks by section and niche
+    (store.all_user_numbers), what the outbox gave up on or dropped, and the
+    cards it gave up on, from the feeds' `undelivered` in `data`."""
+    return {
+        "users": store.user_counts(first_day, last_day),
+        "cards": store.all_user_numbers(first_day, last_day),
+        "delivery": store.delivery_stats(first_day, last_day),
+        "undelivered": sum(counters.get("undelivered", 0) for counters in data.values()),
+    }
+
+
+def _share(part: int, whole: int) -> str:
+    return f"{round(100 * part / whole)} %" if whole else "—"
+
+
+def render_product(header: str, product: dict) -> list:
+    """The product block, the report's first message: how many users there
+    are, came and used the bot; the cards they got and marked «Отписал», in
+    all, by section and by niche, with the share marked; and the messages
+    the outbox gave up on or dropped."""
+    u, numbers = product["users"], product["cards"]
+    blocks: list = [InputRichBlockSectionHeading(text=f"Пользователи · {header}", size=2)]
+    blocks.append(InputRichBlockParagraph(text=[
+        RichTextBold(text="Пользователи: "),
+        f"всего {u['total']} · новых {u['new']}"
+        + (f" (настроили {u['new_set_up']})" if u["new"] else "")
+        + f" · активных {u['active']} · получали карточки {u['got_cards']}",
+    ]))
+    now = [f"получают карточки {u['gets_cards']}"] + [
+        f"{label} {u[key]}" for key, label in texts.USER_STATES if u.get(key)]
+    blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Сейчас: "), " · ".join(now)]))
+
+    rows = [("Всего", "")] + [
+        (f"{icon} {name}", f":{key}") for key, (icon, name, _) in texts.SECTIONS.items()
+    ] + [(f"{n.icon} {n.label}", f":niche:{n.key}") for n in niches.CATALOG]
+    cells = [[_cell(name, first=i == 0, header=True)
+              for i, name in enumerate(("Карточки", "Получено", "Отписал", "Доля"))]]
+    for name, suffix in rows:
+        got, marked = numbers.get(f"cards{suffix}", 0), numbers.get(f"pitched{suffix}", 0)
+        if suffix and not (got or marked):
+            continue
+        cells.append([_cell(name, first=True), _cell(str(got)), _cell(str(marked)),
+                      _cell(_share(marked, got))])
+    if numbers.get("cards") or numbers.get("pitched"):
+        blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
+    else:
+        blocks.append(InputRichBlockParagraph(text="Карточек за период не было."))
+
+    lost, skipped = product["delivery"].get("delivery:lost", 0), \
+        product["delivery"].get("delivery:skipped", 0)
+    cards_lost = product["undelivered"]
+    if lost or cards_lost:
+        other = max(lost - cards_lost, 0)
+        blocks.append(InputRichBlockParagraph(text=[
+            RichTextBold(text="⚠️ Не доставлено: "),
+            f"карточек {cards_lost}" + (f" · других сообщений {other}" if other else ""),
+        ]))
+    if skipped:
+        blocks.append(InputRichBlockParagraph(text=[
+            RichTextBold(text="Пропущено: "),
+            (f"{skipped} — получатель с тех пор на паузе, остановил бота, забанен или "
+             "заблокировал его"),
+        ]))
+    blocks.append(InputRichBlockFooter(
+        text="Активные — получили карточку или пользовались ботом. «Отписал» — сколько раз "
+        "нажали за эти дни, доля — от карточек за эти же дни. Карточка считается в нишах "
+        "получателя, так что по нишам сумма бывает больше."
+    ))
+    return blocks
 
 
 def _overview(
@@ -1372,34 +1449,42 @@ async def _sleep_until_recap() -> None:
     await asyncio.sleep(max(1.0, (target - now).total_seconds()))
 
 
+async def send_recap(recap_day: str) -> list[int]:
+    """One day's report — the users and their cards, the totals, a message
+    per platform — to the admins and nobody else: a user's own numbers are
+    /me's. Straight to each admin, not through the outbox: they are a handful,
+    and four messages a day each is nothing to Telegram's limits. Whom it
+    reached."""
+    data = store.stats_between(recap_day, recap_day)
+    reports = render_stats(
+        f"Итоги за {_day(recap_day)}", data, source_titles(),
+        store.order_payloads(recap_day, recap_day), store.platform_stats(recap_day, recap_day),
+        models=store.llm_stats(recap_day, recap_day),
+        product=product_numbers(recap_day, recap_day, data),
+    )
+    if cfg.dry_run:
+        log.info("[dry-run] would send recap:\n%s\n",
+                 "\n\n".join(_plain(blocks) for blocks in reports))
+        return []
+    readers = sorted(ADMINS)
+    for admin in readers:
+        for blocks in reports:
+            await _send_rich(admin, 0, blocks)
+    # Once a day, so it costs nothing to say — and a recap that reached
+    # nobody is otherwise a morning of silence with no cause.
+    log.info("recap for %s sent to %d admin(s)", recap_day, len(readers))
+    return readers
+
+
 async def recap_loop() -> None:
-    """Yesterday's numbers, once a morning, to the users who get cards."""
+    """Yesterday's numbers, once a morning, to the admins."""
     while True:
         await _sleep_until_recap()
         try:
             yesterday = store.day(-1)
             # A restart inside the recap hour must not send it twice.
-            if not store.claim_recap(yesterday):
-                continue
-            reports = render_stats(
-                f"Итоги за {_day(yesterday)}",
-                store.stats_between(yesterday, yesterday),
-                source_titles(),
-                store.order_payloads(yesterday, yesterday),
-                store.platform_stats(yesterday, yesterday),
-                models=store.llm_stats(yesterday, yesterday),
-            )
-            if cfg.dry_run:
-                log.info("[dry-run] would send recap:\n%s\n",
-                         "\n\n".join(_plain(blocks) for blocks in reports))
-                continue
-            readers = [user.id for user in store.active_users()]
-            for user_id in readers:
-                for blocks in reports:
-                    await _send_rich(user_id, 0, blocks)
-            # Once a day, so it costs nothing to say — and a recap that reached
-            # nobody is otherwise a morning of silence with no cause.
-            log.info("recap for %s sent to %d user(s)", yesterday, len(readers))
+            if store.claim_recap(yesterday):
+                await send_recap(yesterday)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1583,7 +1668,8 @@ def help_text(admin: bool) -> str:
                  "карточке или /unblock"),
                 ("<b>📨 Отписал</b> у каждого свой и видно только ему; /stats считает "
                  "отметки по источникам — откуда заказы берут в работу"),
-                f"Итоги за прошлые сутки приходят каждый день в {cfg.recap_hour}:00",
+                (f"Итоги за прошлые сутки приходят каждый день в {cfg.recap_hour}:00 — "
+                 "только админам; пользователи видят свои цифры в /me"),
             ]),
             "<h4>Админ-команды</h4>",
             _ul(map(_usage, ADMIN_COMMANDS)),
@@ -1837,6 +1923,7 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
         reports = render_stats(
             f"Статистика {period}", data, titles, store.order_payloads(first, last),
             store.platform_stats(first, last), note, store.llm_stats(first, last),
+            product=product_numbers(first, last, data),
         )
     for blocks in reports:
         await _send_rich(m.chat.id, m.message_thread_id or 0, blocks)
