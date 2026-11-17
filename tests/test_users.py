@@ -99,7 +99,9 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         assert chosen(phone) == ["✅ от $300"] and texts.NO_BUDGET_HIDDEN in phone.labels()
         phone.tap(texts.NEXT)
 
-        assert "Шаг 5 из 5" in phone.text() and "Подходят все" in phone.text()
+        assert "Шаг 5 из 5" in phone.text() and texts.MARKETS_NONE in phone.text()
+        assert "«Дальше →»" in texts.MARKETS_NONE and texts.NEXT in phone.labels(), \
+            "it names the button as the button reads"
         phone.tap("🇷🇺 Россия, ₽")
         phone.tap("🇧🇾 Беларусь, Br")
         phone.tap("🚫 Беларусь, Br")
@@ -165,7 +167,7 @@ def test_only_vacancies_skip_the_budget():
         phone.tap("🎨 Дизайн")
         phone.tap(texts.NEXT)
         phone.tap(texts.NEXT)
-        assert "Шаг 4 из 4 · Кого не показывать" in phone.text()
+        assert "Шаг 4 из 4 · Какие страны исключить?" in phone.text()
         phone.tap(texts.BACK)
         assert "🎨 Дизайн" in phone.text(), "and «Назад» skips it too"
         phone.tap(texts.NEXT)
