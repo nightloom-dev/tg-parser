@@ -147,7 +147,7 @@ def test_exact_repost_never_reaches_the_expensive_model():
     """
     parsed, delivered = [], []
 
-    async def fake_parse(context, candidate, about=""):
+    async def fake_parse(context, candidate, about="", title_only=False):
         parsed.append(candidate)
         return dict(BOT_ORDER, **NICHED, tier="a", reject=None, is_order=True,
                     client="@botclient")
@@ -186,7 +186,7 @@ def test_a_repost_edits_nobody_s_card():
     text = "Нужен бот записи в барбершоп на aiogram, с оплатой картой и напоминаниями."
     chat = reader.source_key(-1071)
 
-    async def fake_parse(context, candidate, about=""):
+    async def fake_parse(context, candidate, about="", title_only=False):
         parsed.append(candidate)
         return dict(BOT_ORDER, **NICHED, role="Разработчик бота записи", stack=["aiogram"],
                     description="Бот записи в барбершоп с оплатой и напоминаниями.",
@@ -251,7 +251,7 @@ def test_a_repost_of_an_order_that_reaches_nobody_gets_a_card_of_its_own():
     made: list[int] = []
     delivered: list[dict] = []
 
-    async def fake_parse(context, candidate, about=""):
+    async def fake_parse(context, candidate, about="", title_only=False):
         return dict(fields, **MATCHED, reject=None, is_order=True)
 
     async def fake_deliver(order_id, payload, links):

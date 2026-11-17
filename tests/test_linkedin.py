@@ -189,8 +189,10 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
             return stage_1_answers_all(kw)
         text = user.split("CANDIDATE:\n", 1)[1]
         if text.startswith("Contract"):
+            # No quote: the listing names nothing but its role, which the
+            # prompt rules out as evidence, and a model that obeys says null.
             return answered(json.dumps({
-                "is_order": True, "reject": None, "evidence": "Contract n8n Developer",
+                "is_order": True, "reject": None, "evidence": None,
                 "niches": {"dev": ["automation"]},
                 "title": "n8n-разработчик на контракт", "stack": ["n8n"],
                 "description": guessed, "red_flags": []}))
@@ -274,7 +276,7 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
     with wired(sent):
         payload = dict(data)
 
-        async def parse(context, candidate, about=""):
+        async def parse(context, candidate, about="", title_only=False):
             return payload
 
         saved = llm.parse

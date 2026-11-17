@@ -377,7 +377,7 @@ def test_the_log_answers_why_a_source_produced_nothing():
     fresh = dict(ORDER, role="Инженер наблюдаемости", stack=["logging"],
                  description="Нужно привести логи парсера к одному формату.")
 
-    async def fake_parse(context, candidate, about=""):
+    async def fake_parse(context, candidate, about="", title_only=False):
         if candidate == "реклама курсов":
             return dict(fresh, tier="b", reject="ad", is_order=True)
         return dict(fresh, tier="a", reject=None, is_order=True)

@@ -422,7 +422,7 @@ def test_a_repost_reaches_nobody_twice():
     readers = [720_200, 720_201]
     text = "Нужен парсер маркетплейса на Python, выгрузка в Google Sheets раз в час, бюджет 300$."
 
-    async def parse(context, candidate, about=""):
+    async def parse(context, candidate, about="", title_only=False):
         # Words of its own: dedup folds an order that reads like any earlier
         # check's into that one.
         return dict(ORDER, **MATCHED, title="Парсер маркетплейса", is_order=True, reject=None,

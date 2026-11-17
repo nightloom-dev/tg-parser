@@ -562,7 +562,7 @@ def test_a_fold_and_a_resumed_card_are_journalled_by_the_pipeline():
     answers = iter([first, again])
     sent = []
 
-    async def fake_parse(context, candidate, about=""):
+    async def fake_parse(context, candidate, about="", title_only=False):
         return dict(next(answers), tier="a", reject=None, is_order=True)
 
     saved = llm.parse

@@ -425,7 +425,8 @@ async def _handle(post: Post) -> None:
             return
         llm.last_answer.set(None)
         try:
-            payload = await llm.parse(post.context, post.text, post.about)
+            payload = await llm.parse(post.context, post.text, post.about,
+                                      title_only=post.title_only)
         except Exception as exc:
             # Not "not an order": that is how a night of rate limits once went
             # into "мимо". The post is set aside and tried again (_setback).

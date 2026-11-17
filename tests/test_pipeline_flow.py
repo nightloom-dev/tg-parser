@@ -37,7 +37,7 @@ def test_stage_2_without_a_verdict_is_not_counted_as_anything():
     is handed back to be set aside, and nothing is counted yet."""
     source = "noverdict:feed"
 
-    async def refused(context, candidate, about=""):
+    async def refused(context, candidate, about="", title_only=False):
         raise api_error(400, {"error": {"message": "Provider returned error"}})
 
     saved = llm.parse
@@ -252,7 +252,7 @@ def test_a_card_telegram_would_not_take_is_sent_later():
     async def fake_classify(texts):
         return [True] * len(texts)
 
-    async def fake_parse(context, candidate, about=""):
+    async def fake_parse(context, candidate, about="", title_only=False):
         attempts["parse"] += 1
         return dict(fresh, tier="a", reject=None, is_order=True)
 
@@ -300,7 +300,7 @@ def test_a_restart_goes_on_from_where_the_post_was():
         calls["classify"] += 1
         return [True] * len(texts)
 
-    async def fake_parse(context, candidate, about=""):
+    async def fake_parse(context, candidate, about="", title_only=False):
         calls["parse"] += 1
         while hang["parse"]:
             await asyncio.sleep(0.01)

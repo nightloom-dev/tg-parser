@@ -143,7 +143,8 @@ async def _stage_2(posts, deadline: float) -> list[dict]:
             llm.last_answer.set(None)
             try:
                 payload = await asyncio.wait_for(
-                    llm.parse(post.context, post.text, post.about), deadline)
+                    llm.parse(post.context, post.text, post.about, title_only=post.title_only),
+                    deadline)
             except Exception as exc:
                 # Not a verdict, and not a "no" either: the pipeline would have
                 # set it aside and asked again. Reported apart from the misses.

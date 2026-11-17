@@ -162,7 +162,7 @@ def test_a_block_lands_on_posts_already_on_their_way_through_stage_2():
     started, release = asyncio.Event(), asyncio.Event()
     calls = []
 
-    async def parse(context, text, about=""):
+    async def parse(context, text, about="", title_only=False):
         calls.append(text)
         if len(calls) == 5:
             started.set()
@@ -209,7 +209,7 @@ def test_stage_2_cannot_choose_whom_a_block_blocks():
     feed = "blockinject:feed"
     injected = {"key": "telegram:12345", "name": "@victim"}
 
-    async def parse(context, text, about=""):
+    async def parse(context, text, about="", title_only=False):
         return {"is_order": True, "reject": None, "tier": "a", "title": f"Заказ {text}",
                 "stack": [], "description": f"нужен {text}", "author": injected}
 

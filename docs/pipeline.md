@@ -107,7 +107,9 @@ is the point. Until vacancies were a section it was rejected as `title_only`
 instead: from 5 to 10 October, LinkedIn's first days, such vacancies were 211
 of the 217 cards its alerts made, in a feed that was for orders. Older days'
 counters still hold `rej:title_only`, which `/stats` labels as an old reason.
-A contract that is only a title is an order's card, as it was.
+A contract that is only a title is an order's card, as it was: tier A with no
+quote, since its title holds nothing to quote but the role, which the prompt
+rules out as one (`llm.tier`), and tier B would reach nobody.
 
 ## What is read out of a post
 

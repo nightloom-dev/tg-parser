@@ -525,3 +525,12 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   guard that should read zero, logged as an error if it does not. — A post
   with no niche reaches nobody, so letting it through only hid it; asking
   again costs a call, and only on the posts a model got wrong.
+
+## Taken while testing the branch on real models
+
+- **A title-only order is tier A without a quote** (`llm.tier`, given
+  `Post.title_only`), as a vacancy is. — The M2 decision kept a LinkedIn
+  listing whose title says contract or freelance as an order's card, but the
+  prompt rules a bare role out as a quote and such a listing has nothing
+  else, so every real model left it in tier B, which since M4 reaches nobody:
+  both listings of the kind in `evals/hard_cases.jsonl` were lost that way.

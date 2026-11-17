@@ -275,7 +275,7 @@ def test_vacancies_reach_the_users():
         source = "telegram:-1006"
         sent = []
 
-        async def fake_parse(context, candidate, about=""):
+        async def fake_parse(context, candidate, about="", title_only=False):
             data = dict(ORDER, **NICHED, title="Go-разработчик в штат", section="vacancy",
                         is_order=True,
                         description="Ищем Go-разработчика в штат, офис в Берлине, оклад.")
@@ -323,7 +323,7 @@ def test_vacancies_reach_the_users():
         words = "Ищем Rust-разработчика: штат, офис в Казани, оклад, ДМС."
         reads = iter(["vacancy", "order"])
 
-        async def parse_by_turn(context, candidate, about=""):
+        async def parse_by_turn(context, candidate, about="", title_only=False):
             section = next(reads)
             data = dict(ORDER, **NICHED, title="Rust-разработчик", section=section, is_order=True,
                         reject=None, description="Rust-разработчик в Казань, оклад и ДМС.",
@@ -557,7 +557,7 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
     text = "Нужен человек на рассылку в WhatsApp по базе, оплата каждый день."
     reads = iter(["b", "a", "never"])
 
-    async def parse_by_turn(context, candidate, about=""):
+    async def parse_by_turn(context, candidate, about="", title_only=False):
         kind = next(reads)
         quote = "рассылку в WhatsApp" if kind == "a" else "разработка бота"
         data = dict(ORDER, title="Рассылка в WhatsApp", is_order=True, reject=None,

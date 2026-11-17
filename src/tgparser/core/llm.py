@@ -271,7 +271,7 @@ def _flat(text: str) -> str:
     return " ".join(_WORD.findall(text.lower()))
 
 
-def tier(data: dict, haystack: str) -> str:
+def tier(data: dict, haystack: str, title_only: bool = False) -> str:
     """'a' for a clean order, 'b' for a doubtful one, 'v' for a vacancy, a card
     of its own kind.
 
@@ -281,12 +281,18 @@ def tier(data: dict, haystack: str) -> str:
     quote is the part a model cannot fake: a WhatsApp-blast ad or an "easy
     money" post names no work to cite, so it lands in b no matter how
     confident the wording was. A vacancy needs no quote, as it never did: its
-    role is the work, and a title-only listing has nothing else to quote.
+    role is the work, and a title-only listing has nothing else to quote. Nor
+    does an order that is only a title (Post.title_only, a LinkedIn listing
+    whose title says contract or freelance), for the same reason: the prompt
+    rules a bare role out as a quote, so it could never be anything but b,
+    which reaches nobody.
     """
     if data.get("reject") in REJECT_REASONS:
         return "b"
     if data.get("section") == "vacancy":
         return "v"
+    if title_only:
+        return "a"
     quote = _flat(str(data.get("evidence") or ""))
     return "a" if len(quote) >= 8 and quote in _flat(haystack) else "b"
 
@@ -1178,7 +1184,8 @@ def shown(context: Sequence[str]) -> Sequence[str]:
     return context[-cfg.context_size:] if cfg.context_size > 0 else ()
 
 
-async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict | None:
+async def parse(context: Sequence[str], candidate: str, about: str = "",
+                title_only: bool = False) -> dict | None:
     """Stage 2. The strict gate: same criteria stage 1 lists, applied for real,
     plus a tier. None only when the message is not an offer of work at all.
 
@@ -1216,7 +1223,7 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     # Checked against the messages as the model was shown them, so a quote it
     # "found" outside the truncated window counts as not found — and without
     # the POSTED IN line, which is the same words on every post from a board.
-    data["tier"] = tier(data, message)
+    data["tier"] = tier(data, message, title_only)
     # Ours to write, never the model's: "hidden" would mark the card as one
     # nobody was sent (store._FOLDABLE).
     data.pop("hidden", None)

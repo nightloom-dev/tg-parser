@@ -328,7 +328,7 @@ def test_mail_topics_meet_the_same_gate_as_a_chat_message():
     context, and what it rejects stays out of the feed."""
     read, cards = [], []
 
-    async def fake_parse(context, candidate, about=""):
+    async def fake_parse(context, candidate, about="", title_only=False):
         read.append((about, candidate))
         if "[offer]" in candidate.lower() or "my services" in candidate:
             return dict(OTHER, tier="b", reject="self_promo", is_order=True)

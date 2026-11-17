@@ -57,6 +57,12 @@ def test_tier_needs_a_quote_from_the_text():
         "a digest of vacancies is a digest"
     assert llm.tier({"reject": None, "section": "vacancy", "evidence": None}, REAL) == "v", \
         "a vacancy is a section of its own, quote or not"
+    listing = "Video Editor (Freelance)\nNorthwind Studios\nLos Angeles, California"
+    assert llm.tier({"reject": None, "evidence": None}, listing, title_only=True) == "a", \
+        "a listing that is only a title has no quote to give but its role"
+    assert llm.tier({"reject": None, "evidence": None}, listing) == "b"
+    assert llm.tier({"reject": "ad", "evidence": None}, listing, title_only=True) == "b", \
+        "a reason still turns it away"
     assert llm.tier(
         {"reject": "nonsense", "evidence": "телеграм-бот на python"}, REAL
     ) == "a", "an unknown reason is not a reason"
@@ -138,7 +144,7 @@ def test_junk_is_never_delivered():
     sent = []
     orig_parse, orig_publish = llm.parse, pipeline._publish
 
-    async def fake_parse(context, candidate, about=""):
+    async def fake_parse(context, candidate, about="", title_only=False):
         reason = candidate.removeprefix("причина:").strip() or None
         if reason == "vacancy":
             return dict(ORDER, tier="v", reject=None, section="vacancy", is_order=True)
