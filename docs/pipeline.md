@@ -179,15 +179,18 @@ between them:
    of it;
 2. the gist — the first two or three sentences of stage 2's retelling, about
    400 characters — then the stack and the red flags. A post that is only a
-   title says so instead («📭 В письме только должность, компания и место —
-   подробности по кнопке «Пост»»);
+   title says so instead («📭 Это только заголовок вакансии — описание по
+   кнопке «🔗 Пост»», or «заказа»);
 3. the client, then the platform, the feed and the time posted («👽 Reddit ·
    r/forhire · 🕐 29.09 20:28»), and the links to the post's other copies,
-   ten at most and a count of the rest;
+   ten at most and a count of the rest. A LinkedIn alert's card says
+   «📬 LinkedIn» and no feed: the feed is the owner's saved search, whose
+   place can contradict the card's;
 4. the post's own words (`orders.text`) folded in a `<blockquote expandable>`,
    cut with «…» to whatever room the card has left under Telegram's 4096
    characters. A card from before the text was kept folds the retelling
-   instead, where the gist cut it short, and a title-only post its listing.
+   instead, where the gist cut it short. A title-only post folds nothing: its
+   words are the title, the company and the place the card already shows.
 
 The post itself is the first button, «🔗 Пост»; «📨 Отписал» is under it.
 Everything a post or a model wrote is escaped. What only an admin's card

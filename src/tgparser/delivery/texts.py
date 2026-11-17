@@ -271,11 +271,6 @@ CARD_SECTIONS = {"order": "📝 Заказ", "vacancy": "💼 Вакансия"}
 NO_BUDGET = "💰 Бюджет не указан"
 # A vacancy's format.
 WORK_FORMATS = {"remote": "🏠 удалённо", "office": "🏢 офис", "hybrid": "🏢 гибрид"}
-# Under a card whose post is only a title (a LinkedIn alert's listing): the
-# rest is behind the link, not in the letter.
-TITLE_ONLY_ORDER = "📭 <i>В письме только название — что нужно сделать, смотри по кнопке «Пост»</i>"
-TITLE_ONLY_VACANCY = ("📭 <i>В письме только должность, компания и место — "
-                      "подробности по кнопке «Пост»</i>")
 # Over the post's own words, folded at the bottom of the card.
 ORIGINAL = "📄 <i>Текст поста:</i>"
 
@@ -293,6 +288,10 @@ def _chats(n: int) -> str:
 
 
 POST_BUTTON = "🔗 Пост"
+# Under a card whose post is only a title (a LinkedIn alert's listing): the
+# rest is behind the link, not in the letter. Named as the button reads.
+TITLE_ONLY_ORDER = f"📭 <i>Это только заголовок заказа — описание по кнопке «{POST_BUTTON}»</i>"
+TITLE_ONLY_VACANCY = f"📭 <i>Это только заголовок вакансии — описание по кнопке «{POST_BUTTON}»</i>"
 PITCH_BUTTON = "📨 Отписал"
 PITCHED_BUTTON = "✅ Отписал"
 

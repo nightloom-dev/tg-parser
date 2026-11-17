@@ -294,10 +294,14 @@ def _gist(text: str) -> str:
 def _where(payload: dict) -> str:
     """«👽 Reddit · r/forhire · 🕐 29.09 20:28»: the platform, the feed and
     when. A forum's letters are named by the forum: that they came by mail
-    is nobody's business but the reader's."""
+    is nobody's business but the reader's. A LinkedIn alert's are named
+    LinkedIn and no more: the feed's title is the owner's saved search, whose
+    place («Remote», «European Union») can contradict the card's own."""
     source = str(payload.get("source") or "")
     platform = source.partition(":")[0]
     title = source_titles().get(source)
+    if source == LINKEDIN or source.startswith(LINKEDIN + ":"):
+        title = "LinkedIn"
     named = [PLATFORM_NAMES.get(platform) if platform != "mail" or not title else None, title]
     parts = [html.escape(p) for p in named if p]
     where = f"{PLATFORM_ICONS.get(platform, '🔗')} {' · '.join(parts)}" if parts else ""
@@ -421,11 +425,13 @@ def render(
             lines += [("\n" if lines else "") + block[0], *block[1:]]
     card = _clip(lines)
     # The post's own words last, in whatever room is left. Without them — an
-    # order from before they were kept — a title-only post's description is
-    # its listing, and another's is folded whole where the gist cut it short.
-    original = text or ""
-    if not original and (desc := str(payload.get("description") or "").strip()):
-        if payload.get("title_only") or _gist(desc) != " ".join(desc.split()):
+    # order from before they were kept — the description is folded whole
+    # where the gist cut it short. A title-only post has none: its words are
+    # the listing's title, company and place, which the card already says.
+    original = "" if payload.get("title_only") else text or ""
+    if not original and not payload.get("title_only") and \
+            (desc := str(payload.get("description") or "").strip()):
+        if _gist(desc) != " ".join(desc.split()):
             original = desc
     if original and (quote := _quote(original, CARD_LIMIT - _units(card) - 2)):
         card += "\n\n" + quote
@@ -659,6 +665,9 @@ PLATFORM_NAMES = {
 }
 # On the heading of a platform's /list: once, rather than on each of its lines.
 PLATFORM_ICONS = {"telegram": "💬", "reddit": "👽", "hn": "🟧", "mail": "📬"}
+# The LinkedIn alerts' feeds, `mail:li` and `mail:li:<alert id>`
+# (sources/mail/linkedin.SOURCE): a card names them LinkedIn, see _where.
+LINKEDIN = "mail:li"
 # The platform's own counters (store.bump_platform), in the order they happen.
 # `err:<kind>` rows are spelled out separately, from ERROR_LABELS.
 OPS_LABELS = {

@@ -161,14 +161,15 @@ most of the vacancies. It used to be dropped as `title_only`, when the feed
 was for orders. A contract, freelance or fixed-term title makes an order's
 card, since the title alone says there is paid work. What stage 2 wrote as
 its description from three lines is the title again or a guess, so the
-listing's own lines replace it, and the card quotes them with this line under
-them — an order's:
+listing's own lines replace it. The card does not quote them — the title, the
+company and the place are on it already — and says the rest is behind the
+link, a vacancy's:
 
-> 📭 _В письме больше ничего нет: описание задачи — по кнопке «Пост»_
+> 📭 _Это только заголовок вакансии — описание по кнопке «🔗 Пост»_
 
-and a vacancy's:
-
-> 📭 _В письме только должность, компания и место: описание вакансии — по кнопке «Пост»_
+and an order's «Это только заголовок заказа». Its source line is «📬 LinkedIn»
+and no more: the alert's title is the owner's saved search, whose place can
+contradict the card's.
 
 Stage 2 still reads the niche, the country and the company out of the title,
 the company and the place, as it does for any post.
@@ -224,7 +225,7 @@ month is one post.
 | `author` / `author_id` | the company / `li/<company>`, so «Блок» silences an agency on every alert at once |
 | `created_at` | the letter's `Date`: the job's own is not in it |
 | `about` | which alert it came from, and that only the title, company and location are known |
-| `title_only` | always: the card quotes the listing and says the rest — the task, or the vacancy's description — is behind the link |
+| `title_only` | always: the card says it is only a title and the rest — the task, or the vacancy's description — is behind the link |
 
 A letter is up to six posts, each handed over in turn and claimed once the
 queue has it, as forum topics are. A queue write that fails stops the cycle with

@@ -456,6 +456,15 @@ def test_a_title_only_vacancy_is_a_compact_card_with_the_link():
     assert lines[:3] == ["<b>Senior Designer</b>", "💼 Вакансия · 🎨 Дизайн",
                          "🏛 Globex · 📍 United Kingdom"], lines
     assert texts.TITLE_ONLY_VACANCY in lines, "it says why there is nothing more"
+    assert "«🔗" in texts.TITLE_ONLY_VACANCY and texts.POST_BUTTON in texts.TITLE_ONLY_ORDER, \
+        "and names the button as it reads"
+    assert "<blockquote" not in card, "its words are the title, company and place it shows"
+    titles = {"mail:li:77": "LinkedIn · n8n · Remote", "mail:n8n": "n8n · Jobs"}
+    with patched(bot, "source_titles", lambda: titles):
+        for source in ("mail:li", "mail:li:77"):
+            where = bot._where(dict(listing, source=source, posted_at=None))
+            assert where == "📬 LinkedIn", (source, where)
+        assert bot._where({"source": "mail:n8n"}) == "📬 n8n · Jobs", "a forum by its name"
     assert "💰" not in card and "🛠" not in card, "nothing it does not know"
     assert len(lines) <= 12 and len(card) < 400, "compact"
     keyboard = bot._keyboard(1, listing, ["https://www.linkedin.com/jobs/view/1"])
