@@ -409,7 +409,13 @@ def test_a_model_that_refuses_json_mode_is_asked_without_it():
 def test_thinking_out_loud_is_not_the_answer():
     thought = '<think>maybe {"ids": [5]}? no</think>\n{"ids": [1]}'
     assert llm._loads(llm._content(answered(thought))) == {"ids": [1]}
-    for unfinished in ('<think>still going {"ids": [5]}', "<think>x</think>  "):
+    # Gemma on Google's API, as it answered the probe: the format it was asked
+    # for, quoted in the thought, would otherwise be dug out as the answer.
+    gemma = ('<thought>*   Output Format: `{"ids": [<list of IDs>]}`.\n'
+             '    *   `{"ids": [0]}`</thought>{"ids": [0]}')
+    assert llm._loads(llm._content(answered(gemma))) == {"ids": [0]}
+    for unfinished in ('<think>still going {"ids": [5]}', "<think>x</think>  ",
+                       '<thought>still going {"ids": [5]}'):
         try:
             llm._content(answered(unfinished))
         except json.JSONDecodeError:

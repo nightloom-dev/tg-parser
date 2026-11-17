@@ -929,6 +929,10 @@ async def _request(
 # A model that answers in prose, or wraps the object in ```json, is still
 # answering — the object is in there and only needs digging out.
 _FENCE = re.compile(r"```(?:json)?\s*(.+?)\s*```", re.S)
+# A reasoning model thinks out loud before it answers: <think>…</think> for
+# most, <thought>…</thought> for Gemma on Google's API.
+_THOUGHT_START = re.compile(r"<(?:think|thought)>")
+_THOUGHT_END = re.compile(r"</(?:think|thought)>")
 
 
 def _loads(raw: str) -> dict:
@@ -965,14 +969,14 @@ def _content(resp: object) -> str:
     choices = getattr(resp, "choices", None) or []
     message = getattr(choices[0], "message", None) if choices else None
     content = getattr(message, "content", None)
-    if isinstance(content, str) and "</think>" in content:
+    if isinstance(content, str) and _THOUGHT_END.search(content):
         # The braces of a thought would otherwise be dug out as the answer.
         # Some templates open the <think> in the prompt, so only its end is
         # sure to be here: the answer is what comes after the last one.
-        content = content.rsplit("</think>", 1)[1]
-    elif isinstance(content, str) and "<think>" in content:
+        content = _THOUGHT_END.split(content)[-1]
+    elif isinstance(content, str) and (opened := _THOUGHT_START.search(content)):
         # Still open at the end: it ran out of tokens thinking, and said nothing.
-        content = content.split("<think>", 1)[0]
+        content = content[:opened.start()]
     if not isinstance(content, str) or not content.strip():
         raise json.JSONDecodeError("empty answer", str(content or ""), 0)
     return content

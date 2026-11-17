@@ -72,7 +72,8 @@ A call goes to the first model in the chain that can take it:
 
 Some NIM models refuse `response_format` with a 400; such a model is asked
 again without it, and from then on never with. A reasoning model's
-`<think>…</think>` is cut before the answer is read.
+`<think>…</think>` — `<thought>…</thought>` from Gemma on Google's API — is
+cut before the answer is read.
 
 Every call is one of the two stages, and a post waits for its stage however
 long the chain takes: no call has a deadline to keep, so the chain is walked
