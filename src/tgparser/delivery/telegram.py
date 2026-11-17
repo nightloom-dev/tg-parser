@@ -1307,14 +1307,19 @@ async def _send_row(row: sqlite3.Row) -> None:
     if store.delivered(order_id, chat_id):
         store.outbox_done(row["id"])
         return
+    payload = json.loads(order["payload"])
+    # Queued under the settings they had then; narrowed since — a niche or a
+    # section dropped, the budget raised, a country left out — it is no
+    # longer theirs, however long it waited.
+    if not match.wants(reader, payload):
+        raise outbox.Skip("no longer matches their settings")
     text, markup = _card(order_id, order, chat_id)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s to %s:\n%s\n", order_id, chat_id, text)
         return
     message_id = await _post(chat_id, text, markup)
-    payload = json.loads(order["payload"])
-    store.record_delivery(order_id, chat_id, 0, message_id, match.counted(
-        reader.settings if reader else users.Settings(), payload, "cards"), outbox_id=row["id"])
+    store.record_delivery(order_id, chat_id, 0, message_id,
+                          match.counted(reader.settings, payload, "cards"), outbox_id=row["id"])
 
 
 async def _lost(row: sqlite3.Row, why: str) -> None:

@@ -178,8 +178,11 @@ transaction, and `delivery/outbox.py` sends them:
   waits, no try counted. A reader who blocked the bot is marked unreachable
   at the first refusal and whatever was owed to them is dropped
   (`delivery:skipped`), as is a card owed to someone who paused, stopped or
-  was banned since, and a broadcast owed to someone who stopped, was banned
-  or blocked the bot since. A request Telegram rejects as such — a card it cannot
+  was banned since, or whose settings it no longer matches — a card is
+  matched again when its turn comes (`match.wants`), so one who narrowed
+  their settings is not sent what was queued under the old ones — and a
+  broadcast owed to someone who stopped, was banned or blocked the bot
+  since. A request Telegram rejects as such — a card it cannot
   parse — is given up on at once; anything else, the network or Telegram's
   own 5xx, is tried again after 5 s, 30 s, 2 min, 10 min and 30 min, then
   given up on. A card given up on stays in the outbox marked `lost`,

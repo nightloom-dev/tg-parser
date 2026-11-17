@@ -5,6 +5,7 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+import dataclasses
 import json
 import os
 from collections import Counter, defaultdict
@@ -29,6 +30,7 @@ from tests.helpers import (
     FakeClock,
     LatencyClock,
     card_readers,
+    everything,
     flush,
     gibberish,
     patched,
@@ -382,6 +384,27 @@ def test_a_card_owed_to_somebody_who_paused_is_skipped():
             assert store.reach(order_id) == {"sent": 0, "queued": 0, "lost": 0}
         finally:
             _clean(reader)
+
+
+def test_a_card_owed_to_somebody_who_narrowed_their_settings_is_skipped():
+    """Queued while the post matched their settings; by its turn they take
+    vacancies only, or no order that names no budget: it is no longer
+    theirs, and is skipped and counted, as for one who paused."""
+    reader, other = 720_410, 720_411
+    order_id, payload = _order("сузил настройки")
+    before = _today().get("delivery:skipped", 0)
+    with card_readers(reader, other):
+        try:
+            asyncio.run(bot.deliver(order_id, dict(payload), ["l"]))
+            assert store.reach(order_id)["queued"] == 2
+            store.save_settings(reader, dataclasses.replace(everything(), sections=["vacancy"]))
+            store.save_settings(other, dataclasses.replace(everything(), show_no_budget=False))
+            assert [c for c, _, _ in flush() if c in (reader, other)] == [], \
+                "neither gets a card their settings no longer ask for"
+            assert _today().get("delivery:skipped", 0) == before + 2
+            assert store.reach(order_id) == {"sent": 0, "queued": 0, "lost": 0}
+        finally:
+            _clean(reader, other)
 
 
 def test_dry_run_queues_and_sends_nothing():
