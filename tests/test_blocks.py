@@ -12,6 +12,7 @@ from src.tgparser.core import config, dedup, llm, pipeline, store
 from src.tgparser.core.config import cfg
 from src.tgparser.core.models import Post
 from src.tgparser.delivery import telegram as bot
+from src.tgparser.delivery import texts
 from src.tgparser.sources.hn import adapter as hn
 from src.tgparser.sources.mail import adapter as mail
 from src.tgparser.sources.reddit import adapter as reddit
@@ -384,7 +385,8 @@ def test_block_button_blocks_the_author_and_marks_every_card():
         assert "неизвестен" in answers[-1][0] and answers[-1][1]
         for data in ("ban:424242424:1", "ban:²:1", f"ban:{first}"):
             await feed_one(tap(7, data))
-            assert "не найден" in answers[-1][0] and answers[-1][1], data
+            assert answers[-1] == (texts.order_gone(bot.ORDER_DAYS, texts.BAN_GONE), True), data
+            assert "/block" in answers[-1][0], "and says what still can"
         await fake.session.close()
 
     real, bot.bot = bot.bot, fake

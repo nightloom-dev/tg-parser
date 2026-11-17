@@ -443,7 +443,9 @@ transaction with both counts. A mark keeps where it was counted — the feed,
 the order's day, the day of the tap and the kinds of the user's numbers — so
 taking it back takes the counts off those same rows, whatever the user's
 niches say by then. A card older than the order retention window can no
-longer be marked, and its marks are pruned with it; the counts they added
+longer be marked — a tap is answered «Эта карточка старше 7 дней — отметить
+её уже нельзя», and «Блок» on it points to `/block` — and its marks are
+pruned with it; the counts they added
 stay, like every other counter. The `orders.pitched` column, where an older
 version kept one shared mark per order, is no longer written; it is still
 there, and `scripts/dump_all.py` still reads it.

@@ -298,8 +298,14 @@ PITCH_ALREADY_ON = "Уже отмечено — карточка обновле�
 PITCH_ALREADY_OFF = "Отметки уже нет — карточка обновлена."
 
 
-def order_gone(days: int) -> str:
-    return f"Заказ не найден — в базе они живут {days} дн."
+def order_gone(days: int, cannot: str = "отметить её уже нельзя") -> str:
+    """A tap on a card older than orders are kept: what it can no longer do,
+    said without the database the reader never sees."""
+    return f"Эта карточка старше {days} {plural(days, 'дня', 'дней', 'дней')} — {cannot}."
+
+
+# What «Блок» on a card that old can no longer do, and what still can.
+BAN_GONE = "заблокировать автора с неё уже нельзя, только командой /block"
 
 
 # --- after setup -------------------------------------------------------------

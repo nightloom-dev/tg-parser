@@ -212,7 +212,10 @@ def test_pitch_button_is_each_user_s_own():
 
         for data in ("pitch:424242424:1", "pitch:²:1", f"pitch:{order_id}"):
             await feed_one(tap(alice, data, 77))
-            assert "не найден" in answers[-1][0] and answers[-1][1], data
+            assert answers[-1] == (texts.order_gone(bot.ORDER_DAYS), True), data
+        assert texts.order_gone(7) == "Эта карточка старше 7 дней — отметить её уже нельзя."
+        assert "старше 1 дня" in texts.order_gone(1) and "старше 21 дня" in texts.order_gone(21)
+        assert "баз" not in texts.order_gone(7), "nothing of the database the reader never sees"
         await fake.session.close()
 
     real, bot.bot = bot.bot, fake

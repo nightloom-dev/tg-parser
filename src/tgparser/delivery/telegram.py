@@ -1642,7 +1642,7 @@ async def cb_ban(q: CallbackQuery) -> None:
     ref = _INTENT_REF.fullmatch(q.data.removeprefix(BAN))
     row = store.get_order(int(ref[1])) if ref else None
     if row is None:
-        await q.answer(texts.order_gone(ORDER_DAYS), show_alert=True)
+        await q.answer(texts.order_gone(ORDER_DAYS, texts.BAN_GONE), show_alert=True)
         return
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user
     payload = json.loads(row["payload"])
