@@ -13,24 +13,29 @@ import os
 import pathlib
 import sys
 
-from src.tgparser.core import llm, niches
+from src.tgparser.core import llm, niches, notify
 
 ROOT = pathlib.Path(__file__).parent.parent
 HARD = ROOT / "evals" / "hard_cases.jsonl"
 
 
 @contextlib.contextmanager
-def _eval_module():
-    """scripts/eval.py as a module, its import side effects undone: it sets
-    DRY_RUN and DB_PATH for itself, and imports capture from its own folder."""
-    saved_env = {k: os.environ.get(k) for k in ("DRY_RUN", "DB_PATH")}
+def _eval_module(script: str = "eval"):
+    """scripts/eval.py — or another script of the folder — as a module, its
+    import side effects undone: it sets DRY_RUN and DB_PATH for itself (and
+    replay.py JOURNAL_DAYS, and the hooks to the bot), and imports capture
+    from its own folder."""
+    saved_env = {k: os.environ.get(k) for k in ("DRY_RUN", "DB_PATH", "JOURNAL_DAYS")}
+    saved_hooks = notify.deliver, notify.alert
     sys.path.insert(0, str(ROOT / "scripts"))
     try:
-        spec = importlib.util.spec_from_file_location("eval_script", ROOT / "scripts" / "eval.py")
+        spec = importlib.util.spec_from_file_location(
+            f"{script}_script", ROOT / "scripts" / f"{script}.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         yield module
     finally:
+        notify.deliver, notify.alert = saved_hooks
         sys.path.remove(str(ROOT / "scripts"))
         for key, value in saved_env.items():
             if value is None:
@@ -72,6 +77,21 @@ def test_a_dumped_letter_that_made_no_post_is_skipped():
              "text": "AI Engineer\nAcme\nPrague"},
         ])
     assert [p.external_id for p in posts] == ["4490000001"]
+
+
+def test_a_replay_of_a_dumped_mail_file_names_its_posts_to_the_end():
+    """replay.py ends on a line per post, after every post is replayed. A
+    letter of dump_all.py's mail.jsonl that made no post has no text to name:
+    read as a post there, it stopped a week's replay at that last step."""
+    with _eval_module("replay") as replay, \
+            contextlib.redirect_stdout(io.StringIO()) as out:
+        replay._verdicts([
+            {"uid": 7, "verdict": "li_empty", "source": "mail:li", "prod": "headers"},
+            {"source": "mail:li", "external_id": 4490000001, "title_only": True,
+             "url": "https://www.linkedin.com/jobs/view/4490000001/",
+             "text": "AI Engineer\nAcme\nPrague"},
+        ])
+    assert "AI Engineer" in out.getvalue()
 
 
 def _cyrillic(text: str) -> bool:

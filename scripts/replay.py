@@ -128,7 +128,7 @@ async def run(path: Path) -> None:
     print(f"\n=== {orders} distinct orders out of {len(rows)} messages ===")
     outcomes = Counter(r["outcome"] for r in store.conn().execute("SELECT outcome FROM journal"))
     print("  " + " · ".join(f"{k} {n}" for k, n in outcomes.most_common()))
-    _verdicts([row for row in rows if "source" in row])
+    _verdicts(rows)
 
 
 def _verdicts(rows: list[dict]) -> None:
@@ -137,13 +137,19 @@ def _verdicts(rows: list[dict]) -> None:
     A board read by mail is a few dozen topics, and the question a replay of
     one answers is which of them would have reached the chat — the log above
     says why, this says what. Read out of the journal.
+
+    The posts are the ones capture.posts made of the rows, not the rows: a
+    row of dump_all.py's mail.jsonl for a letter that made no post has a
+    source and no text, and read as a post it stopped the run here, at its
+    last step, with every post already replayed.
     """
-    if not rows:
+    posts = [post for post in capture.posts(rows) if "source" in post.raw]
+    if not posts:
         return
     print("\n=== per post: order · tier, or the stage that stopped it ===")
-    for row in rows:
-        first = (row["text"].splitlines() or [""])[0][:90]
-        said = store.journal_row(row["source"], str(row["external_id"]))
+    for post in posts:
+        first = (post.text.splitlines() or [""])[0][:90]
+        said = store.journal_row(post.source, post.external_id)
         if said is None:
             print(f"  {'?':<22} {first}")
             continue
