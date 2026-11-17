@@ -8,6 +8,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import signal
 from collections import Counter, defaultdict
 from itertools import pairwise
 
@@ -20,6 +21,7 @@ from aiogram.exceptions import (
 )
 from aiogram.methods import SendMessage
 
+from src.tgparser import __main__ as entry
 from src.tgparser.core import llm, notify, pipeline, store
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import outbox
@@ -324,6 +326,94 @@ def test_a_restart_mid_send_neither_loses_nor_duplicates():
                 "a resumed order's card goes to nobody who has it"
         finally:
             _clean(*readers)
+
+
+def test_a_stop_lets_the_cards_in_the_air_land():
+    """Stopped while cards are in the air — a deploy — the sender takes no new
+    row and waits for those in the air to come back and be written down, so
+    the next start sends them to nobody again; the rest stay owed."""
+    readers = list(range(720_140, 720_170))
+    order_id, payload = _order("остановка")
+    clock = LatencyClock()
+    started: list[int] = []
+    landed: list[int] = []
+
+    async def go() -> None:
+        sender = outbox.Sender(bot._send_row, rate=25, clock=clock)
+        task = asyncio.create_task(sender.run())
+
+        async def telegram(chat_id, text, markup):
+            if chat_id not in readers:
+                return 1  # owed by a check before this one
+            started.append(chat_id)
+            if len(started) == 10:
+                task.cancel()  # the process is told to stop
+            await clock.sleep(0.5)  # in the air for half a second
+            landed.append(chat_id)
+            return len(started)
+
+        with patched(bot, "_post", telegram):
+            await clock.drive(task)
+        assert task.cancelled()
+
+    with card_readers(*readers):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            asyncio.run(go())
+            assert len(started) == 10 and sorted(landed) == sorted(started), \
+                "nothing new after the stop, and what was in the air came back"
+            assert store.reach(order_id) == {"sent": 10, "queued": 20, "lost": 0}, \
+                "written down, every one: the next start sends them to nobody again"
+            took = [chat for chat, _, _ in flush() if chat in readers]
+            assert sorted(started + took) == readers, "every reader once"
+        finally:
+            _clean(*readers)
+
+
+def test_sigterm_stops_the_bot_once_the_cards_in_the_air_landed():
+    """What a deploy does to the process: systemd's SIGTERM, here at
+    ourselves, ends the jobs instead of the process, and the outbox's cards
+    in the air — real requests, a fifth of a second each — are written down
+    before it returns."""
+    readers = list(range(720_180, 720_200))
+    order_id, payload = _order("сигнал")
+    started: list[int] = []
+    landed: list[int] = []
+
+    async def telegram(chat_id, text, markup):
+        if chat_id not in readers:
+            return 1  # owed by a check before this one
+        started.append(chat_id)
+        if len(started) == 5:
+            os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(0.2)
+        landed.append(chat_id)
+        return len(started)
+
+    async def forever() -> None:
+        await asyncio.Event().wait()
+
+    with card_readers(*readers), patched(bot, "_post", telegram):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            sender = outbox.Sender(bot._send_row, rate=25)
+            asyncio.run(entry.until_stopped(sender.run(), forever()))
+            assert started and sorted(landed) == sorted(started), "what was in the air landed"
+            assert store.reach(order_id)["sent"] == len(started) < len(readers), \
+                "and is written down; the rest is still owed"
+            assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL, "and the handler is gone"
+        finally:
+            _clean(*readers)
+
+    async def broken() -> None:
+        raise RuntimeError("a job that fails")
+
+    try:
+        asyncio.run(entry.until_stopped(broken(), forever()))
+    except RuntimeError as exc:
+        assert str(exc) == "a job that fails"
+    else:
+        raise AssertionError("a job that fails still ends the process, and says why")
 
 
 def test_a_repost_reaches_nobody_twice():

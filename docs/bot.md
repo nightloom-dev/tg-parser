@@ -175,9 +175,18 @@ transaction, and `delivery/outbox.py` sends them:
   order has by then; written down in `deliveries` and the reader's own
   numbers in the transaction that takes it off the queue. A restart sends
   what is left: a card is owed once per chat and never to a chat that has it,
-  so nothing is lost and nothing is sent twice. The one window left is a
-  process killed between Telegram taking a card and that transaction, a few
-  milliseconds: that card is sent again;
+  so nothing is lost. A card stays queued while its request is in the air —
+  from the send until Telegram's answer is written down, typically a fifth
+  of a second — and one cut off in the air is sent again by the next start,
+  since Telegram may have taken it. A stop — systemd's SIGTERM on a deploy or
+  a restart, Ctrl+C — is graceful (`__main__.until_stopped`): the sender
+  takes no new row and waits up to `outbox.STOP_GRACE` (10 s) for the
+  requests in the air to come back and be written down, inside the unit's
+  `TimeoutStopSec=30`, so a deploy sends nothing twice. What is still in the
+  air after that — Telegram hanging — and everything in the air when the
+  process dies outright (a crash, SIGKILL, the machine) is sent again: at
+  `SEND_RATE` that is typically two to eight cards, at most `2 × SEND_RATE`
+  (the cap on requests in the air);
 * "retry after N seconds" stops every send for N seconds and the message
   waits, no try counted. A reader who blocked the bot is marked unreachable
   at the first refusal and whatever was owed to them is dropped

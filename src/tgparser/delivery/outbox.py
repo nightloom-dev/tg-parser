@@ -53,6 +53,11 @@ PAGE = 200
 # The longest the sender sleeps with nothing to send: it is woken for every
 # new row, and this is only in case a wake-up is missed.
 IDLE = 30.0
+# Seconds a stop waits for the messages in the air to come back and be
+# written down. A message is off the queue only once Telegram has answered:
+# one cut off in the air is sent again by the next start. Telegram answers
+# in a fraction of a second; one that does not within this is cut off.
+STOP_GRACE = 10.0
 
 
 class Skip(Exception):
@@ -138,8 +143,9 @@ class Sender:
 
     async def run(self, until_empty: bool = False) -> None:
         """Send for ever — or, with `until_empty`, until nothing is left to
-        send, for the checks. Cancelled, it leaves every row it had not sent
-        on the queue."""
+        send, for the checks. Cancelled — the process stopping — it takes no
+        new row, gives the messages in the air STOP_GRACE to come back and be
+        written down, and leaves every row it had not sent on the queue."""
         try:
             while True:
                 now = self.clock.now()
@@ -171,10 +177,20 @@ class Sender:
                 if not self.stir.is_set():
                     self.stale = True  # woken by the clock: something came due
         finally:
-            flying = list(self.flying.values())
-            for task in flying:
-                task.cancel()
-            await asyncio.gather(*flying, return_exceptions=True)
+            await self._land()
+
+    async def _land(self) -> None:
+        """The messages in the air, given STOP_GRACE to come back: each one
+        that does is written down, and is not sent again by the next start.
+        The rest are cut off and stay owed."""
+        deadline = self.clock.now() + STOP_GRACE
+        while self.flying and (left := deadline - self.clock.now()) > 0:
+            self.stir.clear()
+            await self.clock.wait(self.stir, left)
+        flying = list(self.flying.values())
+        for task in flying:
+            task.cancel()
+        await asyncio.gather(*flying, return_exceptions=True)
 
     def _launch(self, row, now: float) -> None:
         chat = row["chat_id"]
