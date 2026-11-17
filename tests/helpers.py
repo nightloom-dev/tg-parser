@@ -156,11 +156,22 @@ def fresh_gates() -> None:
     llm._changes = None
 
 
+# How many stage-2 reads the pipeline runs at once, as it starts.
+PARSE_SLOTS = pipeline._parse_slots._value
+
+
 @contextlib.contextmanager
 def quick_pipeline():
-    """pipeline.run() at test speed, and none of its state left behind."""
+    """pipeline.run() at test speed, and none of its state left behind.
+
+    The pipeline's semaphore and lock are made anew: each check runs its own
+    event loop, and one a check before left bound to its loop, held when
+    contended, fails every post that waits on it here — which then took
+    tries enough to outlast a check's patience now and again."""
     saved = cfg.classify_wait
     cfg.classify_wait = 0.01
+    pipeline._parse_slots = asyncio.Semaphore(PARSE_SLOTS)
+    pipeline._publish_lock = asyncio.Lock()
     try:
         yield
     finally:
@@ -168,6 +179,8 @@ def quick_pipeline():
         pipeline._arrived = pipeline._wake = None
         pipeline._running.clear()
         pipeline._marks.clear()
+        pipeline._parse_slots = asyncio.Semaphore(PARSE_SLOTS)
+        pipeline._publish_lock = asyncio.Lock()
 
 
 def stage_1_answers_all(kw) -> object:
