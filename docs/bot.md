@@ -67,8 +67,9 @@ A choice is offered from one list in `core/users.py` — the budgets, the
 countries — and the niches from the catalog (`core/niches.py`); a new one is a
 line there, and every screen shows it.
 
-**Setup.** `/start` greets a new user — what the bot does, that it is free,
-that setup takes a minute — with one button. Then one question per screen,
+**Setup.** `/start` greets a new user — what the bot does and where it reads
+(`texts.READS`, said the same way in `/help`), that it is free, that setup
+takes a minute and ends with the last day's matches — with one button. Then one question per screen,
 answered with buttons, the message edited in place, «← Назад» on every one:
 sections → niches → the sub-niches of each chosen niche, a screen each, a
 niche starting whole («✅ Все направления»; a tap on a sub-niche narrows it to

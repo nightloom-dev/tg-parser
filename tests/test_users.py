@@ -738,6 +738,15 @@ def test_help_says_what_the_bot_does_in_russian():
     admin = bot.help_text(admin=True)
     assert "/status" in admin and "Блок" in admin and admin.startswith(text)
 
+    # Where the posts come from, said the same way here and in the greeting,
+    # and true: forums and LinkedIn by their letters, not «рассылки бирж».
+    greeting = texts.greeting()
+    for words in ("Telegram", "Reddit", "Hacker News", "LinkedIn", "форумы"):
+        assert words in text and words in greeting, words
+    assert "бирж" not in text and "бирж" not in greeting
+    assert "сразу" in greeting and "последние сутки" in greeting, \
+        "what comes, when, and what the setup ends with"
+
 
 # --- /me ---------------------------------------------------------------------
 

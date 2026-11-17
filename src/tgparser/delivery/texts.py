@@ -85,13 +85,19 @@ def market_button(m: users.Market, left_out: bool) -> str:
 
 # --- the screens -------------------------------------------------------------
 
+# Where the posts come from, as the greeting and /help say it: LinkedIn and
+# the forums by their alert letters, never by reading the sites themselves.
+READS = "Telegram-чаты, Reddit, Hacker News, LinkedIn и профильные форумы"
+
+
 def greeting() -> str:
     return (
-        "👋 <b>Привет! Я присылаю свежие заказы и вакансии для фрилансеров.</b>\n\n"
-        "Ищу их в Telegram-чатах, на Reddit, Hacker News и в рассылках бирж, "
-        "отсеиваю рекламу и спам — и присылаю сюда, пока они свежие.\n\n"
+        "👋 <b>Привет! Я присылаю заказы и вакансии для фрилансеров — сразу, "
+        "как они появляются.</b>\n\n"
+        f"Читаю {READS}, отсеиваю рекламу, резюме и спам.\n\n"
         f"Ниши: {_niche_list()}.\n"
-        "Это бесплатно, а настройка займёт минуту."
+        "Это бесплатно. Настройка займёт минуту — и сразу покажу, что нашлось "
+        "за последние сутки."
     )
 
 
@@ -611,8 +617,7 @@ def help_html(commands: list[str], contact: str = "") -> str:
     return (
         "<h3>🤖 Что умеет бот</h3>"
         f"<p>Присылаю свежие заказы и вакансии для фрилансеров: {_niche_list()}. "
-        "Ищу их в Telegram-чатах, на Reddit, Hacker News и в рассылках бирж и "
-        "отсеиваю рекламу, резюме, спам и работу без оплаты.</p>"
+        f"Читаю {READS} и отсеиваю рекламу, резюме, спам и работу без оплаты.</p>"
         "<h4>Два раздела</h4>"
         + _ul([f"<b>{icon} {name}</b> — {about}" for icon, name, about in SECTIONS.values()])
         + "<p>Разделы, ниши, минимальный бюджет и страны, которые не нужны, "
