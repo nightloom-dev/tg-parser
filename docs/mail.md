@@ -138,9 +138,12 @@ A letter is a digest (`email_job_alert_digest_01`) or the confirmation a new
 alert sends (`email_job_alert_confirmation_01`); both carry real jobs and both
 are read the same way, by the line, out of the `text/plain` part. Two lines of
 head (`Your job alert for <query> in <place>` and the count, or `…has been
-created:`), then a block per job — title, company, location, up to two flag
-lines (`This company is actively hiring`, `Apply with resume & profile`, which
-are dropped) and `View job: <url>` — separated by rules of dashes. Everything
+created:`), since November 2026 a third, `Manage alerts: <url>`, whose link
+logs its holder in to LinkedIn: it is dropped wherever it stands, or it would
+be the first job's title and go to the models. Then a block per job — title,
+company, location, up to two flag lines (`This company is actively hiring`,
+`Apply with resume & profile`, which are dropped) and `View job: <url>` —
+separated by rules of dashes. Everything
 from `See all jobs` on is the footer, with the account owner's name in it, and
 is cut before anything is read. There is no description, rate, format or date
 per job: remote and freelance are visible only where someone wrote them into

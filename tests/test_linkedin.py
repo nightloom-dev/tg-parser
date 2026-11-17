@@ -147,6 +147,20 @@ def test_linkedin_digest_becomes_a_post_per_role():
         for secret in (*LI_SECRETS, "See all jobs", "Unsubscribe", "View job"):
             assert secret not in dumped, (secret, post.external_id)
 
+    # The head as the digests read in November 2026: a third line, a link to
+    # the alert's settings that logs its holder in. Read as the first job's
+    # line, it was that job's title, and its text went to the models.
+    head = ("Your job alert for n8n in European Union\n20 new jobs match your preferences.\n"
+            "Manage alerts: https://www.linkedin.com/comm/jobs/alerts?midToken=SECRETMID"
+            "&midSig=SECRETSIG&otpToken=SECRETOTP&eid=x")
+    verdict, _, managed = li_examine(li_letter(head=head))
+    assert verdict == "ok" and [p.text for p in managed] == [p.text for p in posts]
+    assert managed[0].raw["title"] == "Automation Engineer - Influencers"
+    for post in managed:
+        dumped = json.dumps(dataclasses_asdict(post), ensure_ascii=False)
+        for secret in ("SECRETOTP", "SECRETMID", "Manage alerts"):
+            assert secret not in dumped, (secret, post.external_id)
+
 
 def test_linkedin_post_tells_stage_2_it_is_title_only():
     """Stage 2 judges a listing of only a title by that title, never as

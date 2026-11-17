@@ -44,6 +44,10 @@ _CREATED = re.compile(r"Your job alert has been created: ?(?P<query>.+) in (?P<p
 # The head's second line: the count in a digest, a promise in a confirmation.
 _SECOND = re.compile(r"(?P<new>\d+\+?) new jobs? match|You.ll receive", re.IGNORECASE)
 _RULE = re.compile(r"-{20,}")
+# The head's third line in the digests of November 2026: a link to the alert's
+# settings that logs its holder in. Under the count, so it ran into the first
+# job's block as its title — and its token into the models.
+_MANAGE = re.compile(r"Manage alerts:")
 _VIEW = re.compile(r"View job: ?(?P<url>\S+)")
 _JOB_ID = re.compile(r"/jobs/view/(\d+)")
 # Where the alert id is, in the order it is looked for: List-Unsubscribe and
@@ -168,7 +172,7 @@ def _jobs(lines: list[str]) -> tuple[list[Job], int]:
             if line:
                 block.append(line)
             continue
-        fields = [f for f in block if f not in FLAGS]
+        fields = [f for f in block if f not in FLAGS and not _MANAGE.match(f)]
         block = []
         job_id = _JOB_ID.search(view["url"])
         if job_id is None or not fields:
