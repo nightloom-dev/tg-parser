@@ -131,10 +131,14 @@ plan's name.
 settings) are carried into `users` at every start — a row already there is
 left as it is, and `subscribers` itself is never written or dropped — marked
 `legacy`, not set up, and so sent nothing. Each is sent one invitation to set
-up, with the same button as the greeting, in the background after startup:
-marked sent before it goes (`users.invited`), so neither a restart nor a
-second start sends it twice. A legacy user who came back on their own first
-is not invited; under `DRY_RUN` nobody is, and nobody is marked.
+up, with the same button as the greeting: at startup it is queued in the
+outbox at `OUTBOX_BULK` (batch `invite`), in the transaction that marks each
+of them invited (`store.invite_queue`, `users.invited`), so neither a
+restart nor a second start sends it twice, and it goes at the outbox's pace,
+after the cards, tried again and counted like any other message there. A
+legacy user who came back on their own first is not invited, and one who
+set up before their turn came is skipped; under `DRY_RUN` nobody is
+invited, and nobody is marked.
 
 **Who gets which card** is decided in one place, `telegram._destinations`:
 every user who gets cards and whose settings the post matches, by
@@ -194,8 +198,10 @@ transaction, and `delivery/outbox.py` sends them:
 
 Under `DRY_RUN` nothing is queued: `deliver` logs the card, a broadcast is
 logged, and a row queued before is logged and dropped when its turn comes.
-The commands' answers, alerts, `/last` and the daily recap do not go through
-the outbox: they go to one chat, or to the admins, who are a handful.
+Everything sent to many users goes through the outbox: cards, the first
+cards after setup, a broadcast and the old subscribers' invitation. The
+commands' answers, alerts, `/last`, the daily recap and a broadcast's report
+do not: they go to one chat, or to the admins, who are a handful.
 
 `/last` marks, under each card's tags, where it went: «📤 получили N · в
 очереди M · ⚠️ не доставлено K», or «📭 Никому не подошло» for a card no

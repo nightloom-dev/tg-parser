@@ -25,7 +25,6 @@ cards is the matching's business, in telegram._destinations.
 Every word on these screens is in texts.py.
 """
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -570,34 +569,25 @@ class Gate(BaseMiddleware):
 
 # --- the old feed's subscribers ----------------------------------------------
 
-# Seconds between two invitations: well under Telegram's thirty messages a
-# second, and a few hundred of them still go out within a minute.
-INVITE_GAP = 0.1
-
-
-async def invite_old_subscribers(
-    send: Callable[[int, int, str, InlineKeyboardMarkup | None], Awaitable[object]],
-) -> int:
+def invite_old_subscribers() -> int:
     """The one message every subscriber of the old feed gets: it is off, and
-    setting up the new one is a minute. Marked sent before it goes, so neither
-    a restart nor a second start sends it twice; someone who blocked the bot
-    meanwhile is marked unreachable by `send`. How many went out."""
-    people = store.to_invite()
-    if not people:
-        return 0
+    setting up the new one is a minute. Queued in the outbox like anything
+    else sent to many users — at Telegram's pace, after the cards, tried
+    again when it fails and counted when it is lost — in the transaction that
+    marks each of them invited, so neither a restart nor a second start sends
+    it twice; someone who blocked the bot meanwhile is marked unreachable
+    when their turn comes. How many were queued; the caller wakes the
+    sender."""
     if cfg.dry_run:
-        # Not marked: with DRY_RUN off, they are still owed it.
-        log.info("[dry-run] would invite %d subscriber(s) of the old feed to set up",
-                 len(people))
+        # Not queued, and not marked: with DRY_RUN off, they are still owed it.
+        if people := store.to_invite():
+            log.info("[dry-run] would invite %d subscriber(s) of the old feed to set up",
+                     len(people))
         return 0
     markup = InlineKeyboardMarkup(inline_keyboard=[[
         _button(texts.START, WIZARD, "go", "sec", style=ButtonStyle.PRIMARY)]])
-    sent = 0
-    for user in people:
-        if not store.claim_invite(user.id):
-            continue
-        if await send(user.id, 0, texts.invitation(), markup):
-            sent += 1
-        await asyncio.sleep(INVITE_GAP)
-    log.info("invited %d of %d subscriber(s) of the old feed to set up", sent, len(people))
-    return sent
+    queued = store.invite_queue({"text": texts.invitation(),
+                                 "markup": markup.model_dump(mode="json", exclude_none=True)})
+    if queued:
+        log.info("invitation to set up queued for %d subscriber(s) of the old feed", queued)
+    return queued

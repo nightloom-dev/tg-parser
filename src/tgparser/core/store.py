@@ -834,21 +834,35 @@ def user_counts(first_day: str, last_day: str) -> dict[str, int]:
     return {key: int(n) for key, n in dict(row).items()} | {"active": active, "got_cards": got}
 
 
+# Subscribers of the old feed who have not set up and were never asked to.
+_OWED_INVITE = ("legacy = 1 AND set_up = 0 AND invited IS NULL"
+                " AND stopped = 0 AND banned = 0 AND reachable = 1")
+# The batch of the old subscribers' invitation in the outbox.
+INVITE = "invite"
+
+
 def to_invite() -> list[users.User]:
-    """Subscribers of the old feed who have not set up and were never asked
-    to: the one message inviting them is still owed."""
+    """Subscribers of the old feed the one message inviting them to set up is
+    still owed to."""
     return [_user(r) for r in _db.execute(
-        "SELECT * FROM users WHERE legacy = 1 AND set_up = 0 AND invited IS NULL"
-        " AND stopped = 0 AND banned = 0 AND reachable = 1 ORDER BY user_id")]
+        f"SELECT * FROM users WHERE {_OWED_INVITE} ORDER BY user_id")]
 
 
-def claim_invite(user_id: int) -> bool:
-    """True once per user: the invitation is marked sent before it goes, so a
-    restart halfway through the list sends nobody a second one."""
-    cur = _db.execute("UPDATE users SET invited = ? WHERE user_id = ? AND invited IS NULL",
-                      (now(), user_id))
-    _db.commit()
-    return cur.rowcount > 0
+def invite_queue(body: dict) -> int:
+    """The invitation, `body` ({"text": html, "markup": buttons}), queued in
+    the outbox at OUTBOX_BULK for everyone still owed it, each marked invited
+    in the same transaction: neither a restart nor a second start queues it
+    twice. How many were queued; the sender is woken by the caller."""
+    text, at = json.dumps(body, ensure_ascii=False), time.time()
+    with _db:
+        ids = [r[0] for r in _db.execute(
+            f"SELECT user_id FROM users WHERE {_OWED_INVITE} ORDER BY user_id")]
+        _db.executemany("UPDATE users SET invited = ? WHERE user_id = ?",
+                        [(int(at), i) for i in ids])
+        _db.executemany(
+            "INSERT INTO outbox (chat_id, priority, batch, body, at) VALUES (?,?,?,?,?)",
+            [(i, OUTBOX_BULK, INVITE, text, at) for i in ids])
+    return len(ids)
 
 
 def user_stats(first_day: str, last_day: str) -> dict[str, int]:

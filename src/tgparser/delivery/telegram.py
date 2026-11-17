@@ -1290,11 +1290,16 @@ async def _send_row(row: sqlite3.Row) -> None:
         if reader is None or not (reader.gets_cards if row["batch"].startswith("sample:")
                                   else reader.takes_messages):
             raise outbox.Skip("no longer takes it")
+        if row["batch"] == store.INVITE and reader.set_up:
+            # An invitation to set up, to someone who came back and did.
+            raise outbox.Skip("set up since")
         body = json.loads(row["body"] or "{}")
         if cfg.dry_run:
             log.info("[dry-run] would send %s to %s:\n%s\n", row["batch"], chat_id, body.get("text"))
             return
-        await _post(chat_id, str(body.get("text") or ""), None)
+        buttons = body.get("markup")
+        await _post(chat_id, str(body.get("text") or ""),
+                    InlineKeyboardMarkup.model_validate(buttons) if buttons else None)
         return
     order_id = row["order_id"]
     order = store.get_order(order_id)
@@ -1720,16 +1725,12 @@ async def _publish_commands() -> None:
             log.warning("no command menu for admin %s", user_id)
 
 
-# The invitation to the old feed's subscribers, sent once in the background so
-# that polling does not wait on it. Held here: a task nobody references can be
-# collected before it finishes.
-_invitations: asyncio.Task | None = None
-
-
 @dp.startup()
 async def _invite_old_subscribers() -> None:
-    global _invitations
-    _invitations = asyncio.create_task(account.invite_old_subscribers(_send))
+    """The invitation to the old feed's subscribers, queued once in the
+    outbox (account.invite_old_subscribers), which sends it at its pace."""
+    if account.invite_old_subscribers():
+        _poke()
 
 
 @dp.message(Command("help"))

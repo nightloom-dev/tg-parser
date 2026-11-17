@@ -42,7 +42,8 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   for its reader when its turn comes (`_send_row`). Anything else for many
   users is a batch of body rows at `store.OUTBOX_BULK` — `/broadcast`'s is
   `store.broadcast_send`, which queues and marks it sent in one transaction,
-  and `_settled` reports it once the outbox has none of it left. Never a
+  and `_settled` reports it once the outbox has none of it left; the old
+  subscribers' invitation is `store.invite_queue`, the same way. Never a
   loop of `_send` over users: it knows neither Telegram's limits nor a
   restart. **Alerts, the recap and a broadcast's report go to the admins
   only,** and a failed alert is logged rather than raised. A user who

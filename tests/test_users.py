@@ -362,13 +362,12 @@ def test_the_old_subscribers_are_carried_over_and_invited_once():
 
         sent: list[tuple[int, str, object]] = []
 
-        async def send(chat_id, thread_id, text, markup=None):
-            sent.append((chat_id, text, markup))
+        async def telegram(chat_id, text, markup):
             if chat_id == 6143:
-                # Blocked the bot since: _send marks them and says so with None.
-                store.set_flag(chat_id, "reachable", False)
-                return None
-            return object()
+                # Blocked the bot since.
+                raise TelegramForbiddenError(method=None, message="bot was blocked by the user")
+            sent.append((chat_id, text, markup))
+            return len(sent)
 
         with other_database(path):
             assert {u.id for u in store.to_invite()} == {6141, 6142, 6143, 6144}, \
@@ -379,23 +378,30 @@ def test_the_old_subscribers_are_carried_over_and_invited_once():
             # One came back on their own before the invitation went out.
             Phone(6144).send("/start")
 
-            with patched(account, "INVITE_GAP", 0.0), patched(cfg, "dry_run", True):
-                assert asyncio.run(account.invite_old_subscribers(send)) == 0
-            assert sent == [] and len(store.to_invite()) == 3, \
-                "DRY_RUN sends nothing, and marks nothing as sent"
+            with patched(cfg, "dry_run", True):
+                assert account.invite_old_subscribers() == 0
+            assert store.outbox_waiting() == 0 and len(store.to_invite()) == 3, \
+                "DRY_RUN queues nothing, and marks nothing as sent"
 
-            with patched(account, "INVITE_GAP", 0.0):
-                assert asyncio.run(account.invite_old_subscribers(send)) == 2
-                assert [c for c, *_ in sent] == [6141, 6142, 6143], "never 6144: they came"
-                text, markup = sent[0][1], sent[0][2]
-                assert "Бот обновился" in text and "минута" in text
-                (button,) = markup.inline_keyboard[0]
-                assert button.text == texts.START and button.callback_data == "u:w:go:sec"
-
-                assert asyncio.run(account.invite_old_subscribers(send)) == 0
-                store.connect()  # a restart: the table is read again, the invitations not
-                assert asyncio.run(account.invite_old_subscribers(send)) == 0
-            assert len(sent) == 3, "once each, whatever happens after"
+            assert account.invite_old_subscribers() == 3
+            assert store.outbox_depth()["bulk"] == 3, \
+                "queued in the outbox, after the cards, never sent in a loop of its own"
+            assert account.invite_old_subscribers() == 0
+            store.connect()  # a restart: the table is read again, the invitations not
+            assert account.invite_old_subscribers() == 0
+            store.set_flag(6142, "set_up", True)  # came back and set up before their turn
+            flush(telegram)
+            assert [c for c, *_ in sent] == [6141], \
+                "never 6144, who came before it was queued, nor 6142, who set up before it went"
+            assert not store.user(6143).reachable, "and who blocked the bot is marked so"
+            text, markup = sent[0][1], sent[0][2]
+            assert "Бот обновился" in text and "минута" in text
+            (button,) = markup.inline_keyboard[0]
+            assert button.text == texts.START and button.callback_data == "u:w:go:sec"
+            assert account.invite_old_subscribers() == 0
+            flush(telegram)
+            assert len(sent) == 1 and store.outbox_waiting() == 0, \
+                "once each, whatever happens after"
             assert {r[0] for r in store.conn().execute("SELECT user_id FROM subscribers")} \
                 == {6141, 6142, 6143, 6144}, "the old table is left as it was"
             assert store.count_users() == 4, "and read into users once, not once a start"
