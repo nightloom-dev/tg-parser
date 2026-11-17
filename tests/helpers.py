@@ -541,6 +541,9 @@ def everything() -> users.Settings:
 # it: an order in a niche of the catalog. A payload of a tier alone has no
 # niche, and goes to nobody.
 MATCHED = {"tier": "a", "section": "order", "niches": {"dev": []}}
+# A niche of the catalog, and nothing else: what makes an order one a repost
+# may be folded into (store._FOLDABLE) — one with none reaches nobody.
+NICHED = {"niches": {"dev": []}}
 
 
 def forget_users(*user_ids: int) -> None:
@@ -731,7 +734,7 @@ def judge(kw) -> object:
                                     "title": "", "stack": [], "description": ""}))
     return answered(json.dumps({"is_order": True, "reject": None, "evidence": text[:40],
                                 "title": text[:40], "stack": [], "description": text,
-                                "red_flags": []}))
+                                "red_flags": [], "niches": {"dev": []}}))
 
 
 def gibberish(seed: int, words: int = 8) -> str:

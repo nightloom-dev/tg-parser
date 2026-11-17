@@ -15,6 +15,7 @@ from src.tgparser.delivery import texts
 from tests.helpers import (
     BOT_ORDER,
     MATCHED,
+    NICHED,
     ORDER,
     OTHER,
     SHOP_ORDER,
@@ -262,7 +263,8 @@ def test_vacancies_reach_the_users():
         sent = []
 
         async def fake_parse(context, candidate, about=""):
-            data = dict(ORDER, title="Go-разработчик в штат", section="vacancy", is_order=True,
+            data = dict(ORDER, **NICHED, title="Go-разработчик в штат", section="vacancy",
+                        is_order=True,
                         description="Ищем Go-разработчика в штат, офис в Берлине, оклад.")
             return dict(data, tier=llm.tier(data, candidate))
 
@@ -287,7 +289,7 @@ def test_vacancies_reach_the_users():
         # reads orders and not vacancies will not be sent once cards are
         # matched to each user's settings. A vacancy repost still folds.
         text = "Hiring a Go developer, full-time, on-site in Berlin."
-        same = dict(ORDER, title="Go-разработчик в штат", is_order=True,
+        same = dict(ORDER, **NICHED, title="Go-разработчик в штат", is_order=True,
                     description="Ищем Go-разработчика в штат, офис в Берлине, оклад.")
         saved = notify.deliver
         notify.deliver = deliver
@@ -310,7 +312,7 @@ def test_vacancies_reach_the_users():
 
         async def parse_by_turn(context, candidate, about=""):
             section = next(reads)
-            data = dict(ORDER, title="Rust-разработчик", section=section, is_order=True,
+            data = dict(ORDER, **NICHED, title="Rust-разработчик", section=section, is_order=True,
                         reject=None, description="Rust-разработчик в Казань, оклад и ДМС.",
                         evidence="Rust-разработчика", stack=["Rust"], client="@kazan_hr")
             return dict(data, tier=llm.tier(data, candidate))

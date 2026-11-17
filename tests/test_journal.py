@@ -20,6 +20,7 @@ from src.tgparser.sources.mail import adapter as mail
 from src.tgparser.sources.reddit import adapter as reddit
 from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import (
+    NICHED,
     ORDER,
     FakeFeed,
     _restart,
@@ -130,9 +131,9 @@ def test_a_parse_with_nothing_in_it_still_makes_a_card():
         "bare2": "👍👍",
     }
     vacancy = {"is_order": True, "section": "vacancy", "reject": None, "title": None,
-               "description": "", "stack": []}
+               "description": "", "stack": [], **NICHED}
     order = {"is_order": True, "reject": None, "evidence": None, "title": "", "stack": [],
-             "description": None}
+             "description": None, **NICHED}
 
     async def fake_json_call(model, system, user, check=None):
         candidate = user.split("CANDIDATE:\n", 1)[1]
@@ -554,7 +555,7 @@ def test_a_fold_and_a_resumed_card_are_journalled_by_the_pipeline():
     """A reworded repost folded after stage 2 says which order and how close,
     and a post whose card a restart finishes says `order` — or, its order gone,
     that the card was given up on."""
-    first = dict(ORDER, role="Журнальный фаззи", stack=["fuzzyjournal", "Postgres"],
+    first = dict(ORDER, **NICHED, role="Журнальный фаззи", stack=["fuzzyjournal", "Postgres"],
                  description="Нужно допилить REST API склада журнального теста и покрыть тестами.",
                  client="@fuzzyjournal")
     again = dict(first, description="Требуется доработать REST API склада журнального теста и тесты.")

@@ -923,11 +923,16 @@ def _side(tiers: tuple[str, ...] | None) -> tuple[str, tuple]:
     return f" AND IFNULL(json_extract(payload, '$.tier'), 'a') IN ({marks})", tuple(tiers)
 
 
-# An order stored and sent to nobody (`hidden` in its payload: an older
-# version's filter kept it from every chat) is no fold target either: folded
-# into a card nobody was sent, a repost would reach nobody too. Read on its
-# own, it gets a card of its own.
-_FOLDABLE = " AND json_extract(payload, '$.hidden') IS NULL"
+# An order whose card reaches nobody whatever the settings is no fold target
+# either: folded into it, a repost would reach nobody too, counted only as a
+# dupe. That is one an older version's filter kept from every chat (`hidden`),
+# and one with no niche (match.deliverable): stage 2 named none of the
+# catalog's (`{}`), or it was stored before niches were — every order of the
+# team's feed, a day of fold targets after the deploy. Read on its own, the
+# repost gets a card of its own.
+_FOLDABLE = (" AND json_extract(payload, '$.hidden') IS NULL"
+             " AND json_type(payload, '$.niches') = 'object'"
+             " AND json_extract(payload, '$.niches') <> '{}'")
 
 
 def recent_orders(window: int, limit: int = 600, tiers: tuple[str, ...] | None = None

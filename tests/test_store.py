@@ -263,9 +263,11 @@ def test_a_database_from_the_team_s_feed_opens_with_everything_in_it():
             assert "скрыто фильтром 1" in report and "черновиков 1" in report, report
             assert "не доставлено 1" in report, "old counters still read, under their names"
 
-            # The hidden order is no fold target: its repost gets a card.
+            # Neither order is a fold target: one an older filter hid, and one
+            # stored before niches were, which reaches nobody now — folded
+            # into it, a repost would reach nobody too. Each gets a card.
             assert store.order_by_hash("h-hidden", 86400, ("v",)) is None
-            assert store.order_by_hash("h-scored", 86400, ("a",)) == orders["scored"]["id"]
+            assert store.order_by_hash("h-scored", 86400, ("a",)) is None
             fresh = store.insert_order("fresh", dict(ORDER, tier="a"), ["l"], "h-fresh")
             assert store.get_order(fresh) is not None, "and new orders go in as before"
 

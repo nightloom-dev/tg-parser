@@ -241,7 +241,12 @@ order folded into a doubtful card, which went to nobody, would be lost — and
 an employer hiring staff is not the same lead as a client with a task. The
 hash pass, before stage 2 knows the tier, folds into clean orders only; a
 repost of a vacancy or of a doubtful card costs one stage-2 read and is folded
-by the passes after it.
+by the passes after it. Nor is an order whose card reaches nobody whatever
+the settings a fold target, in either pass (`store._FOLDABLE`): one an older
+version hid, and one with no niche — stage 2 named none (`{}`), or it was
+stored before niches were, which is every order of the team's feed for the
+day after the deploy. Folded into one, the repost would reach nobody too and
+count only as a dupe; read on its own, it gets a card.
 
 The first pass is the one that pays for itself: an exact repost is folded into
 its original without the expensive model ever seeing it again. It hashes word

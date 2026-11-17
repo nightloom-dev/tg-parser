@@ -11,7 +11,17 @@ from src.tgparser.core import dedup, llm, notify, pipeline, store
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.telegram import adapter as reader
-from tests.helpers import BOT_ORDER, ORDER, OTHER, REAL, SHOP_ORDER, post
+from tests.helpers import (
+    BOT_ORDER,
+    MATCHED,
+    NICHED,
+    ORDER,
+    OTHER,
+    REAL,
+    SHOP_ORDER,
+    gibberish,
+    post,
+)
 
 # Two chats, as the pipeline now names them.
 CHAT = reader.source_key(-1012)
@@ -39,7 +49,7 @@ def _age(order_id: int, seconds: int) -> None:
 def test_dedup():
     a, b, c = (dedup.normalize(x) for x in (ORDER, REPOST, OTHER))
     assert a and "backend" in a and "фигма" not in a
-    oid = store.insert_order(a, ORDER, ["https://t.me/chat1/10"])
+    oid = store.insert_order(a, dict(ORDER, **NICHED), ["https://t.me/chat1/10"])
     assert dedup.find_duplicate(b) == oid, "reworded repost must collapse into the original"
     assert dedup.find_duplicate(c) is None, "an unrelated order must not collapse"
 
@@ -59,7 +69,7 @@ def test_dedup_window_outlives_the_old_half_hour():
     old 30-minute window had already forgotten it."""
     assert cfg.dedup_window >= 3600, "half an hour is not long enough to catch a repost"
     norm, text_hash = dedup.normalize(SHOP_ORDER), dedup.fingerprint("сверстать 5 страниц")
-    oid = store.insert_order(norm, SHOP_ORDER, ["https://t.me/c/9/1"], text_hash)
+    oid = store.insert_order(norm, dict(SHOP_ORDER, **NICHED), ["https://t.me/c/9/1"], text_hash)
     _age(oid, 2400)
 
     assert dedup.find_duplicate(norm, text_hash) == oid, "40 minutes on, still the same order"
@@ -105,7 +115,7 @@ def test_same_client_gets_a_lower_bar():
     assert cfg.dedup_ratio_client <= ratio < cfg.dedup_ratio, f"fixture drifted to {ratio:.2f}"
 
     oid = store.insert_order(
-        stored, ORDER, ["https://t.me/c/8/1"], "", dedup.client_key("@ShopOwner")
+        stored, dict(ORDER, **NICHED), ["https://t.me/c/8/1"], "", dedup.client_key("@ShopOwner")
     )
     assert dedup.find_duplicate(candidate, client="@shopowner") == oid, "same client, one order"
     assert dedup.find_duplicate(candidate, client="@stranger") is None, \
@@ -139,7 +149,8 @@ def test_exact_repost_never_reaches_the_expensive_model():
 
     async def fake_parse(context, candidate, about=""):
         parsed.append(candidate)
-        return dict(BOT_ORDER, tier="a", reject=None, is_order=True, client="@botclient")
+        return dict(BOT_ORDER, **NICHED, tier="a", reject=None, is_order=True,
+                    client="@botclient")
 
     async def fake_deliver(order_id, payload, links):
         delivered.append(order_id)
@@ -177,7 +188,7 @@ def test_a_repost_edits_nobody_s_card():
 
     async def fake_parse(context, candidate, about=""):
         parsed.append(candidate)
-        return dict(BOT_ORDER, role="Разработчик бота записи", stack=["aiogram"],
+        return dict(BOT_ORDER, **NICHED, role="Разработчик бота записи", stack=["aiogram"],
                     description="Бот записи в барбершоп с оплатой и напоминаниями.",
                     tier="a", reject=None, is_order=True, client="@barber")
 
@@ -210,7 +221,7 @@ def test_a_fuzzy_repost_says_which_order_and_how_close():
     was folded into and the ratio it cleared — the one way to find a fold of
     two different orders."""
     norm = dedup.normalize(dict(ORDER, role="Журнальный бэкенд"))
-    oid = store.insert_order(norm, ORDER, ["https://t.me/c/42/1"],
+    oid = store.insert_order(norm, dict(ORDER, **NICHED), ["https://t.me/c/42/1"],
                              client=dedup.client_key("@journalclient"))
     reworded = dedup.normalize(dict(REPOST, role="Журнальный бэкенд"))
     found = dedup.match(reworded, client="@journalclient")
@@ -220,3 +231,61 @@ def test_a_fuzzy_repost_says_which_order_and_how_close():
     text_hash = dedup.fingerprint("журнальный тест, хеш")
     store.conn().execute("UPDATE orders SET text_hash = ? WHERE id = ?", (text_hash, oid))
     assert dedup.match("совсем другое", text_hash) == (oid, "hash", 1.0)
+
+
+def test_a_repost_of_an_order_that_reaches_nobody_gets_a_card_of_its_own():
+    """An order stored before niches were — every order of the team's feed,
+    the fold targets of the day after the deploy — and one stage 2 named no
+    niche for reach nobody. Folded into one, a repost would reach nobody too,
+    counted as a dupe and nothing else: neither the hash pass, before stage 2,
+    nor the fuzzy pass after it folds into them, and the repost is a card of
+    its own. An order with a niche still takes its reposts."""
+    text = "Нужен парсер авиабилетов на Playwright с выгрузкой в Postgres, бюджет 700$."
+    text_hash = dedup.fingerprint(text)
+    fields = {"role": "Парсер авиабилетов", "stack": ["Playwright", "Postgres"],
+              "description": gibberish(9101, 16), "client": "@avia"}
+    norm, client = dedup.normalize(fields), dedup.client_key("@avia")
+    # As the team's feed stored it: a tier and a score, and no niches at all.
+    main_era = dict(fields, tier="a", score={"n": 5, "summary": "ядро"}, source=CHAT)
+    no_niche = dict(fields, tier="a", section="order", niches={}, source=CHAT)
+    made: list[int] = []
+    delivered: list[dict] = []
+
+    async def fake_parse(context, candidate, about=""):
+        return dict(fields, **MATCHED, reject=None, is_order=True)
+
+    async def fake_deliver(order_id, payload, links):
+        made.append(order_id)
+        delivered.append(payload)
+
+    saved = llm.parse, notify.deliver
+    llm.parse, notify.deliver = fake_parse, fake_deliver
+    try:
+        for n, payload in enumerate((main_era, no_niche)):
+            nobody_s = store.insert_order(norm, payload, ["https://t.me/c/12/1"], text_hash,
+                                          client)
+            made.append(nobody_s)
+            assert store.order_by_hash(text_hash, cfg.dedup_window) is None, payload
+            assert dedup.match(norm, text_hash, "@avia") is None, "neither by hash"
+            assert dedup.match(norm, "", "@avia") is None, "nor by the fuzzy pass"
+            asyncio.run(pipeline._handle(post(CHAT, f"avia{n}", text, f"https://t.me/c/12/{n}",
+                                              "@avia")))
+            assert made[-1] != nobody_s and len(delivered) == n + 1, \
+                "the repost is a card of its own"
+            assert json.loads(store.get_order(nobody_s)["links"]) == ["https://t.me/c/12/1"], \
+                "and no link on the card that reached nobody"
+            # Out of the next round's way.
+            store.conn().execute("UPDATE orders SET text_hash = NULL, norm = 'x' WHERE id = ?",
+                                 (made[-1],))
+            store.conn().commit()
+
+        niched = store.insert_order(norm, dict(fields, **NICHED, tier="a"), ["l"], text_hash,
+                                    client)
+        made.append(niched)
+        assert dedup.match(norm, text_hash, "@avia") == (niched, "hash", 1.0)
+        assert dedup.match(norm, "", "@avia")[:2] == (niched, "fuzzy")
+    finally:
+        llm.parse, notify.deliver = saved
+        store.conn().executemany("UPDATE orders SET text_hash = NULL, norm = 'x' WHERE id = ?",
+                                 [(i,) for i in made])
+        store.conn().commit()

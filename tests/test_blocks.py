@@ -23,6 +23,7 @@ from tests.helpers import (
     HN_FREELANCER,
     HN_ORDER,
     HN_STORY,
+    NICHED,
     ORDER,
     OTHER,
     SHOP_ORDER,
@@ -235,8 +236,9 @@ def test_a_blocked_author_s_card_takes_no_reposts():
     key = "reddit:copycat"
     norm = dedup.normalize({"role": "Копирайтер блоков", "description": gibberish(700, 20)})
     text_hash = dedup.fingerprint("заказ, который бот скопировал слово в слово")
-    stolen = store.insert_order(norm, dict(SHOP_ORDER, author={"key": key, "name": "u/copycat"}),
-                                ["l"], text_hash)
+    stolen = store.insert_order(
+        norm, dict(SHOP_ORDER, **NICHED, author={"key": key, "name": "u/copycat"}), ["l"],
+        text_hash)
     assert dedup.match(norm, text_hash) == (stolen, "hash", 1.0)
     store.block(key, {"name": "u/copycat", "by": 7, "at": store.now()})
     try:
