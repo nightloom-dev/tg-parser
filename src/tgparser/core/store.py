@@ -1398,18 +1398,21 @@ def broadcasts_sending() -> list[sqlite3.Row]:
 
 def broadcasts_drained() -> list[sqlite3.Row]:
     """The broadcasts being sent that have nothing left to send — every row
-    sent, skipped or given up on — marked done and returned once, to whoever
-    marked them: their report is owed."""
-    at, done = now(), []
-    with _db:
-        for row in _db.execute(
-                "SELECT id FROM broadcasts b WHERE state = 'sending' AND NOT EXISTS"
-                " (SELECT 1 FROM outbox WHERE batch = ? || b.id AND lost = 0)",
-                (BROADCAST,)).fetchall():
-            if _db.execute("UPDATE broadcasts SET state = 'done', done_at = ?"
-                           " WHERE id = ? AND state = 'sending'", (at, row["id"])).rowcount:
-                done.append(row["id"])
-    return [broadcast(i) for i in done]
+    sent, skipped or given up on: their report is owed. Still `sending` until
+    broadcast_reported says it went, so a report that fails, or a restart
+    before it went, is tried again."""
+    return _db.execute(
+        "SELECT * FROM broadcasts b WHERE state = 'sending' AND NOT EXISTS"
+        " (SELECT 1 FROM outbox WHERE batch = ? || b.id AND lost = 0) ORDER BY id",
+        (BROADCAST,)).fetchall()
+
+
+def broadcast_reported(broadcast_id: int) -> bool:
+    """A drained broadcast's report went: it is done. True once."""
+    cur = _db.execute("UPDATE broadcasts SET state = 'done', done_at = ?"
+                      " WHERE id = ? AND state = 'sending'", (now(), broadcast_id))
+    _db.commit()
+    return cur.rowcount > 0
 
 
 def reach(order_id: int) -> dict[str, int]:

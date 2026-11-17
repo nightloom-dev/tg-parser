@@ -11,7 +11,11 @@ import json
 from collections import defaultdict
 from itertools import pairwise
 
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNetworkError,
+)
 from aiogram.methods import SendMessage
 from aiogram.types import MessageEntity
 
@@ -477,6 +481,50 @@ def test_a_broadcast_to_a_thousand_users_keeps_the_limits_and_lets_cards_through
         ]
         assert all(not store.user(chat).reachable for chat in blocked)
         assert store.outbox_waiting() == 0
+
+
+def test_a_broadcast_s_report_survives_a_network_blip_and_so_does_the_outbox():
+    """The report is all its author hears of a broadcast. One that drained
+    before a restart is reported at the start, and one that drains as the
+    outbox runs when its last row settles; the network failing as either
+    report goes neither loses it — the broadcast is done only once its report
+    went, and it is tried again — nor stops the outbox."""
+    reports, tries = [], []
+
+    async def report(chat_id, thread_id, text, markup=None):
+        tries.append(chat_id)
+        if len(tries) in (1, 3):
+            raise TelegramNetworkError(METHOD, "Connection reset by peer")
+        reports.append((chat_id, text))
+
+    async def telegram(chat_id, text, markup):
+        return 1
+
+    async def run(seconds: float) -> None:
+        try:
+            await asyncio.wait_for(bot.outbox_loop(), seconds)
+        except TimeoutError:
+            pass
+
+    with alone():
+        _readers(953_000, 2, 2)
+        before = store.broadcast_draft(ADMIN, "До перезапуска")
+        assert store.broadcast_send(before, [953_000]) == 1
+        store.outbox_done(store.conn().execute("SELECT id FROM outbox").fetchone()["id"])
+        with patched(cfg, "dry_run", False), patched(bot, "_send", report), \
+                patched(bot, "_post", telegram), patched(bot, "REPORT_AGAIN", 0.05), \
+                patched(bot, "_report_wait", 0.0), patched(bot, "sender", None):
+            asyncio.run(run(0.5))
+            assert store.broadcast(before)["state"] == "done" and len(reports) == 1, \
+                "the report that failed at the start went on the next try, and the loop lived"
+            during = store.broadcast_draft(ADMIN, "Во время работы")
+            assert store.broadcast_send(during, [953_000, 953_001]) == 2
+            asyncio.run(run(1.0))
+        assert store.outbox_waiting() == 0, "the outbox went on"
+        assert store.broadcast(during)["state"] == "done" and len(reports) == 2 and \
+            len(tries) == 4, "the second report failed too, once, and went after all"
+        assert [text.split("\n")[1] for _, text in reports] == \
+            ["✅ Доставлено: 1 из 1", "✅ Доставлено: 2 из 2"]
 
 
 def test_a_broadcast_can_be_cancelled_and_dry_run_sends_nothing():

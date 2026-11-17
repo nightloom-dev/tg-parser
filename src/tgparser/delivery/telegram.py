@@ -1343,13 +1343,48 @@ async def _lost(row: sqlite3.Row, why: str) -> None:
                 "Счёт за день — в /status, по источникам — в /stats.")
 
 
+# Broadcasts whose report is being sent right now. Rows settle side by side,
+# and two of them must not both find a broadcast drained and report it twice.
+_reporting: set[int] = set()
+# A report that could not be sent is tried again this many seconds later —
+# not by every row that settles meanwhile, which during an outage of
+# Telegram's is twenty-five a second — or by the next start.
+REPORT_AGAIN = 60.0
+_report_wait = 0.0
+_report_retry: asyncio.Task | None = None
+
+
 async def _settled(row: sqlite3.Row | None = None) -> None:
     """A row left the outbox — sent, skipped or given up on: each broadcast
-    with nothing left to send is reported to whoever sent it, once."""
+    with nothing left to send is reported to whoever sent it, and is done
+    once the report went. A report the network or Telegram failed is tried
+    again; nothing here raises, so the outbox goes on either way."""
+    global _report_wait, _report_retry
+    if time.time() < _report_wait:
+        return
     for done in store.broadcasts_drained():
-        log.info("broadcast %s done: %s sent, %s skipped, %s lost of %s", done["id"],
-                 done["sent"], done["skipped"], done["lost"], done["queued"])
-        await _send(done["by"], 0, texts.broadcast_report(done))
+        if done["id"] in _reporting:
+            continue
+        _reporting.add(done["id"])
+        try:
+            await _send(done["by"], 0, texts.broadcast_report(done))
+        except Exception as exc:
+            log.warning("broadcast %s: the report could not be sent, again in %ss: %s",
+                        done["id"], REPORT_AGAIN, f"{type(exc).__name__}: {exc}"[:300])
+            _report_wait = time.time() + REPORT_AGAIN
+            if _report_retry is None or _report_retry.done():
+                _report_retry = asyncio.create_task(_settle_later())
+            return
+        finally:
+            _reporting.discard(done["id"])
+        if store.broadcast_reported(done["id"]):
+            log.info("broadcast %s done: %s sent, %s skipped, %s lost of %s", done["id"],
+                     done["sent"], done["skipped"], done["lost"], done["queued"])
+
+
+async def _settle_later() -> None:
+    await asyncio.sleep(REPORT_AGAIN)
+    await _settled()
 
 
 def make_sender(clock: outbox.Clock | None = None, rate: float | None = None) -> outbox.Sender:
@@ -1366,11 +1401,11 @@ async def outbox_loop() -> None:
     sender = make_sender()
     log.info("outbox: %d message(s) waiting, sent at %g a second",
              store.outbox_waiting(), sender.rate)
-    # A broadcast whose last row went just before a restart is still owed
-    # its report.
-    await _settled()
     while True:
         try:
+            # A broadcast whose last row went just before a restart is still
+            # owed its report.
+            await _settled()
             await sender.run()
         except asyncio.CancelledError:
             raise
