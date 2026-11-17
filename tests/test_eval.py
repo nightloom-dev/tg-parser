@@ -60,6 +60,20 @@ def test_the_eval_set_loads_as_a_run_would():
     assert "not_dev" not in labels, "the old name of not_niche"
 
 
+def test_a_dumped_letter_that_made_no_post_is_skipped():
+    """dump_all.py's mail.jsonl has a row for every letter that made no post:
+    its verdict alone, with the feed's source and no external_id. replay.py
+    and eval.py read the file whole, and that row must not stop them."""
+    with _eval_module() as ev:
+        posts = ev.capture.posts([
+            {"uid": 7, "verdict": "li_empty", "source": "mail:li", "prod": "headers"},
+            {"source": "mail:li", "external_id": 4490000001, "title_only": True,
+             "url": "https://www.linkedin.com/jobs/view/4490000001/",
+             "text": "AI Engineer\nAcme\nPrague"},
+        ])
+    assert [p.external_id for p in posts] == ["4490000001"]
+
+
 def _cyrillic(text: str) -> bool:
     return any("а" <= ch.lower() <= "я" or ch in "ёЁ" for ch in text)
 

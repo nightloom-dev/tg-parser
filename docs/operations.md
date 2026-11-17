@@ -225,7 +225,9 @@ may also carry `niche`, the catalog key of its niche or a list of them: a card
 counts as rightly filed when stage 2 put it in every one, another niche besides
 being no fault, and a key the catalog lacks stops the run. A LinkedIn row
 written before posts carried that key is read as `title_only` all the same
-(`capture.posts`), so a week's journal replays the way the bot reads it now.
+(`capture.posts`), so a week's journal replays the way the bot reads it now,
+and a row of `dump_all.py`'s `mail.jsonl` for a letter that made no post — a
+source and a verdict, no `external_id` — is skipped, so the file replays whole.
 `tests/test_eval.py` loads the seed set the way a run does, so a label the run
 would refuse is caught by the self-check, and checks that the set still has an
 order and a vacancy in every niche.
