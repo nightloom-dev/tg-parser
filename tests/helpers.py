@@ -743,8 +743,10 @@ def judge(kw) -> object:
     if "просто" in text or "нужен" not in text:
         return answered('{"is_order": false, "reject": null}')
     if "пустой" in text:
+        # Nothing filled in but the niche, which an answer that lets a post
+        # through cannot leave out (llm._verdict).
         return answered(json.dumps({"is_order": True, "reject": None, "evidence": None,
-                                    "title": "", "stack": [], "description": ""}))
+                                    "title": "", "stack": [], "description": "", **NICHED}))
     return answered(json.dumps({"is_order": True, "reject": None, "evidence": text[:40],
                                 "title": text[:40], "stack": [], "description": text,
                                 "red_flags": [], "niches": {"dev": []}}))

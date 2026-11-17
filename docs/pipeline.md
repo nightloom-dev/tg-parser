@@ -137,10 +137,16 @@ and answers `{"design": ["brand"]}`; the code keeps only keys the catalog has
 order. A sub-niche filed under the wrong niche moves to its own: sub-niche
 keys are unique across the catalog for that reason. A post that spans two
 niches — a design and its layout, a video and its motion graphics — carries
-both. One that passes the gate with no niche the catalog has is stored and
-counted `no_niche` in `/stats`, and reaches no user (see [Who gets a
-post](#who-gets-a-post)); `/last` shows it to the admins. A number that grows
-says the prompt stopped naming them.
+both. The niche is required: users are matched on it, so a post let through
+without one would reach nobody. An answer that lets a post through and names
+no niche the catalog has — the key left out, or only keys it does not have —
+is not taken (`llm._verdict`): the next model of the chain is asked, as for an
+answer with no JSON, and if none of them names one the post is set aside and
+tried again like any post with no verdict, counted `unparsed` once it keeps
+failing (see [llm.md](llm.md)). Work outside the three niches is turned away
+as `not_niche`, never let through with none. The `no_niche` counter is a
+guard that should read zero: an order stored with no niche anyway is logged
+as an error and reaches nobody.
 
 **The pay in dollars.** A model is no good at sums, so it only copies the pay
 as written, and the code works out the dollars: the first figure, or the top
@@ -224,7 +230,8 @@ banned or unreachable — and all of these hold:
 The budget and the country filters apply only when the user's plan has them
 (`users.allows`). Some posts reach nobody whatever the settings
 (`match.deliverable`): a doubtful one (tier B), one an older version kept from
-every chat, and one with no niche of the catalog (`niches: {}`) — stored,
+every chat, and one with no niche of the catalog (`niches: {}`, which stage 2
+no longer lets through; orders from before the niches have it) — stored,
 counted (`maybe`, `no_niche`) and shown to the admins by `/last`. A post that
 matches nobody's settings is logged as such; with no user getting cards at
 all, the admins are told once a day.

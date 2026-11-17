@@ -166,7 +166,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   told goes to every user of its niche"; change that there if the counter
   shows many.
   (Replaced by M4: such a post reaches no user; it is stored, counted and
-  shown to the admins by `/last`.)
+  shown to the admins by `/last`. Replaced again by the owner: a niche is
+  required, see the last entry.)
 - **M2: the model copies the pay as written and the code works out the
   dollars** with a fixed table of approximate rates (`facts.RATES`), the
   budget's own currency mark before the model's code. — A model is no good at
@@ -291,6 +292,7 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   card the niches exist to keep out; the counter says when the prompt stops
   naming niches. To send them to every user of their section instead, make
   `match.fits` pass the niche filter when the post has none.
+  (Replaced by the owner: a niche is required, see the last entry.)
 - **M4: what a plan does not offer is not applied in the matching** — a plan
   without the budget and country filters is matched without them, whatever
   the settings kept, and only the sections and the first niches it allows
@@ -509,3 +511,17 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 - **Review: a hybrid vacancy is 🔀**, the office's 🏢 and remote's 🏠 kept;
   a card with no title is «Заказ» or «Вакансия» by its section. — Told apart
   at a glance.
+
+## Decided by the owner after the review
+
+- **A post is never let through without a niche of the catalog** (the owner,
+  2026-11-17: "the niche must be mandatory"). Stage 2's answer that lets a
+  post through but names no niche the catalog has — the key left out, or
+  only keys it does not have — is not taken: the next model of the chain is
+  asked, as for an answer with no JSON, and if none names one the post is set
+  aside and tried again like any post with no verdict, and counted
+  `unparsed` once it keeps failing. Work outside the niches is turned away as
+  `not_niche`, which the prompt now says outright. `no_niche` stays only as a
+  guard that should read zero, logged as an error if it does not. — A post
+  with no niche reaches nobody, so letting it through only hid it; asking
+  again costs a call, and only on the posts a model got wrong.

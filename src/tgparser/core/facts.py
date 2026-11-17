@@ -12,8 +12,9 @@ matching compares against each user's settings, with no model asked:
 
   section      "order" | "vacancy"
   niches       {niche key: [sub-niche key, ...]}, catalog keys only
-               (core/niches.py); [] when the sub-niche could not be told, {}
-               when no niche could
+               (core/niches.py); [] when the sub-niche could not be told.
+               Never {} on a post stage 2 lets through: an answer naming no
+               niche of the catalog is not taken (llm._verdict)
   budget       str | None — the pay as written: an order's budget, a
                vacancy's salary
   budget_usd   int | None — that pay in US dollars, for a month of it when

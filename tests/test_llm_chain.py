@@ -155,7 +155,7 @@ def test_no_json_from_a_free_model_sends_the_retry_to_the_next():
         return answered("I think the answer is yes" if link == FREE else '{"ids": [1]}')
 
     with chain_of(create):
-        data = asyncio.run(llm._json_call(CHAIN, "s", "u", check=lambda d: llm._ids(d) is not None))
+        data = asyncio.run(llm._json_call(CHAIN, "s", "u", check=lambda d: None if llm._ids(d) is not None else "no ids"))
         assert data == {"ids": [1]} and calls == [FREE, PAID]
         assert paused() == [], "a model that answered is not down"
 
@@ -172,6 +172,40 @@ def test_no_json_from_a_free_model_sends_the_retry_to_the_next():
     with chain_of(reserve_down, retry_min=5, retry_max=5):
         assert asyncio.run(llm._json_call(CHAIN, "s", "u")) == {"ids": [2]}
         assert calls == [FREE, PAID, FREE], calls
+
+
+def test_an_answer_with_no_niche_sends_the_post_to_the_next_model():
+    """A free model that lets a post through without naming a niche of the
+    catalog has not answered: the reserve is asked, and its niche is the one
+    stored. A model that turns the post away needs to name none."""
+    calls = []
+    order = {"is_order": True, "section": "order", "reject": None,
+             "evidence": "логотип для кофейни", "title": "Логотип для кофейни"}
+
+    async def create(link, **kw):
+        calls.append(link)
+        return answered(json.dumps(order if link == FREE
+                                   else {**order, "niches": {"design": ["brand"]}}))
+
+    saved = cfg.model_smart
+    cfg.model_smart = CHAIN
+    try:
+        with chain_of(create):
+            data = asyncio.run(llm.parse([], "Нужен логотип для кофейни, 5 000 ₽"))
+            assert calls == [FREE, PAID], calls
+            assert data["niches"] == {"design": ["brand"]}, data
+
+        calls.clear()
+
+        async def not_ours(link, **kw):
+            calls.append(link)
+            return answered(json.dumps({**order, "reject": "not_niche", "evidence": None}))
+
+        with chain_of(not_ours):
+            data = asyncio.run(llm.parse([], "Нужен копирайтер на 10 статей"))
+            assert calls == [FREE] and data["reject"] == "not_niche", (calls, data)
+    finally:
+        cfg.model_smart = saved
 
 
 def test_nobody_waits_for_a_free_model_being_probed():

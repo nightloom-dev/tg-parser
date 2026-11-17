@@ -195,7 +195,9 @@ Return JSON only, with exactly these keys:
 }
 "niches" names every niche the work is in, each with the sub-niches that fit \
 it, or [] when none of them does: a post that spans two niches — a design and \
-its layout, a video and its motion graphics — carries both.
+its layout, a video and its motion graphics — carries both. It is required: \
+whenever "reject" is null, "niches" names at least one key from THE NICHES. \
+Work that fits none of them is "not_niche", never a post with no niche.
 Set is_order false only when the message is nobody trying to get work done at \
 all: chatter, memes, news, questions, a job seeker's CV. An order or a vacancy \
 is_order true, and anything that IS an offer of work but fails the criteria \
@@ -994,9 +996,11 @@ _JSON_ATTEMPTS = cfg.llm_json_attempts
 
 
 async def _json_call(
-    spec: str, system: str, user: str, *, check: Callable[[dict], bool] | None = None,
+    spec: str, system: str, user: str, *, check: Callable[[dict], str | None] | None = None,
 ) -> dict:
-    """One JSON object from the chain `spec`, shaped the way `check` wants it.
+    """One JSON object from the chain `spec`, shaped the way `check` wants it:
+    `check` names what is wrong with an answer, None when nothing is, and an
+    answer it finds fault with counts as one with no JSON.
 
     A request that gets no usable answer — no JSON, a refusal, an outage that
     turned out to be its own — is tried _JSON_ATTEMPTS times and then raised.
@@ -1019,8 +1023,9 @@ async def _json_call(
     def parsed(resp: object) -> dict:
         raw = _content(resp)
         data = _loads(raw)
-        if check is not None and not check(data):
-            raise json.JSONDecodeError("not the object asked for", raw, 0)
+        wrong = check(data) if check is not None else None
+        if wrong:
+            raise json.JSONDecodeError(f"not the object asked for: {wrong}", raw, 0)
         return data
 
     def no_json(one: config.Link, served_by: str, exc: json.JSONDecodeError) -> None:
@@ -1108,7 +1113,8 @@ async def classify(texts: list[str]) -> list[bool]:
     numbered = "\n\n".join(f"### {i}\n{t[:1500]}" for i, t in enumerate(texts))
     try:
         data = await _json_call(
-            cfg.model_cheap, CLASSIFY_PROMPT, numbered, check=lambda d: _ids(d) is not None
+            cfg.model_cheap, CLASSIFY_PROMPT, numbered,
+            check=lambda d: None if _ids(d) is not None else "no list of ids",
         )
     except Stalled:
         raise
@@ -1124,8 +1130,41 @@ async def classify(texts: list[str]) -> list[bool]:
     return [i in hits for i in range(len(texts))]
 
 
-def _verdict(data: dict) -> bool:
-    return data.get("is_order") in (True, False, "true", "false")
+def _reason(data: dict) -> str | None:
+    """Stage 2's reject reason as this code names it: an old name read as its
+    new one, anything that is not a string as none."""
+    reject = data.get("reject")
+    return _OLD_REASONS.get(reject, reject) if isinstance(reject, str) else None
+
+
+def _lets_through(data: dict) -> bool:
+    """Whether stage 2's answer lets the post through: an offer of work with
+    no reason to turn it away. A vacancy named as a reason, the way the prompt
+    used to ask, is one."""
+    reject = _reason(data)
+    if reject == "vacancy":
+        return True
+    return data.get("is_order") in (True, "true") and reject not in REJECT_REASONS
+
+
+def _verdict(data: dict) -> str | None:
+    """What keeps stage 2's answer from being one to act on, None when
+    nothing does: it needs a verdict, and for a post it lets through, a niche
+    of the catalog.
+
+    The niche is what every user is matched on, so a post let through without
+    one would be stored and sent to nobody. An answer that names none, or only
+    keys the catalog does not have, is no answer: the next model of the chain
+    is asked, as for one with no JSON, and if none of them names one the post
+    is set aside and tried again like any post with no verdict, and counted
+    `unparsed` when it keeps failing (pipeline._setback). Work outside the
+    niches has a reason of its own, `not_niche`; a model that means it says it.
+    """
+    if data.get("is_order") not in (True, False, "true", "false"):
+        return "no is_order"
+    if _lets_through(data) and not niches.clean(data.get("niches")):
+        return "no niche of the catalog"
+    return None
 
 
 def shown(context: Sequence[str]) -> Sequence[str]:
@@ -1147,8 +1186,7 @@ async def parse(context: Sequence[str], candidate: str, about: str = "") -> dict
     message = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
     user = f"POSTED IN: {about}\n\n{message}" if about else message
     data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=_verdict)
-    reject = data.get("reject")
-    reject = _OLD_REASONS.get(reject, reject) if isinstance(reject, str) else None
+    reject = _reason(data)
     # A vacancy named as a reason, the way the prompt used to ask, is still a
     # vacancy: read as an unknown reason it would become an order's card.
     named_vacancy = reject == "vacancy"

@@ -346,10 +346,14 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
             )
             store.bump(post.source, TIER_COUNTERS.get(str(payload.get("tier")), "maybe"))
             if not payload.get("niches"):
-                # Stage 2 let it through and named no niche of the catalog: it
-                # is stored, and the matching sends it to nobody (/last shows
-                # it). Counted, so a prompt that stops naming them shows.
+                # Never meant to happen: stage 2 takes no answer that lets a
+                # post through without a niche of the catalog (llm._verdict).
+                # Should one get here all the same, it reaches nobody — the
+                # matching has nothing to match it on — so it is counted and
+                # logged as the fault it is, and /last shows it.
                 store.bump(post.source, "no_niche")
+                log.error("%s: order %s was stored with no niche and reaches nobody: %s",
+                          post.source, order_id, post.url)
         # After the order or the fold, not before: a crash in between reads the
         # post again from stage 2. A link the order has already is the same
         # message read twice, and was counted the first time.

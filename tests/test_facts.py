@@ -240,25 +240,59 @@ def test_the_strict_gate_still_turns_away_what_no_feed_wants():
 
 
 def test_a_niche_the_model_invents_never_reaches_the_stored_order():
-    """Only the catalog's keys are stored, whatever the model wrote; a post
-    that passes with no niche at all is stored with none — it reaches no
-    user, only the admins' /last — and counted `no_niche`, so a prompt that
-    stops naming them shows in /stats."""
+    """Only the catalog's keys are stored, whatever else the model wrote next
+    to them."""
     source = "facts:invented"
-    texts = {"logo": "Нужен логотип для барбершопа «Бритва» и визитки, 7 000 ₽.",
-             "none": "Нужен человек сделать сайт-визитку для студии йоги «Лотос», 20 000 ₽."}
-    answers = {
-        texts["logo"]: {"niches": {"copywriting": ["slogans"], "design": ["logos", "brand"],
-                                   "marketing": []}, "evidence": "логотип для барбершопа"},
-        texts["none"]: {"niches": {"web": ["sites"]}, "evidence": "сайт-визитку для студии"},
-    }
+    texts = {"logo": "Нужен логотип для барбершопа «Бритва» и визитки, 7 000 ₽."}
 
     def answer(candidate):
         return {"is_order": True, "section": "order", "reject": None, "title": candidate[:30],
-                "stack": [], "description": candidate, "budget": None, **answers[candidate]}
+                "stack": [], "description": candidate, "budget": None,
+                "niches": {"copywriting": ["slogans"], "design": ["logos", "brand"],
+                           "marketing": []},
+                "evidence": "логотип для барбершопа"}
 
     _run(source, texts, answer)
     assert _stored(source, "logo")["niches"] == {"design": ["brand"]}
-    assert _stored(source, "none")["niches"] == {}
+
+
+def test_a_post_is_never_let_through_without_a_niche():
+    """The niche is what every user is matched on, so it is required: an
+    answer that lets a post through naming none of the catalog's — the key
+    left out, or only keys the catalog does not have — is no answer. No order
+    is stored and nothing is counted; the post is handed back to be set aside
+    and tried again, the way a post with no JSON is. A post turned away needs
+    no niche: work outside them is `not_niche`."""
+    source = "facts:no-niche"
+    text = "Нужен человек сделать сайт-визитку для студии йоги «Лотос», 20 000 ₽."
+    answers = iter([
+        {"niches": {"web": ["sites"]}},
+        {},
+        {"niches": []},
+    ])
+
+    async def create(**kw):
+        return answered(json.dumps({
+            "is_order": True, "section": "order", "reject": None, "title": "Сайт-визитка",
+            "evidence": "сайт-визитку для студии", "budget": "20 000 ₽", **next(answers)}))
+
+    with provider(create):
+        try:
+            asyncio.run(pipeline._handle(post(source, "1", text, "https://t.me/c/77/1")))
+        except pipeline.NoVerdict as exc:
+            assert "no niche of the catalog" in str(exc), exc
+        else:
+            raise AssertionError("no niche is no verdict: the post is set aside, not stored")
+    assert store.conn().execute("SELECT COUNT(*) FROM orders WHERE links LIKE ?",
+                                ("%t.me/c/77/1%",)).fetchone()[0] == 0, "no order is stored"
     today = store.day()
-    assert store.stats_between(today, today)[source].get("no_niche") == 1
+    assert source not in store.stats_between(today, today), "nothing is counted yet"
+
+    async def turned_away(**kw):
+        return answered(json.dumps({"is_order": True, "section": "order",
+                                    "reject": "not_niche", "evidence": None}))
+
+    with provider(turned_away):
+        asyncio.run(pipeline._handle(post(source, "2", "Нужен копирайтер на 10 статей, 5 000 ₽",
+                                          "https://t.me/c/77/2")))
+    assert store.stats_between(today, today)[source].get("rej:not_niche") == 1
