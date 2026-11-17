@@ -52,6 +52,10 @@ def posts(rows: list[dict]) -> list[Post]:
     out = []
     for row in rows:
         row = flat(row)
+        if "source" in row and "external_id" not in row:
+            # A letter of dump_all.py's mail.jsonl that made no post: its
+            # verdict alone, nothing to read.
+            continue
         if "source" in row:
             # Every field the row has, so a field the probes start writing is
             # read without a line here.

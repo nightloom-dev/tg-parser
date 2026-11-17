@@ -6,15 +6,22 @@
 Rows are scripts/capture.py's — a chat capture row, a normalised post, or a
 row of dump_all.py's journal.jsonl — plus:
 
-  label   "order"      a post the bot must deliver, as a card of either tier
+  label   "order"      a post the bot must deliver, as a clean order's card
+          "vacancy"    a post the bot must deliver as a vacancy's card, one
+                       that is only a title (a LinkedIn listing) too
           "not_order"  nobody trying to get work done: chatter, news, a question
-          a reason     one of stage 2's rejects ("vacancy", "digest", ...): work,
-                       but not work the team takes. Turned away when the reason
-                       is in DROP_REASONS, delivered as tier B when it is not —
-                       tier V for "vacancy", to its own feed — the run expects
-                       whichever this configuration does
+          "doubtful"   an offer of work with nothing to quote but its role,
+                       which stage 2 leaves in tier B: stored and sent to
+                       nobody, so the run expects no card
+          a reason     one of stage 2's rejects ("not_niche", "digest", ...):
+                       work, but not work anybody's feed should carry. Turned
+                       away, so the run expects no card
   accept  optional: other reasons that count as right for a reason label, where
           the prompt's own order of reasons makes either defensible
+  niche   optional, on an order or a vacancy: the catalog key of its niche
+          ("dev", "design", "video"), or a list of them for work in two. A
+          card counts as rightly filed when stage 2 put it in every one of
+          them; another niche besides is no fault
   note    optional: why it is labelled so
 
 A row without a label is context only: a chat capture labelled here and there
@@ -62,12 +69,12 @@ os.environ["DB_PATH"] = os.environ.get("EVAL_DB") or ":memory:"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import capture  # noqa: E402
-from src.tgparser.core import config, llm, notify, pipeline, store  # noqa: E402
+from src.tgparser.core import config, llm, niches, notify, pipeline, store  # noqa: E402
 from src.tgparser.core.config import cfg  # noqa: E402
 
 log = logging.getLogger("eval")
 
-LABELS = ("order", "not_order", *llm.REJECT_REASONS)
+LABELS = ("order", "vacancy", "not_order", "doubtful", *llm.REJECT_REASONS)
 # Stage 2 calls at once. The bot runs five; a free model's rate limit is the
 # usual ceiling here, and the chain goes round a model that says so anyway.
 PARALLEL = 4
@@ -82,18 +89,28 @@ def _labelled(rows: list[dict]) -> list[int]:
     bad = [i for i, row in enumerate(rows, 1) if "label" in row and row["label"] not in LABELS]
     if bad:
         raise SystemExit(f"rows {bad[:10]} carry a label not in {', '.join(LABELS)}")
+    bad = [i for i, row in enumerate(rows, 1) if "niche" in row and (
+        not _wanted(row.get("label", "")) or not _niches(row)
+        or not set(_niches(row)) <= set(niches.NICHES))]
+    if bad:
+        raise SystemExit(f"rows {bad[:10]} carry a niche that is not a catalog key "
+                         f"({', '.join(niches.NICHES)}), or on a post that is not wanted")
     measured = [i for i, row in enumerate(rows) if "label" in row]
     if not measured:
         raise SystemExit("no row carries a label: nothing to measure")
     return measured
 
 
-def _wanted(label: str, title_only: bool = False) -> bool:
-    """Whether the bot, as configured, should deliver a post labelled so. A
-    staff vacancy that is only a title it never delivers (pipeline.TITLE_ONLY)."""
-    if label == "vacancy" and title_only:
-        return False
-    return label == "order" or (label in llm.REJECT_REASONS and label not in llm.DROP_REASONS)
+def _niches(row: dict) -> tuple[str, ...]:
+    """The niches a row is labelled with: one key or a list of them."""
+    niche = row.get("niche") or ()
+    return (niche,) if isinstance(niche, str) else tuple(niche)
+
+
+def _wanted(label: str) -> bool:
+    """Whether the bot should deliver a post labelled so: an order or a
+    vacancy, each as a card of its own kind. Every reason is turned away."""
+    return label in ("order", "vacancy")
 
 
 async def _stage_1(posts, batch: int, deadline: float) -> list[dict]:
@@ -129,20 +146,21 @@ async def _stage_2(posts, deadline: float) -> list[dict]:
             llm.last_answer.set(None)
             try:
                 payload = await asyncio.wait_for(
-                    llm.parse(post.context, post.text, post.about), deadline)
+                    llm.parse(post.context, post.text, post.about, title_only=post.title_only),
+                    deadline)
             except Exception as exc:
                 # Not a verdict, and not a "no" either: the pipeline would have
                 # set it aside and asked again. Reported apart from the misses.
                 return {"outcome": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
             said = llm.last_answer.get() or {}
-            outcome, reason = pipeline.stage_2_outcome(payload, post.title_only)
+            outcome, reason = pipeline.stage_2_outcome(payload)
             return {
                 "outcome": outcome, "reason": reason, "model": said.get("model"),
-                # The model's own reason, which `reason` is not for a vacancy
-                # that is only a title: what "reject reason as labelled" counts.
                 "reject": (payload or {}).get("reject"),
+                "section": (payload or {}).get("section"),
                 "tier": (payload or {}).get("tier"),
-                "evidence": (payload or {}).get("dev_evidence"),
+                "evidence": (payload or {}).get("evidence"),
+                "niches": sorted((payload or {}).get("niches") or {}),
                 "title": (payload or {}).get("title"),
             }
 
@@ -155,13 +173,15 @@ async def _run(posts, stages: set[int], args) -> list[dict]:
     return [{"stage1": a, "stage2": b} for a, b in zip(first, second, strict=True)]
 
 
-def _delivered(result: dict, label: str, title_only: bool = False) -> bool | None:
+def _delivered(result: dict, label: str) -> bool | None:
     """Whether the bot would have sent a card: None when a stage it needed
     gave no verdict. A stage-1 "no" settles it whatever stage 2 did: the bot
     never asks stage 2 about that post.
 
-    A post that should get a card gets one only in its own feed: an order read
-    as a vacancy reaches the vacancies' topics alone, and the other way round.
+    A post that should get a card gets the right kind: an order read as a
+    vacancy is a vacancy's card, which is not what anyone reading orders is
+    after, and the other way round. A doubtful card (tier B) is stored and
+    sent to nobody, so it is no delivery, of an order or of anything else.
     A post that should get none got one whatever the feed."""
     a, b = result["stage1"], result["stage2"]
     if a is not None:
@@ -172,9 +192,9 @@ def _delivered(result: dict, label: str, title_only: bool = False) -> bool | Non
     if b is not None:
         if b["outcome"] == "error":
             return None
-        if b["outcome"] != "order":
+        if b["outcome"] != "order" or b["tier"] in pipeline.UNSENT_TIERS:
             return False
-        return not _wanted(label, title_only) or (b["tier"] == "v") == (label == "vacancy")
+        return not _wanted(label) or (b["tier"] == "v") == (label == "vacancy")
     return True
 
 
@@ -185,10 +205,8 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
     misses, flaky, wrong = [], [], []
     for i, row in enumerate(rows):
         results = [run[i] for run in runs]
-        # What the pipeline drops after stage 2, a run of stage 1 alone cannot.
-        title_only = posts[i].title_only and 2 in stages
-        positive = _wanted(row["label"], title_only)
-        seen = [_delivered(r, row["label"], title_only) for r in results]
+        positive = _wanted(row["label"])
+        seen = [_delivered(r, row["label"]) for r in results]
         answered = [d for d in seen if d is not None]
         kind = "pos" if positive else "neg"
         stats[kind] += len(results)
@@ -210,6 +228,9 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
                     stats[f"{kind}_s2_passed"] += b["outcome"] == "order"
                     if positive and b["outcome"] == "order":
                         stats[f"tier_{b['tier']}"] += 1
+                    if _niches(row) and b["outcome"] == "order":
+                        stats["niche_asked"] += 1
+                        stats["niche_right"] += set(_niches(row)) <= set(b.get("niches") or ())
                     if row["label"] in llm.REJECT_REASONS:
                         stats["reason_asked"] += 1
                         stats["reason_right"] += b.get("reject") in (
@@ -238,6 +259,8 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
         print(f"  non-orders let through       {pct('neg_delivered', 'neg_answered')}")
     if stats["reason_asked"]:
         print(f"  reject reason as labelled    {pct('reason_right', 'reason_asked')}")
+    if stats["niche_asked"]:
+        print(f"  niche as labelled            {pct('niche_right', 'niche_asked')}")
     for key, what in (("s1_fallback", "stage 1 never answered, the bot would pass it through"),
                       ("s1_error", "stage 1 down or too slow"),
                       ("s2_error", "stage 2 gave no verdict")):
@@ -264,7 +287,8 @@ def _line(row: dict, results: list[dict]) -> str:
             why.append(f"s1 no ({a['model']}, #{a['pos']})" if a["passed"] is False
                        else f"s1 no verdict ({a['error'][:60]})")
         elif b is not None:
-            mark = b["outcome"] + (f":{b['reason']}" if b.get("reason") else "")
+            mark = b["outcome"] + (f":{b['reason']}" if b.get("reason") else "") + (
+                f" [{','.join(b['niches'])}]" if b.get("niches") else "")
             why.append(f"s2 {mark} ({b.get('model') or b.get('error', '')[:60]})")
     return f"[{row['label']}] {first} — {'; '.join(why)}"
 

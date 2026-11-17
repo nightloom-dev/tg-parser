@@ -1,8 +1,39 @@
 # Notes for Claude Code
 
-What the project does and why each piece works the way it does is in
-[README.md](README.md). It is long; read the section for the part you touch.
-This file is only what an agent needs before changing anything.
+What the project does and why each piece works the way it does is in one doc
+per area under `docs/`, indexed in [README.md](README.md#docs-index). Read the
+doc for the code you touch, from the table below; this file is only what an
+agent needs before changing anything. Never read README.md, a doc or a test
+file whole when grep finds the part you need. The product being built —
+vision, milestones, decisions — is described in [docs/product/](docs/product/).
+
+## Which doc to read
+
+Paths under `src/tgparser/` are written without it; the rest are from the repo
+root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
+
+| Code | Read |
+|---|---|
+| `core/models.py`, `core/registry.py`, `__main__.py`, a new platform | [sources.md](docs/sources.md) |
+| `core/pipeline.py` | [pipeline.md](docs/pipeline.md), [the journal](docs/operations.md#the-journal) |
+| `core/llm.py` | [llm.md](docs/llm.md) + [pipeline.md](docs/pipeline.md) |
+| `core/niches.py`, `core/facts.py` | [pipeline.md](docs/pipeline.md), and [docs/product/](docs/product/) for what users pick |
+| `core/match.py`, `core/users.py` | [pipeline.md](docs/pipeline.md#who-gets-a-post), [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) |
+| `core/dedup.py` | [pipeline.md](docs/pipeline.md#reposts-and-duplicates) |
+| `core/store.py` | the doc of the table: [pipeline.md](docs/pipeline.md), [stats.md](docs/stats.md), [bot.md](docs/bot.md), [the journal](docs/operations.md#the-journal) |
+| `core/config.py`, `.env.example` | the doc of the setting's area |
+| `core/notify.py`, `core/logs.py` | [bot.md](docs/bot.md) |
+| `delivery/telegram.py` | [bot.md](docs/bot.md), [stats.md](docs/stats.md); what a card says in [pipeline.md](docs/pipeline.md) |
+| `delivery/outbox.py` | [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) (the outbox), [stats.md](docs/stats.md) |
+| `sources/telegram/`, `scripts/login.py` | [sources.md](docs/sources.md#reading-modes-telegram) |
+| `sources/reddit/` | [reddit.md](docs/reddit.md) |
+| `sources/hn/`, `scripts/hnprobe.py` | [hn.md](docs/hn.md) |
+| `sources/mail/`, `scripts/mailprobe.py` | [mail.md](docs/mail.md) |
+| `scripts/llmprobe.py` | [llm.md](docs/llm.md) |
+| `scripts/deploy.sh`, `deploy/`, `.github/workflows/` | [operations.md](docs/operations.md#deployment) |
+| `scripts/eval.py`, `evals/` | [operations.md](docs/operations.md#testing-the-gates) |
+| `scripts/replay.py`, `scripts/capture.py`, `scripts/dump_all.py` | [the journal](docs/operations.md#the-journal), and the doc of the source replayed |
+| `test_pipeline.py`, `tests/` | [operations.md](docs/operations.md#tests) |
 
 ## Commands
 
@@ -12,9 +43,11 @@ uv run python test_pipeline.py   # the self-check: the only test suite, and the 
 uv run python scripts/eval.py evals/hard_cases.jsonl   # after a prompt change (needs a provider key)
 ```
 
-`test_pipeline.py` is one file with no framework: every `test_*` function in
-it runs in name order. New logic gets a check there. It needs no secrets — an
-in-memory database, a fake bot token, a fake provider.
+`test_pipeline.py` is the single entry point, with no framework: the same
+command and the same deploy gate, while the checks themselves live in
+`tests/test_<area>.py` modules and the shared fakes in a helper module under
+`tests/`. New logic gets a check in the `tests/` module for its area. It needs
+no secrets — an in-memory database, a fake bot token, a fake provider.
 
 ## Production
 
@@ -29,7 +62,8 @@ database and `DRY_RUN` on by themselves.
 ## Rules the code is built around
 
 - **No post is lost silently.** A post is claimed and written to `pending` in
-  one transaction and leaves it only with a verdict or with its card sent. A
+  one transaction and leaves it only with a verdict or with its card queued in
+  the `outbox`, which a restart sends on from where it stopped. A
   new failure path re-reads and lets the claim ledger drop repeats rather than
   skipping ahead; a loss that cannot be avoided is counted in `/stats` and
   alerted with what was lost.
@@ -51,8 +85,9 @@ database and `DRY_RUN` on by themselves.
 - Commits: `feat(scope): …`, `fix(scope): …`, `refactor(scope): …` — scope is
   the area (`bot`, `reddit`, `mail`, `llm`, `pipeline`, …), the subject says
   what changed for the team.
-- A change in behaviour updates README.md in the same commit. A new setting
-  goes into `.env.example` with a comment, and into README when it needs more
-  than a line.
+- A change in behaviour updates the doc for that area under `docs/` (and
+  README's index if a doc is added or renamed) in the same commit. A new
+  setting goes into `.env.example` with a comment, and into its area's doc
+  when it needs more than a line.
 - Dependencies are aiogram, telethon, openai and aiohttp. Add one only when the
   standard library and these cannot do it.

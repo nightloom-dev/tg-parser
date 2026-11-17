@@ -8,8 +8,10 @@ sources learn nothing about either.
 import asyncio
 import functools
 import logging
+import signal
+from collections.abc import Awaitable
 
-from .core import config, logs, notify, pipeline, profile, registry, store
+from .core import config, logs, notify, pipeline, registry, store
 from .core.config import cfg
 from .delivery import telegram as delivery
 
@@ -17,10 +19,9 @@ log = logging.getLogger(__name__)
 
 
 def _wire(sources: list[registry.Source]) -> None:
-    # The core reaches the outside world through these three names, which is
+    # The core reaches the outside world through these two names, which is
     # the whole reason it never imports aiogram.
     notify.deliver = delivery.deliver
-    notify.refresh = delivery.refresh
     notify.alert = delivery.alert
 
     # And the bot reaches the sources through these, so /list and /stats can
@@ -45,10 +46,53 @@ def _wire(sources: list[registry.Source]) -> None:
         delivery.drop_source = functools.partial(registry.manage, sources, "drop")
 
 
+async def until_stopped(*jobs: Awaitable) -> None:
+    """Run `jobs` side by side until one of them fails, or until the process
+    is told to stop — systemd's SIGTERM on a deploy or a restart, or Ctrl+C.
+
+    Python's own SIGTERM ends the process where it stands, and every card in
+    the air then is sent again by the next start: one Telegram had taken, but
+    whose answer had not been written down. A stop instead cancels every job
+    once, and the outbox's cancellation lets what is in the air land first
+    (outbox.STOP_GRACE); the unit's TimeoutStopSec leaves room for it.
+    """
+    # Not gather: cancelled, it is done as soon as one job is, while the
+    # outbox is still letting its messages land.
+    tasks = [asyncio.ensure_future(job) for job in jobs]
+    stopping: list[int] = []
+
+    def stop(signum: int) -> None:
+        # Once: uv passes on the signal systemd sends to it as well, and a
+        # second cancel would cut the outbox's grace short.
+        if not stopping:
+            stopping.append(signum)
+            log.info("%s: stopping, the messages in the air land first",
+                     signal.Signals(signum).name)
+            for task in tasks:
+                task.cancel()
+
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(signum, stop, signum)
+    try:
+        # Every job runs for ever: the wait ends when one fails, or when a
+        # stop has cancelled them all and each has finished.
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            loop.remove_signal_handler(signum)
+    for task in done:
+        if not task.cancelled() and task.exception() is not None:
+            raise task.exception()
+    log.info("stopped")
+
+
 async def main() -> None:
     logs.setup()
     config.validate()
-    profile.validate()
     delivery.validate()
     store.connect()
 
@@ -68,9 +112,11 @@ async def main() -> None:
 
     _wire(sources)
 
-    await asyncio.gather(
+    await until_stopped(
         delivery.dp.start_polling(delivery.bot, handle_signals=False),
         delivery.recap_loop(),
+        # Every card and message owed to a user, at the pace Telegram allows.
+        delivery.outbox_loop(),
         pipeline.run(),
         # Retention belongs to the core: it used to ride on the Telegram sweep,
         # which left a deployment reading anything else pruning nothing.

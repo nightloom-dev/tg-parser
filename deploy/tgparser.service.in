@@ -13,6 +13,10 @@ ExecStart=@UV@ run python -m src.tgparser
 Environment=HOME=@HOME@
 Restart=always
 RestartSec=10
+# A stop lets the cards in the air come back and be written down, for up to
+# outbox.STOP_GRACE (10 s), so a deploy sends nobody a card twice; past this,
+# systemd kills the process and those cards are sent again after the start.
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target

@@ -1,0 +1,762 @@
+"""The forum mailbox: the n8n and Make boards, read by mail.
+
+Run through test_pipeline.py at the repo root.
+"""
+
+import asyncio
+import contextlib
+import sqlite3
+import time
+
+from src.tgparser.core import llm, notify, pipeline, store
+from src.tgparser.sources.mail import adapter as mail
+from src.tgparser.sources.mail import store as mail_store
+from tests.helpers import ORDER, OTHER, collecting, drain, journalled, letter, patched
+
+
+def test_mail_reads_a_new_job_topic():
+    verdict, forum, [post] = mail.examine(letter())
+    assert verdict == "ok" and forum is mail.FORUMS[0]
+    assert post.source == "mail:n8n" and post.external_id == "12345"
+    assert post.raw["title"] == "Need help moving the n8n queue to Redis", "tags are not the title"
+    assert post.text.startswith("Need help moving the n8n queue to Redis\n\nHi everyone,"), \
+        "the title goes to the models too: on a job board it is half the order"
+    assert post.author == "acme_ops"
+    assert post.url == "https://community.n8n.io/t/need-help/12345", "List-Archive, unwrapped"
+    assert post.created_at == 1789895520, "the Date header, for stage 3's freshness"
+    assert post.about == mail.FORUMS[0].about and post.context == (), \
+        "stage 2 is told where it was posted, and nothing else"
+    assert "Visit Topic" not in post.text and "unsubscribe" not in post.text, \
+        "the signature is the same on every letter, and noise to a model"
+    assert not post.text.rstrip().endswith("-"), "and so is the rule above it"
+
+
+def test_mail_skips_everything_that_is_not_a_first_post():
+    """A reply carries In-Reply-To; a digest or an admin mail carries no post id
+    at all, which is a different thing and says so."""
+    assert mail.examine(letter(in_reply_to="<topic/12345/67000@community.n8n.io>"))[0] == "reply"
+    assert mail.examine(letter(x_discourse_post_number="7"))[0] == "reply"
+    assert mail.examine(letter(x_discourse_post_id=None))[0] == "not_a_post"
+
+
+def test_mail_skips_contractors_advertising_themselves():
+    for subject in (
+        "[n8n Community] [Jobs] [For Hire] Senior n8n developer, 5 years",
+        "[n8n Community] [Jobs] [Offer] n8n automation studio",
+        "[n8n Community] [Jobs] Experienced integrator for hire",
+        "[n8n Community] [Jobs] HIRE ME for your Make scenarios",
+    ):
+        assert mail.examine(letter(subject=subject))[0] == "self_promo", subject
+
+
+def test_mail_self_promo_does_not_eat_real_orders():
+    """The bare forms are bounded on both sides.
+
+    Unbounded, "hire me" matched inside "hire mechanic", which dropped a paying
+    client as a contractor and said so only in a counter. A hyphen still reads
+    as a boundary, so "for hire-to-own" is caught as before — not worth a
+    lookahead for a subject nobody has written.
+    """
+    for subject in (
+        "[n8n Community] [Jobs] Want to hire mechanic shop automation built",
+        "[n8n Community] [Jobs] Need to hire members of a team for Make work",
+        "[Make Community] [Hire a Pro/Hire Help] Looking for hiring a Make expert",
+    ):
+        assert mail.examine(letter(subject=subject))[0] == "ok", subject
+
+
+def test_mail_skips_our_own_posts():
+    assert mail.examine(letter(x_discourse_sender="nightloom"))[0] == "ours"
+    assert mail.examine(letter(x_discourse_sender="NightLoom"))[0] == "ours", "case is not identity"
+
+
+def test_mail_needs_one_of_the_watched_sections():
+    _, forum, _ = mail.examine(letter(
+        list_id="n8n Community | Built with n8n <built-with-n8n.community.n8n.io>",
+        x_discourse_category="Built with n8n",
+    ))
+    assert forum is None, "the rest of the inbox is none of our business"
+
+    # The category says the same thing, for the day List-ID is built differently.
+    verdict, forum, _ = mail.examine(letter(list_id=None))
+    assert (verdict, forum) == ("ok", mail.FORUMS[0])
+
+    # But only beside its own forum's host: a "Questions" section on the Make
+    # board is not the n8n one, and would be read as the wrong board's topic.
+    _, forum, _ = mail.examine(letter(
+        list_id="Make Community | Questions <questions.community.make.com>",
+        x_discourse_category="Questions",
+        message_id="<discourse/post/4242@community.make.com>",
+        list_archive="<https://community.make.com/t/a-question/4242>",
+    ))
+    assert forum is None, "a category name alone does not say which forum"
+
+
+def test_mail_reads_the_make_board_too():
+    verdict, forum, [item] = mail.examine(letter(
+        subject="[Make Community] [Hire a Pro/Hire Help] Stripe webhook into a Make scenario",
+        list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>",
+        list_archive="<https://community.make.com/t/stripe-webhook/777>",
+        x_discourse_category="Hire a Pro/Hire Help",
+        x_discourse_topic_id="777",
+        body="We need a scenario that verifies the Stripe signature before writing to Airtable.",
+    ))
+    assert verdict == "ok" and forum is mail.FORUMS[1]
+    assert item.raw["title"] == "Stripe webhook into a Make scenario"
+    assert item.url == "https://community.make.com/t/stripe-webhook/777"
+    assert item.source == "mail:make" and "Make Community" in item.about
+
+
+def question(body: str, board: str = "Questions", topic: str = "319102", **over) -> bytes:
+    """A letter from one of the n8n question boards, as they really arrive."""
+    host = {"Questions": "questions", "Help me Build my Workflow": "help-me-build-my-workflow"}[board]
+    return letter(body, **{
+        "subject": "n8n Community: Best way to process presentation PDFs in n8n?",
+        "list_id": f"n8n Community | {board} <{host}.community.n8n.io>",
+        "list_archive": f"<https://community.n8n.io/t/best-way/{topic}>",
+        "message_id": "<discourse/post/595630@community.n8n.io>",
+        "x_discourse_category": board,
+        "x_discourse_topic_id": topic,
+        "x_discourse_post_number": None,
+        **over,
+    })
+
+
+def test_mail_reads_the_question_boards_only_when_they_pay():
+    """Questions and Help me Build my Workflow are people after free advice.
+    Only a topic that talks money is worth a model's time; the rest is counted
+    and journalled, so a paying one the word list missed can be found."""
+    free = "I want n8n to extract text from PDFs and summarise it. What would be the better workflow?"
+    for board in ("Questions", "Help me Build my Workflow"):
+        verdict, forum, posts = mail.examine(question(free, board))
+        assert (verdict, posts) == ("unpaid", []), board
+        assert forum is not None and forum.paid_only and forum.source != "mail:n8n", board
+
+    verdict, forum, [post] = mail.examine(question(
+        free + " Happy to pay someone to build it, budget around $200.",
+        "Help me Build my Workflow",
+    ))
+    assert verdict == "ok" and forum.source == "mail:n8n-build"
+    assert post.source == "mail:n8n-build" and post.external_id == "319102"
+    assert post.raw["title"] == "Best way to process presentation PDFs in n8n?"
+    assert post.about == forum.about and "free advice" in post.about, \
+        "stage 2 is told what the board is, so a question is not taken for an order"
+    verdict, forum, _ = mail.examine(question("Looking to hire a freelancer for this.", subject=None))
+    assert (verdict, forum.source) == ("ok", "mail:n8n-questions"), "the subject is not needed"
+
+    # The Jobs board is a hiring board: no money word is asked of it.
+    assert mail.examine(letter(body="We need a Redis queue for n8n."))[0] == "ok"
+
+
+def test_mail_paid_words_are_offers_to_pay_not_talk_of_payments():
+    paid = (
+        "Willing to pay for a working version.", "We can pay hourly.", "Budget: 300",
+        "Paid gig, two weeks.", "I'd like to hire someone.", "Is anyone freelancing on this?",
+        "$150 for the fix", "50 USD per workflow", "Bounty: EUR 100", "Compensation offered.",
+        "$1,500 fixed", "€1.200 for both", "$5k budget-wise", "100$ for it", "1.500 € total",
+        "I'll pay for your time.", "We’d pay for a solution", "Open to paying for help",
+        "Paying for a working solution.", "This is a paid request.",
+    )
+    free = (
+        "I'm on a paid plan and the webhook times out.", "A Stripe payment workflow fails.",
+        "Hitting the rate limit on the HubSpot node.", "Use {{ $json.total }} in the field.",
+        "Replace with $1 in the regex.", "Has anyone ever paid for a tool to catch this?",
+        "Support on billing is unresponsive, I was charged twice.",
+        "The API allows 500 calls per hour, how do I throttle?", "My workflow runs hourly.",
+        "Set {{ 5 $json.count }} as the limit.",
+    )
+    for text in paid:
+        assert mail.PAID.search(text), text
+    for text in free:
+        assert not mail.PAID.search(text), text
+
+    # A forum post is untrusted input: a long run of numbers must not stall
+    # the loop. Unbounded, this took seconds, growing with the square.
+    started = time.perf_counter()
+    assert not mail.PAID.search(",".join("7" for _ in range(20000)))
+    assert time.perf_counter() - started < 0.5, "PAID backtracks over digit runs"
+
+    # Searched with its whitespace folded: a hard-wrapped line or an &nbsp;
+    # from the HTML part is still one space.
+    for body in ("I am willing to\npay for this", "I am willing to\xa0pay for this"):
+        assert mail.examine(question(body))[0] == "ok", repr(body)
+
+
+def test_mail_unpaid_question_is_journalled_and_counted():
+    source = "mail:n8n-questions"
+    today = store.day()
+    before = store.stats_between(today, today).get(source, {})
+    sent = []
+    verdict = asyncio.run(mail._handle(question("How do I loop over items?", topic="319901"), 0,
+                                       collecting(sent)))
+    assert (verdict, sent) == ("unpaid", [])
+    after = store.stats_between(today, today)[source]
+    assert after.get("rej:unpaid", 0) - before.get("rej:unpaid", 0) == 1
+    assert after.get("letters", 0) - before.get("letters", 0) == 1, "a feed of its own in /stats"
+    row = journalled(source, "319901")
+    assert (row["outcome"], row["reason"]) == ("skipped", "unpaid")
+    assert "loop over items" in row["post"]["text"]
+    assert source in mail.MailSource().titles(), "and a name in the recap"
+
+
+def test_mail_author_is_one_account_across_a_forums_sections():
+    """One sign-up posts in Jobs and in the question boards alike, so «Блок»
+    on one of their cards has to hold in the others."""
+    _, _, [job] = mail.examine(letter(x_discourse_sender="Spammer"))
+    _, _, [asked] = mail.examine(question("Willing to pay $50.", x_discourse_sender="spammer"))
+    assert job.author_key == asked.author_key == "mail:n8n/spammer"
+    _, _, [make] = mail.examine(letter(
+        x_discourse_sender="spammer",
+        list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>",
+    ))
+    assert make.author_key == "mail:make/spammer", "the other forum is another account"
+
+
+def test_mail_lifts_the_title_out_of_the_subjects_the_boards_really_send():
+    """Both boards mail "n8n Community: <title>" and "📣 <title> — Make
+    Community", not the bracketed form. Unread, the board's name rode along
+    in front of every card's title."""
+    _, _, [item] = mail.examine(letter(subject="n8n Community: Need a HubSpot sync built"))
+    assert item.raw["title"] == "Need a HubSpot sync built"
+    _, _, [item] = mail.examine(letter(
+        subject="📣 Make.com Developer Needed – Karbon & RingCentral Integration — Make Community",
+        list_id="Make Community | Hire a Pro Hire Help <hire-help.hire-a-pro.community.make.com>",
+        x_discourse_category="Hire a Pro/Hire Help",
+    ))
+    assert item.raw["title"] == "Make.com Developer Needed – Karbon & RingCentral Integration", \
+        "a dash inside the title stays, the board's name after the last one goes"
+    # Neither shape: the subject is not the Make board's, the tags come off and
+    # it is logged, rather than read as a title with the board's name in it.
+    assert mail.title_of("[Make Community] Quick fix", mail.FORUMS[1]) == "Quick fix"
+
+
+def test_mail_subject_shape_is_not_a_gate():
+    """The headers have already said what the letter is. A forum that changes
+    its subject format must not quietly cost us orders."""
+    verdict, _, [item] = mail.examine(letter(subject="[n8n Community] Quick fix on a workflow"))
+    assert verdict == "ok"
+    assert item.raw["title"] == "Quick fix on a workflow", "leading tags are still stripped"
+
+
+def test_mail_falls_back_to_a_link_it_can_build():
+    _, _, [item] = mail.examine(letter(list_archive=None))
+    assert item.url == "https://community.n8n.io/t/12345", "/t/<id> is what Discourse redirects"
+    # No List-Archive and a Message-Id where the topic id should be: the board,
+    # never an empty link on the card.
+    _, _, [item] = mail.examine(letter(list_archive=None, x_discourse_topic_id=None))
+    assert item.external_id == "<topic/12345/67890@community.n8n.io>"
+    assert item.url == "https://community.n8n.io"
+
+
+def test_mail_hands_the_models_the_whole_post():
+    """Job posts put the stack in a requirements block at the bottom. The card
+    used to show 800 characters of it, and a word list read the rest; now the
+    models read it, so the adapter cuts nothing but the forum's own signature."""
+    tail = "Stack: Postgres and Redis, self-hosted."
+    long_post = ("We are a small agency looking for a long-term partner. " * 40 + tail
+                 + "\n---\n[Visit Topic](https://x) or reply to this email.\n")
+    _, _, [post] = mail.examine(letter(body=long_post))
+    assert post.text.endswith(tail), "the bottom of the post survives, the signature does not"
+    assert len(post.text) > 2000, "no excerpt: the stages cut to their own windows"
+
+
+def test_mail_topic_is_alerted_on_once():
+    assert mail_store.claim_topic("t-12345") is True
+    assert mail_store.claim_topic("t-12345") is False, "one topic is one alert, forever"
+    assert mail_store.claim_topic("t-12346") is True
+
+
+def test_mail_state_survives_a_rewrite():
+    mail_store.set_state("probe", "42")
+    mail_store.set_state("probe", "43")
+    assert mail_store.state("probe") == "43"
+    assert mail_store.state("never-written") is None
+
+
+def test_mail_queues_each_topic_once_and_counts_every_letter():
+    """A new topic goes into the one queue every feed shares, and meets the same
+    two stages there. The headers stop the rest before a model is billed."""
+    source = mail.FORUMS[0].source
+    today = store.day()
+    before = store.stats_between(today, today).get(source, {})
+
+    async def go():
+        drain()  # whatever an earlier check left queued is not this one's
+        for raw in (
+            letter(x_discourse_topic_id="55501"),
+            # The same topic again: a redelivered letter, or a restart mid-cycle.
+            letter(x_discourse_topic_id="55501"),
+            letter(x_discourse_topic_id="55502",
+                   subject="[n8n Community] [Jobs] [For Hire] n8n consultant"),
+            b"Subject: password reset\r\n\r\nhello",
+        ):
+            await mail._handle(raw, 0, pipeline.sink)
+        return drain()
+
+    queued = asyncio.run(go())
+    after = store.stats_between(today, today)[source]
+    delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
+    assert [(p.source, p.external_id) for p in queued] == [(source, "55501")], \
+        "a topic already queued is not queued twice, and a [For Hire] never is"
+    assert delta["letters"] == 3, "a letter that belongs to no watched list is not counted at all"
+    assert delta["seen"] == 1, "what reached the models, counted by the sink like any feed's"
+    assert delta["dupes"] == 1 and delta["rej:self_promo"] == 1
+    assert delta.get("orders", 0) == 0 and delta.get("dropped", 0) == 0, \
+        "whether it is an order is the models' to say, and to count"
+
+
+def test_mail_topic_already_in_the_queue_is_not_queued_again():
+    """The sink's claim and the ledger's are two commits. A read that failed
+    between them gave the ledger's back; the next read of the letter must find
+    the post already queued, not queue a second copy of it."""
+    raw = letter(x_discourse_topic_id="55601")
+    _, _, [post] = mail.examine(raw)
+
+    async def go():
+        drain()
+        assert await pipeline.sink(post), "the first read got as far as the queue"
+        return await mail._handle(raw, 0, pipeline.sink), drain()
+
+    verdict, queued = asyncio.run(go())
+    assert verdict == "dupe" and len(queued) == 1, "one post in the queue, not two"
+    assert not mail_store.claim_topic(mail.topic_key(post)), "and the ledger has it now"
+
+
+def test_mail_topics_meet_the_same_gate_as_a_chat_message():
+    """Mail used to go to the chat on a word list, and the chat filled up with
+    every topic the boards had. Now stage 2 reads a topic with the board as its
+    context, and what it rejects stays out of the feed."""
+    read, cards = [], []
+
+    async def fake_parse(context, candidate, about="", title_only=False):
+        read.append((about, candidate))
+        if "[offer]" in candidate.lower() or "my services" in candidate:
+            return dict(OTHER, tier="b", reject="self_promo", is_order=True)
+        return dict(ORDER, role="n8n-разработчик", stack=["n8n", "Redis"], tier="a",
+                    reject=None, is_order=True, client=None,
+                    description="Перенести очередь self-hosted n8n на Redis и писать заказы в Postgres.")
+
+    async def fake_deliver(order_id, payload, links):
+        cards.append((payload, links))
+
+    _, _, [order] = mail.examine(letter(x_discourse_topic_id="55701"))
+    _, _, [promo] = mail.examine(letter(
+        x_discourse_topic_id="55702", subject="[n8n Community] [Jobs] Automation agency",
+        body="Check out my services: 200 workflows shipped, DM me.\n",
+    ))
+    saved = llm.parse, notify.deliver
+    llm.parse, notify.deliver = fake_parse, fake_deliver
+    try:
+        asyncio.run(pipeline._handle(order))
+        asyncio.run(pipeline._handle(promo))
+    finally:
+        llm.parse, notify.deliver = saved
+
+    assert read[0][0] == mail.FORUMS[0].about, "stage 2 is told which board it reads"
+    assert read[0][1].startswith("Need help moving the n8n queue to Redis"), \
+        "and gets the title with the post"
+    assert len(cards) == 1, "the contractor's advert never reaches the chat"
+    payload, links = cards[0]
+    assert payload["client"] == "acme_ops", "the forum handle, when stage 2 names nobody"
+    assert links == ["https://community.n8n.io/t/need-help/12345"], "the card opens the topic"
+
+
+def test_mail_first_run_does_not_replay_the_inbox():
+    """A fresh install starts at the newest letter. Replaying an inbox would be
+    a hundred alerts for topics that closed months ago."""
+    sent, calls = [], []
+
+    def fake_fetch(known_validity, last_uid):
+        calls.append((known_validity, last_uid))
+        if last_uid < 0:
+            return 99, 4321, []
+        return 99, last_uid, [(4322, letter(x_discourse_topic_id="9001"))]
+
+    store._db.execute("DELETE FROM mail_state")
+    store._db.commit()
+    saved = mail._fetch_new
+    mail._fetch_new = fake_fetch
+    try:
+        asyncio.run(mail._cycle(collecting(sent)))
+        assert sent == [], "the first cycle only writes down where the mailbox is"
+        assert mail_store.state("last_uid") == "4321"
+        asyncio.run(mail._cycle(collecting(sent)))
+    finally:
+        mail._fetch_new = saved
+
+    assert len(sent) == 1 and sent[0].external_id == "9001"
+    assert mail_store.state("last_uid") == "4322", "the cursor moves per letter, not per cycle"
+    assert calls == [(0, -1), (99, 4321)], "the second cycle resumes where the first stopped"
+
+
+class FakeIMAP:
+    """Just enough of imaplib to exercise the IMAP half offline, including the
+    two quirks the adapter has to get right: `response()` answers with the code
+    as its status, and `UID SEARCH n:*` is a range, not a lower bound."""
+
+    def __init__(self, letters: dict, fails: set = frozenset(), gone: set = frozenset(),
+                 validity: bytes = b"1234567"):
+        self.letters = letters
+        self.fails, self.gone = fails, gone
+        self.fetched, self.selected, self.logged_in = [], None, None
+        self.untagged = {"UIDVALIDITY": [validity]}
+
+    def login(self, user, password):
+        self.logged_in = (user, password)
+        return "OK", [b"LOGIN completed"]
+
+    def select(self, mailbox, readonly=False):
+        self.selected = (mailbox, readonly)
+        return "OK", [str(len(self.letters)).encode()]
+
+    def response(self, code):
+        # Not "OK": imaplib hands back the code itself as the status.
+        return code, self.untagged.pop(code, [None])
+
+    def logout(self):
+        return "BYE", [b""]
+
+    def noop(self):
+        return "OK", [b""]
+
+    def uid(self, command, *args):
+        args = [a for a in args if a is not None]
+        uids = sorted(self.letters)
+        if command == "SEARCH":
+            spec = " ".join(args).removeprefix("UID ").strip()
+            if spec == "*:*":
+                hits = uids[-1:]
+            else:
+                low = int(spec.split(":")[0])
+                # The quirk this exists for: a range starting past the newest uid
+                # is not empty, the server answers with that newest message.
+                hits = [u for u in uids if u >= low] or uids[-1:]
+            return "OK", [" ".join(str(u) for u in hits).encode()]
+        if command == "FETCH":
+            uid = int(args[0])
+            self.fetched.append((uid, args[1]))
+            if uid in self.fails:
+                return "NO", [None]
+            if uid in self.gone:
+                # Deleted between the search and the fetch: OK, and nothing in it.
+                return "OK", [None]
+            return "OK", [(f"1 (UID {uid} BODY[] ".encode(), self.letters[uid]), b")"]
+        raise AssertionError(command)
+
+
+def test_mail_search_survives_the_uid_range_quirk():
+    conn = FakeIMAP({10: letter(x_discourse_topic_id="810"), 11: letter(x_discourse_topic_id="811")})
+    saved = mail._conn
+    mail._conn = conn
+    try:
+        _, _, nothing = mail._fetch_new(mail._validity, 11)
+        assert nothing == [], "'12:*' answers with the newest letter; it is not a new one"
+        _, _, fresh = mail._fetch_new(mail._validity, 10)
+        assert [uid for uid, _ in fresh] == [11]
+        _, baseline, _ = mail._fetch_new(mail._validity, -1)
+        assert baseline == 11, "with no cursor, start at the newest letter"
+    finally:
+        mail._conn = saved
+    assert conn.fetched and all("PEEK" in spec for _, spec in conn.fetched), \
+        "a plain BODY[] fetch would mark the letter read on the server"
+
+
+def test_mail_connect_is_read_only_and_reads_the_uidvalidity():
+    """EXAMINE, and a UIDVALIDITY that is actually parsed: imaplib's response()
+    returns the code as its status, so checking it for "OK" silently left the
+    adapter unable to notice a rebuilt mailbox."""
+    conn = FakeIMAP({})
+    saved_cls, saved_conn, saved_validity = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity
+    mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: conn
+    mail._conn = None
+    try:
+        assert mail._connect() is conn
+        assert conn.selected == (mail.FOLDER, True), "read-only, so nothing can be flagged"
+        assert conn.logged_in == (mail.USER, mail.PASSWORD)
+        assert mail._validity == 1234567, "a validity of 0 would never re-baseline"
+    finally:
+        mail.imaplib.IMAP4_SSL, mail._conn, mail._validity = saved_cls, saved_conn, saved_validity
+
+
+def test_mail_topic_ids_do_not_collide_between_the_two_boards():
+    """Topic ids are per forum and both boards are in the same low range, so a
+    bare id as the ledger key would let one board silence the other."""
+    _, _, [n8n] = mail.examine(letter(x_discourse_topic_id="4120"))
+    _, _, [make] = mail.examine(letter(
+        subject="[Make Community] [Hire a Pro/Hire Help] Airtable sync",
+        list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>",
+        x_discourse_category="Hire a Pro/Hire Help",
+        x_discourse_topic_id="4120",
+    ))
+    assert mail.topic_key(n8n) != mail.topic_key(make) and n8n.external_id == make.external_id == "4120"
+    assert mail_store.claim_topic(mail.topic_key(n8n)), "first board, first alert"
+    assert mail_store.claim_topic(mail.topic_key(make)), \
+        "the other board's topic 4120 is a different topic"
+
+
+def test_mail_cursor_never_passes_a_letter_it_could_not_read():
+    conn = FakeIMAP({20: letter(), 21: letter()}, fails={21})
+    saved = mail._conn
+    mail._conn = conn
+    try:
+        try:
+            mail._fetch_new(mail._validity, 19)
+        except mail.imaplib.IMAP4.error:
+            pass
+        else:
+            raise AssertionError("a letter that answered NO must stop the cycle, not be skipped")
+
+        # A letter deleted from the phone between the search and the fetch is a
+        # different thing: it is gone, and waiting for it would wedge the loop.
+        conn = FakeIMAP({22: letter(), 23: letter()}, gone={22})
+        mail._conn = conn
+        _, _, letters = mail._fetch_new(mail._validity, 21)
+        assert [uid for uid, _ in letters] == [23]
+    finally:
+        mail._conn = saved
+
+
+def test_mail_gives_the_claim_back_when_the_queue_fails():
+    """A database that will not take the post raises past the sink. The topic
+    must not stay claimed, or the retry would count it as a duplicate and lose
+    the order."""
+    async def boom(post):
+        raise sqlite3.OperationalError("database is locked")
+
+    raw = letter(x_discourse_topic_id="7700")
+    try:
+        asyncio.run(mail._handle(raw, 0, boom))
+    except sqlite3.OperationalError:
+        pass
+    else:
+        raise AssertionError("the failure has to reach the cycle, which keeps the cursor back")
+
+    _, _, [post] = mail.examine(raw)
+    assert mail_store.claim_topic(mail.topic_key(post)), "the topic is free again for the next read"
+
+
+def test_mail_first_letter_into_an_empty_inbox_is_delivered():
+    """A fresh mailbox baselines at uid 0, and a missing cursor is not uid 0:
+    reading them as the same swallows the first letter that ever arrives."""
+    sent = []
+    store._db.execute("DELETE FROM mail_state")
+    mail_store.set_state("uidvalidity", str(mail._validity))
+    store._db.commit()
+    saved_conn = mail._conn
+    try:
+        mail._conn = FakeIMAP({})
+        asyncio.run(mail._cycle(collecting(sent)))
+        assert sent == [] and mail_store.state("last_uid") == "0", \
+            "an empty inbox still writes down where it starts"
+        mail._conn = FakeIMAP({7: letter(x_discourse_topic_id="7007")})
+        asyncio.run(mail._cycle(collecting(sent)))
+    finally:
+        mail._conn = saved_conn
+
+    assert [p.external_id for p in sent] == ["7007"], "the first letter is read, not a baseline"
+    assert mail_store.state("last_uid") == "7"
+
+
+def test_mail_without_a_sender_is_not_mistaken_for_our_own_post():
+    """With MAIL_SELF left blank, comparing two empty strings would call every
+    letter our own and drop the entire feed."""
+    saved = mail.SELF
+    mail.SELF = ""
+    try:
+        verdict, _, [item] = mail.examine(letter(x_discourse_sender=None))
+        assert verdict == "ok" and item.author is None
+    finally:
+        mail.SELF = saved
+
+
+def test_mail_reads_a_letter_shaped_the_way_discourse_sends_them():
+    """The fixtures above are single-part ASCII. The real thing is
+    multipart/alternative, quoted-printable, with an encoded subject."""
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["From"] = "n8n Community <noreply@community.n8n.io>"
+    msg["Subject"] = "[n8n Community] [Jobs] Café API sur un n8n self-hosted"
+    msg["List-Id"] = "n8n Community | Jobs <jobs.community.n8n.io>"
+    msg["List-Archive"] = "<https://community.n8n.io/t/cafe-api/4242>"
+    msg["X-Discourse-Post-Id"] = "9001"
+    msg["X-Discourse-Topic-Id"] = "4242"
+    msg["X-Discourse-Category"] = "Jobs"
+    msg["X-Discourse-Sender"] = "le_client"
+    msg.set_content(
+        "Nous avons besoin d'une API café déployée sur Docker.\n\n"
+        "---\n\n[Visit Topic](https://community.n8n.io/t/cafe-api/4242/1)"
+        " or reply to this email to respond.\n"
+    )
+    msg.add_alternative("<p>Nous avons besoin d'une API caf\u00e9.</p>", subtype="html")
+    raw = msg.as_bytes()
+    assert b"=?utf-8?" in raw.lower(), "the subject really is RFC 2047 encoded"
+
+    verdict, forum, [item] = mail.examine(raw)
+    assert verdict == "ok" and forum is mail.FORUMS[0]
+    assert item.raw["title"] == "Café API sur un n8n self-hosted", "encoded subjects decode"
+    assert item.text == ("Café API sur un n8n self-hosted\n\n"
+                         "Nous avons besoin d'une API café déployée sur Docker."), \
+        "the plain part, decoded, without the signature"
+
+
+def test_mail_falls_back_to_the_html_part():
+    """Discourse sends both parts, but an HTML-only letter must not turn into a
+    card with nothing to read."""
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["Subject"] = "[n8n Community] [Jobs] Webhook work"
+    msg["List-Id"] = "n8n Community | Jobs <jobs.community.n8n.io>"
+    msg["X-Discourse-Post-Id"] = "3"
+    msg["X-Discourse-Topic-Id"] = "4243"
+    msg["X-Discourse-Sender"] = "client"
+    msg.set_content("<p>We need a <b>webhook</b> &amp; a queue worker.</p>", subtype="html")
+
+    _, _, [item] = mail.examine(msg.as_bytes())
+    assert "webhook" in item.text and "<b>" not in item.text, "tags out, text kept"
+    assert "&amp;" not in item.text and "&" in item.text, "entities are unescaped"
+
+
+def test_mail_rebuilt_mailbox_starts_over_at_the_newest_letter():
+    """UIDVALIDITY is the only signal that the uids restarted. _connect reads
+    it and _fetch_new acts on it — this is the test that joins the two halves,
+    which is what made the broken read of it invisible before."""
+    sent = []
+    store._db.execute("DELETE FROM mail_state")
+    store._db.commit()
+    saved = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity
+    mail._conn = None
+    mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
+        {40: letter(x_discourse_topic_id="8001")}, validity=b"111"
+    )
+    try:
+        asyncio.run(mail._cycle(collecting(sent)))
+        assert (mail_store.state("uidvalidity"), mail_store.state("last_uid")) == ("111", "40")
+
+        # The folder is rebuilt: same mailbox, new numbering from 1.
+        mail._conn = None
+        mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
+            {1: letter(x_discourse_topic_id="8002")}, validity=b"222"
+        )
+        asyncio.run(mail._cycle(collecting(sent)))
+    finally:
+        mail.imaplib.IMAP4_SSL, mail._conn, mail._validity = saved
+
+    assert mail_store.state("uidvalidity") == "222"
+    assert mail_store.state("last_uid") == "1", "the cursor follows the new numbering"
+    assert sent == [], "a rebuild re-baselines; it does not replay the folder"
+
+
+def test_mail_one_unreadable_letter_does_not_stop_the_feed_forever():
+    """The cursor waits for a letter the server refuses — but not indefinitely,
+    or one bad uid would hold up every order behind it."""
+    sent = []
+    store._db.execute("DELETE FROM mail_state")
+    mail_store.set_state("uidvalidity", str(mail._validity))
+    mail_store.set_state("last_uid", "49")
+    conn = FakeIMAP(
+        {50: letter(x_discourse_topic_id="8100"), 51: letter(x_discourse_topic_id="8101")},
+        fails={50},
+    )
+    saved = mail._conn, dict(mail._retries)
+    mail._conn = conn
+    mail._retries.clear()
+    try:
+        for attempt in range(mail.RETRIES - 1):
+            try:
+                asyncio.run(mail._cycle(collecting(sent)))
+            except mail.imaplib.IMAP4.error:
+                pass
+            else:
+                raise AssertionError(f"attempt {attempt}: a refused fetch has to fail the cycle")
+            assert mail_store.state("last_uid") == "49", "the cursor stays behind the letter"
+            assert sent == [], "and nothing behind it is delivered out of order"
+        asyncio.run(mail._cycle(collecting(sent)))  # the last attempt gives up on uid 50
+    finally:
+        mail._conn = saved[0]
+        mail._retries.clear()
+        mail._retries.update(saved[1])
+
+    assert [p.external_id for p in sent] == ["8101"], "the letter behind it finally gets through"
+    assert mail_store.state("last_uid") == "51"
+
+
+def test_mail_journal_reads_the_database_and_nothing_else():
+    """A command that opened its own IMAP connection would add logins and
+    fetches outside the schedule; every row here was read by a scheduled cycle."""
+    sink = collecting([])
+    conn = store.conn()
+    conn.execute("DELETE FROM mail_log")
+    conn.commit()
+    asyncio.run(mail._handle(letter(x_discourse_topic_id="9001"), 42, sink))
+    asyncio.run(mail._handle(
+        letter(subject="[n8n Community] [For Hire] Python dev", x_discourse_topic_id="9002"), 0, sink
+    ))
+    # Not from a watched forum: never counted against one, never journalled.
+    asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello", 0, sink))
+
+    rows = mail_store.recent_letters(10)
+    assert len(rows) == 2, "only letters from a watched forum are kept"
+    assert rows[0]["verdict"] == "self_promo", "newest first"
+    assert rows[1]["uid"] == 42 and rows[1]["subject"], "a queued topic keeps its title"
+    assert rows[1]["topic_id"] == "9001" and rows[1]["sender"] == "acme_ops"
+
+    lines = mail.MailSource().letters(10)
+    assert any("рекламирует" in line for line in lines), "a verdict with no title still reads"
+    assert all("<pre" not in line for line in lines)
+
+    for i in range(mail_store.LOG_KEEP + 5):
+        mail_store.log_letter("n8n · Jobs", "reply", uid=i)
+    kept = conn.execute("SELECT COUNT(*) n FROM mail_log").fetchone()["n"]
+    assert kept == mail_store.LOG_KEEP, "letters are personal data; the journal is a tail"
+    conn.execute("DELETE FROM mail_log")
+    conn.commit()
+
+
+def test_mail_counts_its_cycles_strangers_and_replies():
+    """The mailbox's own numbers: cycles and why they failed, letters that are
+    no forum's at all, and what the headers stopped before a model saw it."""
+    sent = []
+    sink = collecting(sent)
+    source = mail.FORUMS[0].source
+    today = store.day()
+    before = store.stats_between(today, today).get(source, {})
+    ops_before = store.platform_stats(today, today).get("mail", {})
+    saved = mail.POLL, mail._fails, mail._last_lag
+    try:
+        asyncio.run(mail._handle(letter(x_discourse_topic_id="77001"), 0, sink))
+        asyncio.run(mail._handle(letter(
+            x_discourse_topic_id="77001", in_reply_to="<topic/77001@community.n8n.io>",
+        ), 0, sink))
+        asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello", 0, sink))
+
+        cycles = []
+
+        async def cycle(sink):
+            cycles.append(1)
+            if len(cycles) == 1:
+                raise mail.imaplib.IMAP4.error("AUTHENTICATIONFAILED")
+            raise asyncio.CancelledError
+
+        mail.POLL = 0
+        with contextlib.suppress(asyncio.CancelledError):
+            with patched(mail, "_cycle", cycle):
+                asyncio.run(mail.MailSource().run(None))
+        vitals = mail.MailSource().vitals()
+    finally:
+        mail.POLL, mail._fails, mail._last_lag = saved
+
+    after = store.stats_between(today, today)[source]
+    delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
+    assert [p.external_id for p in sent] == ["77001"], "the reply stays out of the queue"
+    assert delta["letters"] == 2 and delta["rej:reply"] == 1
+    ops = store.platform_stats(today, today)["mail"]
+    ops_delta = {kind: n - ops_before.get(kind, 0) for kind, n in ops.items()}
+    assert ops_delta["letters"] == 3 and ops_delta["foreign"] == 1, \
+        "a letter that is no forum's is counted, just not against a forum"
+    assert ops_delta["cycle"] == 2 and ops_delta["cycle_fail"] == 1
+    assert ops_delta["err:imap"] == 1, "and the failure says it was the mailbox"
+    assert vitals[0] == "⚠️ неудачных циклов: 1", "a failure first, a line of its own"
+    assert "последнее письмо" in vitals[1] and "от форума до разбора" in vitals[1], vitals
+    assert "циклов" in vitals[2], vitals

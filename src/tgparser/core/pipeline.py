@@ -1,9 +1,10 @@
-"""Queue consumer: batch classify -> parse -> dedup -> score + draft -> notify.
+"""Queue consumer: batch classify -> parse -> dedup -> notify.
 
-Stage 2 tiers what it parses: tier A is a clean order and goes everywhere, tier B
-is doubtful and goes to private chats only, tier V is a staff vacancy and goes to
-the topics bound for vacancies only. Anything rejected for a reason in
-llm.DROP_REASONS is not delivered at all.
+Stage 2 tiers what it parses: tier A is a clean order, tier B is doubtful and
+tier V is a vacancy, a section of its own. A and V go to the users whose
+settings they match (core/match.py); B is stored and counted and sent to
+nobody (UNSENT_TIERS). Anything stage 2 rejects for a reason is not stored at
+all.
 
 Dedup runs twice, on purpose. The exact hash of the message is checked *before*
 the expensive model, because the repost that used to slip through is a message
@@ -30,7 +31,7 @@ import re
 import time
 from collections import Counter
 
-from . import dedup, llm, notify, store
+from . import dedup, llm, match, notify, store
 from .config import cfg
 from .models import Post
 
@@ -73,6 +74,16 @@ STRUCK_OUT_EVERY = 6 * 3600
 
 # What a new order is counted as in `stats`, by its tier.
 TIER_COUNTERS = {"a": "orders", "b": "maybe", "v": "vacancies"}
+# Tiers whose cards are stored, counted and drawn by /last, and sent to
+# nobody: the matching's (match.UNSENT_TIERS), named here for the journal.
+UNSENT_TIERS = match.UNSENT_TIERS
+# The tiers a new order may be folded into, by its own. A repost folded into a
+# card that reached fewer people reaches fewer people itself: a clean order
+# folded into a doubtful card, which went to nobody, would be lost. A vacancy
+# and an order are kept apart, since an employer hiring staff and a client
+# with a task are not the same lead; a doubtful repost of a clean order adds
+# its link to the card that already went out.
+FOLDS_INTO = {"a": ("a",), "b": ("a", "b"), "v": ("v",)}
 
 
 class NoVerdict(Exception):
@@ -129,35 +140,27 @@ def skipped(post: Post, reason: str, note: str | None = None) -> None:
                     post.external_id, exc_info=True)
 
 
-# Why a staff vacancy from a post that is only a title is not delivered: the
-# reason it is rejected with, in the journal and in /stats.
-TITLE_ONLY = "title_only"
-
-
-def stage_2_outcome(payload: dict | None, title_only: bool = False) -> tuple[str, str | None]:
+def stage_2_outcome(payload: dict | None) -> tuple[str, str | None]:
     """What stage 2's answer means for delivery: (outcome, reject reason).
 
-    `order` goes on to dedup and a card — an answer with no title, stack or
-    description too, whose card is then built from the post's own text
-    (_from_text); `not_order` and `rejected` end there. scripts/eval.py reads
-    answers through this too, so what it measures is what the bot does.
+    `order` goes on to dedup and a card — an order or a vacancy, an answer
+    with no title, stack or description too, whose card is then built from
+    the post's own text (_from_text); `not_order` and `rejected` end there.
+    scripts/eval.py reads answers through this too, so what it measures is
+    what the bot does.
 
-    A staff vacancy from a post that is only a title (Post.title_only) is
-    rejected as TITLE_ONLY. Such a card says who hires and for what role, and
-    nothing of the work: from 5 to 10 October, LinkedIn's first days, that
-    was 211 of the 217 cards its alerts made, a digest's six at a time, and
-    the description stage 2 wrote for one was the title again or a guess. A
-    contract or freelance title still makes a card: the title itself says
-    there is paid work, and there are few of them.
+    A vacancy from a post that is only a title, a company and a place
+    (Post.title_only, a LinkedIn alert's listing) is delivered like any other
+    since vacancies became a section: for someone looking for a job the link
+    is the point. It used to be rejected as `title_only`, which older days'
+    counters still hold.
     """
     if payload is None:
         return "not_order", None
     reason = payload.get("reject")
-    if reason in llm.DROP_REASONS:
+    if reason in llm.REJECT_REASONS:
         return "rejected", reason
-    if title_only and reason == "vacancy":
-        return "rejected", TITLE_ONLY
-    return "order", reason
+    return "order", None
 
 
 # The journal's note on a post whose card stage 2 gave nothing to fill.
@@ -268,7 +271,12 @@ def waiting() -> int:
 
 
 def _fold(existing: int, post: Post) -> list[str] | None:
-    """Add this message to the order it repeats. Caller holds the publish lock."""
+    """Add this message to the order it repeats. Caller holds the publish lock.
+
+    The link goes on the order, and nothing is sent or edited: the users who
+    got the card keep it as it is — with hundreds of copies, an edit each per
+    repost would cost more of Telegram's limits than the new cards do — and
+    a card that goes out from now on, or /last, lists every link."""
     links = store.append_link(existing, post.url)
     if links is not None:
         # None is a link the order already has: the same message read twice,
@@ -277,46 +285,23 @@ def _fold(existing: int, post: Post) -> list[str] | None:
     return links
 
 
-async def _show_links(order_id: int, links: list[str] | None) -> None:
-    """Rewrite the card that was already sent so it lists the new link too.
-
-    Worth doing even when the repost is verbatim: the original is often deleted
-    by then, and the card would otherwise point at a dead message.
-    """
-    if not links:
-        return
-    row = store.get_order(order_id)
-    if not row:
-        return
-    try:
-        await notify.refresh(order_id, json.loads(row["payload"]), links)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        # The link is stored and the post has its verdict: it is a repost.
-        # Trying the whole post again would find the link already there and
-        # skip this edit anyway — after billing stage 2 again for a reworded
-        # one. So the edit is given up here and said so; /last draws the card
-        # with every link it has.
-        log.exception("order %s: its card could not be rewritten with the new link", order_id)
-
-
 async def _collapse(post: Post, text_hash: str) -> bool:
     """Fold a verbatim repost into its original before stage 2 is billed for it.
 
-    Into an order only, never a vacancy: the same words posted elsewhere, with
-    other context around them, may read as an order this time, and folded into
-    the vacancy's card it would never reach the orders' feed. A vacancy repost
-    costs one stage-2 read and is folded after it (dedup.match)."""
+    Into a clean order only, a card that went out: the same words posted
+    elsewhere, with other context around them, may read as a clean order
+    this time, and folded into a vacancy's card or a doubtful one it would
+    reach the wrong people or nobody. A repost of either costs one stage-2
+    read and is folded after it, by its own tier (dedup.match)."""
     async with _publish_lock:
-        existing = store.order_by_hash(text_hash, cfg.dedup_window, vacancy=False)
+        existing = store.order_by_hash(text_hash, cfg.dedup_window, FOLDS_INTO["a"])
         links = _fold(existing, post) if existing is not None else None
     if existing is None:
         return False
     _journal(post, "dup", order_id=existing,
              dup={"order": existing, "how": "hash", "ratio": 1.0, "before_stage_2": True})
-    log.info("%s: exact repost of order %s, stage 2 skipped", post.source, existing)
-    await _show_links(existing, links)
+    log.info("%s: exact repost of order %s, stage 2 skipped, %d link(s) on it now",
+             post.source, existing, len(links or []))
     return True
 
 
@@ -339,17 +324,18 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                     post.source, post.url)
     if post.title_only:
         # A listing of only a title, a company and a place. What stage 2 wrote
-        # as its description is the title again or a guess, and the score and
-        # the draft would take the guess for the task: they read the listing's
-        # own lines instead, and the card quotes them and says the task is
-        # behind the link.
+        # as its description is the title again or a guess, and the card would
+        # pass the guess off as the task: it quotes the listing's own lines
+        # instead and says the task, or the vacancy's duties, are behind the
+        # link.
         # Folded by the hash of its text alone, like a card made of the text:
         # two employers hiring for one role read to the fuzzy pass as one
         # repost, and the source folds a role across its letters already.
         payload["description"] = post.text
         norm = ""
     async with _publish_lock:
-        found = dedup.match(norm, text_hash, payload.get("client"), payload.get("tier") == "v")
+        tier = str(payload.get("tier") or "a")
+        found = dedup.match(norm, text_hash, payload.get("client"), FOLDS_INTO.get(tier, (tier,)))
         existing = found[0] if found else None
         if found is not None:
             links = _fold(existing, post)
@@ -359,6 +345,15 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                 post.text, pending_id=_current.get(),
             )
             store.bump(post.source, TIER_COUNTERS.get(str(payload.get("tier")), "maybe"))
+            if not payload.get("niches"):
+                # Never meant to happen: stage 2 takes no answer that lets a
+                # post through without a niche of the catalog (llm._verdict).
+                # Should one get here all the same, it reaches nobody — the
+                # matching has nothing to match it on — so it is counted and
+                # logged as the fault it is, and /last shows it.
+                store.bump(post.source, "no_niche")
+                log.error("%s: order %s was stored with no niche and reaches nobody: %s",
+                          post.source, order_id, post.url)
         # After the order or the fold, not before: a crash in between reads the
         # post again from stage 2. A link the order has already is the same
         # message read twice, and was counted the first time.
@@ -369,126 +364,45 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                  dup={"order": existing, "how": found[1], "ratio": found[2]}, **_noted(payload))
         log.info("%s: repeats order %s, %d link(s) on it now",
                  post.source, existing, len(links or []))
-        await _show_links(existing, links)
         return
-    _journal(post, "order", order_id=order_id, reason=payload.get("reject"), **_noted(payload))
+    _journal(post, "order", order_id=order_id, **_noted(payload))
     log.info("order %s from %s · tier %s · %s", order_id, post.source,
              payload.get("tier", "a"), str(payload.get("title") or payload.get("role") or "?")[:60])
     await _complete(order_id, payload, post)
 
 
 async def _complete(order_id: int, payload: dict, post: Post) -> None:
-    """The score, the draft and the card for an order already stored.
+    """The card for an order already stored, and where it went to the journal.
 
-    Also what a restart runs for an order whose card it interrupted, so a half
-    that is already in the payload is not asked for again.
-
-    The score — the check, for a staff vacancy — decides whether there is a
-    card at all (llm.judged). One under SCORE_MIN, or a vacancy that is not
-    remote, ours and open to us, stays in the store, is counted `hidden` and
-    reaches nobody: a verdict, so the post leaves the queue with it.
+    Also what a restart runs for an order whose card it interrupted. No model
+    is asked anything else about the order: what stage 2 read is what the
+    card says.
     """
-    # Outside the lock: the score and the draft are round trips to the provider,
-    # and the lock is only there to stop two copies of one order being inserted
-    # at once.
-    tier = payload.get("tier", "a")
-    asks = {"score": tier in cfg.score_tiers and "score" not in payload,
-            "check": tier == "v" and cfg.vacancy_check and "check" not in payload,
-            "reply": tier in cfg.reply_tiers and "reply" not in payload}
-    calls = {"score": lambda: llm.score_order(payload, post.text, post.created_at),
-             "check": lambda: llm.check_vacancy(payload, post.text),
-             "reply": lambda: llm.draft_reply(payload, post.text)}
-    # A draft is for a card somebody will see. While the score can keep the
-    # card from everyone — with only a 4 or a 5 delivered, from many — the draft waits
-    # for it rather than be paid for nothing. Otherwise the two run side by
-    # side, and the card waits for the slower of them, not for both in a row.
-    later = asks["reply"] and cfg.score_min > 1 and tier in cfg.score_tiers
-    first = [k for k in calls if asks[k] and not (k == "reply" and later)]
-    await _ask(order_id, payload, post, first, calls)
-    if later and llm.judged(payload) is not False:
-        await _ask(order_id, payload, post, ["reply"], calls)
-    verdict = llm.judged(payload)
-    if verdict is False:
-        if "hidden" not in payload:
-            payload["hidden"] = llm.held_back(payload)
-            store.update_payload(order_id, payload)
-            store.bump(post.source, "hidden")
-        note = "; ".join(filter(None, (payload["hidden"], _noted(payload).get("note"))))
-        _journal(post, "hidden", order_id=order_id, note=note)
-        log.info("order %s from %s · tier %s · not delivered: %s", order_id, post.source,
-                 tier, payload["hidden"])
+    if payload.get("tier") in UNSENT_TIERS:
+        # Stored and counted already; held back on purpose, and the journal
+        # says so, so a card nobody saw is told from one that failed to go.
+        log.info("order %s is doubtful (tier %s): stored, counted, sent to nobody",
+                 order_id, payload.get("tier"))
+        _carded(post, order_id, held="doubtful")
         return
-    # Written down rather than read off a missing score: the card goes to
-    # private chats only for it (notify.deliver), and a card stored before
-    # there was a check has none to miss. A retry that got one clears it.
-    if (verdict is None) != bool(payload.get("unjudged")):
-        if verdict is None:
-            payload["unjudged"] = True
-        else:
-            payload.pop("unjudged")
-        store.update_payload(order_id, payload)
-    # Reposts folded in while those were on their way already tried to
-    # refresh a card that did not exist yet: send it with every link it has by
-    # now, not only the one it started with.
+    # Reposts folded in before the card went out (a restart, a Telegram that
+    # was down): send it with every link it has by now, not only the first.
     row = store.get_order(order_id)
     await notify.deliver(order_id, payload, json.loads(row["links"]) if row else [post.url])
     _carded(post, order_id)
 
 
-async def _ask(order_id: int, payload: dict, post: Post, which: list[str],
-               calls: dict) -> None:
-    """The calls in `which`, side by side, each answer written into the
-    payload and the journal. None of them raises."""
-    if not which:
-        return
-    results = await asyncio.gather(*(_answered(calls[k]()) for k in which),
-                                   return_exceptions=True)
-    changed = False
-    for what, result in zip(which, results, strict=True):
-        # Each promises never to raise. One that breaks the promise anyway
-        # costs its own half and never the card: the order is already stored
-        # and counted, so a card that is not sent now is an order lost for
-        # good — and every repost of it would be folded into that card nobody
-        # ever saw.
-        if isinstance(result, BaseException):
-            log.error("order %s: %s failed", order_id, what, exc_info=result)
-        got, answer = (None, None) if isinstance(result, BaseException) else result
-        # Whoever answered and under which prompt, the answer as given: a score
-        # nobody can trace back to a model is a score nobody can test. The
-        # vacancy check goes where a score would: it is stage 3 for a vacancy.
-        if what == "reply":
-            _journal(post, None, reply={**_by(answer), "text": got})
-        else:
-            _journal(post, None, score={**_by(answer), "answer": (answer or {}).get("data"),
-                                        "result": got})
-        if got:
-            payload[what] = got
-            changed = True
-            if what == "reply":
-                store.bump(post.source, "replies")
-    if changed:
-        store.update_payload(order_id, payload)
-
-
-async def _answered(call) -> tuple[object, dict | None]:
-    """`call`'s result, and the llm.last_answer behind it. gather runs each
-    call in a task of its own, and a context variable set there never reaches
-    the caller's."""
-    llm.last_answer.set(None)
-    result = await call
-    return result, llm.last_answer.get()
-
-
-def _by(answer: dict | None) -> dict:
-    return {"model": (answer or {}).get("model"), "prompt": (answer or {}).get("prompt")}
-
-
-def _carded(post: Post, order_id: int) -> None:
-    """Where the card went, to the journal: topics and DMs that have it. None
-    of either and no DRY_RUN is a card nobody saw. Never raises."""
+def _carded(post: Post, order_id: int, held: str | None = None) -> None:
+    """Where the card went, to the journal: the DMs that have it or are owed
+    it in the outbox (and the group topics, for a card an older version sent
+    there). `held` says why it was sent to nobody on purpose. None of either,
+    no `held` and no DRY_RUN is a card nobody saw. Never raises."""
     try:
         chats = [r["chat_id"] for r in store.list_deliveries(order_id)]
-        card = {"topics": sum(c < 0 for c in chats), "dms": sum(c > 0 for c in chats)}
+        reach = store.reach(order_id)
+        card = {"topics": sum(c < 0 for c in chats), "dms": reach["sent"] + reach["queued"]}
+        if held:
+            card["held"] = held
         if cfg.dry_run:
             card["dry_run"] = True
     except Exception:
@@ -511,7 +425,8 @@ async def _handle(post: Post) -> None:
             return
         llm.last_answer.set(None)
         try:
-            payload = await llm.parse(post.context, post.text, post.about)
+            payload = await llm.parse(post.context, post.text, post.about,
+                                      title_only=post.title_only)
         except Exception as exc:
             # Not "not an order": that is how a night of rate limits once went
             # into "мимо". The post is set aside and tried again (_setback).
@@ -519,7 +434,7 @@ async def _handle(post: Post) -> None:
         # Once the verdict is in, not before a call that may wait out a night.
         store.bump(post.source, "smart")
     answer = llm.last_answer.get() or {}
-    outcome, reason = stage_2_outcome(payload, post.title_only)
+    outcome, reason = stage_2_outcome(payload)
     # The whole answer, the tier and the verbatim quote included: "why did this
     # not come through" is answered here or nowhere.
     _journal(post, outcome if outcome != "order" else None, reason=reason,
@@ -532,26 +447,23 @@ async def _handle(post: Post) -> None:
         store.bump(post.source, "dropped")
         log.info("%s: not an offer of work", post.source)
         return
-    if reason:
-        if outcome != "order" or reason != "vacancy":
-            # Per-reason, so /stats can show what the strict gate is actually
-            # catching. A vacancy on its way to its own feed is no catch: it is
-            # counted `vacancies` once it turns out to be new.
-            store.bump(post.source, f"rej:{reason}")
-        if outcome == "rejected":
-            # Not work we take: self-promo, ads, digests, bait, non-dev roles,
-            # staff vacancies with nothing but a title. Counted, not delivered
-            # — nobody wants these in either feed.
-            log.info("%s: rejected as %s, not delivered", post.source, reason)
-            return
+    if outcome == "rejected":
+        # Per-reason, so /stats can show what the strict gate is actually
+        # catching: work outside the niches, self-promo, ads, digests, bait,
+        # closed or unpaid work. Counted, not delivered — nobody wants these
+        # in either section.
+        store.bump(post.source, f"rej:{reason}")
+        log.info("%s: rejected as %s, not delivered", post.source, reason)
+        return
     payload.setdefault("client", None)
     payload["client"] = payload.get("client") or post.author
     # For the card's footer: which feed, and when the client posted — which is
     # not when the card arrives, for a feed read late or with a lag.
     payload["source"] = post.source
     payload["posted_at"] = post.created_at
-    # A contract that is only a title: its card says the task is behind the
-    # link, rather than show a description stage 2 could only have guessed.
+    # A contract or a vacancy that is only a title: its card says the rest is
+    # behind the link, rather than show a description stage 2 could only have
+    # guessed.
     # Ours to write, never the answer's: it decides what the card hides.
     payload.pop("title_only", None)
     if post.title_only:
@@ -573,9 +485,11 @@ async def _handle(post: Post) -> None:
 async def _process(pending_id: int, post: Post, order_id: int | None = None) -> None:
     """Everything after stage 1 for one post, then off the queue.
 
-    Off the queue only with a verdict, or with its card sent. Anything short of
-    that sets it aside for another try (_setback) — a stage 2 with no answer,
-    a card Telegram would not take. A shutdown leaves the row where it is, and
+    Off the queue only with a verdict, or with its card owed to its users in
+    the outbox — a queue of its own on disk, which a restart sends on from
+    where it stopped. Anything short of that sets it aside for another try
+    (_setback) — a stage 2 with no answer, a card that could not be queued.
+    A shutdown leaves the row where it is, and
     the next start picks it up at stage 2, or at its card if it had become an
     order by then.
     """
@@ -668,12 +582,7 @@ async def _resume(order_id: int, post: Post) -> None:
     # Said again here: the post may have been queued before the journal, or
     # stopped between its order and the line that records it.
     _journal(post, "order", order_id=order_id, **_noted(payload))
-    if store.list_deliveries(order_id):
-        # Some chats have the card already, as it was: the rest get the same
-        # one, without asking for a score or a draft it never had.
-        await notify.deliver(order_id, payload, json.loads(row["links"]))
-        _carded(post, order_id)
-        return
+    # Chats that have the card already are skipped by the delivery itself.
     log.info("order %s: finishing a card that did not go out", order_id)
     await _complete(order_id, payload, post)
 

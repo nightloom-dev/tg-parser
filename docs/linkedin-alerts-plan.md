@@ -1,5 +1,7 @@
 # План: вакансии из LinkedIn job alerts, через почту
 
+> Design history of the team's feed: the score, the drafts and the team profile it mentions were removed — the product now is in [docs/product/](product/).
+
 Статус: первая фаза (шаги 1–7, 9, 10) в коде и включена по умолчанию (`MAIL_LINKEDIN=0`
 выключает). Дальше — цифры replay или `/stats linkedin` (шаг 8) и решение по «Вопросу». Источник данных — 26 писем LinkedIn за
 30.09–05.10.2026 (19 подборок, 7 подтверждений), снятые `mailprobe.py` вместе с телами.

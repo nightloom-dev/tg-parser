@@ -12,8 +12,8 @@ inbox is still read from a phone while the bot is young.
 What the headers can settle is settled here, for free: which forum, whether it
 is the first post of a topic, a contractor's [For Hire] tag, our own account.
 Everything else is the models' question, exactly as for a Telegram chat — a
-first post becomes a Post and goes through the same two stages, the same dedup,
-the score and the draft. It used to be the other way round, a word list and
+first post becomes a Post and goes through the same two stages and the same
+dedup. It used to be the other way round, a word list and
 straight to the chat, and the chat filled up with every topic the boards had.
 Only letters from a watched forum ever reach a model: the rest of the inbox is
 stopped by the headers and never leaves this module.

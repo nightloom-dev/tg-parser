@@ -1,0 +1,52 @@
+"""The catalog of niches and sub-niches, and what stage 2's answer keeps of it.
+
+Run through test_pipeline.py at the repo root.
+"""
+
+import re
+
+from src.tgparser.core import niches
+
+
+def test_the_catalog_is_the_visions_table():
+    """Three niches and their sub-niches, as docs/product/vision.md lists them.
+    A key is stored with every order and every user's settings: ASCII, and
+    unique across the whole catalog, so a sub-niche alone says its niche."""
+    assert [n.key for n in niches.CATALOG] == ["dev", "design", "video"]
+    assert [len(n.subs) for n in niches.CATALOG] == [11, 6, 4]
+    keys = [n.key for n in niches.CATALOG] + [s.key for n in niches.CATALOG for s in n.subs]
+    assert len(keys) == len(set(keys)), "a key twice"
+    assert all(re.fullmatch(r"[a-z][a-z0-9_]*", k) for k in keys), keys
+    for n in niches.CATALOG:
+        assert n.label and n.icon and n.hint
+        for s in n.subs:
+            assert s.label and s.hint and s.label != s.key, s
+    assert niches.label("design") == "Дизайн"
+    assert niches.label("video", "editing") == "Монтаж"
+    assert niches.label("gone", "old") == "old", "an old order still draws"
+    lines = niches.prompt_lines()
+    assert all(f'"{k}"' in lines for k in keys), "the prompt lists every key"
+
+
+def test_a_niche_the_model_invents_is_dropped():
+    """Only catalog keys survive, however the model wrote them; a niche with
+    no sub-niche is kept, empty."""
+    assert niches.clean({"design": ["brand", "copywriting"], "smm": ["reels"]}) == {
+        "design": ["brand"]}, "an invented sub-niche and an invented niche go"
+    assert niches.clean({"video": []}) == {"video": []}, "a niche with no sub-niche is valid"
+    assert niches.clean({"Dev": "Frontend"}) == {"dev": ["frontend"]}, "case and a bare string"
+    assert niches.clean({"dev": ["uiux", "frontend"]}) == {
+        "dev": ["frontend"], "design": ["uiux"]}, "a sub-niche filed under the wrong niche moves"
+    assert niches.clean(["design/brand", "video", "shorts"]) == {
+        "design": ["brand"], "video": ["shorts"]}, "a list, as a model may write one"
+    assert niches.clean({"design": ["illustration", "brand", "brand"]}) == {
+        "design": ["brand", "illustration"]}, "catalog order, once each"
+    for nothing in (None, "", [], {}, 42, {"marketing": []}, ["seo"], [{"dev": 1}]):
+        assert niches.clean(nothing) == {}, nothing
+
+
+def test_a_card_names_its_niche():
+    assert niches.tags({"design": ["brand"]}) == "🎨 Дизайн: Логотипы и фирменный стиль"
+    assert niches.tags({"dev": [], "video": ["editing", "motion"]}) == \
+        "💻 Разработка · 🎬 Видео: Монтаж, Моушн-дизайн"
+    assert niches.tags(None) == "" and niches.tags({}) == "", "an order read before niches"

@@ -1,0 +1,545 @@
+# Decisions taken without the owner
+
+The owner answered the big questions on 2026-11-16 (see [vision.md](vision.md))
+and asked that whatever comes up after be decided the simplest way in the
+spirit of the vision, and written down here so it can be changed in the
+morning. Every agent that takes such a decision adds a line here, in the same
+commit as the code.
+
+Format: **what was decided** — why, and what to change if the owner disagrees.
+
+## Taken while writing the vision
+
+- **No language filter.** — The owner did not pick it among the filters;
+  orders in any language reach the users of their niche.
+- **LinkedIn vacancies that are only a title, a company and a place are
+  delivered to the vacancies section as a short card with the link** (today
+  they are dropped as `title_only`). — For someone looking for a job the link
+  is the point, and LinkedIn alerts are most of the vacancies. Orders that are
+  only a title are still not delivered.
+- **No «исходный текст» button; the original text is folded inside the card
+  instead.** — The owner kept only «Отписал» among the buttons. The full text
+  still matters when the client deletes the post.
+- **Doubtful posts (today's tier B: no reject reason, but no verbatim proof of
+  the work) are not sent to users.** They are stored, counted and visible to
+  admins in `/last`. — Users judge a feed by its worst cards; nothing is lost,
+  since it is counted.
+- **Unpaid work is filtered out for everyone**: free test tasks, "for a review
+  / for experience", equity, a revenue share or commission alone. — It was on
+  the team's «Не берём» list and no freelancer's feed is better for it.
+- **Orders from Russia and Belarus, and in rubles, are no longer special.**
+  Their country and currency are read like any other's and each user decides
+  with the country/currency filter. The old routing of RU/BY vacancies to DMs
+  only goes away.
+- **A post whose sub-niche cannot be told goes to every user of its niche.**
+  — Better a card slightly off than an order nobody sees.
+- **No group or topic feeds** (`/bind` goes). — The product replaces the team
+  feed; an admin who wants everything picks every niche in their own settings.
+- **Existing DM subscribers get one message inviting them to set up**, and
+  nothing until they do. — The old feed was tuned to the team's profile, which
+  no longer exists.
+- **After setup, up to 5 matching posts from the last 24 hours are sent**, with
+  a line saying these are the last day's. — Shows value at once.
+- **/stop keeps the user's settings** and only stops delivery; /start again
+  resumes with them.
+- **Commands for users**: `/start`, `/settings`, `/pause`, `/resume`, `/me`
+  (personal statistics), `/help`, `/stop`. Admin commands stay as they are;
+  admins are users too and get their own feed the same way.
+- **The budget filter applies to orders only**; vacancies are filtered by
+  section, niche and country/currency. A salary filter can come later.
+
+## Taken during implementation
+
+<!-- Agents: append below, one bullet per decision, newest last. -->
+
+- **M1: a removed setting still in `.env` warns and is otherwise ignored**
+  (`config.REMOVED`: the `SCORE_*`, `REPLY_*`, `MODEL_SCORE`, `MODEL_REPLY`,
+  `VACANCY_CHECK`, `PROFILE_DIR`, `LLM_HEDGE_AFTER` settings), one log line
+  naming them all, even when the old value was invalid (a `SCORE_MIN` of
+  "five" used to stop the start). — A deploy must not stop over a line the
+  operator has not got round to deleting. To make them fatal instead, raise
+  in `config.validate` where it warns.
+- **M1: the hedged race between models went with the score and the draft**
+  (`LLM_HEDGE_AFTER`). It only paid for calls with a deadline, which were
+  those two; stage 1 and stage 2 wait out a slow model as they always did. —
+  To bring a deadline back for a new per-order call, it is in the history of
+  `core/llm.py` before M1.
+- **M1: data an older version wrote stays readable, and nothing writes it**:
+  the journal's `score` and `reply` columns, the orders' score and reply
+  payload keys, the `hidden`, `replies` and `failed` counters (still labelled
+  in `/stats`), and the `🙈 Не доставлено` line `/last` draws on a hidden
+  order. — The production database keeps a week of orders and every counter;
+  nothing is dropped. Delete the labels once no day in range has them.
+- **M1: a button an older card carries that nothing handles any more (the
+  draft's) is answered «Эта кнопка больше не работает»**, by a catch-all
+  callback handler, and the `/start text_…` link on older cards is answered
+  that it no longer works and subscribes nobody. — A tap must not spin or
+  quietly subscribe someone. Remove both once no card older than M1 is in a
+  chat that matters.
+- **M1: `docs/order-scoring-plan.md` and `docs/scoring.md` were deleted; the
+  other design-history plans are left as written.** — They describe how the
+  code got here and are dated; scoring and the source-text link no longer
+  exist to be read about.
+- **M1: the stage prompts were changed only where a removal required it.** —
+  They still speak of "the team" and "work we take"; rewriting them for three
+  niches is M2's, measured with `scripts/eval.py`.
+  (Replaced by M2: the prompts were rewritten for the three niches and no
+  longer speak of a team.)
+- **M1: the `targets` table is left in an existing database with its rows and
+  is no longer created or read.** — Dropping it gains nothing and loses the
+  record of where the team's feed went. Drop it in a later migration if
+  wanted.
+- **M1: a staff vacancy hired in Russia or Belarus keeps its marker on the
+  card (`· РФ`, `· Беларусь`, `· в рублях`) and goes to every DM subscriber
+  like any other vacancy.** — It used to be kept out of the team's vacancies
+  topic; with no topics, the marker is all that is left. M4's country filter
+  is where to act on it.
+  (Replaced by M2: no card carries the marker; each user's country and
+  currency filter, M3–M4, took its place.)
+- **M1: with nobody subscribed, a card is stored and counted, the log names
+  `/start`, and the admins get one alert a day** (in memory, so a restart may
+  repeat it). — Silence otherwise looks exactly like a quiet day.
+- **M1: a DM that blocks the bot is unsubscribed on the spot and the admins
+  are told whose it was.** — The same as a gone destination before. With many
+  users it will be noise; M3 or M5 should turn it into a counter.
+  (Replaced by M3: the user is marked unreachable and counted
+  `user:unreachable`, and no admin is alerted.)
+- **M1: dedup keeps orders and vacancies apart, and a clean order is never
+  folded into a doubtful card** (`pipeline.FOLDS_INTO`: A into A, B into A or
+  B, V into V; the hash check before stage 2 folds into A only). — A repost
+  folded into a card nobody was sent would be lost. M4's sections and
+  per-user matching may want orders folded across tiers differently.
+- **M1: a doubtful card is journalled with `card.held = "doubtful"`, drawn by
+  `/last` as «🤔 Спорное — подписчикам не уходит», and `scripts/eval.py`
+  counts a tier-B answer as no delivery.** — The bot sends it to nobody, so
+  the eval measures what users get; recall figures from before M1 counted B as
+  delivered and are not comparable. To count B again, drop the
+  `UNSENT_TIERS` check in `eval._delivered`.
+- **M1: the daily recap still goes to every DM subscriber, with the whole
+  service's numbers.** — Unchanged from before; who gets which report is M5's.
+  (Replaced by M3, which sent it to every user who gets cards, and then by
+  M5: it goes to the admins alone.)
+- **M2: no card is marked «РФ», «Беларусь» or «в рублях» any more, and
+  `llm.PRIVATE_MARKETS` is gone.** An older order whose payload still carries
+  `market` keeps it, and nothing draws it. — Country and currency are facts
+  each user filters on (M4); a marker would repeat the filter's work for
+  everyone.
+- **M2: `DROP_REASONS` is gone and every reject reason is dropped.** — Its one
+  use was keeping vacancies out or in, and some reasons as a doubtful card
+  nobody is sent; vacancies are a section now, always wanted, and the journal
+  keeps every rejected post with stage 2's answer for whoever wants to read
+  them. An `.env` that still sets it starts with the warning of
+  `config.REMOVED`. A doubtful card (tier B) is now only an order with no
+  verbatim quote of its work.
+- **M2: `not_dev` is `not_niche`; `closed` and `no_pay` are new reasons.**
+  Counters of older days keep `rej:not_dev` and `rej:vacancy`, which `/stats`
+  labels «(старая причина)»; an answer that still says `not_dev` is read as
+  `not_niche`, and one that names `vacancy` as a reason as the vacancy
+  section. The unpaid reason is `no_pay`, not `unpaid`, because the mailbox's
+  header filter already counts questions that name no pay in `rej:unpaid`.
+- **M2: `no_pay` is work paid nothing in money** — for free, for a review or
+  a portfolio, a free test or a contest in place of pay, equity or a revenue
+  share or commission alone. A paid order or vacancy that also asks for a test
+  task is delivered, with the unpaid test among its red flags. — A test task
+  is how most staff hiring works; rejecting every post that mentions one would
+  empty the vacancies.
+- **M2: a vacancy needs no verbatim quote of the work; an order still does.**
+  — As before M2: a vacancy's role is the work, and a LinkedIn listing has
+  nothing else to quote. A vacancy turned away for a reason is dropped like
+  an order.
+- **M2: `section` alone does not make an answer with `is_order: false` an
+  offer of work; a reason still does.** — Every answer carries a section, a
+  job seeker's CV included, so it says nothing about whether work is offered.
+- **M2: stage 2's quote is `evidence`, no longer `dev_evidence`.** — It proves
+  a design or a video as much as code. Journal rows from before keep the old
+  key.
+- **M2: the niches of a post are stored as `{niche: [sub-niche, …]}`**, so a
+  post spanning two niches carries both, a niche whose sub-niche cannot be
+  told carries `[]`, and the matching can tell "this niche, any sub-niche"
+  from "this sub-niche". Sub-niche keys are unique across the catalog, and a
+  sub-niche the model files under the wrong niche is moved to its own. — The
+  simplest shape that holds every case the vision names.
+- **M2: a post the gate passes with no niche of the catalog is still
+  delivered, stored with `niches: {}` and counted `no_niche`.** — Until M4 it
+  goes to every DM subscriber like any card. M4 should send it to every user
+  who has its section on, in the spirit of "a post whose sub-niche cannot be
+  told goes to every user of its niche"; change that there if the counter
+  shows many.
+  (Replaced by M4: such a post reaches no user; it is stored, counted and
+  shown to the admins by `/last`. Replaced again by the owner: a niche is
+  required, see the last entry.)
+- **M2: the model copies the pay as written and the code works out the
+  dollars** with a fixed table of approximate rates (`facts.RATES`), the
+  budget's own currency mark before the model's code. — A model is no good at
+  sums; the filter's thresholds are coarse. The prompt no longer asks for
+  "(≈ $…)" in the budget; the card adds it instead.
+- **M2: a rate is read as a month of it for the dollar figure**: hourly ×160,
+  daily ×21, weekly ×4.33, monthly as is, yearly ÷12. "300$/month" is $300,
+  "$40/hour" $6 400. — One number an hourly and a fixed-price order can both
+  be held against; the unit is kept in `budget_per` should M4 want to treat
+  rates apart.
+- **M2: a range counts by its top** ("$750–1500" is $1 500), and a budget with
+  a figure but no currency anywhere ("40к" with no currency from the model)
+  has no dollar figure — it is treated as naming no budget a filter can
+  compare. — The filter asks whether the client could pay a user's minimum.
+- **M2: a vacancy's salary is in `budget` like an order's budget**, with
+  `budget_usd` read the same way; `company`, `work_format` and `location`
+  are kept for vacancies only and are null on an order. — One key for the pay
+  is one rule for the model to follow; the section says which it is.
+- **M2: `country` is where the post says the client or the job is, never the
+  currency or the language**, for orders as well as vacancies; the currency
+  is its own fact. — Each user's filter acts on both, so neither has to stand
+  in for the other.
+- **M2: the card shows the niche under the title, the pay in dollars beside a
+  budget in another currency, and a vacancy's company, format and place.** A
+  vacancy that names no salary says nothing of it. — The least of the M4
+  card that makes the new facts visible now.
+- **M2: a title-only LinkedIn vacancy is a vacancy's card** (`rej:title_only`
+  is an old counter now), and its card says «В письме только должность,
+  компания и место: описание вакансии — по кнопке «Пост»». **A title-only
+  contract is still an order's card, as it has been since the LinkedIn
+  alerts came in.** — The vision's line that "orders that are only a title
+  are still not delivered" does not match the code it describes: a LinkedIn
+  listing whose title says contract, freelance or fixed-term has made an
+  order's card all along (they are few, and the title itself says there is
+  paid work). Kept, so no order is lost by M2; to stop them, reject them in
+  `pipeline.stage_2_outcome` when `Post.title_only` and the section is
+  `order`.
+  (The card's line was reworded in the review: «Это только заголовок
+  вакансии — описание по кнопке «🔗 Открыть пост»», or «заказа».)
+- **M3: a niche turned on is taken whole** («✅ Все направления» on the next
+  screen), a tap on one of its sub-niches narrows it to that one, and taking
+  the last one off makes it whole again. — The fastest setup is the one where
+  «Дальше» is already right, and "none of this niche" is turning the niche
+  off, a screen before; no screen can be left in a state that sends nothing.
+- **M3: every tap is saved at once, there is no draft.** A part of
+  `/settings` has «Назад» back to the menu and the line «Изменения
+  сохраняются сразу»; a set-up user cannot tap away their last section or
+  niche (answered «Выбери хотя бы один…»). During setup nothing is sent
+  anyway, so a half-made choice costs nothing; «Дальше» past an empty
+  question is refused instead. — One copy of the settings, always whole once
+  set up, and a screen drawn from it after any restart. A «Сохранить /
+  Отмена» pair would need a draft column and a rule for abandoned drafts.
+  (Changed in the review: a part of one screen is left by a plain «Готово»
+  back to the menu, and the line is gone; every tap is still saved at once.)
+- **M3: the countries and currencies are left out in pairs**: Russia and
+  RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT, one button each
+  (`users.MARKETS`), stored as two lists of codes. A left-out pair is drawn
+  🚫 instead of its flag. — The vision's own example is "no clients from
+  Russia, no pay in rubles"; the lists are kept apart so that a currency-only
+  choice is a line in `MARKETS` later, not a migration.
+- **M3: the budget step is skipped for a user with orders off**, and so is
+  its part of the menu and its summary line. — The budget filter applies to
+  orders only (decided with the vision); asking it of a vacancies-only user
+  is a question with no effect.
+- **M3: `/resume` undoes `/stop` as well as `/pause`; `/start` undoes `/stop`
+  only**, and shows the menu, still paused if the user was. — Whoever types
+  `/resume` wants the cards back; `/start` is "the bot again", and a pause
+  the user set is theirs to lift, which the menu offers in one tap.
+- **M3: «Готово» on the summary also clears `/stop`.** — Finishing setup is
+  asking for cards.
+- **M3: the old feed's subscribers are carried over at every start with
+  INSERT OR IGNORE, and `subscribers` is never written or dropped.** — Safe on
+  the production database: nothing is lost, a rerun changes nothing, and a
+  rollback to the version before still finds its list. Drop the table in a
+  later migration once the rollback window is past.
+- **M3: the invitation is marked sent before it goes** — at most once, never
+  twice; one lost to a crash mid-send is not resent. A legacy user who
+  pressed /start on their own before it went is not invited, and under
+  `DRY_RUN` nobody is, or is marked. — The vision says one message; a second
+  one after a restart is the failure people notice.
+  (Changed in the review: it is queued in the outbox in the transaction
+  that marks it, so a restart sends on from the queue rather than losing it,
+  still at most once; whoever has set up by their turn is skipped.)
+- **M3: a user who blocked the bot is marked unreachable, counted
+  `user:unreachable` once, and not alerted** (M1 unsubscribed them and
+  alerted each). Any message or tap from them makes them reachable again. —
+  With many users an alert each buries the alerts that matter; the owner's
+  view (M5) reads the count and the table.
+- **M3: an admin is never turned away by a ban.** — The owner must not be
+  able to lock themselves out; `/ban` is the owner's own command (M5).
+- **M3: a plan decides which sections, how many niches and whether the
+  budget and country filters are offered** (`users.Allows`); `free` allows
+  all of it and is the only plan. A plan name the code does not know is
+  treated as `free`. — The smallest set of levers a paid plan could pull
+  without the screens changing; what it costs is M5's and later.
+- **M3: the daily recap goes to every user who gets cards**, as it went to
+  every DM subscriber, and `/help` no longer mentions it to users (only the
+  admins' part does). — Who gets which report is M5's; until then the branch
+  keeps M1's behaviour with the new recipients. Make it admins-only in M5.
+  (Replaced by M5: the recap goes to the admins alone.)
+- **M3: «Отписал» is still shared until M4** — every copy shows who marked
+  it, now to every user who got the card. `/help` describes it as "mark that
+  you wrote", true before and after M4. — Personal marks are M4's; nothing is
+  deployed between the two.
+  (Replaced by M4: «Отписал» is each user's own mark, and no card names who
+  wrote.)
+- **M3: the user's `/help` names «Пост» and «Отписал» only**; «Блок», the
+  shared marks and the recap are in the admins' part. — A user is not shown
+  what only admins can do.
+  (The post's button reads «🔗 Открыть пост» since the review.)
+- **M3: the catalog label «Карточки и инфографика для маркетплейсов» is now
+  «Карточки для маркетплейсов».** — Forty characters are cut off on a phone's
+  button; the key (`marketplace`) and what stage 2 is told fall under it are
+  unchanged.
+- **M3: the sections are «📝 Заказы» and «💼 Вакансии»** on every screen; 💼
+  is the icon a vacancy's card already opens with. A chosen section or niche
+  shows ✅ in place of its icon.
+- **M4: a post with no niche of the catalog (`niches: {}`, counted
+  `no_niche`) reaches no user**; it is stored, counted and shown to the admins
+  by `/last`. M2 had left it going to everyone and suggested every user of
+  its section. — A card outside every niche a user picked is the off-topic
+  card the niches exist to keep out; the counter says when the prompt stops
+  naming niches. To send them to every user of their section instead, make
+  `match.fits` pass the niche filter when the post has none.
+  (Replaced by the owner: a niche is required, see the last entry.)
+- **M4: what a plan does not offer is not applied in the matching** — a plan
+  without the budget and country filters is matched without them, whatever
+  the settings kept, and only the sections and the first niches it allows
+  count. — The settings outlive a plan change; what the screens no longer
+  offer must not keep filtering unseen. `free` allows everything, so nothing
+  changes today.
+- **M4: «Отписал» is each user's own mark** (`marks`, keyed by order and
+  user): the button turns into «✅ Отписал» on the tapper's card alone, and
+  no card names who wrote. — The users are strangers who each got the card,
+  not a team splitting clients; one user's mark must not tell another the
+  client is taken.
+- **M4: `/stats` counts `pitched` per mark, not per order** — two users who
+  wrote to the same client are two, under the order's feed and on the
+  order's day as before. — The question it answers became "how often do
+  users go for this feed's orders"; per order it would stop growing at the
+  first mark. The old shared `orders.pitched` column is no longer written and
+  stays readable (`scripts/dump_all.py`).
+- **M4: a repost edits no card.** It is folded into the order, counted
+  `dupes`, and its link shows on the cards that go out after the fold and on
+  `/last`. — With a copy per user, one repost cost an edit per user and
+  Telegram's limits went on edits that said nothing new; the dead-first-link
+  case is what `/last` is for.
+- **M4: «Блок» and the block line are on admins' own cards only**; a block
+  redraws the tapped copy and the admins' copies, never a user's. — A user
+  cannot block, and who blocked whom is not theirs to see.
+- **M4: the card opens with its title in bold, then «📝 Заказ · niche»**, the
+  pay, two or three sentences of the retelling, the stack and flags, who and
+  where, and the post's own words folded at the bottom, cut with «…» to fit.
+  An order with no budget says «💰 Бюджет не указан». A post with more than
+  ten copies numbers ten links and counts the rest. — The title is what
+  a phone shows in the chat list and the notification; the section reads as
+  a tag under it, not a prefix in front of it.
+- **M4: a title-only vacancy folds its listing**, the lines the alert had,
+  under the note that the rest is behind «Пост». — It is what the letter
+  said, and costs nothing folded.
+  (Changed in the review: it folds nothing — the listing was the title, the
+  company and the place the card already shows.)
+- **M4: every card goes through one persistent queue, the `outbox` table**,
+  one row per user, written before anything is sent; `deliveries` is written
+  in the transaction that takes a card off it. A post leaves `pending` once
+  its card is queued: the outbox is on disk, and a restart sends on from it.
+  — Five hundred users are five hundred messages under Telegram's thirty a
+  second; a loop of sends in the pipeline held the post for minutes and
+  lost the rest of the loop to a restart. The one window left is a process
+  killed between Telegram taking a card and that transaction: the card is
+  sent again rather than lost.
+- **M4: `SEND_RATE` is 25 a second by default**, spaced evenly, and one a
+  second in a chat; "retry after" holds every send. — Under Telegram's
+  "about 30", with room for commands, alerts and `/last`, which do not go
+  through the outbox.
+- **M4: orders take turns in the outbox** (the first card of each, then the
+  second of each), and cards always go before `OUTBOX_BULK`, the priority
+  M5's broadcast is to be queued at. — A new order must not wait behind the
+  previous one's whole audience, and an announcement must never delay a card.
+- **M4: a card is drawn when its turn comes, not when it is queued** — its
+  reader's own «Отписал», an admin's «Блок», every link by then. A reader
+  who paused, stopped or was banned since is skipped (`delivery:skipped`).
+- **M4: failures in the outbox** — Forbidden (or "chat not found") marks the
+  reader unreachable at once and drops what was owed to them; any other
+  BadRequest is given up on at once; anything else is tried after 5 s, 30 s,
+  2 min, 10 min and 30 min, then given up on. A card given up on is kept as
+  `lost`, counted `undelivered` per feed and `delivery:lost`, shown in
+  `/status` and `/last`, and the admins are told once per order. — About an
+  hour covers a Telegram outage; past that the card is stale anyway.
+- **M4: the recap still goes straight to every active user**, not through
+  the outbox. — It is M5's to send it to admins only; until then it is one
+  message per user a day.
+  (Replaced by M5: the recap goes to the admins alone.)
+- **M4: `/me` shows the last 7 and 30 days, today included**: the cards, by
+  section and by niche, and how many times «Отписал» was pressed — one line
+  each, numbers first. A card counts under the post's niches that are the
+  user's own, so the niche lines can add up to more than the cards. The
+  numbers are `user_days`, written with each delivery and mark and never
+  pruned, so M5's product metrics read the same rows.
+- **M4: after setup, the newest five matching posts of the last 24 hours,
+  shown oldest first** under one line, or one line saying there were none;
+  queued in the outbox as a batch of the user's own, the line first. — The
+  user sees at once what their feed will look like; the newest five, because
+  the oldest of a day are the most likely to be taken already, and oldest
+  first, because a chat reads downwards and the newest belongs at the bottom.
+- **M4: `/last` says where each card went** — «📤 получили N · в очереди M ·
+  ⚠️ не доставлено K», or «📭 Никому не подошло» — from `deliveries` and the
+  outbox; a doubtful card or one with no niche says why instead. — With
+  every card matched per user, "did anyone get it" is the question an admin
+  asks of a card, and the answer is on the card.
+- **M5: "active" is a user who got a card or used the bot — wrote to it or
+  tapped a button — on one of the days**, and "this week" is the last 7 days,
+  today included, as in `/me`. The gate writes a `used` row in `user_days`
+  once a day per user; `users.active` keeps only the last moment and could
+  not answer for a past range (the recap's yesterday). — Getting a card is the
+  product working; opening the bot is a person still there. To count only one
+  of them, change the `kind IN ('cards', 'used')` in `store.user_counts`.
+- **M5: `/users` spreads the users who get cards over sections and niches**,
+  from their settings, not everyone who ever pressed /start. — It answers
+  "who is the feed for now"; a stopped or blocked user's choice says nothing
+  of it. The states (paused, stopped, unreachable, banned) are counted on
+  their own beside it, so one user can be in two.
+- **M5: a broadcast goes to every user who has not stopped the bot, been
+  banned or blocked it — paused and not yet set up included**
+  (`User.takes_messages`, `store.audience`), counted when «Отправить» is
+  pressed, not at the preview. — A pause is of the cards; /stop says «больше
+  ничего не присылаю»; and someone who has not finished setup is the one an
+  announcement most often is for. To leave paused users out, add `paused = 0`
+  to `audience` and the property.
+- **M5: `/broadcast <text>` is one message, the text after the command**,
+  with its bold, italics and links (`Message.html_text`), up to 3800
+  characters, no pictures. The preview is one message — a line saying how
+  many will get it, a rule, the text — with «📣 Отправить» and «Отмена»; the
+  draft is a row of `broadcasts`, so a tap after a restart still finds it.
+  Users get the text alone, with no buttons and no link preview, like a
+  card. — The simplest flow with nothing kept in memory between two messages.
+- **M5: a broadcast is reported once, when the outbox has none of it left, to
+  the admin who sent it** — delivered of queued, given up on, skipped — and
+  `/status` shows one going out. The counts are kept in `broadcasts`, written
+  in the transaction that takes each row off the outbox. — A report that
+  comes by itself is the one that gets read; no command to remember.
+- **M5: a message that is not a card is checked against its reader when its
+  turn comes too**: a broadcast is skipped for whoever stopped, was banned or
+  blocked the bot since, the line over the first cards for whoever no longer
+  gets cards, and either for somebody who is no user at all. Counted
+  `delivery:skipped`, like a card. — M4 left body rows unchecked; a ban must
+  hold for the broadcast that was already queued.
+- **M5: `/ban` drops what was queued for the user at once** (counted
+  skipped), and `/unban` does not bring it back; the user is not told either
+  way — they find «Доступ к боту закрыт» at their next command. Only someone
+  who pressed /start can be banned. An admin cannot: the gate lets admins
+  through anyway, and `/ban` says so rather than pretending. — The queue
+  `/status` shows is then what will go; a card a day late is stale anyway.
+- **M5: `/plan` takes the plans `users.plans()` names — `free` alone — in any
+  case**, and answers anything else with that list; `/plan <user>` alone shows
+  the plan. — Groundwork only: a paid plan is an entry in `users.PLANS`.
+- **M5: the loss alert's "once per order" is kept by the outbox's own lost
+  rows**: `store.outbox_lost` says whether the row is the first lost of its
+  order (a card) or of its batch (any other message) still on disk, and only
+  that one is told. A broadcast's losses are not alerted — its report says
+  them. — No new state, and a restart no longer repeats it; it would again
+  only after the order is pruned, a week on.
+- **M5: the daily recap goes to the admins alone, straight, not through the
+  outbox, with the product block as its first message.** — Users have `/me`;
+  the admins are a handful and a few messages a day each is nothing to
+  Telegram's limits.
+- **M5: the product block is a message of its own, before the totals**, in
+  `/stats`, `/stats N` and the recap: users (all, new and of them set up,
+  active, got a card), the states now, the cards delivered and «Отписал»
+  pressed and the share, in all and by section and niche, then what was not
+  delivered and what was skipped. The share is the period's marks over the
+  period's cards — a mark counts on the day of the tap. Cards lost are the
+  feeds' `undelivered`; other messages lost, `delivery:lost` less those. —
+  `/stats <platform>` and `/stats <key>` stay as they were: the product is
+  not a platform's.
+- **M5: the words of the owner's commands are in `texts.py`**, with the
+  users' screens, though they are admins' texts — `/user` shows a user's
+  settings in the very lines of their own summary, and `/me`'s numbers. The
+  rest of the admins' texts (/status, /stats, alerts) stay in `telegram.py`.
+- **M5: `/users` lists the ten newest users**, and `/user` finds one by id or
+  by username in any case; two users who held one username in turn: the one
+  active last.
+
+## Taken in the final review
+
+- **Review: a page of the outbox holds one row per chat** — each chat's next
+  row by priority, turn and id — and when nothing on it can go yet, the page
+  is read once more before waiting. — A reader with many cards owed was
+  filling the page with rows that had to wait a second each, and the rest of
+  the readers waited behind them; 100 orders for 40 readers went at 13 a
+  second instead of 25. Per-chat pacing is unchanged.
+- **Review: an order whose card reaches nobody is no fold target** — hidden
+  by an older version, or with no niche (orders from before niches
+  included). A repost of it gets a card of its own. — Folded into it, the
+  repost would be counted and reach nobody either, which is a post lost.
+- **Review: a queued card whose post its reader's settings no longer match
+  is skipped when its turn comes** (`match.wants` again, counted
+  `delivery:skipped`), like one for a reader who paused. — The card was owed
+  to the settings they had; the settings they have now are what they asked
+  for.
+- **Review: the old subscribers' invitation goes through the outbox** at
+  bulk priority, queued in the transaction that marks them invited; whoever
+  has set up by their turn is skipped. — At Telegram's pace, after the cards,
+  counted and tried again like any message for many users, and still at most
+  once.
+- **Review: a broadcast's report that Telegram did not take is tried again a
+  minute later** (`REPORT_AGAIN`), and the outbox goes on meanwhile. — A
+  network blip must neither lose the report nor stop the cards.
+- **Review: a stop is graceful** — SIGTERM or SIGINT stops taking rows and
+  gives the messages in the air 10 seconds (`STOP_GRACE`) to come back and be
+  recorded; systemd waits 30 (`TimeoutStopSec`). — A deploy otherwise sent
+  every card in the air a second time. The window left is a process killed
+  harder than that, a few cards at most.
+- **Review: churn is counted when a flag changes** — `user:paused`,
+  `user:stopped`, `user:resumed` (once for a /resume that undid both),
+  `user:unreachable` — and `/stats` and the recap show the period's under
+  «За период». — The states now say who is gone; the moves say how fast.
+- **Review: `SUPPORT_CONTACT` is optional**, and `/help` names whom to write
+  to only when it is set. — No placeholder contact in front of users.
+- **Review: whatever is written in the DM that no command takes is
+  answered**: before setup with the greeting and the setup (the user record
+  made, as `/settings` makes it), after with «Я не читаю сообщения…»; a group
+  and a banned user get nothing. — Silence reads as a broken bot.
+- **Review: every part of `/settings` ends with a plain «Готово»**, not only
+  the last niche screen; the summary keeps «✅ Готово». — On those screens ✅
+  marks what is chosen, and a «✅ Готово» under «✅ Заказы» read as one more
+  choice. A part of one screen has no «Назад», which led to the same place.
+- **Review: a card is named LinkedIn by its feed's key** (`mail:li`,
+  `mail:li:<alert>`), and an HN feed's «HN · » is dropped after the
+  platform's own name (`TITLE_PREFIXES`). — The feeds' titles are the
+  reports' and stay as they are there.
+- **Review: «📨 Отписал» goes beside «🔗 Открыть пост» when each label fits
+  half a phone's row** (16 characters, `HALF_ROW`); on an admin's card with
+  «Блок» the two marks keep a row of their own. — Three buttons to a row cut
+  the labels short.
+- **Review: «Блок» on a card older than the orders are kept says to use
+  `/block`**, in the words «Отписал» gets there. — The admin still has a way.
+- **Review: `/start` after `/stop` says «С возвращением! Лента снова
+  включена.» only when it is**; a pause from before `/stop` still holds (M3),
+  and then it says «С возвращением!» and the menu says paused.
+- **Review: a hybrid vacancy is 🔀**, the office's 🏢 and remote's 🏠 kept;
+  a card with no title is «Заказ» or «Вакансия» by its section. — Told apart
+  at a glance.
+
+## Decided by the owner after the review
+
+- **A post is never let through without a niche of the catalog** (the owner,
+  2026-11-17: "the niche must be mandatory"). Stage 2's answer that lets a
+  post through but names no niche the catalog has — the key left out, or
+  only keys it does not have — is not taken: the next model of the chain is
+  asked, as for an answer with no JSON, and if none names one the post is set
+  aside and tried again like any post with no verdict, and counted
+  `unparsed` once it keeps failing. Work outside the niches is turned away as
+  `not_niche`, which the prompt now says outright. `no_niche` stays only as a
+  guard that should read zero, logged as an error if it does not. — A post
+  with no niche reaches nobody, so letting it through only hid it; asking
+  again costs a call, and only on the posts a model got wrong.
+
+## Taken while testing the branch on real models
+
+- **A title-only order is tier A without a quote** (`llm.tier`, given
+  `Post.title_only`), as a vacancy is. — The M2 decision kept a LinkedIn
+  listing whose title says contract or freelance as an order's card, but the
+  prompt rules a bare role out as a quote and such a listing has nothing
+  else, so every real model left it in tier B, which since M4 reaches nobody:
+  both listings of the kind in `evals/hard_cases.jsonl` were lost that way.
+- **A job board's post of one opening is that opening, not an ad** (`ad` in
+  stage 2's prompt), whatever line of the board's own it ends with. — Boards
+  such as r/remotearmy post each vacancy with its employer, its salary and a
+  link to apply, and close with «Register for free at … for more remote
+  opportunities». minimax-m3.1-flash, second in the production chain, read
+  that closing line as the post and turned away 51 of the 61 such posts of a
+  week it was given; nemotron-3.5-super let 39 of its 40 through. The board's
+  line sells the reader nothing, and the opening is what a freelancer looking
+  for work would want.

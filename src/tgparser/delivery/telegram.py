@@ -5,30 +5,28 @@ feed, whichever platform an order was found on, so this is an output and
 not a source — the core reaches it through core.notify and never imports
 aiogram itself.
 
-Delivery fans out to two kinds of destination, rendered identically:
-  * group topics registered with /bind (chat_id + message_thread_id)
-  * direct chats of users who ran /start
+Delivery goes to the direct chats of the users: whoever pressed /start and
+finished setting up (account.py, the user's side of the bot), is not paused,
+stopped, banned or unreachable, and whose settings the post matches
+(core/match.py). There are no group feeds: the product is a feed per person,
+not one a team reads together.
 
-Tier decides which of the two a card reaches: a clean order goes to both, a
-doubtful one to private chats only, so the group feed stays readable without
-anything being thrown away.
+«Отписал» is a button that writes: whoever wrote to the client says so on
+their own card, which alone changes, and /stats counts it, one per mark, under
+the order's feed — the number that says where the orders users actually went
+for came from. /me counts it in the user's own numbers.
 
-A card carrying a drafted reply gets a button instead of the draft itself: the
-text is long, and whoever taps it gets it in their own DM, so a shared feed does
-not turn into two messages per order for everyone. The message an order was read
-from is pulled the same way, through a button of its own.
+«Блок» is the other, on an admin's own card only: an admin takes the order's
+author for a bot, and from then on nothing that author posts on that platform
+is read (see pipeline.sink).
 
-«Отписал» is a button that writes: whoever wrote to the client says so,
-every copy of the card shows it, and /stats counts it under the order's feed —
-the number that says where the orders we actually went for came from.
-
-«Блок» is the other: an admin takes the order's author for a bot, and from then
-on nothing that author posts on that platform is read (see pipeline.sink).
+The owner's view is at the end: /users, /user, /ban, /unban, /plan and
+/broadcast, which queues one message for every user in the outbox, behind
+the cards. The admins alone get the daily recap, the users and their cards
+first.
 """
 
 import asyncio
-import hashlib
-import hmac
 import html
 import json
 import logging
@@ -36,13 +34,12 @@ import os
 import re
 import sqlite3
 import time
-import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
-from aiogram import Bot, Dispatcher, F
+from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ButtonStyle, ChatType, ParseMode
 from aiogram.exceptions import (
@@ -73,8 +70,9 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, llm, logs, profile, registry, store
+from ..core import config, facts, llm, logs, match, niches, registry, store, users
 from ..core.config import cfg
+from . import account, outbox, texts
 
 log = logging.getLogger(__name__)
 
@@ -82,8 +80,32 @@ log = logging.getLogger(__name__)
 # shared configuration so that a deployment reading only Reddit still needs
 # exactly one Telegram secret — this one — and none of the reader's.
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-# Only these user ids may run /add, /remove, /bind, /unbind, /list, /stats.
+# Only these user ids may run /add, /remove, /list, /stats and the rest of
+# ADMIN_COMMANDS.
 ADMINS = config.ids("ADMIN_IDS")
+# Messages a second the outbox sends at most (outbox.Sender): under Telegram's
+# thirty, which is "about", with room for the commands' answers, which do not
+# go through it.
+SEND_RATE_DEFAULT = 25.0
+
+
+def support_contact() -> str:
+    """SUPPORT_CONTACT: whom a user writes to with a question or a niche the
+    bot does not have — a @username, a link or an address — named in /help.
+    Empty, /help names nobody."""
+    return os.environ.get("SUPPORT_CONTACT", "").strip()
+
+
+def send_rate() -> float:
+    """SEND_RATE, checked: a number from 1 to 30."""
+    raw = os.environ.get("SEND_RATE", "").strip() or str(SEND_RATE_DEFAULT)
+    try:
+        rate = float(raw)
+    except ValueError:
+        raise SystemExit(f"SEND_RATE must be a number of messages a second, not {raw!r}") from None
+    if not 1 <= rate <= 30:
+        raise SystemExit(f"SEND_RATE must be from 1 to 30 (Telegram's limit), not {raw}")
+    return rate
 
 
 def validate() -> None:
@@ -91,21 +113,16 @@ def validate() -> None:
     config.req("BOT_TOKEN")
     if not ADMINS:
         raise SystemExit("ADMIN_IDS is empty: nobody could manage the bot")
+    send_rate()
 
 
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
-# The bot's own @username, learnt at startup: a card's link to the message it
-# was read from is a t.me deep link into this bot. Empty until then — and in
-# tests and replays, which never start polling — and a card simply has no link.
-BOT_USERNAME = ""
-# `/start text_<order id>_<signature>`: what that link sends. Signed, because
-# order ids count up from one: unsigned, the text of every order still on disk
-# would be a loop away for anyone who finds the bot. Keyed off the bot token,
-# so rotating it retires the links on old cards — which only live a week.
-# Telegram allows [A-Za-z0-9_-] and 64 characters; this is at most 36.
-TEXT_START = "text_"
+# Before any handler: whoever writes or taps was active just now, and a banned
+# user is turned away (account.Gate).
+dp.message.outer_middleware(account.Gate())
+dp.callback_query.outer_middleware(account.Gate())
 # Callback data of the «Отписал» button: `pitch:<order id>:<1 to mark, 0 to
 # take back>`. What the tapped copy offered, not a toggle: a copy drawn before
 # the last change — one /last drew, one an edit missed — must not undo it.
@@ -115,13 +132,6 @@ PITCH = "pitch:"
 BAN = "ban:"
 # What either of them carries after its prefix.
 _INTENT_REF = re.compile(r"([0-9]{1,18}):([01])")
-_TEXT_REF = re.compile(r"([0-9]{1,18})_([0-9a-f]{12})")
-# Telegram's ceiling on a message, counted in UTF-16 units — the stricter of the
-# ways it may be counted, so an emoji-heavy post cannot slip over it. Leaves
-# room for the header above the text.
-SOURCE_TEXT_UNITS = 3900
-# Keeps the username retry alive: the loop holds only a weak reference to a task.
-_background: set[asyncio.Task] = set()
 
 
 async def _no_sources(_: str) -> str:
@@ -163,18 +173,25 @@ async def _admin_only(m: Message) -> bool:
 
 # --- rendering ---------------------------------------------------------------
 
-# Why stage 2 refused to call something an order. Shown on a tier-B card when
-# the reason is outside DROP_REASONS, and in /stats for every reason.
+# Why stage 2 turned a post away (llm.REJECT_REASONS), in /stats; and on the
+# doubtful card of an older order /last draws, stored with its reason when
+# some reasons were kept rather than dropped.
 REJECT_LABELS = {
-    "not_dev": "не разработка",
-    "vacancy": "вакансия в штат, не заказ",
+    "not_niche": "не наша ниша: не разработка, дизайн или видео",
     "ad": "реклама",
-    "self_promo": "самопиар или резюме",
+    "self_promo": "самопиар, портфолио или резюме",
     "digest": "дайджест из нескольких вакансий",
     "no_task": "нет задачи, только обещание денег",
-    # Not stage 2's: the pipeline's, for a staff vacancy whose post is only a
-    # title, a company and a place (pipeline.TITLE_ONLY).
-    "title_only": "вакансия без описания: только должность и компания",
+    "closed": "уже закрыто: исполнителя нашли",
+    "no_pay": "без оплаты: бесплатно, за отзыв, тестовое, доля",
+    # What an older prompt called things, still in the counters of the days it
+    # ran: `not_dev` was `not_niche` while development was the only niche, and
+    # a staff vacancy was turned away before vacancies were a section.
+    "not_dev": "не разработка (старая причина)",
+    "vacancy": "вакансия в штат (старая причина)",
+    # Not stage 2's: an older pipeline's, for a staff vacancy whose post was
+    # only a title, a company and a place. Such a vacancy is delivered now.
+    "title_only": "вакансия без описания (старая причина)",
     # What the mailbox's header filter stops before a model sees the letter. In
     # the same rej:* buckets as stage 2's reasons — that is what makes "why so
     # few cards from a busy forum" a question /stats answers, not the log.
@@ -190,25 +207,29 @@ REJECT_LABELS = {
 }
 
 
-# Stage 3's verdict, first thing on the card: it is what decides whether the
-# rest is worth reading.
-SCORE_MARKS = {5: "🟢", 4: "🟢", 3: "🟡", 2: "🟠", 1: "🔴"}
-# At or under this a card is a couple of lines and arrives without a sound:
-# still there to check the model against, not worth a buzz on arrival.
-QUIET_SCORE = 2
 # Past this many the stack line says how many more: the card is for deciding,
 # the whole list is in the text.
 STACK_SHOWN = 5
-# The description is cut before it goes into its <blockquote>: _clip cutting
-# through one leaves the tag open, and then Telegram takes nothing at all. The
-# whole message is a tap away, under «Текст».
-DESC_UNITS = 1000
+# Links to the copies of a post a card numbers; past them, how many more. A
+# bot's burst of two hundred is a line no one reads, and pushes the post's
+# own words off the card.
+REPOSTS_SHOWN = 10
+# The longest label two buttons sharing a row show uncut on a phone, each in
+# half its width.
+HALF_ROW = 16
+# What is needed, under the title: the first sentences of stage 2's retelling,
+# this many at most and about this long — a phone shows them without a tap.
+# The post's own words, whole, are folded under the card.
+GIST_SENTENCES = 3
+GIST_CHARS = 400
+# Telegram's limit on a message, in UTF-16 units: the card is measured as the
+# HTML it is sent as, which is longer than what Telegram counts.
+CARD_LIMIT = 4096
+# The post's own text is left out rather than shown as a stub this short.
+QUOTE_MIN = 80
 # Tier b with no reject reason: stage 2 found nothing to quote as the task.
 NO_QUOTE = "в тексте не нашлось конкретной задачи"
-# Under the description of a card whose post is only a title, a company and a
-# place: that description is those lines (pipeline._publish), and the task is
-# in the posting behind «🔗 Пост», not in the letter.
-TITLE_ONLY_NOTE = "📭 <i>В письме больше ничего нет: описание задачи — по кнопке «Пост»</i>"
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
 def _title(payload: dict) -> str:
@@ -216,85 +237,99 @@ def _title(payload: dict) -> str:
 
     Capped: it opens the card inside a <b>, and a title long enough for _clip to
     cut would leave that tag open — Telegram then takes nothing at all."""
-    return str(payload.get("title") or payload.get("role") or "Заказ")[:200]
+    return str(payload.get("title") or payload.get("role")
+               or texts.UNTITLED.get(facts.section(payload), texts.UNTITLED["order"]))[:200]
 
 
-def _quiet(payload: dict) -> bool:
-    n = (payload.get("score") or {}).get("n")
-    return isinstance(n, int) and n <= QUIET_SCORE
+def _units(text: str) -> int:
+    """Length as Telegram counts it: UTF-16 units, so an emoji is two."""
+    return len(text.encode("utf-16-le")) // 2
 
 
-def _head(payload: dict) -> str:
-    """The score and what the order is: the line a notification shows."""
-    title = html.escape(_title(payload))
-    if payload.get("tier") == "v":
-        # Why it came to a private chat and not the vacancies' topic.
-        market = f"{html.escape(str(m))} · " if (m := payload.get("market")) else ""
-        if payload.get("unjudged"):
-            market += "без проверки · "
-        return f"💼 <b>Вакансия · {market}{title}</b>"
-    if score := payload.get("score"):
-        n = score.get("n")
-        # ⏳ next to the score it qualifies: at the end of a long title it
-        # wrapped onto a line of its own.
-        stale = " ⏳" if score.get("stale") else ""
-        return f"{SCORE_MARKS.get(n, '⚪')} <b>{html.escape(str(n))}/5{stale} · {title}</b>"
-    if payload.get("tier", "a") in cfg.score_tiers:
-        # Scored tiers always lead with a verdict; without one this card would
-        # read like it came from some other bot.
-        return f"⚪ <b>без оценки · {title}</b>"
-    return f"<b>{title}</b>"
+def _tags(payload: dict) -> str:
+    """«📝 Заказ · 💻 Разработка: Боты»: the section, then each niche the post
+    is in, with its sub-niches when stage 2 could tell them."""
+    section = texts.CARD_SECTIONS[facts.section(payload)]
+    return " · ".join(p for p in (section, html.escape(niches.tags(payload.get("niches")))) if p)
 
 
-def _why(score: dict) -> list[str]:
-    """Stage 3's reasons, a line each: what matched, then what did not — on
-    one line the two lists ran together on a phone. `summary` is what it
-    wrote before fit and gaps."""
-    e = lambda v: html.escape(str(v))  # noqa: E731
-    lines = []
-    if fit := score.get("fit"):
-        lines.append("✅ " + e(", ".join(map(str, fit))))
-    # What the facts held it back for first: the reason it is not a 5.
-    if gaps := list(dict.fromkeys([*score.get("held", ()), *score.get("gaps", ())])):
-        lines.append("❌ " + e(", ".join(map(str, gaps))))
-    if not lines and (summary := score.get("summary")):
-        lines.append(f"<i>{e(summary)}</i>")
-    return lines
+def _pay(payload: dict) -> str:
+    """The budget or salary as written, and what it comes to in dollars when
+    it is in another currency: «50 000 ₽ (≈ $550)». The dollars are per the
+    unit written, not the month the filter reads a rate as (facts.PER_MONTH).
+    Empty for a vacancy that names no salary: its card has nothing to say of
+    it, where an order's says the budget is not named."""
+    budget = payload.get("budget")
+    if not budget:
+        return "" if facts.section(payload) == "vacancy" else texts.NO_BUDGET
+    line = f"💰 {html.escape(str(budget))}"
+    usd, per = payload.get("budget_usd"), payload.get("budget_per")
+    if isinstance(usd, int | float) and payload.get("currency") not in (None, "USD"):
+        each = round(usd / facts.PER_MONTH.get(per or "project", 1.0))
+        line += f" (≈ ${each:,})".replace(",", " ")
+    return line
 
 
-def _footer(payload: dict) -> str:
-    """Who, where, when."""
-    parts = []
-    if client := payload.get("client"):
-        parts.append(f"👤 {html.escape(str(client))}")
-    if where := source_titles().get(payload.get("source") or ""):
-        parts.append(html.escape(where))
-    if at := _moment(payload.get("posted_at")):
-        parts.append(f"🕐 {at}")
-    return " · ".join(parts)
+def _vacancy(payload: dict) -> str:
+    """A vacancy's company, format and place, as far as stage 2 read them."""
+    if facts.section(payload) != "vacancy":
+        return ""
+    parts = [f"🏛 {html.escape(str(c))}" if (c := payload.get("company")) else "",
+             texts.WORK_FORMATS.get(str(payload.get("work_format")), ""),
+             f"📍 {html.escape(str(where))}" if (where := payload.get("location")) else ""]
+    return " · ".join(p for p in parts if p)
+
+
+def _gist(text: str) -> str:
+    """What is needed, in the first GIST_SENTENCES sentences of stage 2's
+    retelling and about GIST_CHARS characters; whole sentences, and a cut
+    with «…» only when the first one alone is longer."""
+    text = " ".join(text.split())
+    out = ""
+    for sentence in _SENTENCE_END.split(text)[:GIST_SENTENCES]:
+        if out and len(out) + 1 + len(sentence) > GIST_CHARS:
+            break
+        out = f"{out} {sentence}".strip()
+    if len(out) > GIST_CHARS:
+        out = out[:GIST_CHARS].rsplit(" ", 1)[0].rstrip(",;:—-") + "…"
+    return out
+
+
+def _where(payload: dict) -> str:
+    """«👽 Reddit · r/forhire · 🕐 29.09 20:28»: the platform, the feed and
+    when. A forum's letters are named by the forum: that they came by mail
+    is nobody's business but the reader's. A LinkedIn alert's are named
+    LinkedIn and no more: the feed's title is the owner's saved search, whose
+    place («Remote», «European Union») can contradict the card's own."""
+    source = str(payload.get("source") or "")
+    platform = source.partition(":")[0]
+    title = source_titles().get(source)
+    if source == LINKEDIN or source.startswith(LINKEDIN + ":"):
+        title = "LinkedIn"
+    elif title:
+        # A feed's title names its platform for the reports, where feeds of
+        # every platform meet («HN · Who is hiring?»); here the line has just
+        # named it.
+        title = title.removeprefix(TITLE_PREFIXES.get(platform, ""))
+    named = [PLATFORM_NAMES.get(platform) if platform != "mail" or not title else None, title]
+    parts = [html.escape(p) for p in named if p]
+    where = f"{PLATFORM_ICONS.get(platform, '🔗')} {' · '.join(parts)}" if parts else ""
+    at = _moment(payload.get("posted_at"))
+    return " · ".join(p for p in (where, f"🕐 {at}" if at else "") if p)
 
 
 def _moment(at: object) -> str:
     """dd.mm HH:MM, or nothing.
 
-    A moment rather than "40 min ago": the card is read, edited and redrawn
-    long after it was sent, and a moment stays true. Guarded: a feed that hands
-    over milliseconds must cost the time, not the card."""
+    A moment rather than "40 min ago": the card is read and redrawn long after
+    it was sent, and a moment stays true. Guarded: a feed that hands over
+    milliseconds must cost the time, not the card."""
     if not (isinstance(at, int | float) and at > 0):
         return ""
     try:
         return f"{datetime.fromtimestamp(at, config.tz()):%d.%m %H:%M}"
     except (ValueError, OverflowError, OSError):
         return ""
-
-
-def _pitched(mark: dict | None) -> str:
-    """Who wrote to the client, and when: what tells the rest of the team to
-    leave this one be. Escaped HTML, empty with no mark."""
-    if not mark:
-        return ""
-    line = f"📨 Отписано: {html.escape(str(mark.get('name') or 'кто-то'))}"
-    return line + (f" · {at}" if (at := _moment(mark.get("at"))) else "")
 
 
 def _author(payload: dict) -> tuple[str, str] | None:
@@ -314,80 +349,103 @@ def _ban(payload: dict) -> dict | None:
 
 
 def _banned(ban: dict | None) -> str:
-    """Who blocked the author, and when: what tells the team this card is a
-    bot's. Escaped HTML, empty with no block."""
+    """Who blocked the author, and when: an admin's card only. Escaped HTML,
+    empty with no block."""
     if not ban:
         return ""
     line = f"🚫 Автор в блоке: заблокировал(а) {html.escape(str(ban.get('by_name') or 'админ'))}"
     return line + (f" · {at}" if (at := _moment(ban.get("at"))) else "")
 
 
-def _text_sig(order_id: int) -> str:
-    key = BOT_TOKEN.encode()
-    return hmac.new(key, f"{TEXT_START}{order_id}".encode(), hashlib.sha256).hexdigest()[:12]
-
-
-def text_ref(order_id: int) -> str:
-    """The /start argument that fetches this order's text, signed."""
-    return f"{TEXT_START}{order_id}_{_text_sig(order_id)}"
-
-
-def _text_url(order_id: int | None) -> str:
-    """Link to the message this order was read from, sent by the bot in DM.
-
-    The post link on the card goes to the chat, which is no help once the
-    client has deleted the post or when the reader is not a member there."""
-    if not (BOT_USERNAME and order_id):
-        return ""
-    return f"https://t.me/{BOT_USERNAME}?start={text_ref(order_id)}"
+def _quote(text: str, room: int) -> str:
+    """The post's own words, folded, in at most `room` UTF-16 units of HTML:
+    cut with «…» when they do not fit, and nothing when what would fit is
+    too little to be worth unfolding. Cut before escaping, then measured
+    again, since escaping only lengthens it."""
+    head = f"{texts.ORIGINAL}\n<blockquote expandable>"
+    tail = "</blockquote>"
+    room -= _units(head) + _units(tail)
+    text = text.strip()
+    body = html.escape(text)
+    if _units(body) > room:
+        # The longest start whose escaped form, with «…», fits — bisected,
+        # since escaping makes one character five and leaves the next one.
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _units(html.escape(text[:mid].rstrip()) + "…") <= room:
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo < QUOTE_MIN:
+            return ""
+        body = html.escape(text[:lo].rstrip()) + "…"
+    return f"{head}{body}{tail}"
 
 
 def render(
-    payload: dict, links: list[str], mark: dict | None = None, ban: dict | None = None,
+    payload: dict, links: list[str], text: str | None = None, *, admin: bool = False,
+    ban: dict | None = None, notes: Iterable[str] = (),
 ) -> str:
-    """The card. The post, its text and the draft are buttons: _keyboard.
-    `mark` is store.pitched(): whoever wrote to the client, under the footer;
-    `ban` is store.blocked() of its author, under that."""
+    """The card, in Russian HTML within Telegram's limit: what, how much,
+    which niche, where — and the post's own words (`text`, orders.text)
+    folded at the bottom, cut to fit. The post itself is a button: _keyboard.
+
+    `admin` draws what only an admin's card says: why a card nobody else got
+    was held back, and `ban`, store.blocked() of its author. `notes` are
+    escaped HTML lines /last adds under the tags."""
     e = lambda v: html.escape(str(v))  # noqa: E731
-    head = [_head(payload)]
+    vacancy = facts.section(payload) == "vacancy"
+    head = [f"<b>{e(_title(payload))}</b>", _tags(payload)]
     if payload.get("tier") == "b":
+        # Only /last draws a doubtful card (match.UNSENT_TIERS): it says why
+        # the admin is seeing what nobody else was sent.
         reason = REJECT_LABELS.get(payload.get("reject"), NO_QUOTE)
-        head.append(f"🤔 <i>Спорное: {e(reason)}</i>")
+        head.append(f"🤔 <i>Спорное — подписчикам не уходит: {e(reason)}</i>")
     if hidden := payload.get("hidden"):
-        # Only /last draws such a card: it never went to any chat.
+        # An order an older version stored and kept from every chat.
         head.append(f"🙈 <i>Не доставлено: {e(hidden)}</i>")
-    score = payload.get("score") or {}
-    why = _why(score)
-    # A low score is a card to glance at, not to read: why, and who.
-    body, quote = list(why), []
-    if not _quiet(payload):
-        facts = [f"💰 {e(payload.get('budget') or 'не указан')}"]
-        if stack := payload.get("stack"):
-            more = f" +{len(stack) - STACK_SHOWN}" if len(stack) > STACK_SHOWN else ""
-            facts.append(f"🧩 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
-        body = [" · ".join(facts), *why]
-        if cases := score.get("cases"):
-            label = "Похожий кейс" if len(cases) == 1 else "Похожие кейсы"
-            body.append(f"📁 {label}: {e('; '.join(cases))}")
-        if flags := payload.get("red_flags"):
-            body.append("⚠️ " + e(" · ".join(map(str, flags))))
-        if desc := payload.get("description"):
-            quote = [f"<blockquote expandable>{e(_cut_units(str(desc), DESC_UNITS))}</blockquote>"]
-        if payload.get("title_only"):
-            quote.append(TITLE_ONLY_NOTE)
+    if admin and not match.niches_of(payload):
+        head.append("🧩 <i>Без ниши — никому не уходит</i>")
+    head += [*notes, _vacancy(payload), _pay(payload)]
+    body = []
+    if payload.get("title_only"):
+        body.append(texts.TITLE_ONLY_VACANCY if vacancy else texts.TITLE_ONLY_ORDER)
+    elif desc := str(payload.get("description") or "").strip():
+        body.append(e(_gist(desc)))
+    if stack := payload.get("stack"):
+        more = f" +{len(stack) - STACK_SHOWN}" if len(stack) > STACK_SHOWN else ""
+        body.append(f"🛠 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
+    if flags := payload.get("red_flags"):
+        body.append("⚠️ " + e(" · ".join(map(str, flags))))
+    foot = [f"👤 {e(client)}" if (client := payload.get("client")) else "", _where(payload)]
     # The marks before the links: _clip drops lines from the end, and a card
-    # with a long run of reposts must lose links before it loses who wrote.
-    foot = [_footer(payload), _pitched(mark), _banned(ban)]
+    # with a long run of reposts must lose links before it loses its block.
+    if admin:
+        foot.append(_banned(ban))
     if len(links) > 1:
-        joined = " · ".join(f'<a href="{e(u)}">{i + 1}</a>' for i, u in enumerate(links))
-        foot.append(f"🔁 Найдено в {len(links)} чатах: {joined}")
+        foot.append(texts.reposts(len(links) - 1, [
+            f'<a href="{e(u)}">{i}</a>'
+            for i, u in enumerate(links[1:1 + REPOSTS_SHOWN], start=1)]))
     # A blank line between the blocks, carried by the block's first line rather
     # than a line of its own: _clip drops whole lines, and a gap must go with them.
     lines: list[str] = []
-    for block in (head, body, quote, foot):
+    for block in (head, body, foot):
         if block := [line for line in block if line]:
             lines += [("\n" if lines else "") + block[0], *block[1:]]
-    return _clip(lines)
+    card = _clip(lines)
+    # The post's own words last, in whatever room is left. Without them — an
+    # order from before they were kept — the description is folded whole
+    # where the gist cut it short. A title-only post has none: its words are
+    # the listing's title, company and place, which the card already says.
+    original = "" if payload.get("title_only") else text or ""
+    if not original and not payload.get("title_only") and \
+            (desc := str(payload.get("description") or "").strip()):
+        if _gist(desc) != " ".join(desc.split()):
+            original = desc
+    if original and (quote := _quote(original, CARD_LIMIT - _units(card) - 2)):
+        card += "\n\n" + quote
+    return card
 
 
 def _clip(lines: list[str]) -> str:
@@ -456,7 +514,7 @@ def _pages(lines: list[str]) -> list[str]:
     """Whole lines, packed into as few messages as Telegram's limit allows.
 
     For a list that has to arrive whole: _clip drops the tail, which for /list
-    with fifty subreddits was the chats, the topics and the hint underneath.
+    with fifty subreddits was the chats, the subscriptions and the hint underneath.
     """
     pages: list[list[str]] = [[]]
     size = 0
@@ -471,84 +529,38 @@ def _pages(lines: list[str]) -> list[str]:
 
 
 def _keyboard(
-    order_id: int, payload: dict, links: list[str], mark: dict | None = None,
-    ban: dict | None = None,
+    order_id: int, payload: dict, links: list[str], *, marked: bool = False,
+    admin: bool = False, ban: dict | None = None,
 ) -> InlineKeyboardMarkup | None:
-    """The post, its text and the draft: what a card is opened for, as buttons —
-    a thumb finds a button where it misses a link inside a line of text. Under
-    them, on a row of their own, «Отписал» and «Блок»: the ones pressed after,
-    «Блок» only when the order knows its author.
+    """The post: what a card is opened for, as a button — a thumb finds a
+    button where it misses a link inside a line of text. Beside it «Отписал»,
+    the viewer's own mark (`marked`): one row, one card a line shorter in a
+    busy chat. On an admin's card with «Блок» — when the order knows its
+    author — the two marks get a row of their own under the post, since three
+    buttons to a row would cut the labels short; so do two that would not fit.
 
-    The draft's callback data is just the order id: the text itself lives in the
-    payload and outlives a restart. Telegram refuses a whole message over one
-    button URL it does not like, so only a web link becomes one."""
+    Telegram refuses a whole message over one button URL it does not like, so
+    only a web link becomes one."""
     row = []
     if links and links[0].startswith(("https://", "http://")):
-        row.append(InlineKeyboardButton(text="🔗 Пост", url=links[0]))
-    if url := _text_url(order_id):
-        row.append(InlineKeyboardButton(text="📄 Текст", url=url))
-    if payload.get("reply"):
-        row.append(InlineKeyboardButton(text="✍️ Черновик", callback_data=f"reply:{order_id}"))
+        row.append(InlineKeyboardButton(text=texts.POST_BUTTON, url=links[0]))
     rows = [row] if row else []
     if order_id:
-        # Green once somebody wrote: the one thing a teammate scrolling the
-        # feed has to see before writing to the same client.
         after = [InlineKeyboardButton(
-            text="✅ Отписано" if mark else "📨 Отписал",
-            callback_data=f"{PITCH}{order_id}:{0 if mark else 1}",
-            style=ButtonStyle.SUCCESS if mark else None,
+            text=texts.PITCHED_BUTTON if marked else texts.PITCH_BUTTON,
+            callback_data=f"{PITCH}{order_id}:{0 if marked else 1}",
+            style=ButtonStyle.SUCCESS if marked else None,
         )]
-        if _author(payload):
+        if admin and _author(payload):
             after.append(InlineKeyboardButton(
                 text="🔓 Разблокировать" if ban else "🚫 Блок",
                 callback_data=f"{BAN}{order_id}:{0 if ban else 1}",
             ))
-        rows.append(after)
+        if row and len(after) == 1 and max(len(b.text) for b in row + after) <= HALF_ROW:
+            row += after
+        else:
+            rows.append(after)
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
-
-
-def render_draft(payload: dict) -> str:
-    """The draft as a code block: Telegram gives those a one-tap copy."""
-    return (
-        f"✍️ <b>Черновик ответа</b> — {html.escape(_title(payload))}\n"
-        f"<i>Сгенерирован по шаблону, перечитай перед отправкой.</i>\n\n"
-        f"<pre>{html.escape(str(payload.get('reply') or ''))}</pre>"
-    )
-
-
-def _cut_units(text: str, limit: int) -> str:
-    """At most `limit` UTF-16 units of `text`, with an ellipsis when cut."""
-    units = 0
-    for i, ch in enumerate(text):
-        units += 2 if ord(ch) > 0xFFFF else 1
-        if units > limit - 1:
-            return text[:i] + "…"
-    return text
-
-
-def render_source(arg: str) -> str:
-    """The message an order was read from, whole, for the card's text link.
-
-    `arg` is what came after /start, from anyone at all: nothing is looked up
-    until its signature checks out."""
-    ref = _TEXT_REF.fullmatch(arg.removeprefix(TEXT_START))
-    if ref is None or not hmac.compare_digest(ref[2], _text_sig(int(ref[1]))):
-        return "Ссылка не подходит — открой её с карточки заказа."
-    row = store.get_order(int(ref[1]))
-    if row is None:
-        return f"Заказ не найден — в базе они живут {ORDER_DAYS} дн."
-    if not row["text"]:
-        return ("Исходный текст этого заказа не сохранён: он пришёл раньше, "
-                "чем бот начал их хранить.")
-    payload, links = json.loads(row["payload"]), json.loads(row["links"])
-    head = f"📄 <b>{html.escape(_title(payload)[:100])}</b> · исходный текст"
-    if links:
-        head += f' · <a href="{html.escape(links[0])}">источник</a>'
-    # One element on purpose: _clip drops whole lines first, and the text is the
-    # line that must survive. Cut to fit before escaping, so the cut never
-    # lands inside an entity; _clip stays as the backstop.
-    body = html.escape(_cut_units(row["text"], SOURCE_TEXT_UNITS))
-    return _clip([f"{head}\n\n{body}"])
 
 
 # Header first, then the columns that answer "is this source worth keeping".
@@ -582,19 +594,24 @@ COUNTER_LABELS = (
     ("smart", "разобрано"),
     ("orders", "заказов"),
     ("maybe", "спорных"),
-    # Staff vacancies in IT, to their own topics: offered a contractor instead.
+    # Vacancies, the section of staff jobs: a card of their own, marked as one.
     ("vacancies", "вакансий"),
-    # Of the three above, the ones stored and sent nowhere: an order under
-    # SCORE_MIN, a vacancy that is not remote, ours and open to us.
+    # Of the three above, the ones an older version's filter stored and sent
+    # nowhere. Nothing counts it now; the days before still show it.
     ("hidden", "скрыто фильтром"),
     # Cards stage 2 filled in no title, stack or description for, made of the
     # post's own text instead (pipeline._from_text). Each is counted where its
     # card went too, or as a duplicate; a number that grows says the prompt
     # stopped filling those fields.
     ("empty", "пустых разборов"),
+    # New cards stage 2 named no niche of the catalog for (pipeline._publish):
+    # a number that grows says the prompt stopped naming them.
+    ("no_niche", "без ниши"),
+    # The first messages an older version drafted for the cards. Nothing
+    # counts it now; the days before still show it.
     ("replies", "черновиков"),
-    # Orders somebody pressed «Отписал» on, filed on the day the order came:
-    # how many of this range's orders were worth writing to, not only found.
+    # «Отписал» pressed, one per user's mark, filed on the day the order came:
+    # how often users went for this range's orders, not only how many were found.
     ("pitched", "отписали"),
     ("dupes", "дублей"),
     # Posts whose author somebody blocked with «Блок»: never read.
@@ -607,6 +624,9 @@ COUNTER_LABELS = (
     # the opposite problem to everything above it: those were not orders, this
     # one was, and it was lost on the way out.
     ("failed", "не доставлено"),
+    # Cards the outbox gave up on, one per user it failed for, on the day it
+    # did: tried and tried again, or refused by Telegram as they were.
+    ("undelivered", "карточек не дошло"),
 )
 # The report's own "Итого": the platform tables below it have the filter's
 # columns, so the totals skip the steps only some platforms take.
@@ -660,6 +680,12 @@ PLATFORM_NAMES = {
 }
 # On the heading of a platform's /list: once, rather than on each of its lines.
 PLATFORM_ICONS = {"telegram": "💬", "reddit": "👽", "hn": "🟧", "mail": "📬"}
+# The LinkedIn alerts' feeds, `mail:li` and `mail:li:<alert id>`
+# (sources/mail/linkedin.SOURCE): a card names them LinkedIn, see _where.
+LINKEDIN = "mail:li"
+# What a platform's feed titles start with, when they name it: dropped on a
+# card, after the platform's own name (_where).
+TITLE_PREFIXES = {"hn": "HN · "}
 # The platform's own counters (store.bump_platform), in the order they happen.
 # `err:<kind>` rows are spelled out separately, from ERROR_LABELS.
 OPS_LABELS = {
@@ -743,11 +769,11 @@ def _counts(title: str, rows: Iterable[tuple[str, object]]) -> InputRichBlockTab
 
 
 # What became of a post that reached no feed, each its own line under the
-# funnel: at the end of one long line they were lost. The score's minimum,
+# funnel: at the end of one long line they were lost. What an older filter hid,
 # reposts, blocked authors and the drop gate are by design; no verdict and no
 # delivery may be an order lost, and say so.
 OFF_FEED = ("hidden", "dupes", "blocked", "dropped")
-LOST = ("unparsed", "failed")
+LOST = ("unparsed", "failed", "undelivered")
 
 
 def _totals(totals: dict[str, int], labels: tuple) -> list[InputRichBlockParagraph]:
@@ -801,9 +827,11 @@ def _by_platform(data: dict[str, dict[str, int]]) -> InputRichBlockTable | None:
 def render_stats(
     header: str, data: dict[str, dict[str, int]], titles: dict[str, str], payloads: list[dict],
     ops: dict[str, dict[str, int]], note: str = "", models: dict[str, int] | None = None,
+    product: dict | None = None,
 ) -> list[list]:
-    """One report shared by /stats and the daily recap: the totals, then one
-    message per platform, each in the columns that fit it. `models` is
+    """One report shared by /stats and the daily recap: the users and their
+    cards (`product`, product_numbers over the same days), the totals, then
+    one message per platform, each in the columns that fit it. `models` is
     store.llm_stats over the same days: who answered, and what the reserve cost.
 
     It used to be one table of 25 rows shared round-robin between platforms,
@@ -812,13 +840,94 @@ def render_stats(
     order = {name: i for i, name in enumerate(cfg.sources)}
     platforms = sorted({_platform(s) for s in data} | set(ops),
                        key=lambda p: (order.get(p, len(order)), p))
-    return [_overview(header, data, payloads, note, models or {})] + [
+    return ([render_product(header, product)] if product is not None else []) + [
+        _overview(header, data, payloads, note, models or {})] + [
         render_platform_stats(
             p, f"{PLATFORM_NAMES.get(p, p)} · {header}",
             {s: c for s, c in data.items() if _platform(s) == p}, ops.get(p, {}), titles, {},
         )
         for p in platforms
     ]
+
+
+def product_numbers(first_day: str, last_day: str, data: dict[str, dict[str, int]]) -> dict:
+    """What the product block reads over an inclusive range of days: the
+    users (store.user_counts) and who paused, stopped, blocked the bot or came
+    back (store.user_stats), everyone's cards and marks by section and niche
+    (store.all_user_numbers), what the outbox gave up on or dropped, and the
+    cards it gave up on, from the feeds' `undelivered` in `data`."""
+    return {
+        "users": store.user_counts(first_day, last_day),
+        "moves": store.user_stats(first_day, last_day),
+        "cards": store.all_user_numbers(first_day, last_day),
+        "delivery": store.delivery_stats(first_day, last_day),
+        "undelivered": sum(counters.get("undelivered", 0) for counters in data.values()),
+    }
+
+
+def _share(part: int, whole: int) -> str:
+    return f"{round(100 * part / whole)} %" if whole else "—"
+
+
+def render_product(header: str, product: dict) -> list:
+    """The product block, the report's first message: how many users there
+    are, came and used the bot, and how many paused, stopped, blocked the bot
+    or came back over the period; the cards they got and marked «Отписал», in
+    all, by section and by niche, with the share marked; and the messages
+    the outbox gave up on or dropped."""
+    u, numbers = product["users"], product["cards"]
+    blocks: list = [InputRichBlockSectionHeading(text=f"Пользователи · {header}", size=2)]
+    blocks.append(InputRichBlockParagraph(text=[
+        RichTextBold(text="Пользователи: "),
+        f"всего {u['total']} · новых {u['new']}"
+        + (f" (настроили {u['new_set_up']})" if u["new"] else "")
+        + f" · активных {u['active']} · получали карточки {u['got_cards']}",
+    ]))
+    now = [f"получают карточки {u['gets_cards']}"] + [
+        f"{label} {u[key]}" for key, label in texts.USER_STATES if u.get(key)]
+    blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Сейчас: "), " · ".join(now)]))
+    moves = product.get("moves", {})
+    blocks.append(InputRichBlockParagraph(text=[
+        RichTextBold(text="За период: "),
+        " · ".join(f"{label} {moves.get(key, 0)}" for key, label in texts.USER_MOVES)]))
+
+    rows = [("Всего", "")] + [
+        (f"{icon} {name}", f":{key}") for key, (icon, name, _) in texts.SECTIONS.items()
+    ] + [(f"{n.icon} {n.label}", f":niche:{n.key}") for n in niches.CATALOG]
+    cells = [[_cell(name, first=i == 0, header=True)
+              for i, name in enumerate(("Карточки", "Получено", "Отписал", "Доля"))]]
+    for name, suffix in rows:
+        got, marked = numbers.get(f"cards{suffix}", 0), numbers.get(f"pitched{suffix}", 0)
+        if suffix and not (got or marked):
+            continue
+        cells.append([_cell(name, first=True), _cell(str(got)), _cell(str(marked)),
+                      _cell(_share(marked, got))])
+    if numbers.get("cards") or numbers.get("pitched"):
+        blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
+    else:
+        blocks.append(InputRichBlockParagraph(text="Карточек за период не было."))
+
+    lost, skipped = product["delivery"].get("delivery:lost", 0), \
+        product["delivery"].get("delivery:skipped", 0)
+    cards_lost = product["undelivered"]
+    if lost or cards_lost:
+        other = max(lost - cards_lost, 0)
+        blocks.append(InputRichBlockParagraph(text=[
+            RichTextBold(text="⚠️ Не доставлено: "),
+            f"карточек {cards_lost}" + (f" · других сообщений {other}" if other else ""),
+        ]))
+    if skipped:
+        blocks.append(InputRichBlockParagraph(text=[
+            RichTextBold(text="Пропущено: "),
+            (f"{skipped} — получатель с тех пор на паузе, остановил бота, забанен или "
+             "заблокировал его"),
+        ]))
+    blocks.append(InputRichBlockFooter(
+        text="Активные — получили карточку или пользовались ботом. «Отписал» — сколько раз "
+        "нажали за эти дни, доля — от карточек за эти же дни. Карточка считается в нишах "
+        "получателя, так что по нишам сумма бывает больше."
+    ))
+    return blocks
 
 
 def _overview(
@@ -868,9 +977,9 @@ def _overview(
 
     blocks.append(
         InputRichBlockFooter(
-            text="Заказы уходят в привязанные ветки и в личку, спорные — только в личку, "
-            "вакансии — только в ветки для вакансий. "
-            "«Отписали» — заказы с нажатой «Отписал», по дню, когда заказ пришёл."
+            text="Заказы и вакансии уходят подписчикам в личку, спорные — никому, "
+            "их видно в /last. "
+            "«Отписали» — сколько раз нажали «Отписал», по дню, когда заказ пришёл."
             + (f" {note}" if note else "")
         )
     )
@@ -1055,23 +1164,16 @@ def _plain(node: object) -> str:
 
 # --- delivery ----------------------------------------------------------------
 
-def _destinations(tier: str = "a") -> list[tuple[int, int]]:
-    """(chat_id, thread_id) pairs. thread_id 0 means no topic.
-
-    Tier B never reaches a bound group: those feeds are read by a whole team, and
-    a doubtful card there costs more attention than it saves. Tier V — a staff
-    vacancy — goes to the topics bound with /bind vacancies and nowhere else."""
-    if tier == "v":
-        return [(t["chat_id"], t["thread_id"]) for t in store.list_targets("vacancies")]
-    dests = ([(t["chat_id"], t["thread_id"]) for t in store.list_targets("orders")]
-             if tier == "a" else [])
-    dests += [(uid, 0) for uid in store.list_subscribers()]
-    return dests
+def _destinations(payload: dict) -> list[int]:
+    """The users a card goes to, by id — which is also their DM's chat id:
+    every user who gets cards at all (store.active_users: set up, and not
+    paused, stopped, banned or unreachable) whose settings the post matches
+    (core/match.py). The one place that decides who a card is for."""
+    return [user.id for user in match.recipients(store.active_users(), payload)]
 
 
 async def _send(
     chat_id: int, thread_id: int, text: str, markup: InlineKeyboardMarkup | None = None,
-    silent: bool = False,
 ) -> Message | None:
     try:
         return await bot.send_message(
@@ -1079,7 +1181,6 @@ async def _send(
             message_thread_id=thread_id or None,
             link_preview_options=NO_PREVIEW,
             reply_markup=markup,
-            disable_notification=silent,
         )
     except TelegramRetryAfter as exc:
         # Bursty by nature, and worth a line each: a feed running ten minutes
@@ -1087,25 +1188,18 @@ async def _send(
         log.warning("throttled by Telegram on %s/%s, waiting %ss",
                     chat_id, thread_id, exc.retry_after)
         await asyncio.sleep(exc.retry_after + 1)
-        return await _send(chat_id, thread_id, text, markup, silent)
+        return await _send(chat_id, thread_id, text, markup)
     except TelegramForbiddenError:
-        # Blocked, kicked, or the topic was deleted: stop trying forever.
-        log.warning("dropping unreachable destination %s/%s", chat_id, thread_id)
-        # Both, then one alert — and only when something was actually dropped.
-        # That condition is also what bounds the recursion: alert() sends through
-        # this same function, so an admin who blocked the bot would otherwise
-        # drop themselves, alert about it, drop themselves again, for ever.
-        gone = store.remove_target(chat_id, thread_id)
-        gone = store.remove_subscriber(chat_id) or gone
-        if gone:
-            where = f"{chat_id}/{thread_id}" if thread_id else str(chat_id)
-            await alert(
-                f"⚠️ <b>Отвалилась доставка</b>\nTelegram отказал в отправке в "
-                f"<code>{where}</code>, привязка снята. Бота выгнали из группы, "
-                "удалили ветку или заблокировали в личке.\n\n"
-                "Вернуть: /bind внутри нужной ветки, /bind vacancies — если это "
-                "была ветка вакансий."
-            )
+        # The user blocked the bot, or it was kicked from a group a command was
+        # answered in. A user is marked unreachable and sent nothing more until
+        # they write again; counted, not alerted — with many users, one alert
+        # each would bury the alerts that matter. Nothing here sends anything,
+        # which is also what keeps alert(), which sends through this function,
+        # from chasing its own tail over an admin who blocked the bot.
+        if store.set_flag(chat_id, "reachable", False):  # counted there, once
+            log.info("user %s blocked the bot: nothing is sent to them now", chat_id)
+        else:
+            log.warning("Telegram refused a message to %s/%s", chat_id, thread_id)
     except TelegramBadRequest:
         log.exception("send failed for %s/%s", chat_id, thread_id)
     return None
@@ -1143,7 +1237,7 @@ async def _answer_rich(m: Message, content: list | str) -> None:
 
 
 async def alert(text: str) -> None:
-    """Operational trouble, to the admins only — never to an order feed.
+    """Operational trouble, to the admins only — never to a user.
 
     Delivery failures here are swallowed on purpose: an alert that cannot be
     sent must not take down the caller that was already reporting a problem.
@@ -1158,152 +1252,275 @@ async def alert(text: str) -> None:
             log.exception("alert to %s failed", user_id)
 
 
+def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = ()
+          ) -> tuple[str, InlineKeyboardMarkup | None]:
+    """The card of a stored order as `viewer` sees it: their own «Отписал»,
+    and on an admin's card what only admins see and «Блок». `notes`: lines
+    /last adds under the tags."""
+    payload, links = json.loads(row["payload"]), json.loads(row["links"])
+    admin = viewer in ADMINS
+    ban = _ban(payload) if admin else None
+    text = render(payload, links, row["text"], admin=admin, ban=ban, notes=notes)
+    return text, _keyboard(order_id, payload, links, marked=store.marked(order_id, viewer),
+                           admin=admin, ban=ban)
+
+
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
-    # A card finished after a restart may have been marked on the copies that
-    # did go out: the rest get it marked too.
-    mark, ban = store.pitched(order_id), _ban(payload)
-    text = render(payload, links, mark, ban)
+    """The card of a new order, owed to every user it matches
+    (_destinations): queued in the outbox, one row each, and sent from there
+    at the pace Telegram allows (outbox_loop). Each copy is drawn when its
+    turn comes, for its reader: their own «Отписал», an admin's «Блок», and
+    every link the order has by then."""
     tier = payload.get("tier", "a")
-    # A vacancy in Russia or Belarus (llm.PRIVATE_MARKETS) goes where tier b
-    # goes, private chats only: the team offers it no contractor, and the
-    # vacancies' topic is read by all of it. So does a card whose score or
-    # check could not be had (`unjudged`, pipeline._complete): the topics get
-    # only what passed it, and the card is not lost for that.
-    private = (tier == "v" and payload.get("market")) or payload.get("unjudged")
-    route = "b" if private else tier
-    markup = _keyboard(order_id, payload, links, mark, ban)
+    people = _destinations(payload)
     if cfg.dry_run:
-        log.info("[dry-run] would send order %s (tier %s):\n%s\n", order_id, tier, text)
-        if payload.get("reply"):
-            log.info("[dry-run] draft reply for order %s:\n%s\n", order_id, payload["reply"])
+        row = store.get_order(order_id)
+        text = render(payload, links, row["text"] if row else None)
+        log.info("[dry-run] would send order %s (tier %s) to %d user(s):\n%s\n",
+                 order_id, tier, len(people), text)
         return
-    sent = 0
-    # A card finished after a restart (pipeline._resume) may already be in some
-    # of these: they keep the one they have rather than get a second.
-    already = {(r["chat_id"], r["thread_id"]) for r in store.list_deliveries(order_id)}
-    for chat_id, thread_id in _destinations(route):
-        if (chat_id, thread_id) in already:
-            continue
-        msg = await _send(chat_id, thread_id, text, markup, _quiet(payload))
-        if msg:
-            store.record_delivery(order_id, chat_id, thread_id, msg.message_id)
-            sent += 1
-    if sent and (store.pitched(order_id) != mark or _ban(payload) != ban):
-        # Marked, or taken back, on a copy that went out while the rest were
-        # still on their way — or its author blocked: those went out as they
-        # were, and the redraw the tap made did not know about them yet.
-        await refresh(order_id, payload, links)
-    if sent:
-        log.info("order %s (tier %s) sent to %d destination(s)", order_id, tier, sent)
-    elif not already:
-        # Everything upstream worked and the card went nowhere. Tier b has no
-        # group feed by design, so an operator with no private /start gets
-        # silence that looks exactly like "no orders today".
-        log.warning(
-            "order %s (tier %s) reached no destination — %s", order_id, tier,
-            "/bind vacancies in a topic" if route == "v" else
-            "/start in private" if route == "b" else "/bind a topic or /start in private",
-        )
-        if tier == "v" and (route == "v" or payload.get("market")):
-            await _vacancies_unbound(private=route == "b")
-        elif payload.get("unjudged") and tier != "b":
-            # It would have reached a topic had the score answered: a card
-            # lost, so counted where losses are, and said to the admins.
-            store.bump(str(payload.get("source") or "unknown"), "failed")
-            await _unjudged_unbound()
+    # A card finished after a restart (pipeline._resume) may be owed or sent
+    # to some of these already: outbox_add leaves those as they are.
+    queued = store.outbox_add(people, batch=f"order:{order_id}", order_id=order_id)
+    _poke()
+    if queued:
+        log.info("order %s (tier %s) queued for %d user(s)", order_id, tier, queued)
+    elif people:
+        log.info("order %s: every user it matches has it or is owed it", order_id)
+    elif not store.active_users():
+        # Everything upstream worked and the card went nowhere: with nobody
+        # set up, silence looks exactly like "no orders today".
+        log.warning("order %s (tier %s) reached no user — /start in private and set up",
+                    order_id, tier)
+        await _nobody_subscribed()
+    else:
+        # Nobody's settings ask for it: a niche nobody follows, a budget under
+        # everyone's minimum — or no niche at all, which goes to nobody.
+        log.info("order %s (tier %s) matches no user's settings%s", order_id, tier,
+                 "" if match.niches_of(payload) else ": it has no niche")
 
 
-# The day the admins were last told cards have nowhere to go, per kind: the
-# vacancies' topic (False), the private chats a vacancy in PRIVATE_MARKETS goes
-# to (True), the private chats a card nobody could score goes to ("unjudged").
-# In memory: a restart may say it once more that day, which is cheaper than a column.
-_unbound_told: dict[bool | str, str] = {}
+# The sender of the outbox, while outbox_loop runs it.
+sender: outbox.Sender | None = None
 
 
-async def _vacancies_unbound(private: bool = False) -> None:
-    """A vacancy card that reached nobody, said to the admins once a day: the
-    log alone is nobody's, and every card after this one goes nowhere too."""
-    if _unbound_told.get(private) == (today := store.day()):
-        return
-    _unbound_told[private] = today
-    if private:
-        await alert(
-            "⚠️ <b>Вакансиям РФ и Беларуси некуда идти</b>\nОни уходят только в личку, "
-            "а там никто не подписан: карточки сохраняются, но никуда не уходят.\n\n"
-            "Напиши боту /start в личке."
-        )
-        return
-    await alert(
-        "⚠️ <b>Вакансиям некуда идти</b>\nНи одна ветка не привязана через "
-        "/bind vacancies: карточки вакансий сохраняются, но никуда не уходят.\n\n"
-        "Привяжи ветку или верни vacancy в DROP_REASONS."
-    )
+def _poke() -> None:
+    if sender is not None:
+        sender.poke()
 
 
-async def _unjudged_unbound() -> None:
-    """A card the score or the check could not be had for, that reached
-    nobody: said to the admins once a day, like the vacancies above."""
-    if _unbound_told.get("unjudged") == (today := store.day()):
-        return
-    _unbound_told["unjudged"] = today
-    await alert(
-        "⚠️ <b>Карточкам без оценки некуда идти</b>\nМодель оценки не ответила, и такие "
-        "карточки уходят только в личку, а там никто не подписан: они сохраняются, но "
-        "никуда не уходят. /stats считает их как «не доставлено».\n\n"
-        "Напиши боту /start в личке."
-    )
+async def _post(chat_id: int, text: str, markup: InlineKeyboardMarkup | None) -> int:
+    """One message of the outbox's to one chat: its id, or Telegram's error,
+    raised for the outbox to judge — unlike _send, which waits out a flood
+    limit in place and swallows a refusal."""
+    msg = await bot.send_message(chat_id, text, link_preview_options=NO_PREVIEW,
+                                 reply_markup=markup)
+    return msg.message_id
 
 
-# One redraw of an order's cards at a time. Two at once — a tap and the tap
-# that takes it back, a tap and a repost — would each draw what it read before
-# the other's edits, and whichever finished last would win on each copy.
-_redrawing: weakref.WeakValueDictionary[int, asyncio.Lock] = weakref.WeakValueDictionary()
-
-
-async def refresh(
-    order_id: int, payload: dict, links: list[str], also: Iterable[tuple[int, int]] = (),
-    *, sent: bool = True,
-) -> None:
-    """Rewrite the already-sent cards in place: a repost showed up, or somebody
-    pressed «Отписал» or «Блок». `also` is (chat_id, message_id) of copies no delivery
-    row knows about — the one /last drew and somebody tapped; with `sent`
-    False, those alone.
-
-    Drawn from what the store holds once it is this redraw's turn, so the last
-    one always draws the latest links and mark; `payload` and `links` only
-    stand in for an order that is gone."""
-    lock = _redrawing.setdefault(order_id, asyncio.Lock())
-    async with lock:
-        mark = None
-        if row := store.get_order(order_id):
-            payload, links = json.loads(row["payload"]), json.loads(row["links"])
-            mark = json.loads(row["pitched"]) if row["pitched"] else None
-        ban = _ban(payload)
-        text = render(payload, links, mark, ban)
+async def _send_row(row: sqlite3.Row) -> None:
+    """Send one row of the outbox (outbox.Sender's `send`). A card is drawn
+    now, for its reader, and written down as delivered — counted in their
+    own numbers and taken off the queue — in one transaction."""
+    chat_id = row["chat_id"]
+    if row["order_id"] is None:
+        # Queued while they took it; stopped, banned or found to have blocked
+        # the bot since — or, for the line over the first cards, paused.
+        reader = store.user(chat_id)
+        if reader is None or not (reader.gets_cards if row["batch"].startswith("sample:")
+                                  else reader.takes_messages):
+            raise outbox.Skip("no longer takes it")
+        if row["batch"] == store.INVITE and reader.set_up:
+            # An invitation to set up, to someone who came back and did.
+            raise outbox.Skip("set up since")
+        body = json.loads(row["body"] or "{}")
         if cfg.dry_run:
-            log.info("[dry-run] would redraw order %s, %d link(s):\n%s\n",
-                     order_id, len(links), text)
+            log.info("[dry-run] would send %s to %s:\n%s\n", row["batch"], chat_id, body.get("text"))
             return
-        markup = _keyboard(order_id, payload, links, mark, ban)
-        cards = [(d["chat_id"], d["message_id"]) for d in store.list_deliveries(order_id)
-                 ] if sent else []
-        for chat_id, message_id in dict.fromkeys(cards + list(also)):
-            for _ in range(2):
-                try:
-                    await bot.edit_message_text(
-                        text, chat_id=chat_id, message_id=message_id,
-                        link_preview_options=NO_PREVIEW, reply_markup=markup,
-                    )
-                except TelegramRetryAfter as exc:
-                    # Waited out and tried once more: a copy skipped here keeps
-                    # a mark that is no longer true. ponytail: edits are
-                    # rate-limited harder than sends; if reposts ever get
-                    # bursty, batch link updates behind a short debounce instead.
-                    await asyncio.sleep(exc.retry_after + 1)
-                    continue
-                except (TelegramBadRequest, TelegramForbiddenError):
-                    log.debug("edit skipped for order %s", order_id)
-                break
+        buttons = body.get("markup")
+        await _post(chat_id, str(body.get("text") or ""),
+                    InlineKeyboardMarkup.model_validate(buttons) if buttons else None)
+        return
+    order_id = row["order_id"]
+    order = store.get_order(order_id)
+    if order is None:
+        raise outbox.Skip("the order is gone")
+    # Queued while they got cards; paused, stopped or banned since.
+    reader = store.user(chat_id)
+    if reader is None or not reader.gets_cards:
+        raise outbox.Skip("no longer gets cards")
+    if store.delivered(order_id, chat_id):
+        store.outbox_done(row["id"])
+        return
+    payload = json.loads(order["payload"])
+    # Queued under the settings they had then; narrowed since — a niche or a
+    # section dropped, the budget raised, a country left out — it is no
+    # longer theirs, however long it waited.
+    if not match.wants(reader, payload):
+        raise outbox.Skip("no longer matches their settings")
+    text, markup = _card(order_id, order, chat_id)
+    if cfg.dry_run:
+        log.info("[dry-run] would send order %s to %s:\n%s\n", order_id, chat_id, text)
+        return
+    message_id = await _post(chat_id, text, markup)
+    store.record_delivery(order_id, chat_id, 0, message_id,
+                          match.counted(reader.settings, payload, "cards"), outbox_id=row["id"])
+
+
+async def _lost(row: sqlite3.Row, why: str) -> None:
+    """The first message of an order or a batch the outbox gave up on, said
+    to the admins — the outbox tells it once, restart or not, since a card
+    that cannot be sent fails for everyone alike. A broadcast's are in its
+    report instead."""
+    order_id = row["order_id"]
+    if order_id is not None:
+        what = f"Карточка заказа #{order_id} не дошла до пользователя {row['chat_id']}"
+    elif row["batch"].startswith(store.BROADCAST):
+        return
+    else:
+        what = f"Сообщение ({html.escape(row['batch'])}) не дошло до {row['chat_id']}"
+    await alert(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
+                "Счёт за день — в /status, по источникам — в /stats.")
+
+
+# Broadcasts whose report is being sent right now. Rows settle side by side,
+# and two of them must not both find a broadcast drained and report it twice.
+_reporting: set[int] = set()
+# A report that could not be sent is tried again this many seconds later —
+# not by every row that settles meanwhile, which during an outage of
+# Telegram's is twenty-five a second — or by the next start.
+REPORT_AGAIN = 60.0
+_report_wait = 0.0
+_report_retry: asyncio.Task | None = None
+
+
+async def _settled(row: sqlite3.Row | None = None) -> None:
+    """A row left the outbox — sent, skipped or given up on: each broadcast
+    with nothing left to send is reported to whoever sent it, and is done
+    once the report went. A report the network or Telegram failed is tried
+    again; nothing here raises, so the outbox goes on either way."""
+    global _report_wait, _report_retry
+    if time.time() < _report_wait:
+        return
+    for done in store.broadcasts_drained():
+        if done["id"] in _reporting:
+            continue
+        _reporting.add(done["id"])
+        try:
+            await _send(done["by"], 0, texts.broadcast_report(done))
+        except Exception as exc:
+            log.warning("broadcast %s: the report could not be sent, again in %ss: %s",
+                        done["id"], REPORT_AGAIN, f"{type(exc).__name__}: {exc}"[:300])
+            _report_wait = time.time() + REPORT_AGAIN
+            if _report_retry is None or _report_retry.done():
+                _report_retry = asyncio.create_task(_settle_later())
+            return
+        finally:
+            _reporting.discard(done["id"])
+        if store.broadcast_reported(done["id"]):
+            log.info("broadcast %s done: %s sent, %s skipped, %s lost of %s", done["id"],
+                     done["sent"], done["skipped"], done["lost"], done["queued"])
+
+
+async def _settle_later() -> None:
+    await asyncio.sleep(REPORT_AGAIN)
+    await _settled()
+
+
+def make_sender(clock: outbox.Clock | None = None, rate: float | None = None) -> outbox.Sender:
+    """The sender of the outbox with what the bot hangs on it: each row drawn
+    when its turn comes, a loss told, a broadcast reported."""
+    return outbox.Sender(_send_row, rate=rate or send_rate(), clock=clock,
+                         lost=_lost, settled=_settled)
+
+
+async def outbox_loop() -> None:
+    """The outbox, sent for as long as the bot runs; restarted after a crash,
+    since nothing reaches a user without it."""
+    global sender
+    sender = make_sender()
+    log.info("outbox: %d message(s) waiting, sent at %g a second",
+             store.outbox_waiting(), sender.rate)
+    while True:
+        try:
+            # A broadcast whose last row went just before a restart is still
+            # owed its report.
+            await _settled()
+            await sender.run()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("outbox: the sender crashed, starting it again")
+            await asyncio.sleep(5)
+            sender = make_sender()
+
+
+async def _sample(user: users.User) -> None:
+    """What a user who has just set up sees first (account.after_setup): the
+    newest SAMPLE_SIZE posts of the last SAMPLE_HOURS that match them, oldest
+    first, under one line — or a line saying there were none. Through the
+    outbox, like any card: one batch of their own, so it takes turns with the
+    orders coming in, the line first. A post they have or are owed already is
+    left out."""
+    since = time.time() - texts.SAMPLE_HOURS * 3600
+    fits = [row["id"] for row in store.orders_since(since)
+            if match.wants(user, json.loads(row["payload"])) and not store.owed(row["id"], user.id)]
+    chosen = fits[-texts.SAMPLE_SIZE:]
+    head = texts.sample_head(len(chosen)) if chosen else texts.SAMPLE_NONE
+    if cfg.dry_run:
+        log.info("[dry-run] would send %s after setup: %s", user.id, chosen or "nothing")
+        return
+    batch = f"sample:{user.id}"
+    store.outbox_add([user.id], batch=batch, body={"text": head})
+    for order_id in chosen:
+        store.outbox_add([user.id], batch=batch, order_id=order_id)
+    _poke()
+    log.info("user %s set up: %d post(s) of the last day queued", user.id, len(chosen))
+
+
+account.after_setup = _sample
+
+
+# The day the admins were last told cards have nowhere to go. In memory: a
+# restart may say it once more that day, which is cheaper than a column.
+_unsent_told: str | None = None
+
+
+async def _nobody_subscribed() -> None:
+    """A card that reached nobody, said to the admins once a day: the log
+    alone is nobody's, and every card after this one goes nowhere too."""
+    global _unsent_told
+    if _unsent_told == (today := store.day()):
+        return
+    _unsent_told = today
+    await alert(
+        "⚠️ <b>Карточкам некуда идти</b>\nНи у кого нет включённой ленты: заказы и "
+        "вакансии сохраняются, но никуда не уходят.\n\nНастрой свою: /start в личке."
+    )
+
+
+async def _redraw(order_id: int, chat_id: int, message_id: int, viewer: int) -> None:
+    """Draw one copy of a card again, as `viewer` sees it now: their own mark
+    taken or set, its author blocked or let back. One copy, never every one:
+    a card is personal, and a mark changes nobody else's. A copy Telegram will
+    not let the bot edit any more — too old, deleted — is left as it is."""
+    row = store.get_order(order_id)
+    if row is None:
+        return
+    text, markup = _card(order_id, row, viewer)
+    if cfg.dry_run:
+        log.info("[dry-run] would redraw order %s in %s:\n%s\n", order_id, chat_id, text)
+        return
+    for _ in range(2):
+        try:
+            await bot.edit_message_text(text, chat_id=chat_id, message_id=message_id,
+                                        link_preview_options=NO_PREVIEW, reply_markup=markup)
+        except TelegramRetryAfter as exc:
+            await asyncio.sleep(exc.retry_after + 1)
+            continue
+        except (TelegramBadRequest, TelegramForbiddenError):
+            log.debug("edit skipped for order %s in %s", order_id, chat_id)
+        break
 
 
 # --- daily recap -------------------------------------------------------------
@@ -1317,38 +1534,42 @@ async def _sleep_until_recap() -> None:
     await asyncio.sleep(max(1.0, (target - now).total_seconds()))
 
 
-async def recap_loop() -> None:
-    """Yesterday's numbers, once a morning, to private chats only.
+async def send_recap(recap_day: str) -> list[int]:
+    """One day's report — the users and their cards, the totals, a message
+    per platform — to the admins and nobody else: a user's own numbers are
+    /me's. Straight to each admin, not through the outbox: they are a handful,
+    and four messages a day each is nothing to Telegram's limits. Whom it
+    reached."""
+    data = store.stats_between(recap_day, recap_day)
+    reports = render_stats(
+        f"Итоги за {_day(recap_day)}", data, source_titles(),
+        store.order_payloads(recap_day, recap_day), store.platform_stats(recap_day, recap_day),
+        models=store.llm_stats(recap_day, recap_day),
+        product=product_numbers(recap_day, recap_day, data),
+    )
+    if cfg.dry_run:
+        log.info("[dry-run] would send recap:\n%s\n",
+                 "\n\n".join(_plain(blocks) for blocks in reports))
+        return []
+    readers = sorted(ADMINS)
+    for admin in readers:
+        for blocks in reports:
+            await _send_rich(admin, 0, blocks)
+    # Once a day, so it costs nothing to say — and a recap that reached
+    # nobody is otherwise a morning of silence with no cause.
+    log.info("recap for %s sent to %d admin(s)", recap_day, len(readers))
+    return readers
 
-    Bound group topics are order feeds — a daily report there is noise for
-    everyone except the one admin who asked for it, so they are skipped.
-    """
+
+async def recap_loop() -> None:
+    """Yesterday's numbers, once a morning, to the admins."""
     while True:
         await _sleep_until_recap()
         try:
             yesterday = store.day(-1)
             # A restart inside the recap hour must not send it twice.
-            if not store.claim_recap(yesterday):
-                continue
-            reports = render_stats(
-                f"Итоги за {_day(yesterday)}",
-                store.stats_between(yesterday, yesterday),
-                source_titles(),
-                store.order_payloads(yesterday, yesterday),
-                store.platform_stats(yesterday, yesterday),
-                models=store.llm_stats(yesterday, yesterday),
-            )
-            if cfg.dry_run:
-                log.info("[dry-run] would send recap:\n%s\n",
-                         "\n\n".join(_plain(blocks) for blocks in reports))
-                continue
-            readers = store.list_subscribers()
-            for user_id in readers:
-                for blocks in reports:
-                    await _send_rich(user_id, 0, blocks)
-            # Once a day, so it costs nothing to say — and a recap nobody is
-            # subscribed to is otherwise a morning of silence with no cause.
-            log.info("recap for %s sent to %d subscriber(s)", yesterday, len(readers))
+            if store.claim_recap(yesterday):
+                await send_recap(yesterday)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1357,119 +1578,68 @@ async def recap_loop() -> None:
 
 # --- commands ----------------------------------------------------------------
 
-async def _answer(q: CallbackQuery, text: str, alert: bool = False) -> None:
-    """Answer a tap that has already changed something. Telegram refuses an
-    answer to a query that is too old — a tap made while the bot restarted —
-    and that refusal must not cost the redraw of what the tap stored."""
-    try:
-        await q.answer(text, show_alert=alert)
-    except TelegramBadRequest:
-        log.info("tap %s answered too late: %s", q.data, text)
-
-
-@dp.callback_query(F.data.startswith("reply:"))
-async def cb_reply(q: CallbackQuery) -> None:
-    """The draft goes to whoever asked for it, privately.
-
-    A card in a bound topic is read by the whole team, but only one of them is
-    going to write to that client — so the draft is pulled, not pushed.
-    """
-    order_id = q.data.removeprefix("reply:")
-    row = store.get_order(int(order_id)) if order_id.isdigit() else None
-    payload = json.loads(row["payload"]) if row else {}
-    if not payload.get("reply"):
-        await q.answer("Черновик не найден — заказ уже выпал из базы.", show_alert=True)
-        return
-    try:
-        await bot.send_message(
-            q.from_user.id, render_draft(payload), link_preview_options=NO_PREVIEW
-        )
-    except TelegramForbiddenError:
-        await q.answer("Сначала напиши мне в личку /start.", show_alert=True)
-        return
-    except Exception:
-        log.exception("draft delivery to %s failed", q.from_user.id)
-        await q.answer("Не удалось отправить черновик, посмотри логи.", show_alert=True)
-        return
-    await q.answer("Черновик в личке.")
+# Answer a tap that has already changed something, and survive an answer
+# Telegram refuses as too late.
+_answer = account.answer_tap
 
 
 @dp.callback_query(F.data.startswith(PITCH))
 async def cb_pitch(q: CallbackQuery) -> None:
-    """«Отписал»: somebody wrote to this client.
+    """«Отписал»: whoever tapped it wrote to this client.
 
-    Marked on every copy of the card, so the rest of the team leaves the client
-    be, and counted under the feed the order came from (store.pitch) — which is
-    what lets /stats say where the orders we actually went for were found, not
-    only where orders were. The button then takes the mark back, because a
-    thumb slips; only from whoever set it, or an admin — a mark is somebody's
-    word that they wrote, and a teammate tapping a card already taken is told
-    whose. A tap on a copy that offers what is already so changes nothing and
-    redraws that copy.
+    A mark of their own (store.mark): only their card changes, nobody else's,
+    and nobody is shown who else wrote. Counted under the feed the order came
+    from and in the user's own numbers. The button then takes the mark back,
+    because a thumb slips; it carries what it offers, so a tap on a copy drawn
+    before the last change changes nothing and redraws that copy.
     """
     ref = _INTENT_REF.fullmatch(q.data.removeprefix(PITCH))
     row = store.get_order(int(ref[1])) if ref else None
     if row is None:
-        await q.answer(f"Заказ не найден — в базе они живут {ORDER_DAYS} дн.", show_alert=True)
+        await q.answer(texts.order_gone(ORDER_DAYS), show_alert=True)
         return
-    order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user
-    mark = json.loads(row["pitched"]) if row["pitched"] else None
-    # Cut for the alert: Telegram takes 200 characters in a callback answer.
-    whose = str((mark or {}).get("name") or "кто-то")[:32]
-    if at := _moment((mark or {}).get("at")):
-        whose += f", {at}"
-    mine = mark is not None and mark.get("by") == who.id
-    changed, alert = True, False
-    if wanted and mark is None:
-        store.pitch(order_id, {"by": who.id, "name": who.full_name[:64], "at": store.now()})
-        answer = "Отмечено: клиенту написали. Нажал(а) по ошибке — нажми ещё раз."
-    elif not wanted and mark is not None and (mine or who.id in ADMINS):
-        store.pitch(order_id, None)
-        # An admin taking back a teammate's mark is told whose it was.
-        answer, alert = ("Отметка снята.", False) if mine else (f"Снята отметка: {whose}.", True)
-    elif mark is None:
-        changed, answer = False, "Отметки уже нет — карточка обновлена."
-    elif mine:
-        changed, answer = False, "Уже отмечено тобой — карточка обновлена."
+    order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user.id
+    reader = store.user(who)
+    payload = json.loads(row["payload"])
+    kinds = match.counted(reader.settings if reader else users.Settings(), payload, "pitched")
+    changed = store.mark(order_id, who, wanted, kinds)
+    if changed:
+        answer = texts.PITCH_ON if wanted else texts.PITCH_OFF
     else:
-        changed, alert = False, True
-        answer = (f"Уже отписал(а) {whose}. "
-                  "Снять отметку может тот, кто её поставил, или админ.")
-    # The answer first: Telegram waits a few seconds for it, and every copy of
-    # the card is an edit of its own.
-    await _answer(q, answer, alert)
-    tapped = [(q.message.chat.id, q.message.message_id)] if q.message else []
-    try:
-        # Every copy when the mark changed; when it did not, only the tapped one,
-        # which may have been out of date.
-        await refresh(order_id, json.loads(row["payload"]), json.loads(row["links"]), tapped,
-                      sent=changed)
-    except Exception:
-        # The mark and its count are stored: a card left as it was is the
-        # whole cost, and the next refresh or /last draws it right.
-        log.exception("order %s: cards could not be redrawn with the mark", order_id)
+        answer = texts.PITCH_ALREADY_ON if wanted else texts.PITCH_ALREADY_OFF
+    await _answer(q, answer)
+    if q.message:
+        try:
+            await _redraw(order_id, q.message.chat.id, q.message.message_id, who)
+        except Exception:
+            # The mark and its count are stored: a card left as it was is the
+            # whole cost, and the next tap or /last draws it right.
+            log.exception("order %s: the tapped card could not be redrawn", order_id)
 
 
-async def _redraw_author(author: str, first: sqlite3.Row | None = None,
-                         tapped: Iterable[tuple[int, int]] = ()) -> None:
-    """Every card of `author` still on disk, after a block or its lifting, so
-    the whole run of a bot's cards says so — `first`, the order tapped, before
-    the rest, with `tapped` copies no delivery row knows about. The block is
-    stored by now: a card left as it was is the whole cost of a failure here."""
+async def _redraw_admins(order_id: int) -> None:
+    """The copies of a card in the admins' own chats, drawn again: the ones
+    that show a block. Users' copies say nothing of blocks."""
+    for d in store.list_deliveries(order_id):
+        if d["chat_id"] in ADMINS:
+            await _redraw(order_id, d["chat_id"], d["message_id"], d["chat_id"])
+
+
+async def _redraw_author(author: str, first: int | None = None) -> None:
+    """The admins' copies of every card of `author` still on disk, after a
+    block or its lifting, so the whole run of a bot's cards says so — `first`,
+    the order tapped, before the rest. The block is stored by now: a card left
+    as it was is the whole cost of a failure here."""
     try:
         ids = store.orders_by(author)
     except Exception:
         log.exception("the cards of %s could not be found to redraw", author)
         ids = []
     if first is not None:
-        ids = [first["id"]] + [i for i in ids if i != first["id"]]
+        ids = [first] + [i for i in ids if i != first]
     for order_id in ids:
         try:
-            if first is not None and order_id == first["id"]:
-                await refresh(order_id, json.loads(first["payload"]), json.loads(first["links"]),
-                              tapped)
-            else:
-                await refresh(order_id, {}, [])
+            await _redraw_admins(order_id)
         except Exception:
             log.exception("order %s: cards could not be redrawn with the block", order_id)
 
@@ -1479,17 +1649,17 @@ async def cb_ban(q: CallbackQuery) -> None:
     """«Блок»: the author of this order is a bot, or as good as one.
 
     From then on their posts stop at the door, on every feed of the platform
-    (pipeline.sink), and every card of theirs still on disk says who blocked
-    them. Admins only: a block quietly costs the whole team whatever that
-    author posts next, and anyone at all can /start the bot. The button then
-    lifts the block, because a thumb slips; like «Отписал», it carries what it
-    offers, so a tap on a copy drawn before the last change changes nothing
-    and brings that copy up to date.
+    (pipeline.sink), and every admin's card of theirs still on disk says who
+    blocked them. Admins only, and only on an admin's card: a block quietly
+    costs everyone whatever that author posts next, and anyone at all can
+    /start the bot. The button then lifts the block, because a thumb slips;
+    like «Отписал», it carries what it offers, so a tap on a copy drawn before
+    the last change changes nothing and brings that copy up to date.
     """
     ref = _INTENT_REF.fullmatch(q.data.removeprefix(BAN))
     row = store.get_order(int(ref[1])) if ref else None
     if row is None:
-        await q.answer(f"Заказ не найден — в базе они живут {ORDER_DAYS} дн.", show_alert=True)
+        await q.answer(texts.order_gone(ORDER_DAYS, texts.BAN_GONE), show_alert=True)
         return
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user
     payload = json.loads(row["payload"])
@@ -1519,24 +1689,41 @@ async def cb_ban(q: CallbackQuery) -> None:
         log.info("%s %s by %s from order %s", "blocked" if wanted else "unblocked",
                  key, who.id, order_id)
     await _answer(q, answer)
-    tapped = [(q.message.chat.id, q.message.message_id)] if q.message else []
+    if q.message:
+        try:
+            await _redraw(order_id, q.message.chat.id, q.message.message_id, who.id)
+        except Exception:
+            log.exception("order %s: the tapped card could not be redrawn", order_id)
     if changed:
-        await _redraw_author(key, row, tapped)
-        return
-    try:
-        await refresh(order_id, payload, json.loads(row["links"]), tapped, sent=False)
-    except Exception:
-        log.exception("order %s: the tapped card could not be redrawn", order_id)
+        await _redraw_author(key, order_id)
 
 
-PUBLIC_COMMANDS = (
-    ("start", "подписаться на заказы"),
-    ("stop", "не присылать заказы"),
-    ("help", "что умеет бот"),
-)
+# Last of all, after the cards' buttons above and the settings screens'
+# (account.router): its own router, since a handler on the dispatcher itself
+# would be tried before any router's.
+_leftovers = Router(name="leftovers")
+
+
+@_leftovers.callback_query()
+async def cb_stale(q: CallbackQuery) -> None:
+    """A button no handler takes: one an older version drew on cards that are
+    still in the chats. Answered, so the tap does not spin until Telegram gives
+    up on it; the next redraw of the card takes it away."""
+    await _answer(q, texts.STALE)
+
+
+# Anything else written in a DM — free text, a mistyped command — gets told
+# where things are instead of silence. In a group the bot is not the one
+# spoken to, so it stays quiet there.
+_leftovers.message.register(account.unknown, F.chat.type == ChatType.PRIVATE)
+
+dp.include_routers(account.router, _leftovers)
+
+# The users' commands: the settings and the feed (account.py), and /help.
+PUBLIC_COMMANDS = texts.COMMANDS
 ADMIN_COMMANDS = (
     ("status", "живы ли источники и модели"),
-    ("list", "[telegram | reddit | hn | mail] — источники, ветки, подписки"),
+    ("list", "[telegram | reddit | hn | mail] — источники и подписки"),
     ("stats", "[дней | telegram | reddit | hn | mail | ключ | дни] — что разобрано"),
     ("llm", "[дней] — модели: кто отвечает, кто на паузе, сколько ушло в резерв"),
     ("logs", "[сервис] — последние строки лога"),
@@ -1547,65 +1734,37 @@ ADMIN_COMMANDS = (
     ("block", "ключ | id | @юзернейм … — заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя — разблокировать автора"),
-    ("bind", "[vacancies] — привязать ветку к заказам или к вакансиям (внутри ветки)"),
-    ("unbind", "отвязать ветку"),
+    ("users", "пользователи: сколько, новые, активные, кто что выбрал"),
+    ("user", "id | @username — настройки, план и карточки пользователя"),
+    ("ban", "id | @username — закрыть пользователю доступ к боту"),
+    ("unban", "id | @username — вернуть доступ"),
+    ("plan", "id | @username [план] — план пользователя; пока есть только free"),
+    ("broadcast", "текст — рассылка всем пользователям, сначала предпросмотр"),
 )
 
 
 def help_text(admin: bool) -> str:
-    """One text for /start and /help, because two drifted apart immediately.
-    Rich HTML: sections under headings, the buttons and commands as lists —
-    as eight paragraphs of plain text it was the one message nobody read."""
-    out = [
-        "<h3>🤖 Что умеет бот</h3>",
-        "<p>Бот ищет заказы в подключённых источниках и присылает карточки.</p>",
-        "<p>Сюда приходят и чистые заказы, и спорные — те, что не прошли строгий "
-        "фильтр, но выбрасывать их рано. В привязанные ветки уходят только чистые, "
-        "а вакансии в штат — только в ветки для вакансий.</p>",
-    ]
-    if cfg.score_tiers:
-        marks = [
-            "✅ — что совпало, ❌ — что нет",
-            "⏳ — похоже, уже неактуален",
-            "⚪ — оценить не вышло" + (": такая карточка приходит только в личку"
-                                       if cfg.score_min > 1 else ""),
-        ]
-        if cfg.score_min <= QUIET_SCORE:
-            marks.append("заказы на 1–2 приходят короткой карточкой и без звука")
-        out += [
-            "<h4>Карточка</h4>",
-            "<p>Первая строка — оценка от 1 до 5 и суть заказа. Оценка — насколько "
-            "заказ подходит команде и актуален ли он ещё."
-            + (f" Приходят только заказы на {cfg.score_min}/5"
-               + (" и выше" if cfg.score_min < 5 else "")
-               + ": остальные бот хранит, но не присылает." if cfg.score_min > 1 else "")
-            + "</p>",
-            _ul(marks),
-        ]
-    if cfg.vacancy_check:
-        out.append("<p>Вакансии приходят, только если работа удалённая, по нашему стеку "
-                   "и открыта для Украины и Чехии.</p>")
-    out += [
-        "<h4>Кнопки под карточкой</h4>",
-        _ul([
-            "<b>🔗 Пост</b> — открывает заказ там, где его нашли",
-            "<b>📄 Текст</b> — присылает в личку сообщение заказа целиком",
-            "<b>✍️ Черновик</b> — готовое первое сообщение клиенту",
-            "<b>📨 Отписал</b> — нажми, когда написал(а) клиенту: на всех копиях "
-            "карточки появится, кто и когда, а /stats посчитает, сколько заказов и "
-            "откуда мы реально пытались взять. Нажал(а) по ошибке — нажми ещё раз",
-            "<b>🚫 Блок</b> — автор заказа бот или спамер: его посты больше не "
-            "читаются ни в одном чате платформы, а его карточки получат отметку. "
-            "Блокируют админы; бота без карточек — /block, снять — «Разблокировать» "
-            "на карточке или /unblock",
-        ]),
-        f"<p>Каждый день в {cfg.recap_hour}:00 подписчикам приходят итоги за прошлые сутки.</p>",
-        "<h4>Команды</h4>",
-        _ul(map(_usage, PUBLIC_COMMANDS)),
-    ]
+    """/help: what the bot does, its sections, the buttons on a card and the
+    commands (texts.help_html), then, for an admin, theirs. Rich HTML: as
+    eight paragraphs of plain text it was the one message nobody read."""
+    out = texts.help_html([_usage(c) for c in PUBLIC_COMMANDS], support_contact())
     if admin:
-        out += ["<h4>Админ-команды</h4>", _ul(map(_usage, ADMIN_COMMANDS))]
-    return "".join(out)
+        out += "".join([
+            "<h4>Для админов</h4>",
+            _ul([
+                ("<b>🚫 Блок</b> на карточке — автор заказа бот или спамер: его посты "
+                 "больше не читаются ни в одном чате платформы, а его карточки получат "
+                 "отметку. Бота без карточек — /block, снять — «Разблокировать» на "
+                 "карточке или /unblock"),
+                ("<b>📨 Отписал</b> у каждого свой и видно только ему; /stats считает "
+                 "отметки по источникам — откуда заказы берут в работу"),
+                (f"Итоги за прошлые сутки приходят каждый день в {cfg.recap_hour}:00 — "
+                 "только админам; пользователи видят свои цифры в /me"),
+            ]),
+            "<h4>Админ-команды</h4>",
+            _ul(map(_usage, ADMIN_COMMANDS)),
+        ])
+    return out
 
 
 def _usage(command: tuple[str, str]) -> str:
@@ -1615,32 +1774,6 @@ def _usage(command: tuple[str, str]) -> str:
     name, about = command
     args, sep, what = about.partition(" — ")
     return html.escape(f"/{name} {args} — {what}" if sep else f"/{name} — {about}")
-
-
-async def _learn_username() -> None:
-    """For the text link on cards, retried until Telegram answers: a card
-    without the link is still a card, but a getMe that failed once at startup
-    would otherwise leave every card without it until the next restart."""
-    global BOT_USERNAME
-    delay = 5.0
-    while not BOT_USERNAME:
-        try:
-            BOT_USERNAME = (await bot.me()).username or ""
-        except Exception as exc:
-            log.warning("could not learn the bot's username, retrying in %.0fs"
-                        " (cards go without a text link until then): %s", delay, exc)
-        if not BOT_USERNAME:
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 300.0)
-
-
-@dp.startup()
-async def _start_learning_username() -> None:
-    # A task, not an await: startup hooks run before polling does, and a getMe
-    # that will not answer must not hold the whole bot up.
-    task = asyncio.create_task(_learn_username())
-    _background.add(task)
-    task.add_done_callback(_background.discard)
 
 
 @dp.startup()
@@ -1653,10 +1786,11 @@ async def _publish_commands() -> None:
     """
     public = [BotCommand(command=n, description=d) for n, d in PUBLIC_COMMANDS]
     everything = public + [BotCommand(command=n, description=d) for n, d in ADMIN_COMMANDS]
+    name, about = texts.GROUP_COMMAND
     try:
         await bot.set_my_commands(public, scope=BotCommandScopeAllPrivateChats())
         await bot.set_my_commands(
-            [BotCommand(command="help", description="что умеет бот")],
+            [BotCommand(command=name, description=about)],
             scope=BotCommandScopeAllGroupChats(),
         )
     except TelegramAPIError:
@@ -1671,89 +1805,18 @@ async def _publish_commands() -> None:
             log.warning("no command menu for admin %s", user_id)
 
 
-@dp.message(Command("start"))
-async def cmd_start(m: Message, command: CommandObject) -> None:
-    if m.chat.type != ChatType.PRIVATE:
-        # Used to be silence: the handler was filtered to private chats, so the
-        # first thing a new user tried in a group did nothing at all.
-        await m.answer("Подписка работает в личке — напиши мне туда /start. /help — справка.")
-        return
-    if (args := command.args or "").startswith(TEXT_START):
-        # A card's text link, not a subscription: whoever taps it in a group
-        # feed wants that one message, not every order in their DM from now on.
-        await m.answer(render_source(args), link_preview_options=NO_PREVIEW)
-        return
-    store.add_subscriber(m.chat.id)
-    await _answer_rich(m, "<p><b>✅ Подписка на заказы включена.</b></p>" + help_text(is_admin(m)))
+@dp.startup()
+async def _invite_old_subscribers() -> None:
+    """The invitation to the old feed's subscribers, queued once in the
+    outbox (account.invite_old_subscribers), which sends it at its pace."""
+    if account.invite_old_subscribers():
+        _poke()
 
 
 @dp.message(Command("help"))
 async def cmd_help(m: Message) -> None:
     """Deliberately not private-only: in a group this is the only справка there is."""
     await _answer_rich(m, help_text(is_admin(m)))
-
-
-@dp.message(Command("stop"), F.chat.type == ChatType.PRIVATE)
-async def cmd_stop(m: Message) -> None:
-    store.remove_subscriber(m.chat.id)
-    # Not "отписан": «Отписал» is the button that says somebody wrote to a client.
-    await m.answer("Подписка выключена: заказы сюда больше не приходят. Включить снова — /start.")
-
-
-# What /bind takes, by feed: the word after it, and what the topic gets.
-BIND_FEEDS = {"": ("orders", "заказы"), "orders": ("orders", "заказы"),
-              "vacancies": ("vacancies", "вакансии")}
-
-
-@dp.message(Command("bind"))
-async def cmd_bind(m: Message, command: CommandObject) -> None:
-    """Run inside the target topic — chat and thread ids are read off the message.
-    `/bind vacancies` makes it the vacancies' feed instead of the orders'."""
-    if not await _admin_only(m):
-        return
-    if (feed := BIND_FEEDS.get((command.args or "").strip().lower())) is None:
-        await m.answer("Ветка для заказов — /bind, для вакансий — /bind vacancies.")
-        return
-    kind, what = feed
-    if m.chat.type == ChatType.PRIVATE:
-        await m.answer("Отправь /bind внутри нужной ветки группы.")
-        return
-    # is_topic_message guards the forum case: in a plain group message_thread_id
-    # is also set on replies, and binding to one would post into nowhere.
-    thread_id = m.message_thread_id or 0 if m.is_topic_message else 0
-    where = f"ветка {thread_id}" if thread_id else "группа целиком"
-    into = f"в ветку {thread_id}" if thread_id else "в эту группу"
-    # Prove the bot can post here before promising that it will. "Привязано"
-    # used to mean "written down": the first card then failed and _send dropped
-    # the binding silently, so the feed simply never started.
-    if await _send(m.chat.id, thread_id, f"Проверка связи — сюда пойдут {what}.") is None:
-        await m.answer(
-            f"Не привязано: не могу писать {into}. Дай боту право отправлять "
-            f"сообщения в этой ветке и повтори /bind{' vacancies' if kind == 'vacancies' else ''}."
-        )
-        return
-    title = m.chat.title or str(m.chat.id)
-    # A topic carries one feed, so binding it to the other takes it off the
-    # first: said out loud, or an orders topic stops getting orders unannounced.
-    was = next((t["kind"] for t in store.list_targets()
-                if (t["chat_id"], t["thread_id"]) == (m.chat.id, thread_id)), None)
-    added = store.add_target(m.chat.id, thread_id, title, kind)
-    if added and was is not None:
-        gone = next(label for k, label in BIND_FEEDS.values() if k == was)
-        await m.answer(f"Перепривязано: {where} — теперь {what}, {gone} сюда больше не придут.")
-        return
-    await m.answer(f"{'Привязано' if added else 'Уже привязано'}: {where}, {what}.")
-
-
-@dp.message(Command("unbind"))
-async def cmd_unbind(m: Message) -> None:
-    if not await _admin_only(m):
-        return
-    if m.chat.type == ChatType.PRIVATE:
-        await m.answer("Отправь /unbind внутри привязанной ветки.")
-        return
-    removed = store.remove_target(m.chat.id, m.message_thread_id or 0 if m.is_topic_message else 0)
-    await m.answer("Отвязано." if removed else "Эта ветка не была привязана.")
 
 
 # Between two sources of one /add: about the pace of typing them by hand. A
@@ -1946,6 +2009,7 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
         reports = render_stats(
             f"Статистика {period}", data, titles, store.order_payloads(first, last),
             store.platform_stats(first, last), note, store.llm_stats(first, last),
+            product=product_numbers(first, last, data),
         )
     for blocks in reports:
         await _send_rich(m.chat.id, m.message_thread_id or 0, blocks)
@@ -2032,26 +2096,16 @@ def status_lines() -> list[str]:
     # to a paused one is the backlog, not the traffic. The details are /llm's.
     chains, trouble = _chains()
     out += ["<h4>🧠 Модели</h4>", _ul(chains), _ul(trouble), "<p>Подробно — /llm</p>"]
-    out.append(f"<p>📤 Привязок: {len(store.list_targets())} · "
-               f"подписок: {len(store.list_subscribers())}</p>")
+    # Nobody set up is every card stored, counted and sent to nobody, which
+    # otherwise only the log says.
+    readers = len(store.active_users())
+    out.append(f"<p>👥 Пользователей: {store.count_users()} · 📤 Получают карточки: {readers}"
+               + (" · ⚠️ карточкам некуда идти: /start в личке" if not readers else "")
+               + "</p>")
+    out.append(outbox_line())
     settings = [
         f"источники: {e(', '.join(cfg.sources))}",
         f"DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
-        f"черновики для тиров: {', '.join(sorted(cfg.reply_tiers)) or 'выключено'}",
-        f"оценка для тиров: {', '.join(sorted(cfg.score_tiers)) or 'выключено'}"
-        + (f" · в ленту от {cfg.score_min}/5 · кейсов в портфолио: {len(profile.cases())}"
-           if cfg.score_tiers else ""),
-        "проверка вакансий: " + ("удалёнка, наш стек, открыты для нас"
-                                 if cfg.vacancy_check else "выключена"),
-        # The gate as it runs, which is llm's: an unknown word in DROP_REASONS
-        # is ignored there, and showing it here would report a gate that is off.
-        f"не доставляются: {e(', '.join(sorted(llm.DROP_REASONS))) or '—'}"
-        + (f" · не понял: {e(', '.join(sorted(ignored)))}"
-           if (ignored := cfg.drop_reasons - llm.DROP_REASONS) else "")
-        # Delivered and bound nowhere: every one is stored, counted and sent to
-        # nobody, which otherwise only the log says.
-        + (" · ⚠️ вакансиям некуда идти: /bind vacancies в нужной ветке"
-           if "vacancy" not in llm.DROP_REASONS and not store.list_targets("vacancies") else ""),
         f"итоги дня в {cfg.recap_hour}:00 ({e(cfg.recap_tz)})",
         # Values, never secrets: this message lands in a chat that outlives it.
         "ключи: " + " · ".join(f"{name} {_secret(value)}" for name, value in _secrets()),
@@ -2061,11 +2115,33 @@ def status_lines() -> list[str]:
     return [block for block in out if block]
 
 
+def outbox_line() -> str:
+    """/status on the outbox: how many messages wait, the cards among them and
+    how long the oldest has, and the ones given up on today, which the log
+    alone would otherwise say."""
+    depth = store.outbox_depth()
+    today = store.day()
+    counters = store.delivery_stats(today, today)
+    if depth["waiting"]:
+        line = (f"📮 В очереди на отправку: {depth['waiting']}"
+                f" (карточек {depth['cards']}, рассылки {depth['bulk']})"
+                f" · самое старое {_ago(depth['oldest'])}")
+    else:
+        line = "📮 Очередь на отправку пуста"
+    if lost := counters.get("delivery:lost"):
+        line += f" · ⚠️ не доставлено сегодня: {lost}"
+    if skipped := counters.get("delivery:skipped"):
+        line += f" · пропущено: {skipped}"
+    # A broadcast going out, which the bulk number alone does not name.
+    for b in store.broadcasts_sending():
+        line += (f"<br>📣 Рассылка #{b['id']}: доставлено {b['sent']} из {b['queued']}"
+                 + (f", не доставлено {b['lost']}" if b["lost"] else "")
+                 + (f", пропущено {b['skipped']}" if b["skipped"] else ""))
+    return f"<p>{line}</p>"
+
+
 # What each MODEL_* is for, in the words /status and /llm use.
-ROLE_TITLES = {
-    "MODEL_CHEAP": "stage 1", "MODEL_SMART": "stage 2",
-    "MODEL_SCORE": "оценка", "MODEL_REPLY": "черновик",
-}
+ROLE_TITLES = {"MODEL_CHEAP": "stage 1", "MODEL_SMART": "stage 2"}
 # A model's state at a glance, in the order a chain skips them: gone for good,
 # paused, failing, answering.
 LLM_MARKS = (("gone", "⛔"), ("paused", "⏸"), ("fails", "🟡"))
@@ -2077,8 +2153,8 @@ LLM_LEGEND = (
 
 def _llm_roles() -> list[tuple[list[str], list[str], str]]:
     """(roles, their variables, chain) for every role that runs. Roles on the
-    same chain are one entry: the score and the draft default to stage 2's, and
-    three identical lines would read as three sets of models."""
+    same chain are one entry: two identical lines would read as two sets of
+    models."""
     grouped: dict[str, tuple[list[str], list[str]]] = {}
     for var, spec in config.chains():
         roles, names = grouped.setdefault(spec, ([], []))
@@ -2255,13 +2331,26 @@ async def cmd_last(m: Message, command: CommandObject) -> None:
         await m.answer(f"Заказов нет — в базе они живут {ORDER_DAYS} дн.")
         return
     for row in reversed(rows):  # oldest first, so the newest ends up at the bottom
-        payload, links = json.loads(row["payload"]), json.loads(row["links"])
-        mark = json.loads(row["pitched"]) if row["pitched"] else None
-        ban = _ban(payload)
-        await _send(
-            m.chat.id, m.message_thread_id or 0,
-            render(payload, links, mark, ban), _keyboard(row["id"], payload, links, mark, ban),
-        )
+        # As the admin's own card: their mark, the block, why a card nobody
+        # else got was held back, and where it went.
+        note = _reach(row["id"], json.loads(row["payload"]))
+        await _send(m.chat.id, m.message_thread_id or 0,
+                    *_card(row["id"], row, m.from_user.id, [note] if note else []))
+
+
+def _reach(order_id: int, payload: dict) -> str:
+    """/last's line on where a card went: how many users have it, how many
+    are still owed it, how many it was given up on — or that it matched
+    nobody. Nothing for a card held back on purpose: its banner says why."""
+    if not match.deliverable(payload):
+        return ""
+    reach = store.reach(order_id)
+    parts = [f"{label} {reach[key]}" for key, label in
+             (("sent", "получили"), ("queued", "в очереди"), ("lost", "⚠️ не доставлено"))
+             if reach[key]]
+    if not parts:
+        return "📭 <i>Никому не подошло</i>"
+    return "📤 " + " · ".join(parts)
 
 
 # A bare number is a Telegram sender id: the one platform whose authors are
@@ -2524,7 +2613,7 @@ def _list_parts(lines: list[str]) -> list[list[str]]:
 
 @dp.message(Command("list"))
 async def cmd_list(m: Message, command: CommandObject) -> None:
-    """One message per platform, then the topics and subscriptions.
+    """One message per platform, then how many users get cards.
 
     Twenty chats and fifty subreddits in one list buried each under the other;
     `/list reddit` shows that platform alone.
@@ -2560,18 +2649,211 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
                    if last else "")
             )
     if not wanted:
-        targets = store.list_targets()
-        messages.append(
-            f"<h3>Ветки ({len(targets)})</h3>"
-            + (_ul(
-                f"{html.escape(t['title'] or str(t['chat_id']))} · <code>{t['chat_id']}</code>"
-                + (f" · ветка {t['thread_id']}" if t["thread_id"] else "")
-                + (" · вакансии" if t["kind"] == "vacancies" else "")
-                for t in targets
-            ) or "<p>— пусто</p>")
-            + f"<p><b>Личные подписки:</b> {len(store.list_subscribers())}</p>"
-        )
+        messages.append(f"<p><b>Получают карточки:</b> {len(store.active_users())}</p>")
     # A message per platform, or more than one for a long list: three hundred
     # subreddits are two, and put above the chats they would bury them.
     for page in messages:
         await _answer_rich(m, page)
+
+
+# --- the owner's view: the users, a ban, a plan, a broadcast -------------------
+
+def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter]:
+    """How many of `people` chose each section, and each niche."""
+    sections: Counter = Counter()
+    chosen: Counter = Counter()
+    for user in people:
+        sections.update(user.settings.sections)
+        chosen.update(n.key for n in user.settings.chosen())
+    return sections, chosen
+
+
+@dp.message(Command("users"))
+async def cmd_users(m: Message) -> None:
+    """How many users there are, came and used the bot this week, in which
+    state; what the ones who get cards chose; the newest of them."""
+    if not await _admin_only(m):
+        return
+    today = store.day()
+    sections, chosen = _spread(store.active_users())
+    await m.answer(texts.users_html(
+        store.user_counts(store.day(1 - texts.WEEK), today), store.user_counts(today, today),
+        sections, chosen, store.latest_users(texts.LATEST_USERS)))
+
+
+async def _named(m: Message, command: CommandObject, name: str) -> users.User | None:
+    """The user an admin named after /<name>, by id or @username — or None,
+    with the answer that says why already given."""
+    words = (command.args or "").split()
+    if not words:
+        await m.answer(texts.user_usage(name))
+        return None
+    found = store.find_user(words[0])
+    if found is None:
+        await m.answer(texts.user_not_found(words[0]))
+    return found
+
+
+@dp.message(Command("user"))
+async def cmd_user(m: Message, command: CommandObject) -> None:
+    """One user: who, where they stand, their plan, since when and when last,
+    their settings, and the numbers /me shows them."""
+    if not await _admin_only(m):
+        return
+    if (user := await _named(m, command, "user")) is None:
+        return
+    today = store.day()
+    spans = [(days, store.user_numbers(user.id, store.day(1 - days), today))
+             for days in texts.ME_DAYS]
+    await m.answer(texts.user_html(user, spans, admin=user.id in ADMINS))
+
+
+@dp.message(Command("ban"))
+async def cmd_ban(m: Message, command: CommandObject) -> None:
+    """Close the bot to a user: no cards, no broadcast, «Доступ к боту закрыт»
+    to everything (account.Gate). Whatever is queued for them is dropped now,
+    not when its turn comes. An admin is refused: a ban does not hold them,
+    and saying it did would be a lie."""
+    if not await _admin_only(m):
+        return
+    if (user := await _named(m, command, "ban")) is None:
+        return
+    if user.id in ADMINS:
+        await m.answer(texts.ban_admin(user))
+        return
+    if not store.ban(user.id):
+        await m.answer(texts.already_banned(user))
+        return
+    dropped = store.outbox_skip(user.id)
+    _poke()  # the sender reads the queue again, without their rows
+    log.info("user %s banned by %s: %d queued message(s) dropped", user.id, m.from_user.id,
+             dropped)
+    await m.answer(texts.banned(user, dropped))
+    # A broadcast whose last rows were theirs is done now.
+    await _settled()
+
+
+@dp.message(Command("unban"))
+async def cmd_unban(m: Message, command: CommandObject) -> None:
+    """Lift a ban: the bot answers them again, and cards come by their
+    settings from the next order on — what was dropped stays dropped."""
+    if not await _admin_only(m):
+        return
+    if (user := await _named(m, command, "unban")) is None:
+        return
+    if not store.ban(user.id, False):
+        await m.answer(texts.not_banned(user))
+        return
+    log.info("user %s unbanned by %s", user.id, m.from_user.id)
+    await m.answer(texts.unbanned(user))
+
+
+@dp.message(Command("plan"))
+async def cmd_plan(m: Message, command: CommandObject) -> None:
+    """A user's plan, shown or set — the groundwork of a paid one. Only a
+    plan users.plans() names is set, and what it allows is users.allows'
+    alone: nothing here reads the name."""
+    if not await _admin_only(m):
+        return
+    words = (command.args or "").split()
+    if not words:
+        await m.answer(texts.PLAN_USAGE)
+        return
+    if len(words) > 1 and words[1].lower() not in users.plans():
+        await m.answer(texts.plan_unknown(words[1]))
+        return
+    if (user := store.find_user(words[0])) is None:
+        await m.answer(texts.user_not_found(words[0]))
+        return
+    if len(words) == 1:
+        await m.answer(texts.plan_shown(user))
+        return
+    plan = words[1].lower()
+    changed = store.set_plan(user.id, plan)
+    if changed:
+        log.info("user %s: plan %s -> %s, by %s", user.id, user.plan, plan, m.from_user.id)
+    await m.answer(texts.plan_set(user, plan, changed))
+
+
+# Callback data of the broadcast preview's buttons: `bc:<broadcast id>:<1 to
+# send, 0 to cancel>`. The text is in `broadcasts`, never on the button — it
+# is far past 64 bytes — so a tap after a restart still finds it.
+BROADCAST = "bc:"
+# The command in front of the text, as the message's HTML spells it.
+_BROADCAST_HEAD = re.compile(r"^/broadcast(?:@\w+)?\s*", re.IGNORECASE)
+
+
+@dp.message(Command("broadcast"))
+async def cmd_broadcast(m: Message, command: CommandObject) -> None:
+    """`/broadcast <text>`: the text kept as a draft and shown back exactly as
+    every reader will get it — its bold, italics and links too — with
+    «Отправить» and «Отмена». Nothing goes before «Отправить»."""
+    if not await _admin_only(m):
+        return
+    plain = (command.args or "").strip()
+    if not plain:
+        await m.answer(texts.BROADCAST_USAGE)
+        return
+    if len(plain) > texts.BROADCAST_CHARS:
+        await m.answer(texts.broadcast_too_long(len(plain)))
+        return
+    text = _BROADCAST_HEAD.sub("", m.html_text, count=1).strip()
+    broadcast_id = store.broadcast_draft(m.from_user.id, text)
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=texts.BROADCAST_SEND, style=ButtonStyle.PRIMARY,
+                             callback_data=f"{BROADCAST}{broadcast_id}:1"),
+        InlineKeyboardButton(text=texts.BROADCAST_CANCEL,
+                             callback_data=f"{BROADCAST}{broadcast_id}:0"),
+    ]])
+    await m.answer(texts.broadcast_preview(text, len(store.audience())), reply_markup=markup,
+                   link_preview_options=NO_PREVIEW)
+
+
+@dp.callback_query(F.data.startswith(BROADCAST))
+async def cb_broadcast(q: CallbackQuery) -> None:
+    """«Отправить» or «Отмена» under a preview. Admins only. «Отправить»
+    queues the text in the outbox for every user who takes messages
+    (store.audience, as they are at the tap), at OUTBOX_BULK: cards go first
+    and the broadcast in the room they leave, at Telegram's pace. A second
+    tap, on this copy or after a restart, sends nothing twice: the draft is
+    sent once (store.broadcast_send)."""
+    if q.from_user.id not in ADMINS:
+        await _answer(q, texts.BROADCAST_ADMINS, alert=True)
+        return
+    ref = _INTENT_REF.fullmatch(q.data.removeprefix(BROADCAST))
+    row = store.broadcast(int(ref[1])) if ref else None
+    if row is None:
+        await _answer(q, texts.BROADCAST_GONE, alert=True)
+        return
+    broadcast_id, chat = row["id"], q.message.chat.id if q.message else q.from_user.id
+    if row["state"] != "draft":
+        await _answer(q, texts.broadcast_state(broadcast_id, row["state"]))
+    elif ref[2] == "0":
+        store.broadcast_cancel(broadcast_id)
+        await _answer(q, texts.BROADCAST_CANCELLED)
+        await _send(chat, 0, texts.BROADCAST_CANCELLED)
+    else:
+        readers = store.audience()
+        if cfg.dry_run:
+            store.broadcast_send(broadcast_id, [])
+            log.info("[dry-run] would broadcast #%s to %d user(s):\n%s\n", broadcast_id,
+                     len(readers), row["text"])
+            said = texts.BROADCAST_DRY
+        else:
+            queued = store.broadcast_send(broadcast_id, readers)
+            _poke()
+            if queued:
+                log.info("broadcast #%s by %s queued for %d user(s)", broadcast_id,
+                         q.from_user.id, queued)
+            said = (texts.broadcast_queued(broadcast_id, queued) if queued
+                    else texts.BROADCAST_NOBODY if queued == 0
+                    else texts.broadcast_state(broadcast_id, "sending"))
+        await _answer(q)
+        await _send(chat, 0, said)
+    # The preview's buttons have done their work, whichever it was.
+    if q.message:
+        try:
+            await bot.edit_message_reply_markup(chat_id=chat, message_id=q.message.message_id,
+                                                reply_markup=None)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            log.debug("broadcast #%s: the preview's buttons stay", broadcast_id)

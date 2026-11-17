@@ -1,0 +1,68 @@
+# delivery/
+
+`telegram.py` is the bot and the only output: every card, command answer,
+alert, recap and broadcast goes out through it, and the owner's commands —
+`/users`, `/user`, `/ban`, `/unban`, `/plan`, `/broadcast` — are at its end. `account.py` is the users' side of it —
+`/start` and the setup, `/settings`, `/me`, `/pause`, `/resume`, `/stop`, the gate
+that turns a banned user away, the old subscribers' invitation — on a router
+`telegram.py` includes, and imports nothing of `telegram.py`; `texts.py` is
+every word a user reads; `outbox.py` sends whatever is owed to users out of
+the `outbox` table, at Telegram's pace (`SEND_RATE`). The core reaches the bot only through the hooks in
+`core/notify.py` (`deliver`, `alert`), which `__main__._wire`
+fills in; nothing in `core/` imports this package. Commands,
+buttons, `/status` and the logs are in [bot.md](../../../docs/bot.md),
+`/stats` and the recap in [stats.md](../../../docs/stats.md), and what a card
+says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
+
+## Before editing
+
+- **Everything the bot says is in Russian:** cards, buttons, command answers,
+  alerts, the recap, the command menu's descriptions. Code, comments and log
+  lines stay in English. What a user reads — the setup and settings screens,
+  their buttons and answers, `/help`, the menu — is written in `texts.py` and
+  nowhere else, so it can be read and reworded together; niches and countries
+  are named from their catalogs, never there.
+- **Rich messages fall back to plain text.** `/status`, `/llm`, `/list`,
+  `/blocked`, `/mail`, `/help` and every `/stats` message go through
+  `_send_rich` (`sendRichMessage`); when Telegram refuses one, the same lines
+  go out as escaped, paged plain text. A new rich message uses it too, and its
+  numbers have to survive the fallback.
+- **Admin or anyone.** An admin command opens with `_admin_only(m)`, which
+  tells a non-admin so instead of staying silent; admins are `ADMIN_IDS`. The
+  menu and `/help` are built from `PUBLIC_COMMANDS` and `ADMIN_COMMANDS`, and
+  admin commands are published only to each admin's own chat, never to a
+  group. A new command goes into one of the two and into the Commands table
+  in bot.md, with who may use it.
+- **Cards go to the users who get cards** (`store.active_users`: set up, not
+  paused, stopped, banned or unreachable) and whose settings the post matches
+  (`core/match.py`), decided in `_destinations` and nowhere else; there are
+  no group feeds.
+- **Nothing is sent to many users but through the outbox.** `deliver` queues
+  (`store.outbox_add`, then `_poke`); `outbox.Sender` sends, drawing a card
+  for its reader when its turn comes (`_send_row`). Anything else for many
+  users is a batch of body rows at `store.OUTBOX_BULK` — `/broadcast`'s is
+  `store.broadcast_send`, which queues and marks it sent in one transaction,
+  and `_settled` reports it once the outbox has none of it left; the old
+  subscribers' invitation is `store.invite_queue`, the same way. Never a
+  loop of `_send` over users: it knows neither Telegram's limits nor a
+  restart. **Alerts, the recap and a broadcast's report go to the admins
+  only,** and a failed alert is logged rather than raised. A user who
+  blocked the bot is marked unreachable and counted, never alerted.
+- **A settings button carries what it offers too** (`u:<w|e>:<verb>:<args>`),
+  under 64 bytes, and nothing about a walk lives in memory: every screen is
+  drawn from the store, so a tap after a restart works. Every tap is answered.
+  A new handler for buttons goes before `_leftovers`, the catch-all router.
+- **A plan is never checked by name**: `users.allows(user.plan)` says what it
+  allows.
+- **`DRY_RUN`:** cards, card edits, the recap, alerts, a broadcast and the
+  old subscribers' invitation go to the log instead of Telegram; commands and
+  the settings screens still answer.
+- **A card is its reader's:** `render` draws it in one place, `_card` for one
+  viewer — their own «Отписал» (`store.marks`), and on an admin's card «Блок»
+  and what only admins see. A tap redraws the tapped copy, and a block the
+  admins' copies; nothing edits every copy of a card, and a repost edits none.
+- **A card button carries what it offers** (`pitch:<id>:1` or `:0`,
+  `ban:<id>:1` or `:0`), not a toggle, so a tap on a stale copy only brings
+  that copy up to date.
+- **Nothing secret in a message:** `/status` says whether a secret is set,
+  never its value.

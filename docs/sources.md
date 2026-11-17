@@ -1,0 +1,87 @@
+# Sources and the Telegram reader
+
+## Sources
+
+A source is a package under `src/tgparser/sources/<name>/` whose `adapter`
+module exposes `build()`. The object it returns needs four things:
+
+```python
+class MySource:
+    name = "mysource"
+    def validate(self) -> None: ...          # fail fast on bad configuration
+    def titles(self) -> dict[str, str]: ...  # {Post.source: readable name}
+    async def run(self, sink) -> None: ...   # read forever, sink(post) each one
+```
+
+`run` hands every post to `sink` as a `core.models.Post`:
+
+| Field | Meaning |
+|---|---|
+| `source` | the feed, not the platform: `telegram:-1001234567890`, `reddit:forhire` |
+| `external_id` | the platform's own id for the post, unique within `source` |
+| `text`, `url`, `author`, `created_at` | the post itself |
+| `context` | preceding messages, for stage 2. Empty where a platform has none |
+| `about` | where it was posted — an HN thread's title, a forum board — shown to stage 2 as the setting, and never accepted as the `evidence` quote |
+| `raw` | the platform's payload, kept for debugging. Core never reads it |
+| `author_id` | who wrote it, as the platform tells people apart — Telegram's numeric sender id, the handle where that is the id. What [«Блок»](bot.md#блок-authors-whose-posts-are-not-read) is keyed by (`author_key`, `<platform>:<author_id>`); `None` where nobody can be told apart, and the card has no «Блок» |
+
+The sink returns `False` when that `(source, external_id)` has been handled
+before, and is the only place the claim ledger is written — so dedup is not
+something a new platform can get subtly wrong. A post by a blocked author is
+claimed there and never queued. Two optional methods,
+`describe()` and `legend()`, contribute that platform's message in `/list`, and `vitals()` adds
+lines under the source's own entry in `/status`. Two more, `add(ref)` and
+`drop(ref)`, wire up `/add` and `/remove` for a platform whose feeds are managed
+from the bot; with several of those, `owns(ref)` says which arguments are whose
+(`registry.owner`), and the one without it — Telegram — takes the rest.
+
+Adding a platform is that package plus its name in `SOURCES`. The core never
+names one: `registry.load` resolves adapters by import at startup, and the test
+suite asserts that nothing under `core/` imports a platform SDK.
+
+Each source runs under `registry.supervise`, which restarts it on its own with
+backoff from 5s to 5 min. An expired Telegram session or a Reddit outage takes
+down that adapter and nothing else — before, any unhandled exception killed the
+process and `Restart=always` was the retry loop.
+
+## Reading modes (Telegram)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TG_API_ID`, `TG_API_HASH` | — | the reader account's app credentials, from my.telegram.org |
+| `TG_SESSION` | — | the reader's session string, minted by `scripts/login.py` |
+| `POLL_INTERVAL` | `75` | seconds between polls of the `🕓` chats |
+| `SWEEP_INTERVAL` | `180` | seconds between sweeps of the `⚡` chats, for what the live stream missed |
+| `MAX_JOINS_PER_DAY` | `3` | joins a day, so the account does not look like a spammer |
+
+A chat is probed when added. Publicly readable chats are polled on a timer
+and the account never joins them (`🕓`). Chats that require membership are
+joined and consumed from the live update stream (`⚡`), with a periodic sweep
+covering disconnects. Private invite links are always `⚡` and count against
+`MAX_JOINS_PER_DAY`; if the account is already a member, no join happens and
+the quota is untouched.
+
+The cursor of a chat moves past every message read, text or not. It used to
+move only on a new message with text, so a hundred pictures or join notices in
+a row — one poll's worth — held it in place for good: every poll read the same
+hundred, and nothing after them was ever read.
+
+`/remove` matches the stored list first — by id, `@username`, or title — so a
+chat that was deleted or that kicked the account can still be removed. Only if
+nothing matches does it resolve the reference over the network. `/list` prints
+each source's id for exactly that reason.
+
+## Why Telegram sources store an access_hash
+
+Telegram addresses a channel by `(id, access_hash)`, and Telethon can only turn
+a bare id into the pair through its session entity cache. `TG_SESSION` is read
+from the environment and never written back, so that cache starts empty on every
+restart — a source added in one run became unresolvable in the next, and the
+`ValueError` it raised is not an `RPCError`, so it escaped the poll loop and
+killed the whole process.
+
+So `sources.access_hash` is stored when a source is added, and the peer is
+rebuilt from the table instead of the session. Rows written before that column
+existed show `⚠️` in `/list` and fall back to their username; re-run `/add` on
+them to store the hash. A source that still cannot be resolved is now logged and
+skipped rather than taking the process down with it.

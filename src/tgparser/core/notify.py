@@ -1,6 +1,6 @@
 """Where the core hands finished work to the outside world.
 
-Three functions, filled in by __main__ with the delivery channel's own. The
+Two functions, filled in by __main__ with the delivery channel's own. The
 core calls them and never imports the channel, which is what keeps aiogram out
 of everything upstream of it — and lets the tests swap a list for a bot.
 
@@ -28,9 +28,7 @@ async def _unwired(*args: object, **kwargs: object) -> None:
     )
 
 
-# Send the card for a new order.
+# Send the card for a new order to the users it matches.
 deliver: Callable[[int, dict, list[str]], Awaitable[None]] = _unwired
-# Rewrite an already-sent card, because a repost added a link to it.
-refresh: Callable[[int, dict, list[str]], Awaitable[None]] = _unwired
 # Operational trouble, to the operators only — never to an order feed.
 alert: Callable[[str], Awaitable[None]] = _unwired

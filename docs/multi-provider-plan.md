@@ -1,6 +1,8 @@
 # План: бесплатные провайдеры, платный OpenRouter в резерве
 
-Статус: реализовано в этой ветке, кроме замеров на живом NIM: этап 0 и этап 6 — ваши, с ключом. Как это работает, описано в README, раздел [Models and providers](../README.md#models-and-providers). Этот файл фиксирует решения, этапы и открытые вопросы.
+> Design history of the team's feed: the score, the drafts and the team profile it mentions were removed — the product now is in [docs/product/](product/).
+
+Статус: реализовано в этой ветке, кроме замеров на живом NIM: этап 0 и этап 6 — ваши, с ключом. Как это работает, описано в README, раздел [Models and providers](llm.md#models-and-providers). Этот файл фиксирует решения, этапы и открытые вопросы.
 
 ## Задача
 

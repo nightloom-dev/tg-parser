@@ -1,0 +1,277 @@
+# Operations
+
+## Setup details beyond the basics
+
+`DRY_RUN=1` (any value but empty, `0` or `false`) is shadow mode: everything is
+read, judged and stored, but cards, card edits, the recap and alerts go to the
+log instead of Telegram. Commands still answer, and `/status` shows it on top.
+
+The models are `MODEL_CHEAP` and `MODEL_SMART`, one for each stage. Each is
+one model on `LLM_BASE_URL`, as it always was, or a
+chain of free models with a paid one behind them — see
+[models and providers](llm.md#models-and-providers). Before trusting a new model with
+the posts, `scripts/llmprobe.py` tries it.
+
+> **Upgrading from the Telegram-only version:** the first start migrates the
+> `seen` and `stats` tables from Telegram-shaped keys to `(source,
+> external_id)`, carrying every existing row over. Nothing is replayed into the
+> feed and yesterday's numbers survive. It runs once, automatically — but take a
+> copy of the database first, as with any migration.
+
+> **An `.env` from the team's feed** may still set `SCORE_TIERS`, `SCORE_MIN`,
+> `SCORE_TIMEOUT`, `MODEL_SCORE`, `VACANCY_CHECK`, `REPLY_TIERS`,
+> `REPLY_TIMEOUT`, `REPLY_MAX_CHARS`, `MODEL_REPLY`, `PROFILE_DIR`,
+> `LLM_HEDGE_AFTER` or `DROP_REASONS` (every reject reason is dropped now, and
+> a vacancy is a section of the feed, not a reason). Nothing reads them any
+> more (`config.REMOVED`): the start
+> logs one warning naming the ones it found, rather than stop over lines that
+> do nothing, and they can be taken out at leisure.
+
+## Deployment
+
+`deploy/tgparser.service.in` is a template, not a unit: `scripts/deploy.sh`
+renders `@WORKDIR@`, `@UV@` and `@HOME@` out of the checkout it is run from and
+installs the result. Nothing is copied by hand and nothing needs editing when
+the checkout does not live where the repo guessed, so first run and every run
+after it are the same command on the VPS:
+
+```bash
+./scripts/deploy.sh
+```
+
+It pulls, `uv sync --frozen`s, runs the self-check, reinstalls the unit and
+`daemon-reload`s **only if the rendered unit changed**, restarts — a
+graceful stop, which lets the cards in the air land first ([the
+outbox](bot.md#users-setup-settings-and-who-gets-cards)) — and waits three seconds
+to confirm the process stayed up — a bad `.env` otherwise hides
+behind `Restart=always`. A failing self-check aborts before anything is
+restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
+deploy a second instance under another unit name, or `SKIP_PULL=1` to redeploy
+the working tree as it stands without fetching.
+
+Those three paths are rendered rather than written into the repo because each
+one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
+that is not there resolves the default relative `DB_PATH` beside a database that
+does not exist, so the bot starts clean and simply never finds anything; a
+missing `EnvironmentFile`, or an `ExecStart` naming a `uv` that was installed
+somewhere else, makes systemd refuse to spawn the process at all — which under
+`Restart=always` is an invisible loop of ten-second failures rather than a
+crash anybody notices.
+
+The repo is private, so `git pull` asks for credentials. The script leaves that
+to git itself: run by hand, git prompts for the username and token, hides the
+input, and stores nothing. Bake the username into the remote once to be asked
+for the token only:
+
+```bash
+git remote set-url origin https://nightloom-dev@github.com/nightloom-dev/tg-parser.git
+```
+
+The password prompt wants a personal access token (classic with `repo`, or
+fine-grained with `Contents: Read-only`), not the account password.
+
+### Continuous deployment
+
+Every push to `main` deploys itself: `.github/workflows/deploy.yml` sshes into
+the VPS and runs `./scripts/deploy.sh` there. The script's output is the run's
+log and its exit code the run's colour, so a failed self-check or a bot that did
+not stay up is a red run and an email, not something found a day later. The
+Actions tab can start a run by hand (`workflow_dispatch`) to redeploy without a
+new commit. Runs never overlap: a push that lands mid-deploy waits for it.
+
+Nobody is at a terminal during those runs, so the token prompt above is off and
+the pull has to authenticate by itself. A read-only deploy key does that, and is
+the safer credential to leave on the box:
+
+```bash
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/tgparser_deploy -C tgparser-vps
+git remote set-url origin git@github.com:nightloom-dev/tg-parser.git
+git config core.sshCommand "ssh -i ~/.ssh/tgparser_deploy -o IdentitiesOnly=yes"
+```
+
+Add the public key under the repo's Settings → Deploy keys **without** write
+access, then run `./scripts/deploy.sh` once by hand: the first pull is where ssh
+asks to trust github.com's host key, and with nobody at the terminal later it
+would refuse instead. Never put a token in `.env`: that file is loaded into the
+bot process wholesale via `EnvironmentFile`, and a classic PAT grants write
+access to every repository you own.
+
+The runner gets in with a second key, generated anywhere and good for nothing
+but a deploy:
+
+```bash
+ssh-keygen -t ed25519 -N '' -f gha_deploy -C github-actions
+```
+
+Its public half goes into the deploying user's `~/.ssh/authorized_keys` on the
+VPS, pinned to the script:
+
+```
+command="/path/to/tg-parser/scripts/deploy.sh",restrict ssh-ed25519 AAAA... github-actions
+```
+
+`command=` runs the deploy whatever the client asks for, and `restrict` turns off
+the shell, forwarding and the pty, so a key leaked out of GitHub can redeploy
+`main` and do nothing else. The private half and the rest go into the repo's
+Settings → Secrets and variables → Actions:
+
+```bash
+gh secret set VPS_SSH_KEY < gha_deploy
+gh secret set VPS_HOST --body <host>
+gh secret set VPS_USER --body <user>
+gh secret set VPS_KNOWN_HOSTS --body "$(ssh-keyscan -p <port> <host>)"
+gh secret set VPS_PORT --body <port>   # only when sshd is not on 22
+```
+
+`VPS_KNOWN_HOSTS` pins the VPS's host key, so the runner refuses anything else
+that answers on that address — scan it from a machine that already trusts the
+VPS. Delete `gha_deploy` once it is stored. sshd has to accept the runner from
+anywhere, since GitHub's runners do not have fixed addresses.
+
+The script `sudo`s to install the unit and restart the service, and over ssh
+there is nothing to type a password into: deploy as root, or give the deploying
+user `NOPASSWD` for `systemctl`, `install` and `journalctl`. `install` as root
+writes any file, so the second is root-equivalent too — it only saves the key
+from being root's.
+
+## The journal
+
+The queue forgets a post the moment it has a verdict, and `stats` keeps only
+numbers. So until the journal, a post stage 1 threw away left nothing behind —
+not its text, not which model said no, not under which prompt — and an order
+lost to a gate could only be found by going back to the chat by hand.
+
+The `journal` table keeps one row per post, whatever became of it:
+
+| Column | What it holds |
+|---|---|
+| `outcome` | where it ended: see below |
+| `reason` | stage 2's reject, or why a source skipped it |
+| `post` | the post: text, link, author, time, `about` — without the platform's raw payload, and without its context, which is other posts' rows |
+| `stage1` | the model that answered, the prompt's version, which batch, its size and the post's place in it; `fallback` when stage 1 could not answer and passed the batch through, `struck_out` when it kept failing on this post alone |
+| `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `section`, `reject`, the verbatim `evidence` (`dev_evidence` in older rows), the tier and the fields |
+| `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
+| `score`, `reply` | older rows only: what an older version asked a model about a new order after stage 2. Nothing is asked after stage 2 now, and nothing is written here |
+| `card` | where the card went: how many DMs have it (`topics`, the group feeds an older version posted into, is always 0 now), `held` when it was sent to nobody on purpose (`doubtful`: tier B), and `dry_run`. `order` says the order was stored; none of either and no `held` is a card nobody saw |
+| `tries`, `note` | attempts without a verdict, and the last error |
+
+| Outcome | Meaning |
+|---|---|
+| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`; the media type in `note`, and `album:<id>` for a picture whose caption may sit on another message of its album), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post too old to be new (`too_old`, `before_added`). Once per post, and never for one the claim ledger shows was read |
+| `queued`, `passed` | waiting for stage 1, or through it and waiting for stage 2 |
+| `stage1` | stage 1 said no |
+| `not_order` | stage 2: nobody offering work at all |
+| `rejected` | stage 2: a reject reason (`reason`); in older rows also `title_only`, a staff vacancy that was only a title |
+| `empty` | older rows only: stage 2 called it an order and filled in nothing to identify it by, and the post was dropped. Such a post is an `order` (or a `dup`) now, its card made of its own text, and `note` says so |
+| `unparsed` | stage 2 struck out on it; still tried every 6 hours |
+| `dup` | folded into an order already sent |
+| `order` | a new order; `order_id`, and the tier in `stage2` |
+| `hidden` | older rows only: a new order an older version's filter stored with no card; why in `note` |
+| `blocked` | its author was blocked with «Блок» or `/block`: stopped at the sink, or dropped on its way through the pipeline; the key in `note` |
+| `gave_up`, `unreadable` | a week in the queue without a verdict, or a queued row that could not be read back |
+
+A post handed to the pipeline ends in one of `stage1` … `unreadable` (`blocked` among them), or is
+still in `pending`; the self-check holds the pipeline to that through a
+provider that fails at random and three restarts. The prompt's version is a
+hash of its text, so the same post read before and after an edit says what
+the edit did; the `prompts` table keeps the text behind every version a model
+has answered under — an older stage 1's depended on `DROP_REASONS`, and the
+catalog of niches is written into stage 2's, so the repo alone cannot say. Rows are kept `JOURNAL_DAYS` (14) after their last write — a
+claim is kept 7 — and `0` keeps none; a row is never swept while its post is
+still queued. A write the database will not take is logged and costs the post
+nothing.
+
+`scripts/dump_all.py` writes the whole of it to `journal.jsonl`, the prompts
+to `prompts.json`, and with `--hn`, `--mail` and `--reddit` checks those
+feeds the way it checks every chat: each post the platform shows now, with
+what production did with it — `missed` is one nobody read (the script's
+docstring has the rest). On the box,
+`sqlite3 tgparser.db "SELECT outcome, reason, COUNT(*) FROM journal GROUP BY 1, 2"`
+is the funnel with names on it.
+
+## Testing the gates
+
+`scripts/eval.py` measures what the journal can only show after the fact: how
+many real orders the gates let through. It reads a labelled set — capture rows,
+or rows of `journal.jsonl`, with a `label`: `order`, `vacancy`, `not_order`,
+`doubtful`, or the stage-2 reason a post should be turned away with — and asks each stage about
+every labelled row, so a stage-1 miss does not hide what stage 2 would have
+said. A row without a label is context: a chat capture can be labelled here
+and there and keep its conversation.
+
+```bash
+uv run python scripts/eval.py evals/hard_cases.jsonl
+uv run python scripts/eval.py evals/*.jsonl --each-model --runs 3 -o report.json
+```
+
+It prints, per configuration, the orders through stage 1, through stage 2 and
+end to end, the non-orders let through, the reject reasons that matched, the
+cards filed in the niche their row names, and every lost order with the stage
+and model that lost it. A call that errs or
+times out (`--deadline`), and a stage-1 batch the model never answered, are no
+verdict and counted apart — they say nothing about the prompt. `--each-model`
+asks each link of the chains on its own, since in production whichever is up
+answers; `--runs` repeats it and flags the posts whose verdict moves;
+`--shuffle SEED` reorders the stage-1 batches, each post keeping its context;
+`--min-recall 0.95` exits 1 below that, or when nothing could be measured, for
+holding a prompt edit to a number. A row is labelled `order`, `vacancy`,
+`not_order`, `doubtful` or one of stage 2's reasons. A `doubtful` row is an
+offer of work with nothing to quote but its role («need a web developer,
+paid»): stage 2 leaves it in tier B, which reaches nobody, so no card is
+expected and a tier-A card is counted as a non-order let through. An `order` and a `vacancy` are
+expected as a card of their own kind — an order read as a vacancy, or the
+other way round, is a miss, since it reaches the wrong readers; a vacancy
+whose post is `title_only` is expected as a card too. A tier-B card counts as
+no delivery, since the bot sends it to nobody: an `order` read as doubtful is
+a miss, and a reason is expected to get no card. An `order` or a `vacancy`
+may also carry `niche`, the catalog key of its niche or a list of them: a card
+counts as rightly filed when stage 2 put it in every one, another niche besides
+being no fault, and a key the catalog lacks stops the run. A LinkedIn row
+written before posts carried that key is read as `title_only` all the same
+(`capture.posts`), so a week's journal replays the way the bot reads it now,
+and a row of `dump_all.py`'s `mail.jsonl` for a letter that made no post — a
+source and a verdict, no `external_id` — is skipped, so the file replays whole,
+down to `replay.py`'s table of verdicts at the end.
+`tests/test_eval.py` loads the seed set the way a run does, so a label the run
+would refuse is caught by the self-check, and checks that the set still has an
+order and a vacancy in every niche.
+What an answer means for delivery is read through `pipeline.stage_2_outcome`,
+the same function the pipeline uses.
+
+`evals/hard_cases.jsonl` is a seed: the edge cases the gates are most likely
+to get wrong — an order at the end of a long post, past stage 1's 1500
+characters; one split across two messages; automation for a team outside the niches;
+project work paid monthly; a digest with one real order in it; design and video
+orders and vacancies in Russian and English, a paid test task among them; a
+job board's post of one opening, which ends with the board's own line; an
+order whose task models quote in another case than the post has it; and
+what no feed carries — SMM and copywriting, a designer's and an editor's
+self-promo, a course on editing, a free test task, work for a portfolio or for
+equity, a post whose work is already taken — each with a `note` on why it is
+labelled so. Real ones belong next to it: the orders the
+journal shows as rejected, once somebody has read them.
+
+## Tests
+
+```bash
+uv run python test_pipeline.py              # every check: the gate
+uv run python test_pipeline.py dedup        # only checks whose name or module contains "dedup"
+uv run python test_pipeline.py test_hn.py   # one module
+```
+
+`test_pipeline.py` is only the runner: it sets the environment up (a fake bot
+token, an in-memory database, no provider keys) before anything imports the
+project, then collects every `test_*` from the `tests/test_<area>.py` modules
+and runs them sorted by name across all of them — the order they always ran
+in, since they share one database and some read what an earlier one left.
+Shared fakes and fixtures live in `tests/helpers.py`. Two checks with the same
+name in different modules stop the run before it starts, and so does an
+`async def` check, which the runner would otherwise count as passed without
+running it. A filtered run is a shortcut while working; only the full run is
+the gate, since a check run alone can miss the state it relies on
+(`test_overlap_prefilter_is_what_actually_separates_orders` needs the dedup
+checks before it). The modules refuse to be imported against anything but an
+in-memory database.
+
+GitHub Actions runs it on every push and pull request (`.github/workflows/test.yml`);
+the deploy runs it again on the VPS before it restarts anything.
