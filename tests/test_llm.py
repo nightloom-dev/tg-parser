@@ -68,6 +68,18 @@ def test_tier_needs_a_quote_from_the_text():
     ) == "a", "an unknown reason is not a reason"
 
 
+def test_stage_2_says_a_job_board_s_single_opening_is_no_ad():
+    """A board's post of one real vacancy ends with the board's own line —
+    «Register for free at … for more remote opportunities» — and
+    minimax-m3.1-flash read that line as the ad: 51 of the 61 r/remotearmy
+    posts of a week it was given, real openings with an employer and a salary,
+    turned away. The reason's own words in the prompt now say the opening is
+    what is judged."""
+    start = llm.PARSE_PROMPT.index('"ad"')
+    ad = llm.PARSE_PROMPT[start:llm.PARSE_PROMPT.index('"self_promo"', start)]
+    assert "job board's post of one opening" in ad and "not the board's line" in ad, ad
+
+
 def test_a_quote_with_other_word_endings_is_still_a_quote():
     """Models quote a Russian or Ukrainian phrase in the nominative — «проработка
     материалов» out of «на проработку материалов» — and the exact check sent

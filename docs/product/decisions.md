@@ -534,3 +534,12 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   prompt rules a bare role out as a quote and such a listing has nothing
   else, so every real model left it in tier B, which since M4 reaches nobody:
   both listings of the kind in `evals/hard_cases.jsonl` were lost that way.
+- **A job board's post of one opening is that opening, not an ad** (`ad` in
+  stage 2's prompt), whatever line of the board's own it ends with. — Boards
+  such as r/remotearmy post each vacancy with its employer, its salary and a
+  link to apply, and close with «Register for free at … for more remote
+  opportunities». minimax-m3.1-flash, second in the production chain, read
+  that closing line as the post and turned away 51 of the 61 such posts of a
+  week it was given; nemotron-3.5-super let 39 of its 40 through. The board's
+  line sells the reader nothing, and the opening is what a freelancer looking
+  for work would want.

@@ -144,7 +144,10 @@ or editing their videos.
 video course too), a service offer, a roundup of other channels, an affiliate or \
 referral post, and mass recruiting for AI-training, data-annotation or "remote \
 tasks" platforms, whatever role it names ("Python developers wanted for AI \
-Training, $50/hr").
+Training, $50/hr"). A job board's post of one opening — its employer, its role, \
+the pay or a link to apply — is that opening, however it ends ("Register for \
+free at … for more remote opportunities", "больше вакансий в нашем канале"): \
+judge the opening, not the board's line.
   "self_promo" — a freelancer, designer, video editor or studio advertising \
 themselves, their services or their portfolio, or a CV.
   "digest"     — several unrelated openings or offers from different employers \

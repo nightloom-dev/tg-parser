@@ -25,7 +25,7 @@ shows, it returns:
   | Reason | What it catches |
   |---|---|
   | `not_niche` | work in none of the three niches: SMM, ads, copywriting, SEO, marketing, mass-mailing, marketplace managers, support, sales — but building an automation *for* any of those (n8n, Make, Zapier) is development, and making their visuals or editing their videos is design or video |
-  | `ad` | course, school or channel promos (a design or video course too), service offers, affiliate posts, and mass recruiting for AI-training, data-annotation or "remote tasks" platforms, whatever role it names |
+  | `ad` | course, school or channel promos (a design or video course too), service offers, affiliate posts, and mass recruiting for AI-training, data-annotation or "remote tasks" platforms, whatever role it names. Not a job board's post of one opening — its employer, its role, the pay or a link to apply — however it ends ("Register for free at … for more remote opportunities"): the opening is judged, not the board's line |
   | `self_promo` | a freelancer, designer, video editor or studio advertising themselves or their portfolio, or a CV |
   | `digest` | several unrelated openings from different employers or clients in one post — not one order. One company hiring for several roles is not a digest |
   | `no_task` | money and urgency but no stated kind of work: the classic bait. A post that names the role or the work it hires for is not bait however short it is |
