@@ -155,8 +155,10 @@ post](pipeline.md#who-gets-a-post).
 **The first cards.** Once a user presses «Готово» (`account.after_setup`,
 `telegram._sample`), they are sent the newest five posts of the last 24
 hours that match their settings, oldest first, under one line —
-«🗂 Для начала — 5 постов за последние сутки под твои настройки» — or, with
-none, a line saying new ones will come here. A post they have or are owed
+«👇 Вот что подошло бы тебе за последние сутки — 5 объявлений. Дальше буду
+присылать новые сразу, как появятся.» — or, with none, a line saying so,
+that new ones will come at once, and that more niches or a lower minimum
+budget in `/settings` bring more. A post they have or are owed
 already, or whose author is blocked, is left out. It goes through the
 outbox, a batch of its own, so it takes turns with the orders coming in;
 under `DRY_RUN` it is logged.

@@ -593,7 +593,9 @@ def test_a_user_who_has_just_set_up_gets_the_last_day_s_posts_for_them():
         try:
             asyncio.run(bot._sample(store.user(reader)))
             took = [text for chat, text, _ in flush() if chat == reader]
-            assert took[0] == texts.sample_head(5) and "5 постов за последние сутки" in took[0]
+            assert took[0] == texts.sample_head(5) and "сутки — 5 объявлений." in took[0]
+            assert "— 1 объявление." in texts.sample_head(1) and \
+                "— 3 объявления." in texts.sample_head(3), "counted in Russian"
             titles = [text.split("</b>")[0].removeprefix("<b>") for text in took[1:]]
             assert titles == [f"Логотип {i}" for i in range(2, 7)], \
                 "the newest five it does not have, oldest first"
@@ -612,6 +614,7 @@ def test_a_user_who_has_just_set_up_gets_the_last_day_s_posts_for_them():
                 asyncio.run(bot._sample(store.user(reader)))
             assert [t for c, t, _ in flush() if c == reader] == [texts.SAMPLE_NONE], \
                 "nothing in the last day is said, in one line"
+            assert "/settings" in texts.SAMPLE_NONE, "with where to get more"
             with patched(cfg, "dry_run", True):
                 asyncio.run(bot._sample(store.user(reader)))
             assert store.conn().execute("SELECT COUNT(*) FROM outbox WHERE chat_id = ?",
