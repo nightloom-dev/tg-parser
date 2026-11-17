@@ -144,9 +144,6 @@ MARKETS_BODY = ("Отметь страну — и я не буду присыл�
 # Named as the button is, so the two never drift apart.
 MARKETS_NONE = f"Исключать никого не нужно — жми «{NEXT}»."
 
-# Under a screen opened from /settings, where there is no «Дальше» to press.
-SAVED_AT_ONCE = "<i>Изменения сохраняются сразу.</i>"
-
 SUMMARY_HEAD = "<b>Почти готово! Проверь:</b>"
 SUMMARY_ASK = "Всё верно? Жми «Готово» — и я начну присылать подходящее."
 

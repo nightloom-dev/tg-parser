@@ -85,10 +85,11 @@ the summary. «Дальше» past a question with nothing chosen is answered «
 **`/settings`** shows the user's settings and a menu: «🗂 Разделы», «🧩 Ниши»,
 «💰 Бюджет» (with orders on), «🌍 Страны», and «⏸ Пауза» or «▶️ Включить
 ленту». A part opens the same screen as the setup, without the step number,
-and «Назад» (or «Готово» after the last sub-niche) leads back to the menu.
-Every tap is saved at once — the screen says so — and a set-up user cannot
-tap away their last section or niche, so what they are matched on is always
-whole.
+and «Готово» leads back to the menu: the only button under a part of one
+screen (sections, budget, countries), where «Назад» would lead to the same
+place; after the last sub-niche, beside «Назад». Every tap is saved at once,
+and a set-up user cannot tap away their last section or niche, so what they
+are matched on is always whole.
 
 **Buttons survive a restart.** Callback data is `u:<w|e>:<verb>:<args>` — `w`
 the setup, `e` a part opened from the menu — at most about 31 bytes against

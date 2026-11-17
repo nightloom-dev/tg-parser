@@ -41,7 +41,7 @@ def chosen(phone: Phone) -> list[str]:
     answer for orders without a budget, one of which is marked either way."""
     answers = {texts.checked(label, True) for label in (texts.NO_BUDGET_SHOW, texts.NO_BUDGET_HIDE)}
     return [label for label in phone.labels()
-            if label.startswith(texts.CHOSEN) and label not in answers]
+            if label.startswith(texts.CHOSEN) and label not in answers | {texts.DONE}]
 
 
 def no_budget(phone: Phone) -> list[str]:
@@ -161,8 +161,9 @@ def test_the_summary_s_change_button_edits_one_part_and_comes_back():
         assert phone.labels()[:4] == [texts.PARTS[k] for k in ("sec", "nic", "bud", "mkt")]
         phone.tap(texts.PARTS["bud"])
         phone.tap("от $50")
-        assert texts.SAVED_AT_ONCE in phone.text() and texts.NEXT not in phone.labels()
-        phone.tap(texts.BACK)
+        assert phone.labels()[-1] == texts.DONE and texts.BACK not in phone.labels(), \
+            "a part of one screen is left by «Готово», back to the summary"
+        phone.tap(texts.DONE)
         assert texts.SUMMARY_HEAD in phone.text() and "Бюджет от $50" in phone.text()
         phone.tap(texts.DONE)
         assert store.user(6102).set_up and store.user(6102).settings.min_budget_usd == 50
@@ -218,14 +219,14 @@ def test_every_part_of_settings_changes_only_that_part():
                 setattr(want, key, value)
             assert now == want, (now, want)
 
-        same_but(after("sec", "✅ Вакансии", texts.BACK), sections=["order"])
+        same_but(after("sec", "✅ Вакансии", texts.DONE), sections=["order"])
         assert phone.toasts[-1] == ""
         phone.send("/settings")
         phone.tap(texts.PARTS["sec"])
         assert phone.tap("✅ Заказы") == texts.NEED_SECTION, "the last section stays"
         assert chosen(phone) == ["✅ Заказы"]
         phone.tap("💼 Вакансии")
-        phone.tap(texts.BACK)
+        phone.tap(texts.DONE)
 
         same_but(after("nic", "🎨 Дизайн", texts.NEXT, texts.NEXT, "Презентации",
                        texts.NEXT, texts.DONE),
@@ -242,15 +243,15 @@ def test_every_part_of_settings_changes_only_that_part():
         phone.tap(texts.DONE)
         same_but(store.user(6110).settings)
 
-        same_but(after("bud", "от $1 000", texts.NO_BUDGET_HIDE, texts.BACK),
+        same_but(after("bud", "от $1 000", texts.NO_BUDGET_HIDE, texts.DONE),
                  min_budget_usd=1000, show_no_budget=False)
         phone.send("/settings")
         phone.tap(texts.PARTS["bud"])
         phone.tap("от $100")
         phone.tap(texts.NO_BUDGET_SHOW)
-        phone.tap(texts.BACK)
+        phone.tap(texts.DONE)
 
-        same_but(after("mkt", "🇰🇿 Казахстан, ₸", "🚫 Украина, ₴", texts.BACK),
+        same_but(after("mkt", "🇰🇿 Казахстан, ₸", "🚫 Украина, ₴", texts.DONE),
                  exclude_countries=["KZ"], exclude_currencies=["KZT"])
         assert store.user(6110).gets_cards, "and nothing of it stopped the cards"
 
@@ -548,7 +549,8 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
             phone.press(data)
             assert texts.MENU_HEAD in phone.text(), data
         phone.press("u:w:sec:vacancy:1")
-        assert texts.SAVED_AT_ONCE in phone.text() and \
+        assert texts.part(texts.TITLES["sec"]) in phone.text() and \
+            phone.labels()[-1] == texts.DONE and \
             store.user(6160).settings.sections == ["order", "vacancy"], \
             "a setup screen's toggle still does what it says, as a part of the settings"
 
@@ -572,7 +574,8 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
 
 def test_every_screen_fits_telegram_and_never_dead_ends():
     """Every button's data within Telegram's 64 bytes, every screen after the
-    first with «Назад», every screen with a way on."""
+    first with «Назад» — but a part of the settings of one screen, which has
+    «Готово» back to where it was opened — every screen with a way on."""
     user = users.User(id=1, settings=users.Settings(
         sections=list(facts.SECTIONS),
         niches={n.key: [s.key for s in n.subs] for n in catalog.CATALOG}))
@@ -591,9 +594,17 @@ def test_every_screen_fits_telegram_and_never_dead_ends():
                 for b in buttons:
                     assert len(b.callback_data.encode()) <= 64, b.callback_data
                     assert len(b.text) <= 40, b.text
-                first = screen in ("hi", "done") or (screen == "menu" and set_up_)
-                assert first or texts.BACK in [b.text for b in buttons], (mode, screen)
                 assert "tier" not in text and "payload" not in text
+                first = screen in ("hi", "done") or (screen == "menu" and set_up_)
+                labels = [b.text for b in buttons]
+                if mode == account.EDIT and screen in ("sec", "bud", "mkt"):
+                    # A part of one screen: «Готово» back home, nothing to go
+                    # «Назад» to that «Готово» does not already reach.
+                    assert markup.inline_keyboard[-1] == [account._button(
+                        texts.DONE, account.EDIT, "go", account.home(user))], screen
+                    assert texts.BACK not in labels
+                    continue
+                assert first or texts.BACK in labels, (mode, screen)
 
 
 # --- plans -------------------------------------------------------------------

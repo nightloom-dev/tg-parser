@@ -172,12 +172,16 @@ def _heading(user: users.User, mode: str, screen: str, title: str) -> str:
 
 def _nav(user: users.User, mode: str, screen: str) -> list[InlineKeyboardButton]:
     """«Назад» and «Дальше»; in a part of the settings, the last screen's
-    «Дальше» is «Готово», and a part of one screen has only «Назад»."""
+    «Дальше» is «Готово», back to where the part was opened from. A part of
+    one screen has only that «Готово»: «Назад» would lead to the same place,
+    and a screen left only by «Назад» reads as if the taps were undone."""
     back, ahead = _around(user, mode, screen)
+    if mode == EDIT and len(_walk(user, mode, screen)) == 1:
+        return [_button(texts.DONE, mode, "go", home(user))]
     row = []
     if back:
         row.append(_button(texts.BACK, mode, "go", back))
-    if ahead and (mode == WIZARD or len(_walk(user, mode, screen)) > 1):
+    if ahead:
         label = texts.DONE if mode == EDIT and ahead == home(user) else texts.NEXT
         row.append(_button(label, mode, "go", ahead))
     return row
@@ -258,8 +262,6 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     else:
         raise ValueError(f"no screen {screen!r}")
-    if mode == EDIT and len(_walk(user, mode, screen)) == 1:
-        text += "\n\n" + texts.SAVED_AT_ONCE
     if nav := _nav(user, mode, screen):
         rows.append(nav)
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
