@@ -177,12 +177,12 @@ def _nav(user: users.User, mode: str, screen: str) -> list[InlineKeyboardButton]
     and a screen left only by «Назад» reads as if the taps were undone."""
     back, ahead = _around(user, mode, screen)
     if mode == EDIT and len(_walk(user, mode, screen)) == 1:
-        return [_button(texts.DONE, mode, "go", home(user))]
+        return [_button(texts.PART_DONE, mode, "go", home(user))]
     row = []
     if back:
         row.append(_button(texts.BACK, mode, "go", back))
     if ahead:
-        label = texts.DONE if mode == EDIT and ahead == home(user) else texts.NEXT
+        label = texts.PART_DONE if mode == EDIT and ahead == home(user) else texts.NEXT
         row.append(_button(label, mode, "go", ahead))
     return row
 
@@ -468,7 +468,9 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
         store.set_flag(user.id, "stopped", False)
         user = store.user(user.id) or user
     if user.set_up:
-        await _send_screen(m, user, EDIT, "menu", texts.WELCOME_BACK if came_back else "")
+        # Paused before /stop, they come back paused, and the menu says so.
+        welcome = texts.WELCOME_BACK_PAUSED if user.paused else texts.WELCOME_BACK
+        await _send_screen(m, user, EDIT, "menu", welcome if came_back else "")
     else:
         await _send_screen(m, user, WIZARD, "hi")
 

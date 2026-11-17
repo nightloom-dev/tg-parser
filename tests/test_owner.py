@@ -265,7 +265,7 @@ def test_user_shows_one_user_s_settings_plan_and_numbers():
         settings = boris.index("<b>Настройки</b>")
         assert boris[settings + 1:settings + 4] == [
             "📝 Только заказы", f"{LABEL['dev']}: все направления",
-            "💰 Любой бюджет, и без бюджета тоже"]
+            "💰 Бюджет любой, в том числе не указанный"]
         week = boris.index("<b>За 7 дней:</b> 2 карточки · 📨 «Отписал»: 1")
         assert boris[week + 1:week + 3] == ["📝 Заказы 2", f"{LABEL['dev']} 2"]
         assert "<b>За 30 дней:</b> 9 карточек · 📨 «Отписал»: 1" in boris
@@ -412,6 +412,8 @@ def test_a_broadcast_to_a_thousand_users_keeps_the_limits_and_lets_cards_through
         text = "/broadcast Привет! Новая ниша — видео"
         bold = MessageEntity(type="bold", offset=text.index("Новая"), length=len("Новая ниша"))
         (preview,) = admin.send(text, entities=[bold])
+        assert "на паузе" in preview and "не закончил настройку" in preview, \
+            "the preview says whom «all» takes in"
         assert "Получат 1000" in preview and preview.endswith(
             "Привет! <b>Новая ниша</b> — видео"), preview
         assert admin.labels() == [texts.BROADCAST_SEND, texts.BROADCAST_CANCEL]
@@ -423,7 +425,8 @@ def test_a_broadcast_to_a_thousand_users_keeps_the_limits_and_lets_cards_through
         admin.tap(texts.BROADCAST_SEND, preview_id)
         assert admin.sent[-1] == texts.broadcast_queued(broadcast_id, 1000)
         assert store.outbox_depth()["bulk"] == 1000
-        assert "уже отправляется" in admin.tap(texts.BROADCAST_SEND, preview_id), \
+        assert admin.tap(texts.BROADCAST_SEND, preview_id) == \
+            texts.broadcast_state(broadcast_id, "sending"), \
             "a second tap sends nothing twice"
         assert store.outbox_depth()["bulk"] == 1000
 

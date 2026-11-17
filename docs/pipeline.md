@@ -172,7 +172,8 @@ between them:
 
 1. the title in bold; the section and the niches under it («📝 Заказ ·
    🎨 Дизайн: Логотипы и фирменный стиль»); for a vacancy its company, format
-   and place («🏛 Northwind Labs · 🏢 гибрид · 📍 Алматы»); the pay as
+   and place («🏛 Northwind Labs · 🔀 гибрид · 📍 Алматы» — 🏠 remote, 🏢 office,
+   🔀 hybrid); the pay as
    written, with what it comes to in dollars when it is in another currency
    («💰 50 000 ₽ (≈ $550)», per the unit written). An order with no budget
    says «💰 Бюджет не указан»; a vacancy that names no salary says nothing
@@ -180,7 +181,7 @@ between them:
 2. the gist — the first two or three sentences of stage 2's retelling, about
    400 characters — then the stack and the red flags. A post that is only a
    title says so instead («📭 Это только заголовок вакансии — описание по
-   кнопке «🔗 Пост»», or «заказа»);
+   кнопке «🔗 Открыть пост»», or «заказа»);
 3. the client, then the platform, the feed and the time posted («👽 Reddit ·
    r/forhire · 🕐 29.09 20:28»), and the links to the post's other copies,
    numbered from 1 — the post itself is the button — ten at most and a count
@@ -194,7 +195,11 @@ between them:
    instead, where the gist cut it short. A title-only post folds nothing: its
    words are the title, the company and the place the card already shows.
 
-The post itself is the first button, «🔗 Пост»; «📨 Отписал» is under it.
+The post itself is the first button, «🔗 Открыть пост», and «📨 Отписал» is
+beside it; on an admin's card with «🚫 Блок» the two marks get a row of their
+own under it, since three to a row would cut the labels short. A card with no
+title is titled «Заказ» or «Вакансия». A feed's title that names its platform
+(«HN · Who is hiring?») loses that name after the platform's own.
 Everything a post or a model wrote is escaped. What only an admin's card
 says — why a doubtful card or one with no niche went to nobody, who blocked
 its author — is never on a user's.

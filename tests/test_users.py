@@ -41,7 +41,7 @@ def chosen(phone: Phone) -> list[str]:
     answer for orders without a budget, one of which is marked either way."""
     answers = {texts.checked(label, True) for label in (texts.NO_BUDGET_SHOW, texts.NO_BUDGET_HIDE)}
     return [label for label in phone.labels()
-            if label.startswith(texts.CHOSEN) and label not in answers | {texts.DONE}]
+            if label.startswith(texts.CHOSEN) and label not in answers]
 
 
 def no_budget(phone: Phone) -> list[str]:
@@ -134,6 +134,7 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         phone.tap(texts.DONE)
 
         assert "Готово, лента включена" in phone.text() and "/settings" in phone.text()
+        assert "/me — твоя статистика" in phone.text(), "and where their numbers are"
         assert phone.edits and set(phone.edits) == {screen} and len(phone.sent) == 1, \
             "one message, edited in place all the way"
         user = store.user(6101)
@@ -161,9 +162,9 @@ def test_the_summary_s_change_button_edits_one_part_and_comes_back():
         assert phone.labels()[:4] == [texts.PARTS[k] for k in ("sec", "nic", "bud", "mkt")]
         phone.tap(texts.PARTS["bud"])
         phone.tap("от $50")
-        assert phone.labels()[-1] == texts.DONE and texts.BACK not in phone.labels(), \
+        assert phone.labels()[-1] == texts.PART_DONE and texts.BACK not in phone.labels(), \
             "a part of one screen is left by «Готово», back to the summary"
-        phone.tap(texts.DONE)
+        phone.tap(texts.PART_DONE)
         assert texts.SUMMARY_HEAD in phone.text() and "Бюджет от $50" in phone.text()
         phone.tap(texts.DONE)
         assert store.user(6102).set_up and store.user(6102).settings.min_budget_usd == 50
@@ -219,17 +220,17 @@ def test_every_part_of_settings_changes_only_that_part():
                 setattr(want, key, value)
             assert now == want, (now, want)
 
-        same_but(after("sec", "✅ Вакансии", texts.DONE), sections=["order"])
+        same_but(after("sec", "✅ Вакансии", texts.PART_DONE), sections=["order"])
         assert phone.toasts[-1] == ""
         phone.send("/settings")
         phone.tap(texts.PARTS["sec"])
         assert phone.tap("✅ Заказы") == texts.NEED_SECTION, "the last section stays"
         assert chosen(phone) == ["✅ Заказы"]
         phone.tap("💼 Вакансии")
-        phone.tap(texts.DONE)
+        phone.tap(texts.PART_DONE)
 
         same_but(after("nic", "🎨 Дизайн", texts.NEXT, texts.NEXT, "Презентации",
-                       texts.NEXT, texts.DONE),
+                       texts.NEXT, texts.PART_DONE),
                  niches={"dev": ["backend"], "design": ["presentations"], "video": users.ALL})
         phone.send("/settings")
         phone.tap(texts.PARTS["nic"])
@@ -240,18 +241,18 @@ def test_every_part_of_settings_changes_only_that_part():
         phone.tap(texts.NEXT)
         phone.tap("Бэкенд")
         phone.tap(texts.NEXT)
-        phone.tap(texts.DONE)
+        phone.tap(texts.PART_DONE)
         same_but(store.user(6110).settings)
 
-        same_but(after("bud", "от $1 000", texts.NO_BUDGET_HIDE, texts.DONE),
+        same_but(after("bud", "от $1 000", texts.NO_BUDGET_HIDE, texts.PART_DONE),
                  min_budget_usd=1000, show_no_budget=False)
         phone.send("/settings")
         phone.tap(texts.PARTS["bud"])
         phone.tap("от $100")
         phone.tap(texts.NO_BUDGET_SHOW)
-        phone.tap(texts.DONE)
+        phone.tap(texts.PART_DONE)
 
-        same_but(after("mkt", "🇰🇿 Казахстан, ₸", "🚫 Украина, ₴", texts.DONE),
+        same_but(after("mkt", "🇰🇿 Казахстан, ₸", "🚫 Украина, ₴", texts.PART_DONE),
                  exclude_countries=["KZ"], exclude_currencies=["KZT"])
         assert store.user(6110).gets_cards, "and nothing of it stopped the cards"
 
@@ -273,6 +274,7 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
         set_up(6120)
 
         assert phone.send("/pause") == [texts.PAUSED]
+        assert "заказы и вакансии не приходят" in texts.PAUSED, "what stops, in the user's words"
         restart()
         assert state() == (True, False, False) and store.active_users() == []
         assert phone.send("/pause") == [texts.ALREADY_PAUSED]
@@ -305,6 +307,7 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
 
         (back,) = phone.send("/start")
         assert back.startswith(texts.WELCOME_BACK) and texts.MENU_HEAD in back
+        assert "Лента снова включена" in texts.WELCOME_BACK
         assert "Разработка: все направления" in back, "their summary"
         assert {texts.PARTS["sec"], texts.PAUSE} <= set(phone.labels()), "and the menu"
         restart()
@@ -316,6 +319,8 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
         phone.send("/stop")
         (back,) = phone.send("/start")
         assert texts.STATUS_PAUSED in back and texts.RESUME in phone.labels()
+        assert back.startswith(texts.WELCOME_BACK_PAUSED) and "снова включена" not in back, \
+            "and is not told the feed is on"
         phone.send("/stop")
         assert phone.send("/resume") == [texts.RESUMED]
 
@@ -333,7 +338,7 @@ def test_user_commands_belong_in_a_dm():
             assert group.send(command) == [texts.DM_ONLY], command
         assert store.user(6121) is None, "a group makes nobody a user"
         (help_,) = group.send("/help")
-        assert "Что умеет бот" in help_, "/help answers anywhere"
+        assert "Что я умею" in help_, "/help answers anywhere"
 
 
 def test_free_text_and_a_mistyped_command_get_told_where_things_are():
@@ -352,7 +357,7 @@ def test_free_text_and_a_mistyped_command_get_told_where_things_are():
         for said in ("привет", "/settigns", "как настроить бюджет?"):
             assert user.send(said) == [texts.UNKNOWN], said
         assert user.send("/pause") == [texts.PAUSED]
-        assert "Что умеет бот" in user.send("/help")[0]
+        assert "Что я умею" in user.send("/help")[0]
         menu, _ = account.render(store.user(6123), account.EDIT, "menu")
         assert user.send("/settings") == [menu], "a command is never taken for free text"
 
@@ -447,7 +452,7 @@ def test_the_old_subscribers_are_carried_over_and_invited_once():
                 "never 6144, who came before it was queued, nor 6142, who set up before it went"
             assert not store.user(6143).reachable, "and who blocked the bot is marked so"
             text, markup = sent[0][1], sent[0][2]
-            assert "Бот обновился" in text and "минута" in text
+            assert "Я обновился" in text and "Теперь я присылаю" in text and "минута" in text
             (button,) = markup.inline_keyboard[0]
             assert button.text == texts.START and button.callback_data == "u:w:go:sec"
             assert account.invite_old_subscribers() == 0
@@ -553,7 +558,7 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
             assert texts.MENU_HEAD in phone.text(), data
         phone.press("u:w:sec:vacancy:1")
         assert texts.part(texts.TITLES["sec"]) in phone.text() and \
-            phone.labels()[-1] == texts.DONE and \
+            phone.labels()[-1] == texts.PART_DONE and \
             store.user(6160).settings.sections == ["order", "vacancy"], \
             "a setup screen's toggle still does what it says, as a part of the settings"
 
@@ -604,7 +609,7 @@ def test_every_screen_fits_telegram_and_never_dead_ends():
                     # A part of one screen: «Готово» back home, nothing to go
                     # «Назад» to that «Готово» does not already reach.
                     assert markup.inline_keyboard[-1] == [account._button(
-                        texts.DONE, account.EDIT, "go", account.home(user))], screen
+                        texts.PART_DONE, account.EDIT, "go", account.home(user))], screen
                     assert texts.BACK not in labels
                     continue
                 assert first or texts.BACK in labels, (mode, screen)
@@ -741,7 +746,7 @@ def test_users_see_their_commands_and_admins_theirs_too():
 
 def test_help_says_what_the_bot_does_in_russian():
     text = bot.help_text(admin=False)
-    for words in ("Что умеет бот", "📝 Заказы", "💼 Вакансии", "бесплатн", "/settings"):
+    for words in ("Что я умею", "📝 Заказы", "💼 Вакансии", "бесплатн", "/settings"):
         assert words in text, words
     for n in catalog.CATALOG:
         assert n.label.lower() in text

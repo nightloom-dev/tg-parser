@@ -10,6 +10,7 @@ import json
 
 from src.tgparser.core import facts, llm, pipeline, store
 from src.tgparser.delivery import telegram as bot
+from src.tgparser.delivery import texts
 from tests.helpers import (
     _restart,
     _settle,
@@ -202,7 +203,9 @@ def test_five_posts_come_out_with_their_facts():
     vacancy = bot.render(got["design_job"], ["https://t.me/c/77/design_job"])
     assert vacancy.startswith("<b>UI/UX-дизайнер в штат</b>\n💼 Вакансия · 🎨 Дизайн: UI/UX"), \
         vacancy
-    assert "🏛 Northwind Labs · 🏢 гибрид · 📍 Алматы" in vacancy, vacancy
+    assert "🏛 Northwind Labs · 🔀 гибрид · 📍 Алматы" in vacancy, vacancy
+    assert len({icon.split()[0] for icon in texts.WORK_FORMATS.values()}) == 3, \
+        "office and hybrid told apart at a glance"
     video = bot.render(got["video"], ["l"])
     assert "💰 $300/month" in video and "≈" not in video, "dollars are not said twice"
     remote = bot.render(got["video_job"], ["l"])

@@ -214,6 +214,9 @@ STACK_SHOWN = 5
 # bot's burst of two hundred is a line no one reads, and pushes the post's
 # own words off the card.
 REPOSTS_SHOWN = 10
+# The longest label two buttons sharing a row show uncut on a phone, each in
+# half its width.
+HALF_ROW = 16
 # What is needed, under the title: the first sentences of stage 2's retelling,
 # this many at most and about this long — a phone shows them without a tap.
 # The post's own words, whole, are folded under the card.
@@ -234,7 +237,8 @@ def _title(payload: dict) -> str:
 
     Capped: it opens the card inside a <b>, and a title long enough for _clip to
     cut would leave that tag open — Telegram then takes nothing at all."""
-    return str(payload.get("title") or payload.get("role") or "Заказ")[:200]
+    return str(payload.get("title") or payload.get("role")
+               or texts.UNTITLED.get(facts.section(payload), texts.UNTITLED["order"]))[:200]
 
 
 def _units(text: str) -> int:
@@ -302,6 +306,11 @@ def _where(payload: dict) -> str:
     title = source_titles().get(source)
     if source == LINKEDIN or source.startswith(LINKEDIN + ":"):
         title = "LinkedIn"
+    elif title:
+        # A feed's title names its platform for the reports, where feeds of
+        # every platform meet («HN · Who is hiring?»); here the line has just
+        # named it.
+        title = title.removeprefix(TITLE_PREFIXES.get(platform, ""))
     named = [PLATFORM_NAMES.get(platform) if platform != "mail" or not title else None, title]
     parts = [html.escape(p) for p in named if p]
     where = f"{PLATFORM_ICONS.get(platform, '🔗')} {' · '.join(parts)}" if parts else ""
@@ -524,9 +533,11 @@ def _keyboard(
     admin: bool = False, ban: dict | None = None,
 ) -> InlineKeyboardMarkup | None:
     """The post: what a card is opened for, as a button — a thumb finds a
-    button where it misses a link inside a line of text. Under it, on a row of
-    their own, «Отписал», the viewer's own mark (`marked`), and on an admin's
-    card «Блок», when the order knows its author.
+    button where it misses a link inside a line of text. Beside it «Отписал»,
+    the viewer's own mark (`marked`): one row, one card a line shorter in a
+    busy chat. On an admin's card with «Блок» — when the order knows its
+    author — the two marks get a row of their own under the post, since three
+    buttons to a row would cut the labels short; so do two that would not fit.
 
     Telegram refuses a whole message over one button URL it does not like, so
     only a web link becomes one."""
@@ -545,7 +556,10 @@ def _keyboard(
                 text="🔓 Разблокировать" if ban else "🚫 Блок",
                 callback_data=f"{BAN}{order_id}:{0 if ban else 1}",
             ))
-        rows.append(after)
+        if row and len(after) == 1 and max(len(b.text) for b in row + after) <= HALF_ROW:
+            row += after
+        else:
+            rows.append(after)
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
@@ -669,6 +683,9 @@ PLATFORM_ICONS = {"telegram": "💬", "reddit": "👽", "hn": "🟧", "mail": "�
 # The LinkedIn alerts' feeds, `mail:li` and `mail:li:<alert id>`
 # (sources/mail/linkedin.SOURCE): a card names them LinkedIn, see _where.
 LINKEDIN = "mail:li"
+# What a platform's feed titles start with, when they name it: dropped on a
+# card, after the platform's own name (_where).
+TITLE_PREFIXES = {"hn": "HN · "}
 # The platform's own counters (store.bump_platform), in the order they happen.
 # `err:<kind>` rows are spelled out separately, from ERROR_LABELS.
 OPS_LABELS = {
@@ -2810,7 +2827,7 @@ async def cb_broadcast(q: CallbackQuery) -> None:
         return
     broadcast_id, chat = row["id"], q.message.chat.id if q.message else q.from_user.id
     if row["state"] != "draft":
-        await _answer(q, f"Рассылка #{broadcast_id} {texts.BROADCAST_STATES[row['state']]}.")
+        await _answer(q, texts.broadcast_state(broadcast_id, row["state"]))
     elif ref[2] == "0":
         store.broadcast_cancel(broadcast_id)
         await _answer(q, texts.BROADCAST_CANCELLED)
@@ -2830,7 +2847,7 @@ async def cb_broadcast(q: CallbackQuery) -> None:
                          q.from_user.id, queued)
             said = (texts.broadcast_queued(broadcast_id, queued) if queued
                     else texts.BROADCAST_NOBODY if queued == 0
-                    else f"Рассылка #{broadcast_id} уже отправляется.")
+                    else texts.broadcast_state(broadcast_id, "sending"))
         await _answer(q)
         await _send(chat, 0, said)
     # The preview's buttons have done their work, whichever it was.

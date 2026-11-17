@@ -153,7 +153,8 @@ def test_pitch_button_is_each_user_s_own():
 
     class FakeBot(Bot):
         async def edit_message_text(self, text, chat_id=None, message_id=None, **kw):
-            edits.append((chat_id, message_id, text, kw["reply_markup"].inline_keyboard[-1][0]))
+            edits.append((chat_id, message_id, text, next(
+                b for row in kw["reply_markup"].inline_keyboard for b in row if b.callback_data)))
 
         async def __call__(self, method, request_timeout=None):
             answers.append((method.text, bool(method.show_alert)))  # answerCallbackQuery
@@ -233,12 +234,21 @@ def test_card_buttons():
     # A payload an older version stored with its drafted reply draws no
     # button for it: there is nothing behind one now.
     buttons = bot._keyboard(42, dict(ORDER, reply="Привет!"), ["https://t.me/chat1/10"])
-    (post,) = buttons.inline_keyboard[0]
-    assert (post.text, post.url) == ("🔗 Пост", "https://t.me/chat1/10"), \
+    ((post, pitch),) = buttons.inline_keyboard
+    assert (post.text, post.url) == ("🔗 Открыть пост", "https://t.me/chat1/10"), \
         "the post, and no link to its text: the bot no longer sends one"
-    (pitch,) = buttons.inline_keyboard[1]
     assert (pitch.text, pitch.callback_data) == ("📨 Отписал", "pitch:42:1"), \
-        "«Отписал» on a row of its own, under what a card is opened for"
+        "«Отписал» beside what a card is opened for, one row for both"
+    assert max(len(texts.POST_BUTTON), len(texts.PITCH_BUTTON), len(texts.PITCHED_BUTTON)) \
+        <= bot.HALF_ROW, "each fits half a phone's row"
+    author = {"key": "telegram:4242", "name": "@spam"}
+    admins = bot._keyboard(42, dict(ORDER, author=author), ["https://t.me/chat1/10"], admin=True)
+    assert [[b.text for b in row] for row in admins.inline_keyboard] == \
+        [["🔗 Открыть пост"], ["📨 Отписал", "🚫 Блок"]], \
+        "with «Блок» too, the marks get a row of their own: three would be cut short"
+    with patched(texts, "POST_BUTTON", "🔗 Открыть пост там, где нашли"):
+        long = bot._keyboard(42, ORDER, ["https://t.me/chat1/10"]).inline_keyboard
+    assert [len(row) for row in long] == [1, 1], "and so do two that would not fit"
     assert [[b.text for b in row] for row in bot._keyboard(42, ORDER, ["l"]).inline_keyboard] \
         == [["📨 Отписал"]], "a link Telegram would refuse is left out"
     marked = bot._keyboard(42, ORDER, [], marked=True).inline_keyboard
@@ -468,6 +478,11 @@ def test_a_title_only_vacancy_is_a_compact_card_with_the_link():
             where = bot._where(dict(listing, source=source, posted_at=None))
             assert where == "📬 LinkedIn", (source, where)
         assert bot._where({"source": "mail:n8n"}) == "📬 n8n · Jobs", "a forum by its name"
+    with patched(bot, "source_titles", lambda: {"hn:hiring": "HN · Who is hiring?"}):
+        assert bot._where({"source": "hn:hiring"}) == "🟧 Hacker News · Who is hiring?", \
+            "the platform named once"
+    assert bot._title({"section": "vacancy"}) == "Вакансия" and bot._title({}) == "Заказ", \
+        "a card with no title says what it is"
     assert "💰" not in card and "🛠" not in card, "nothing it does not know"
     assert len(lines) <= 12 and len(card) < 400, "compact"
     keyboard = bot._keyboard(1, listing, ["https://www.linkedin.com/jobs/view/1"])

@@ -307,7 +307,8 @@ def test_last_redraws_the_newest_orders():
     cards = []
 
     async def catch(chat_id, thread_id, text, markup=None):
-        cards.append((text, markup.inline_keyboard[-1][0].text))
+        cards.append((text, next(b.text for row in markup.inline_keyboard for b in row
+                                 if b.callback_data)))
         return object()
 
     first = store.insert_order("n1", dict(ORDER, role="Самый старый"), ["https://t.me/a/1"])

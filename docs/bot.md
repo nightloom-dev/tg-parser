@@ -4,7 +4,7 @@
 
 | Command | Where | Who | Effect |
 |---|---|---|---|
-| `/start` | DM | anyone | a new user: the greeting and the setup; one who has set up: their settings and the menu, and the feed back on if `/stop` had stopped it |
+| `/start` | DM | anyone | a new user: the greeting and the setup; one who has set up: their settings and the menu, and the feed back on if `/stop` had stopped it («С возвращением! Лента снова включена.», or only «С возвращением!» when a pause from before `/stop` still holds) |
 | `/settings` | DM | anyone | the menu: sections, niches and sub-niches, budget, countries — each changed on its own — and pause or resume; before setup, the setup |
 | `/me` | DM | anyone | their own numbers for the last 7 and 30 days: the cards that came, by section and by niche, and how many times they pressed «Отписал»; and that the feed is paused, if it is |
 | `/pause`, `/resume` | DM | anyone | no cards for now, settings kept / cards again (`/resume` undoes `/stop` too) |
@@ -26,7 +26,7 @@
 | `/user <id\|@username>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and their cards and «Отписал» for the last 7 and 30 days |
 | `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
 | `/plan <id\|@username> [plan]` | anywhere | admin | a user's plan, shown or set; `free` is the only one, anything else is refused with the list |
-| `/broadcast <text>` | anywhere | admin | a message to every user: a preview first, exactly as they will get it, with «📣 Отправить» and «Отмена»; a report when it has gone out |
+| `/broadcast <text>` | anywhere | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
 | 🚫 «Блок» on a card | anywhere | admin | on an admin's own card only: the author is a bot, nothing they post on that platform is read from now on, and every admin's card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
 
@@ -85,7 +85,8 @@ the summary. «Дальше» past a question with nothing chosen is answered «
 **`/settings`** shows the user's settings and a menu: «🗂 Разделы», «🧩 Ниши»,
 «💰 Бюджет» (with orders on), «🌍 Страны», and «⏸ Пауза» or «▶️ Включить
 ленту». A part opens the same screen as the setup, without the step number,
-and «Готово» leads back to the menu: the only button under a part of one
+and «Готово» — plain, since «✅» there marks what is chosen — leads back to
+the menu: the only button under a part of one
 screen (sections, budget, countries), where «Назад» would lead to the same
 place; after the last sub-niche, beside «Назад». Every tap is saved at once,
 and a set-up user cannot tap away their last section or niche, so what they
@@ -414,8 +415,9 @@ makes nobody a user: whoever tapped it wanted one message, not a feed.
 ## «Отписал»: written to the client
 
 `orders` and `maybe` say where orders were found; they do not say which of them
-were worth writing to. Every card carries a **📨 Отписал** button on a row of
-its own, under the post: whoever wrote to the client presses it.
+were worth writing to. Every card carries a **📨 Отписал** button beside
+«🔗 Открыть пост» (on an admin's card with «Блок», on a row of its own under
+it): whoever wrote to the client presses it.
 
 * The mark is the user's own, and every place that names it says so: the
   answer to the tap («Отмечено — видно только тебе»), `/help` (a mark for

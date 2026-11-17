@@ -42,9 +42,14 @@ def _ul(items: list[str]) -> str:
 # --- buttons -----------------------------------------------------------------
 
 START = "🚀 Настроить ленту"
+# What a card is opened for, named as the button reads wherever it is named.
+POST_BUTTON = "🔗 Открыть пост"
 BACK = "← Назад"
 NEXT = "Дальше →"
 DONE = "✅ Готово"
+# «Готово» under a part of /settings: plain, since «✅» on these screens marks
+# what is chosen, and «✅ Готово» under «✅ Все направления» read as a choice.
+PART_DONE = "Готово"
 CHANGE = "✏️ Изменить"
 SETTINGS = "⚙️ Настройки"
 PAUSE = "⏸ Пауза"
@@ -153,6 +158,7 @@ DONE_TEXT = (
     "🎉 <b>Готово, лента включена!</b>\n\n"
     "Как появится подходящий заказ или вакансия — пришлю сюда.\n\n"
     "/settings — поменять настройки\n"
+    "/me — твоя статистика\n"
     "/pause — поставить на паузу\n"
     "/help — справка"
 )
@@ -188,8 +194,8 @@ def _niche_lines(s: users.Settings) -> list[str]:
 
 def _budget_line(s: users.Settings) -> str:
     if not s.min_budget_usd:
-        return ("💰 Любой бюджет, и без бюджета тоже" if s.show_no_budget
-                else "💰 Любой бюджет, но только указанный")
+        return ("💰 Бюджет любой, в том числе не указанный" if s.show_no_budget
+                else "💰 Бюджет любой, но только если указан")
     amount = budget_button(s.min_budget_usd).removeprefix("от ")
     return (f"💰 Бюджет от {amount} или не указан" if s.show_no_budget
             else f"💰 Бюджет от {amount}")
@@ -234,17 +240,20 @@ STALE = "Эта кнопка больше не работает."
 
 # --- answers to the commands -------------------------------------------------
 
-PAUSED = "⏸ Лента на паузе: карточки не приходят, настройки сохранены.\nВключить снова — /resume."
+PAUSED = ("⏸ Лента на паузе: заказы и вакансии не приходят, настройки сохранены.\n"
+          "Включить снова — /resume.")
 ALREADY_PAUSED = "Лента и так на паузе. Включить — /resume."
 RESUMED = "▶️ Лента снова включена — присылаю подходящие заказы и вакансии."
 ALREADY_ON = "Лента и так включена. Поменять настройки — /settings."
 STOPPED = "⏹ Хорошо, больше ничего не присылаю. Настройки сохранены — вернуться: /start."
 ALREADY_STOPPED = "Я и так ничего не присылаю. Чтобы начать — /start."
 NOT_SET_UP = "Лента ещё не настроена — это займёт минуту: /start."
-WELCOME_BACK = "👋 <b>С возвращением!</b>"
+WELCOME_BACK = "👋 <b>С возвращением! Лента снова включена.</b>"
+# Back with /start, but paused from before /stop: the menu says so.
+WELCOME_BACK_PAUSED = "👋 <b>С возвращением!</b>"
 DM_ONLY = "Это работает в личке — напиши мне туда /start. /help — справка."
-OLD_TEXT_LINK = ("Эта ссылка больше не работает: исходный текст заказа бот больше "
-                 "не присылает. Открой пост кнопкой «🔗 Пост» на карточке.")
+OLD_TEXT_LINK = ("Эта ссылка больше не работает: исходный текст заказа я больше "
+                 f"не присылаю. Открой пост кнопкой «{POST_BUTTON}» на карточке.")
 BANNED = "Доступ к боту закрыт."
 UNKNOWN = ("Я не читаю сообщения — всё настраивается кнопками.\n"
            "/settings — настройки, /me — статистика, /help — что я умею.")
@@ -254,8 +263,8 @@ def invitation() -> str:
     """The one message a subscriber of the old feed gets: the feed they had
     is off, and setting up the new one is a minute."""
     return (
-        "👋 <b>Бот обновился!</b>\n\n"
-        "Теперь он присылает заказы и вакансии под твои ниши — "
+        "👋 <b>Я обновился!</b>\n\n"
+        "Теперь я присылаю заказы и вакансии под твои ниши — "
         f"{_niche_list()} — с фильтром по бюджету и странам. "
         "Старая общая лента выключена.\n\n"
         "Настрой свою — это минута и бесплатно."
@@ -264,12 +273,15 @@ def invitation() -> str:
 
 # --- the card ----------------------------------------------------------------
 
+# A card's title when stage 2 wrote none, by section.
+UNTITLED = {"order": "Заказ", "vacancy": "Вакансия"}
+
 # Under the title, before the niche: which section the post is in.
 CARD_SECTIONS = {"order": "📝 Заказ", "vacancy": "💼 Вакансия"}
 # An order that names no budget says so; a vacancy with no salary says nothing.
 NO_BUDGET = "💰 Бюджет не указан"
 # A vacancy's format.
-WORK_FORMATS = {"remote": "🏠 удалённо", "office": "🏢 офис", "hybrid": "🏢 гибрид"}
+WORK_FORMATS = {"remote": "🏠 удалённо", "office": "🏢 офис", "hybrid": "🔀 гибрид"}
 # Over the post's own words, folded at the bottom of the card.
 ORIGINAL = "📄 <i>Текст поста:</i>"
 
@@ -284,7 +296,6 @@ def reposts(more: int, links_html: list[str]) -> str:
             + " · ".join(links_html) + (f" +{rest}" if rest > 0 else ""))
 
 
-POST_BUTTON = "🔗 Пост"
 # Under a card whose post is only a title (a LinkedIn alert's listing): the
 # rest is behind the link, not in the letter. Named as the button reads.
 TITLE_ONLY_ORDER = f"📭 <i>Это только заголовок заказа — описание по кнопке «{POST_BUTTON}»</i>"
@@ -341,7 +352,7 @@ def me_html(spans: list[tuple[int, dict[str, int]]], paused: bool = False) -> st
     HTML."""
     lines = ["📊 <b>Твоя лента</b>"]
     if paused:
-        lines.append("⏸ Сейчас на паузе — карточки не приходят. Включить: /resume")
+        lines.append("⏸ Сейчас на паузе — заказы и вакансии не приходят. Включить: /resume")
     if not any(numbers.get("cards") for _, numbers in spans):
         lines += ["", "Карточек пока не было: они приходят, как только появляется "
                       "заказ или вакансия под твои настройки. Поменять их — /settings."]
@@ -546,6 +557,11 @@ BROADCAST_STATES = {"sending": "уже отправляется", "done": "уж�
                     "cancelled": "отменена"}
 
 
+def broadcast_state(broadcast_id: int, state: str) -> str:
+    """A tap on a preview whose broadcast is past its draft: where it is."""
+    return f"Рассылка #{broadcast_id} {BROADCAST_STATES[state]}."
+
+
 def broadcast_too_long(n: int) -> str:
     return f"Слишком длинно: {n} символов, а влезает {BROADCAST_CHARS}. Сократи и пришли снова."
 
@@ -553,7 +569,8 @@ def broadcast_too_long(n: int) -> str:
 def broadcast_preview(text: str, readers: int) -> str:
     """The preview: whom it goes to, then the text exactly as they get it."""
     return (f"📣 <b>Рассылка — предпросмотр.</b> Получат {readers}: все, кроме тех, кто "
-            "остановил бота, забанен или заблокировал его. Ниже — ровно то, что придёт:\n"
+            "остановил бота, забанен или заблокировал его, — в том числе те, кто на паузе "
+            "и кто ещё не закончил настройку. Ниже — ровно то, что придёт:\n"
             f"━━━━━━━━━━\n{text}")
 
 
@@ -596,11 +613,11 @@ COMMANDS = (
     ("me", "сколько пришло и сколько отмечено «Отписал»"),
     ("pause", "поставить ленту на паузу"),
     ("resume", "снова присылать"),
-    ("help", "что умеет бот"),
+    ("help", "что я умею"),
     ("stop", "больше ничего не присылать (настройки сохранятся)"),
 )
 # The one command a group sees in its menu.
-GROUP_COMMAND = ("help", "что умеет бот")
+GROUP_COMMAND = ("help", "что я умею")
 
 
 def support(contact: str) -> str:
@@ -614,7 +631,7 @@ def help_html(commands: list[str], contact: str = "") -> str:
     buttons on a card, the commands (`commands`, written out by the caller),
     and whom to write to, when SUPPORT_CONTACT names anyone (`contact`)."""
     return (
-        "<h3>🤖 Что умеет бот</h3>"
+        "<h3>🤖 Что я умею</h3>"
         f"<p>Присылаю свежие заказы и вакансии для фрилансеров: {_niche_list()}. "
         f"Читаю {READS} и отсеиваю рекламу, резюме, спам и работу без оплаты.</p>"
         "<h4>Два раздела</h4>"
@@ -623,11 +640,11 @@ def help_html(commands: list[str], contact: str = "") -> str:
         "выбираешь ты — в /settings.</p>"
         "<h4>Кнопки под карточкой</h4>"
         + _ul([
-            "<b>🔗 Пост</b> — открыть заказ там, где его нашли",
+            f"<b>{POST_BUTTON}</b> — заказ или вакансия там, где их опубликовали",
             ("<b>📨 Отписал</b> — отметка для себя, что отклик клиенту отправлен: "
              "видно только тебе, повторное нажатие снимает её"),
         ])
         + "<h4>Команды</h4>" + _ul(commands)
         + (support(contact) if contact else "")
-        + "<p>Бот бесплатный.</p>"
+        + "<p>Это бесплатно.</p>"
     )

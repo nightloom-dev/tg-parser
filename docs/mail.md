@@ -165,7 +165,7 @@ listing's own lines replace it. The card does not quote them — the title, the
 company and the place are on it already — and says the rest is behind the
 link, a vacancy's:
 
-> 📭 _Это только заголовок вакансии — описание по кнопке «🔗 Пост»_
+> 📭 _Это только заголовок вакансии — описание по кнопке «🔗 Открыть пост»_
 
 and an order's «Это только заголовок заказа». Its source line is «📬 LinkedIn»
 and no more: the alert's title is the owner's saved search, whose place can
