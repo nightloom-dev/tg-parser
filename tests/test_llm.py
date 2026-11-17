@@ -68,6 +68,23 @@ def test_tier_needs_a_quote_from_the_text():
     ) == "a", "an unknown reason is not a reason"
 
 
+def test_a_quote_with_other_word_endings_is_still_a_quote():
+    """Models quote a Russian or Ukrainian phrase in the nominative — «проработка
+    материалов» out of «на проработку материалов» — and the exact check sent
+    real orders to tier B, which reaches nobody: five design and video orders
+    in a week of the team's chats."""
+    ru = "Нужен дизайнер на проработку материалов для репетитора по химии"
+    assert llm.tier({"reject": None, "evidence": "проработка материалов для репетитора по химии"},
+                    ru) == "a"
+    ua = "Порекомендуйте гарного спеціаліста по створенню AI мультиків с озвучкою"
+    assert llm.tier({"reject": None, "evidence": "спеціаліста по створенню AI мультиків з озвучкою"},
+                    ua) == "a", "a two-letter word, «з» for «с», is no different task"
+    # Still the post's own words in the post's order: a task it does not name,
+    # or its words shuffled into another phrase, is no quote.
+    assert llm.tier({"reject": None, "evidence": "разработка материалов"}, ru) == "b"
+    assert llm.tier({"reject": None, "evidence": "материалов проработку"}, ru) == "b"
+
+
 def test_where_a_post_was_made_is_no_evidence_it_is_an_order():
     """Every post from a board carries the board's line, and "n8n work" is in
     all of them. Quoted as evidence it passed the tier-A check on anything,

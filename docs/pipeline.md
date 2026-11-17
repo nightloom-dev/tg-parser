@@ -84,7 +84,14 @@ as `rej:vacancy`, which read as the gate working.
 An order reaches tier A only when `reject` is null **and** the quote is found
 in the text the model was actually shown. That second half is the part a model
 cannot fake: an ad for WhatsApp-blasting work names no work to cite, so it
-lands in tier B however confidently it was written.
+lands in tier B however confidently it was written. Found means the post's
+own words in the post's order — case, spacing, punctuation and markdown
+aside, and word endings too: models quote a Russian or Ukrainian phrase in
+the nominative («проработка материалов» out of «на проработку материалов»),
+which sent five real design and video orders of one week to tier B. So when
+the letters differ, the quote's words longer than three letters are held
+against the post's by their first five, the stem `dedup.shingles` uses,
+still in order.
 
 Tier B, doubtful, is stored and counted (`maybe`) and sent to nobody
 (`pipeline.UNSENT_TIERS`): users judge a feed by its worst cards, and nothing

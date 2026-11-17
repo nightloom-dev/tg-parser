@@ -271,6 +271,13 @@ def _flat(text: str) -> str:
     return " ".join(_WORD.findall(text.lower()))
 
 
+def _stems(text: str) -> str:
+    """The words longer than three letters, cut to their first five, in order —
+    dedup.shingles' rule: «проработку» and «проработка» are one word to it,
+    and a «з» or a «по» is no word at all."""
+    return " ".join(w[:5] for w in _WORD.findall(text.lower()) if len(w) > 3)
+
+
 def tier(data: dict, haystack: str, title_only: bool = False) -> str:
     """'a' for a clean order, 'b' for a doubtful one, 'v' for a vacancy, a card
     of its own kind.
@@ -294,7 +301,16 @@ def tier(data: dict, haystack: str, title_only: bool = False) -> str:
     if title_only:
         return "a"
     quote = _flat(str(data.get("evidence") or ""))
-    return "a" if len(quote) >= 8 and quote in _flat(haystack) else "b"
+    if len(quote) < 8:
+        return "b"
+    if quote in _flat(haystack):
+        return "a"
+    # A model quotes a Russian or Ukrainian phrase in another case than the
+    # post has it («проработка материалов» out of «на проработку
+    # материалов»): the same words in the same order, so their stems are held
+    # against the post's when the letters are not.
+    stems = _stems(quote)
+    return "a" if stems and f" {stems} " in f" {_stems(haystack)} " else "b"
 
 
 async def _health(exc: BaseException | None, gate: "_Gate", spec: str | None = None) -> None:
