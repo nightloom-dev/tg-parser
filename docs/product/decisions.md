@@ -448,3 +448,64 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
 - **M5: `/users` lists the ten newest users**, and `/user` finds one by id or
   by username in any case; two users who held one username in turn: the one
   active last.
+
+## Taken in the final review
+
+- **Review: a page of the outbox holds one row per chat** — each chat's next
+  row by priority, turn and id — and when nothing on it can go yet, the page
+  is read once more before waiting. — A reader with many cards owed was
+  filling the page with rows that had to wait a second each, and the rest of
+  the readers waited behind them; 100 orders for 40 readers went at 13 a
+  second instead of 25. Per-chat pacing is unchanged.
+- **Review: an order whose card reaches nobody is no fold target** — hidden
+  by an older version, or with no niche (orders from before niches
+  included). A repost of it gets a card of its own. — Folded into it, the
+  repost would be counted and reach nobody either, which is a post lost.
+- **Review: a queued card whose post its reader's settings no longer match
+  is skipped when its turn comes** (`match.wants` again, counted
+  `delivery:skipped`), like one for a reader who paused. — The card was owed
+  to the settings they had; the settings they have now are what they asked
+  for.
+- **Review: the old subscribers' invitation goes through the outbox** at
+  bulk priority, queued in the transaction that marks them invited; whoever
+  has set up by their turn is skipped. — At Telegram's pace, after the cards,
+  counted and tried again like any message for many users, and still at most
+  once.
+- **Review: a broadcast's report that Telegram did not take is tried again a
+  minute later** (`REPORT_AGAIN`), and the outbox goes on meanwhile. — A
+  network blip must neither lose the report nor stop the cards.
+- **Review: a stop is graceful** — SIGTERM or SIGINT stops taking rows and
+  gives the messages in the air 10 seconds (`STOP_GRACE`) to come back and be
+  recorded; systemd waits 30 (`TimeoutStopSec`). — A deploy otherwise sent
+  every card in the air a second time. The window left is a process killed
+  harder than that, a few cards at most.
+- **Review: churn is counted when a flag changes** — `user:paused`,
+  `user:stopped`, `user:resumed` (once for a /resume that undid both),
+  `user:unreachable` — and `/stats` and the recap show the period's under
+  «За период». — The states now say who is gone; the moves say how fast.
+- **Review: `SUPPORT_CONTACT` is optional**, and `/help` names whom to write
+  to only when it is set. — No placeholder contact in front of users.
+- **Review: whatever is written in the DM that no command takes is
+  answered**: before setup with the greeting and the setup (the user record
+  made, as `/settings` makes it), after with «Я не читаю сообщения…»; a group
+  and a banned user get nothing. — Silence reads as a broken bot.
+- **Review: every part of `/settings` ends with a plain «Готово»**, not only
+  the last niche screen; the summary keeps «✅ Готово». — On those screens ✅
+  marks what is chosen, and a «✅ Готово» under «✅ Заказы» read as one more
+  choice. A part of one screen has no «Назад», which led to the same place.
+- **Review: a card is named LinkedIn by its feed's key** (`mail:li`,
+  `mail:li:<alert>`), and an HN feed's «HN · » is dropped after the
+  platform's own name (`TITLE_PREFIXES`). — The feeds' titles are the
+  reports' and stay as they are there.
+- **Review: «📨 Отписал» goes beside «🔗 Открыть пост» when each label fits
+  half a phone's row** (16 characters, `HALF_ROW`); on an admin's card with
+  «Блок» the two marks keep a row of their own. — Three buttons to a row cut
+  the labels short.
+- **Review: «Блок» on a card older than the orders are kept says to use
+  `/block`**, in the words «Отписал» gets there. — The admin still has a way.
+- **Review: `/start` after `/stop` says «С возвращением! Лента снова
+  включена.» only when it is**; a pause from before `/stop` still holds (M3),
+  and then it says «С возвращением!» and the menu says paused.
+- **Review: a hybrid vacancy is 🔀**, the office's 🏢 and remote's 🏠 kept;
+  a card with no title is «Заказ» or «Вакансия» by its section. — Told apart
+  at a glance.
