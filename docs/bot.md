@@ -1,4 +1,4 @@
-# The bot: users, commands, health, «Отписал» and «Блок»
+# The bot: users, commands, the owner's view, health, «Отписал» and «Блок»
 
 ## Commands
 
@@ -22,6 +22,11 @@
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the totals, then one report per platform; with a name, that platform alone |
+| `/users` | anywhere | admin | how many users there are, joined today and this week, were active this week, got set up; how many get cards, are paused, stopped, unreachable or banned; what the ones who get cards chose; the ten newest (see [The owner's view](#the-owners-view)) |
+| `/user <id\|@username>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and their cards and «Отписал» for the last 7 and 30 days |
+| `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
+| `/plan <id\|@username> [plan]` | anywhere | admin | a user's plan, shown or set; `free` is the only one, anything else is refused with the list |
+| `/broadcast <text>` | anywhere | admin | a message to every user: a preview first, exactly as they will get it, with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
 | 🚫 «Блок» on a card | anywhere | admin | on an admin's own card only: the author is a bot, nothing they post on that platform is read from now on, and every admin's card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
 
@@ -103,20 +108,24 @@ paused, stopped, banned or unreachable (`User.gets_cards`,
 * `stopped` — `/stop`; the settings stay. `/start` undoes it and shows the
   menu (still paused if it was), and so does `/resume`.
 * `banned` — every command and every button, cards' included, gets «Доступ
-  к боту закрыт.» and nothing else; no cards. Set by `store.ban`; the command
-  that calls it is the owner's view's. An admin is never turned away.
+  к боту закрыт.» and nothing else; no cards and no broadcast. Set by
+  `/ban` (`store.ban`). An admin is never turned away, and `/ban` refuses one.
 * `reachable` — false once Telegram refuses a message because the user
   blocked the bot: nothing more is sent, and it is counted as
   `user:unreachable` (see [stats.md](stats.md)) rather than alerted. Their
   next command or tap sets it back.
 
 Every message and tap from a user also updates when they were last active
-(`account.Gate`, ahead of every handler, which is where the ban is enforced).
+(`account.Gate`, ahead of every handler, which is where the ban is enforced),
+and writes a `used` row for the day in their own numbers, once a day — what
+"active" counts in `/users` and `/stats` besides the cards.
 
 **Plans.** Each user has one, `free` for everyone. What a plan allows —
 sections, how many niches, the budget and country filters — is decided by
 `users.allows(plan)` and nowhere else; the screens follow it. `free` allows
-everything; a plan nobody knows is treated as `free`.
+everything; a plan nobody knows is treated as `free`. `/plan` sets one of
+`users.plans()` — today only `free` — and nothing outside `users.py` reads a
+plan's name.
 
 **The old feed's subscribers** (the `subscribers` table, before there were
 settings) are carried into `users` at every start — a row already there is
@@ -149,7 +158,7 @@ transaction, and `delivery/outbox.py` sends them:
 
 * at most `SEND_RATE` (25) messages in any second, evenly spaced, and never
   two in one chat less than a second apart;
-* cards before anything else — M5's broadcast is queued at `OUTBOX_BULK` and
+* cards before anything else — a broadcast is queued at `OUTBOX_BULK` and
   goes in the room the cards leave — and the orders take turns: the first
   card of each order queued, then the second of each, so an order that comes
   in while another's five hundred are going starts at once;
@@ -164,19 +173,22 @@ transaction, and `delivery/outbox.py` sends them:
   waits, no try counted. A reader who blocked the bot is marked unreachable
   at the first refusal and whatever was owed to them is dropped
   (`delivery:skipped`), as is a card owed to someone who paused, stopped or
-  was banned since. A request Telegram rejects as such — a card it cannot
+  was banned since, and a broadcast owed to someone who stopped, was banned
+  or blocked the bot since. A request Telegram rejects as such — a card it cannot
   parse — is given up on at once; anything else, the network or Telegram's
   own 5xx, is tried again after 5 s, 30 s, 2 min, 10 min and 30 min, then
   given up on. A card given up on stays in the outbox marked `lost`,
   counted `undelivered` under its order's feed and `delivery:lost` for the
-  day, and the admins are told once per order. `/last` shows it on the
-  order.
+  day, and the admins are told once per order — the first lost row of an
+  order is what says so (`store.outbox_lost`), so a restart does not tell it
+  twice. `/last` shows it on the order. A broadcast's losses are in its
+  report, not alerted.
 
-Under `DRY_RUN` nothing is queued: `deliver` logs the card, and a row queued
-before is logged and dropped when its turn comes. The commands' answers,
-alerts and `/last` do not go through the outbox: they go to one chat, or the
-admins. The recap does not either, yet: it still goes straight to every user
-who gets cards, once a day, until M5 makes it the admins' alone.
+Under `DRY_RUN` nothing is queued: `deliver` logs the card, a broadcast is
+logged, and a row queued before is logged and dropped when its turn comes.
+The commands' answers, alerts and `/last` do not go through the outbox: they
+go to one chat, or the admins. The recap does not either, yet: it still goes
+straight to every user who gets cards, once a day.
 
 `/last` marks, under each card's tags, where it went: «📤 получили N · в
 очереди M · ⚠️ не доставлено K», or «📭 Никому не подошло» for a card no
@@ -204,6 +216,59 @@ each until one of them goes through.
 
 A non-admin running an admin command gets told so. It used to be a bare
 `return`, which from the other side is indistinguishable from a typo.
+
+## The owner's view
+
+The admins run the product from the same chat: who the users are, a ban, a
+plan, a broadcast. Every command here is admin-only — a user is told «Эта
+команда только для админов» — and is in the admins' menu and `/help` only.
+Their words are in `texts.py` with the users' screens, since they name users
+and settings the same way.
+
+**`/users`** — as they are now: how many users there are, how many finished
+setup and how many did not; how many get cards (`active_users`), and each
+state on its own (paused, stopped, unreachable, banned — one user can be in
+two). Over time: how many joined today and in the last 7 days (and of those,
+how many have set up), and how many were **active** in the last 7 days — got
+a card or used the bot on one of them (`user_days`, `cards` or `used`). Then
+how the users who get cards spread over the sections and the niches, from
+their settings; then the ten newest, with name and @username, id, when they
+joined and where they stand.
+
+**`/user <id|@username>`** — one user, found by id or by username in any case
+(two who held one username in turn: the one active last): their name and id,
+state, plan, admin or carried over from the old feed, when they joined and
+were last active, their settings as their own summary shows them, and the
+numbers `/me` shows them — cards by section and niche and «Отписал» for the
+last 7 and 30 days.
+
+**`/ban` and `/unban`** call `store.ban`. A ban also drops whatever was
+queued for them at once (`delivery:skipped`), so the queue `/status` shows is
+what will go; a row the sender already holds is skipped when its turn comes.
+An unban gives the bot back to them and cards from the next order on; what was
+dropped stays dropped. An admin cannot be banned: the gate lets admins through
+anyway, and the answer says so.
+
+**`/plan <id|@username> [plan]`** shows a user's plan, or sets it to one of
+`users.plans()`; any other name is refused with the list.
+
+**`/broadcast <text>`** — the text after the command, its bold, italics and
+links kept (`Message.html_text`), up to 3800 characters. It is stored as a
+draft in `broadcasts` and shown back as it will arrive, under a line saying
+how many will get it, with «📣 Отправить» and «Отмена» (`bc:<id>:1` and
+`bc:<id>:0`: the text is in the table, so a tap after a restart finds it).
+«Отправить» queues it for everyone who takes messages
+(`store.audience`, `User.takes_messages`: every user who has not stopped the
+bot, been banned or blocked it — paused and not yet set up included) in the
+transaction that marks it sent, so a second tap or a tap on an old preview
+queues nothing twice. It goes through the outbox at `OUTBOX_BULK`: order
+cards always go first and the broadcast in the room they leave, at
+Telegram's pace; a reader who stopped, was banned or blocked the bot since is
+skipped when their turn comes. The outbox counts each row in its broadcast as
+it leaves — sent, skipped, given up on — and when the last has left, the
+admin who sent it gets the report: «Доставлено N из M», what was not
+delivered and what was skipped. `/status` shows a broadcast going out. Under
+`DRY_RUN` nothing is queued and the text is logged.
 
 ## Is it running
 
@@ -236,11 +301,12 @@ settings that look exactly like a quiet day. Then:
   model that is not answering, once, with what is wrong: 🟡 failing, ⏸ paused
   (calls go to the next one) or ⛔ gone until someone fixes the key or
   `MODEL_*`. The chains model by model are `/llm`'s;
-* how many users get cards, out of how many there are, with a warning when
+* how many users there are and how many get cards, with a warning when
   none does;
-* the outbox: how many messages are waiting to be sent, the cards among
-  them and how long the oldest has waited, and how many were given up on
-  (⚠️ не доставлено) or dropped for a reader who no longer gets them today;
+* the outbox: how many messages are waiting to be sent, the cards and the
+  broadcast's among them and how long the oldest has waited, and how many
+  were given up on (⚠️ не доставлено) or dropped for a reader who no longer
+  gets them today; and a broadcast going out, with how many it has reached;
 * collapsed, the configuration that decides what you see: `SOURCES`, `DRY_RUN` (a bot that
   works perfectly and sends nothing looks exactly like a quiet day), drop
   reasons, recap hour, and whether each secret is set — the bot

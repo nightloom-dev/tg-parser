@@ -13,6 +13,7 @@ import json
 import logging
 import sqlite3
 import time
+from collections import Counter
 from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 
@@ -131,14 +132,16 @@ CREATE TABLE IF NOT EXISTS marks (
 ) WITHOUT ROWID;
 
 -- Each user's own numbers, per day: the cards they got and the ones they
--- marked «Отписал», by section and niche (match.counted). Never pruned, unlike
--- the orders and deliveries they count — /me reads a month of them, and the
--- owner's view the whole history. See bump_user().
+-- marked «Отписал», by section and niche (match.counted), and whether they
+-- used the bot that day at all. Never pruned, unlike the orders and
+-- deliveries they count — /me reads a month of them, and the owner's view the
+-- whole history. See bump_user() and seen_user().
 CREATE TABLE IF NOT EXISTS user_days (
     user_id INTEGER NOT NULL,
     day     TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
     kind    TEXT NOT NULL,       -- cards | cards:<section> | cards:niche:<niche>
                                  -- | pitched | pitched:<section> | pitched:niche:<niche>
+                                 -- | used (n is 1: a message or a tap that day)
     n       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, day, kind)
 ) WITHOUT ROWID;
@@ -178,6 +181,27 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE UNIQUE INDEX IF NOT EXISTS outbox_card ON outbox (order_id, chat_id)
     WHERE order_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS outbox_chat ON outbox (chat_id);
+CREATE INDEX IF NOT EXISTS outbox_batch ON outbox (batch, lost);
+
+-- What an admin sent every user with /broadcast, and what became of it. A
+-- draft until «Отправить», when a row per reader is queued in the outbox in
+-- the same transaction (batch `broadcast:<id>`, OUTBOX_BULK). The outbox
+-- counts each row here as it leaves — sent, skipped or given up on — and the
+-- broadcast is done once none is left, which is when its report goes. See
+-- broadcast_send().
+CREATE TABLE IF NOT EXISTS broadcasts (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    by       INTEGER NOT NULL,              -- the admin who wrote it
+    text     TEXT NOT NULL,                 -- html, as every reader gets it
+    at       INTEGER NOT NULL,              -- written
+    state    TEXT NOT NULL DEFAULT 'draft', -- draft | sending | done | cancelled
+    sent_at  INTEGER,                       -- «Отправить» pressed
+    done_at  INTEGER,                       -- nothing of it left in the outbox
+    queued   INTEGER NOT NULL DEFAULT 0,
+    sent     INTEGER NOT NULL DEFAULT 0,
+    skipped  INTEGER NOT NULL DEFAULT 0,    -- its reader stopped, was banned or blocked the bot since
+    lost     INTEGER NOT NULL DEFAULT 0     -- given up on
+);
 
 -- Authors whose posts are not read: bots, mostly, that post the same fake
 -- order into every chat they are in. Keyed by Post.author_key —
@@ -681,12 +705,17 @@ def seen_user(user_id: int, name: str | None = None,
     user who came back on their own needs no invitation. None for someone who
     never pressed /start: a command alone makes nobody a user."""
     at = now()
-    _db.execute(
-        "UPDATE users SET active = ?, reachable = 1, invited = IFNULL(invited, ?),"
-        " name = IFNULL(?, name), username = IFNULL(?, username) WHERE user_id = ?",
-        (at, at, name, username, user_id),
-    )
-    _db.commit()
+    with _db:
+        cur = _db.execute(
+            "UPDATE users SET active = ?, reachable = 1, invited = IFNULL(invited, ?),"
+            " name = IFNULL(?, name), username = IFNULL(?, username) WHERE user_id = ?",
+            (at, at, name, username, user_id),
+        )
+        if cur.rowcount:
+            # A row a day for whoever used the bot: `active` keeps only the
+            # last moment, and the owner's "active this week" asks of a range.
+            _db.execute("INSERT OR IGNORE INTO user_days (user_id, day, kind, n)"
+                        " VALUES (?, ?, 'used', 1)", (user_id, day_at(at)))
     return user(user_id)
 
 
@@ -724,9 +753,43 @@ def set_flag(user_id: int, flag: str, on: bool) -> bool:
 
 
 def ban(user_id: int, on: bool = True) -> bool:
-    """A banned user gets a short refusal to everything and no cards. Kept
-    apart from set_flag so that /ban, when it comes, has one name to call."""
+    """A banned user gets a short refusal to everything and no cards; /ban
+    and /unban call this. True when it changed. What was queued for them is
+    the caller's to drop (outbox_skip)."""
     return set_flag(user_id, "banned", on)
+
+
+def set_plan(user_id: int, plan: str) -> bool:
+    """True when the plan changed. Which plans there are is users.plans()'s,
+    and what one allows users.allows()'s; nothing here reads the name."""
+    cur = _db.execute("UPDATE users SET plan = ? WHERE user_id = ? AND plan IS NOT ?",
+                      (plan, user_id, plan))
+    _db.commit()
+    return cur.rowcount > 0
+
+
+def find_user(ref: str) -> users.User | None:
+    """A user by what an admin types: their id, or their username with or
+    without the @, in any case. Two users who held one username in turn: the
+    one active last, who has it now."""
+    ref = ref.strip()
+    if ref.lstrip("-").isdigit() and len(ref) <= 20:
+        return user(int(ref))
+    name = ref.removeprefix("@")
+    if not name:
+        return None
+    row = _db.execute("SELECT * FROM users WHERE username = ? COLLATE NOCASE"
+                      " ORDER BY active DESC LIMIT 1", (name,)).fetchone()
+    return _user(row) if row else None
+
+
+def audience() -> list[int]:
+    """Whom a broadcast goes to: every user who has not stopped the bot, been
+    banned or blocked it (users.User.takes_messages) — paused and not yet set
+    up included."""
+    return [r[0] for r in _db.execute(
+        "SELECT user_id FROM users WHERE reachable = 1 AND stopped = 0 AND banned = 0"
+        " ORDER BY user_id")]
 
 
 def active_users() -> list[users.User]:
@@ -739,6 +802,36 @@ def active_users() -> list[users.User]:
 
 def count_users() -> int:
     return _db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+
+def latest_users(limit: int) -> list[users.User]:
+    """The users who pressed /start last, newest first."""
+    return [_user(r) for r in _db.execute(
+        "SELECT * FROM users ORDER BY joined DESC, user_id DESC LIMIT ?", (limit,))]
+
+
+def user_counts(first_day: str, last_day: str) -> dict[str, int]:
+    """The owner's numbers about the users. As they are now: `total`,
+    `set_up`, `gets_cards` (as active_users), and each flag — `paused`,
+    `stopped`, `unreachable`, `banned` — on its own, so one user can be in
+    two. Over an inclusive range of days: `new`, who joined on one of them,
+    and `new_set_up`, those of them who have finished setup; `active`, who got
+    a card or used the bot on one of them (user_days `cards` or `used`), and
+    `got_cards`, who got a card."""
+    start, end = day_span(first_day, last_day)
+    row = _db.execute(
+        "SELECT COUNT(*) total, TOTAL(set_up) set_up,"
+        " TOTAL(set_up = 1 AND reachable = 1 AND paused = 0 AND stopped = 0 AND banned = 0)"
+        " gets_cards, TOTAL(paused) paused, TOTAL(stopped) stopped,"
+        " TOTAL(reachable = 0) unreachable, TOTAL(banned) banned,"
+        " TOTAL(joined >= ? AND joined < ?) new,"
+        " TOTAL(joined >= ? AND joined < ? AND set_up = 1) new_set_up FROM users",
+        (start, end, start, end)).fetchone()
+    active, got = _db.execute(
+        "SELECT COUNT(DISTINCT user_id), COUNT(DISTINCT CASE WHEN kind = 'cards' THEN user_id END)"
+        " FROM user_days WHERE day BETWEEN ? AND ? AND kind IN ('cards', 'used') AND n > 0"
+        " AND user_id IN (SELECT user_id FROM users)", (first_day, last_day)).fetchone()
+    return {key: int(n) for key, n in dict(row).items()} | {"active": active, "got_cards": got}
 
 
 def to_invite() -> list[users.User]:
@@ -1141,18 +1234,43 @@ def outbox_waiting() -> int:
 
 
 def outbox_depth() -> dict[str, float]:
-    """What /status says of the queue: rows waiting, the cards among them,
-    and when the oldest was queued (0 with none)."""
+    """What /status says of the queue: rows waiting, the cards and the bulk
+    messages (a broadcast) among them, and when the oldest was queued (0 with
+    none)."""
     row = _db.execute(
-        "SELECT COUNT(*) n, COUNT(order_id) cards, MIN(at) oldest FROM outbox WHERE lost = 0"
-    ).fetchone()
-    return {"waiting": row["n"], "cards": row["cards"], "oldest": row["oldest"] or 0}
+        "SELECT COUNT(*) n, COUNT(order_id) cards, TOTAL(priority >= ?) bulk, MIN(at) oldest"
+        " FROM outbox WHERE lost = 0", (OUTBOX_BULK,)).fetchone()
+    return {"waiting": row["n"], "cards": row["cards"], "bulk": int(row["bulk"]),
+            "oldest": row["oldest"] or 0}
+
+
+# The batch of a broadcast's rows: `broadcast:<id in broadcasts>`.
+BROADCAST = "broadcast:"
+# What becomes of a row of a broadcast, as `broadcasts` counts it.
+_TALLIES = frozenset({"sent", "skipped", "lost"})
+
+
+def _tally(batches: Iterable[str], what: str) -> None:
+    """Count rows that left the outbox — or were given up on — under the
+    broadcasts they belong to. Part of the caller's transaction."""
+    if what not in _TALLIES:
+        raise ValueError(f"{what!r} is not a broadcast's count")
+    counts = Counter(b for b in batches if b.startswith(BROADCAST)
+                     and b.removeprefix(BROADCAST).isdigit())
+    for batch, n in counts.items():
+        _db.execute(f"UPDATE broadcasts SET {what} = {what} + ? WHERE id = ?",
+                    (n, int(batch.removeprefix(BROADCAST))))
 
 
 def outbox_done(row_id: int) -> None:
-    """A row sent: gone. Nothing for a card, which record_delivery took off."""
+    """A row sent: gone, and counted if it was a broadcast's. Nothing for a
+    card, which record_delivery took off."""
     with _db:
+        row = _db.execute("SELECT batch FROM outbox WHERE id = ?", (row_id,)).fetchone()
+        if row is None:
+            return
         _db.execute("DELETE FROM outbox WHERE id = ?", (row_id,))
+        _tally([row["batch"]], "sent")
 
 
 def outbox_retry(row_id: int, not_before: float, error: str, tried: bool = True) -> None:
@@ -1167,32 +1285,104 @@ def outbox_skip(chat_id: int, row_id: int | None = None) -> int:
     """Rows nobody is to be sent any more — `row_id` alone, or with None
     every row of `chat_id`, a reader who blocked the bot — dropped and counted
     `delivery:skipped`: never sent, and not lost either. How many."""
+    where, params = (("chat_id = ? AND lost = 0", (chat_id,)) if row_id is None
+                     else ("id = ?", (row_id,)))
     with _db:
-        if row_id is None:
-            n = _db.execute("DELETE FROM outbox WHERE chat_id = ? AND lost = 0",
-                            (chat_id,)).rowcount
-        else:
-            n = _db.execute("DELETE FROM outbox WHERE id = ?", (row_id,)).rowcount
+        batches = [r[0] for r in _db.execute(f"SELECT batch FROM outbox WHERE {where}", params)]
+        n = _db.execute(f"DELETE FROM outbox WHERE {where}", params).rowcount
         if n:
             _count(GLOBAL, "delivery:skipped", n)
+            _tally(batches, "skipped")
     return n
 
 
-def outbox_lost(row_id: int, error: str) -> None:
+def outbox_lost(row_id: int, error: str) -> bool:
     """A row given up on, kept as `lost` and counted in one transaction:
     `delivery:lost` for every message, and for a card `undelivered` under
-    its order's feed — the loss /status and /stats show."""
+    its order's feed — the loss /status and /stats show — or a broadcast's
+    `lost`. True when it is the first given up on of its order (a card) or of
+    its batch (any other message) still on disk: what the admins are told of
+    once, restart or not, however many readers it fails for."""
     with _db:
         row = _db.execute(
-            "SELECT o.order_id, json_extract(r.payload, '$.source') source FROM outbox o"
-            " LEFT JOIN orders r ON r.id = o.order_id WHERE o.id = ? AND o.lost = 0",
-            (row_id,)).fetchone()
+            "SELECT o.order_id, o.batch, json_extract(r.payload, '$.source') source"
+            " FROM outbox o LEFT JOIN orders r ON r.id = o.order_id"
+            " WHERE o.id = ? AND o.lost = 0", (row_id,)).fetchone()
         if row is None:
-            return
+            return False
+        same = (("order_id = ?", row["order_id"]) if row["order_id"] is not None
+                else ("order_id IS NULL AND batch = ?", row["batch"]))
+        first = _db.execute(f"SELECT 1 FROM outbox WHERE lost = 1 AND {same[0]} LIMIT 1",
+                            (same[1],)).fetchone() is None
         _db.execute("UPDATE outbox SET lost = 1, error = ? WHERE id = ?", (error[:300], row_id))
         _count(GLOBAL, "delivery:lost")
         if row["order_id"] is not None and ":" in str(row["source"] or ""):
             _count(row["source"], "undelivered")
+        _tally([row["batch"]], "lost")
+    return first
+
+
+# --- broadcasts --------------------------------------------------------------
+
+def broadcast_draft(by: int, text: str) -> int:
+    """A broadcast written and not sent: its id, for the preview's buttons."""
+    with _db:
+        return _db.execute("INSERT INTO broadcasts (by, text, at) VALUES (?,?,?)",
+                           (by, text, now())).lastrowid
+
+
+def broadcast(broadcast_id: int) -> sqlite3.Row | None:
+    return _db.execute("SELECT * FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
+
+
+def broadcast_send(broadcast_id: int, chat_ids: Iterable[int]) -> int | None:
+    """«Отправить»: a draft queued for each of `chat_ids` at OUTBOX_BULK, in
+    the transaction that marks it sending — a tap pressed twice, or after a
+    restart, queues it once. How many rows were queued; with none it is done
+    at once. None when it was no longer a draft."""
+    at = now()
+    with _db:
+        row = _db.execute("SELECT text FROM broadcasts WHERE id = ? AND state = 'draft'",
+                          (broadcast_id,)).fetchone()
+        if row is None:
+            return None
+        body = json.dumps({"text": row["text"]}, ensure_ascii=False)
+        batch = f"{BROADCAST}{broadcast_id}"
+        queued = max(_db.executemany(
+            "INSERT INTO outbox (chat_id, priority, batch, body, at) VALUES (?,?,?,?,?)",
+            [(c, OUTBOX_BULK, batch, body, time.time()) for c in chat_ids]).rowcount, 0)
+        _db.execute(
+            "UPDATE broadcasts SET state = ?, sent_at = ?, done_at = ?, queued = ? WHERE id = ?",
+            ("sending" if queued else "done", at, None if queued else at, queued, broadcast_id))
+    return queued
+
+
+def broadcast_cancel(broadcast_id: int) -> bool:
+    """«Отмена»: True when it was a draft, and is cancelled now."""
+    cur = _db.execute("UPDATE broadcasts SET state = 'cancelled' WHERE id = ? AND state = 'draft'",
+                      (broadcast_id,))
+    _db.commit()
+    return cur.rowcount > 0
+
+
+def broadcasts_sending() -> list[sqlite3.Row]:
+    return _db.execute("SELECT * FROM broadcasts WHERE state = 'sending' ORDER BY id").fetchall()
+
+
+def broadcasts_drained() -> list[sqlite3.Row]:
+    """The broadcasts being sent that have nothing left to send — every row
+    sent, skipped or given up on — marked done and returned once, to whoever
+    marked them: their report is owed."""
+    at, done = now(), []
+    with _db:
+        for row in _db.execute(
+                "SELECT id FROM broadcasts b WHERE state = 'sending' AND NOT EXISTS"
+                " (SELECT 1 FROM outbox WHERE batch = ? || b.id AND lost = 0)",
+                (BROADCAST,)).fetchall():
+            if _db.execute("UPDATE broadcasts SET state = 'done', done_at = ?"
+                           " WHERE id = ? AND state = 'sending'", (at, row["id"])).rowcount:
+                done.append(row["id"])
+    return [broadcast(i) for i in done]
 
 
 def reach(order_id: int) -> dict[str, int]:
@@ -1220,6 +1410,16 @@ def day(offset: int = 0) -> str:
 def day_at(at: float) -> str:
     """The bucket key of a moment, in the configured timezone."""
     return datetime.fromtimestamp(at, config.tz()).strftime("%Y-%m-%d")
+
+
+def day_span(first_day: str, last_day: str) -> tuple[float, float]:
+    """The moments an inclusive range of bucket keys begins and ends,
+    [start, end), in the configured timezone: what a timestamp is held
+    against to fall on one of those days."""
+    tz = config.tz()
+    first = datetime.strptime(first_day, "%Y-%m-%d").replace(tzinfo=tz)
+    after = datetime.strptime(last_day, "%Y-%m-%d").replace(tzinfo=tz) + timedelta(days=1)
+    return first.timestamp(), after.timestamp()
 
 
 def bump(source: str, kind: str, n: int = 1) -> None:

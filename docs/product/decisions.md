@@ -352,3 +352,62 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   outbox; a doubtful card or one with no niche says why instead. — With
   every card matched per user, "did anyone get it" is the question an admin
   asks of a card, and the answer is on the card.
+- **M5: "active" is a user who got a card or used the bot — wrote to it or
+  tapped a button — on one of the days**, and "this week" is the last 7 days,
+  today included, as in `/me`. The gate writes a `used` row in `user_days`
+  once a day per user; `users.active` keeps only the last moment and could
+  not answer for a past range (the recap's yesterday). — Getting a card is the
+  product working; opening the bot is a person still there. To count only one
+  of them, change the `kind IN ('cards', 'used')` in `store.user_counts`.
+- **M5: `/users` spreads the users who get cards over sections and niches**,
+  from their settings, not everyone who ever pressed /start. — It answers
+  "who is the feed for now"; a stopped or blocked user's choice says nothing
+  of it. The states (paused, stopped, unreachable, banned) are counted on
+  their own beside it, so one user can be in two.
+- **M5: a broadcast goes to every user who has not stopped the bot, been
+  banned or blocked it — paused and not yet set up included**
+  (`User.takes_messages`, `store.audience`), counted when «Отправить» is
+  pressed, not at the preview. — A pause is of the cards; /stop says «больше
+  ничего не присылаю»; and someone who has not finished setup is the one an
+  announcement most often is for. To leave paused users out, add `paused = 0`
+  to `audience` and the property.
+- **M5: `/broadcast <text>` is one message, the text after the command**,
+  with its bold, italics and links (`Message.html_text`), up to 3800
+  characters, no pictures. The preview is one message — a line saying how
+  many will get it, a rule, the text — with «📣 Отправить» and «Отмена»; the
+  draft is a row of `broadcasts`, so a tap after a restart still finds it.
+  Users get the text alone, with no buttons and no link preview, like a
+  card. — The simplest flow with nothing kept in memory between two messages.
+- **M5: a broadcast is reported once, when the outbox has none of it left, to
+  the admin who sent it** — delivered of queued, given up on, skipped — and
+  `/status` shows one going out. The counts are kept in `broadcasts`, written
+  in the transaction that takes each row off the outbox. — A report that
+  comes by itself is the one that gets read; no command to remember.
+- **M5: a message that is not a card is checked against its reader when its
+  turn comes too**: a broadcast is skipped for whoever stopped, was banned or
+  blocked the bot since, the line over the first cards for whoever no longer
+  gets cards, and either for somebody who is no user at all. Counted
+  `delivery:skipped`, like a card. — M4 left body rows unchecked; a ban must
+  hold for the broadcast that was already queued.
+- **M5: `/ban` drops what was queued for the user at once** (counted
+  skipped), and `/unban` does not bring it back; the user is not told either
+  way — they find «Доступ к боту закрыт» at their next command. Only someone
+  who pressed /start can be banned. An admin cannot: the gate lets admins
+  through anyway, and `/ban` says so rather than pretending. — The queue
+  `/status` shows is then what will go; a card a day late is stale anyway.
+- **M5: `/plan` takes the plans `users.plans()` names — `free` alone — in any
+  case**, and answers anything else with that list; `/plan <user>` alone shows
+  the plan. — Groundwork only: a paid plan is an entry in `users.PLANS`.
+- **M5: the loss alert's "once per order" is kept by the outbox's own lost
+  rows**: `store.outbox_lost` says whether the row is the first lost of its
+  order (a card) or of its batch (any other message) still on disk, and only
+  that one is told. A broadcast's losses are not alerted — its report says
+  them. — No new state, and a restart no longer repeats it; it would again
+  only after the order is pruned, a week on.
+- **M5: the words of the owner's commands are in `texts.py`**, with the
+  users' screens, though they are admins' texts — `/user` shows a user's
+  settings in the very lines of their own summary, and `/me`'s numbers. The
+  rest of the admins' texts (/status, /stats, alerts) stay in `telegram.py`.
+- **M5: `/users` lists the ten newest users**, and `/user` finds one by id or
+  by username in any case; two users who held one username in turn: the one
+  active last.

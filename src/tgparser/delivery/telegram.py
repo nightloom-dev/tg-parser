@@ -19,6 +19,10 @@ for came from. /me counts it in the user's own numbers.
 «Блок» is the other, on an admin's own card only: an admin takes the order's
 author for a bot, and from then on nothing that author posts on that platform
 is read (see pipeline.sink).
+
+The owner's view is at the end: /users, /user, /ban, /unban, /plan and
+/broadcast, which queues one message for every user in the outbox, behind
+the cards.
 """
 
 import asyncio
@@ -1203,6 +1207,12 @@ async def _send_row(row: sqlite3.Row) -> None:
     own numbers and taken off the queue — in one transaction."""
     chat_id = row["chat_id"]
     if row["order_id"] is None:
+        # Queued while they took it; stopped, banned or found to have blocked
+        # the bot since — or, for the line over the first cards, paused.
+        reader = store.user(chat_id)
+        if reader is None or not (reader.gets_cards if row["batch"].startswith("sample:")
+                                  else reader.takes_messages):
+            raise outbox.Skip("no longer takes it")
         body = json.loads(row["body"] or "{}")
         if cfg.dry_run:
             log.info("[dry-run] would send %s to %s:\n%s\n", row["batch"], chat_id, body.get("text"))
@@ -1230,35 +1240,48 @@ async def _send_row(row: sqlite3.Row) -> None:
         reader.settings if reader else users.Settings(), payload, "cards"), outbox_id=row["id"])
 
 
-# Orders whose lost cards the admins were told about: once each, however many
-# users it failed for. In memory: a restart may say one twice.
-_lost_told: set[int] = set()
-
-
 async def _lost(row: sqlite3.Row, why: str) -> None:
-    """A message the outbox gave up on, said to the admins: once per order
-    for cards, since a card that cannot be sent fails for everyone alike."""
+    """The first message of an order or a batch the outbox gave up on, said
+    to the admins — the outbox tells it once, restart or not, since a card
+    that cannot be sent fails for everyone alike. A broadcast's are in its
+    report instead."""
     order_id = row["order_id"]
     if order_id is not None:
-        if order_id in _lost_told:
-            return
-        if len(_lost_told) > 1000:
-            _lost_told.clear()
-        _lost_told.add(order_id)
         what = f"Карточка заказа #{order_id} не дошла до пользователя {row['chat_id']}"
+    elif row["batch"].startswith(store.BROADCAST):
+        return
     else:
         what = f"Сообщение ({html.escape(row['batch'])}) не дошло до {row['chat_id']}"
     await alert(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
                 "Счёт за день — в /status, по источникам — в /stats.")
 
 
+async def _settled(row: sqlite3.Row | None = None) -> None:
+    """A row left the outbox — sent, skipped or given up on: each broadcast
+    with nothing left to send is reported to whoever sent it, once."""
+    for done in store.broadcasts_drained():
+        log.info("broadcast %s done: %s sent, %s skipped, %s lost of %s", done["id"],
+                 done["sent"], done["skipped"], done["lost"], done["queued"])
+        await _send(done["by"], 0, texts.broadcast_report(done))
+
+
+def make_sender(clock: outbox.Clock | None = None, rate: float | None = None) -> outbox.Sender:
+    """The sender of the outbox with what the bot hangs on it: each row drawn
+    when its turn comes, a loss told, a broadcast reported."""
+    return outbox.Sender(_send_row, rate=rate or send_rate(), clock=clock,
+                         lost=_lost, settled=_settled)
+
+
 async def outbox_loop() -> None:
     """The outbox, sent for as long as the bot runs; restarted after a crash,
     since nothing reaches a user without it."""
     global sender
-    sender = outbox.Sender(_send_row, rate=send_rate(), lost=_lost)
+    sender = make_sender()
     log.info("outbox: %d message(s) waiting, sent at %g a second",
              store.outbox_waiting(), sender.rate)
+    # A broadcast whose last row went just before a restart is still owed
+    # its report.
+    await _settled()
     while True:
         try:
             await sender.run()
@@ -1267,7 +1290,7 @@ async def outbox_loop() -> None:
         except Exception:
             log.exception("outbox: the sender crashed, starting it again")
             await asyncio.sleep(5)
-            sender = outbox.Sender(_send_row, rate=send_rate(), lost=_lost)
+            sender = make_sender()
 
 
 async def _sample(user: users.User) -> None:
@@ -1536,6 +1559,12 @@ ADMIN_COMMANDS = (
     ("block", "ключ | id | @юзернейм … — заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя — разблокировать автора"),
+    ("users", "пользователи: сколько, новые, активные, кто что выбрал"),
+    ("user", "id | @username — настройки, план и карточки пользователя"),
+    ("ban", "id | @username — закрыть пользователю доступ к боту"),
+    ("unban", "id | @username — вернуть доступ"),
+    ("plan", "id | @username [план] — план пользователя; пока есть только free"),
+    ("broadcast", "текст — рассылка всем пользователям, сначала предпросмотр"),
 )
 
 
@@ -1897,7 +1926,7 @@ def status_lines() -> list[str]:
     # Nobody set up is every card stored, counted and sent to nobody, which
     # otherwise only the log says.
     readers = len(store.active_users())
-    out.append(f"<p>📤 Получают карточки: {readers} из {store.count_users()}"
+    out.append(f"<p>👥 Пользователей: {store.count_users()} · 📤 Получают карточки: {readers}"
                + (" · ⚠️ карточкам некуда идти: /start в личке" if not readers else "")
                + "</p>")
     out.append(outbox_line())
@@ -1922,13 +1951,19 @@ def outbox_line() -> str:
     counters = store.delivery_stats(today, today)
     if depth["waiting"]:
         line = (f"📮 В очереди на отправку: {depth['waiting']}"
-                f" (карточек {depth['cards']}) · самое старое {_ago(depth['oldest'])}")
+                f" (карточек {depth['cards']}, рассылки {depth['bulk']})"
+                f" · самое старое {_ago(depth['oldest'])}")
     else:
         line = "📮 Очередь на отправку пуста"
     if lost := counters.get("delivery:lost"):
         line += f" · ⚠️ не доставлено сегодня: {lost}"
     if skipped := counters.get("delivery:skipped"):
         line += f" · пропущено: {skipped}"
+    # A broadcast going out, which the bulk number alone does not name.
+    for b in store.broadcasts_sending():
+        line += (f"<br>📣 Рассылка #{b['id']}: доставлено {b['sent']} из {b['queued']}"
+                 + (f", не доставлено {b['lost']}" if b["lost"] else "")
+                 + (f", пропущено {b['skipped']}" if b["skipped"] else ""))
     return f"<p>{line}</p>"
 
 
@@ -2446,3 +2481,206 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
     # subreddits are two, and put above the chats they would bury them.
     for page in messages:
         await _answer_rich(m, page)
+
+
+# --- the owner's view: the users, a ban, a plan, a broadcast -------------------
+
+def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter]:
+    """How many of `people` chose each section, and each niche."""
+    sections: Counter = Counter()
+    chosen: Counter = Counter()
+    for user in people:
+        sections.update(user.settings.sections)
+        chosen.update(n.key for n in user.settings.chosen())
+    return sections, chosen
+
+
+@dp.message(Command("users"))
+async def cmd_users(m: Message) -> None:
+    """How many users there are, came and used the bot this week, in which
+    state; what the ones who get cards chose; the newest of them."""
+    if not await _admin_only(m):
+        return
+    today = store.day()
+    sections, chosen = _spread(store.active_users())
+    await m.answer(texts.users_html(
+        store.user_counts(store.day(1 - texts.WEEK), today), store.user_counts(today, today),
+        sections, chosen, store.latest_users(texts.LATEST_USERS)))
+
+
+async def _named(m: Message, command: CommandObject, name: str) -> users.User | None:
+    """The user an admin named after /<name>, by id or @username — or None,
+    with the answer that says why already given."""
+    words = (command.args or "").split()
+    if not words:
+        await m.answer(texts.user_usage(name))
+        return None
+    found = store.find_user(words[0])
+    if found is None:
+        await m.answer(texts.user_not_found(words[0]))
+    return found
+
+
+@dp.message(Command("user"))
+async def cmd_user(m: Message, command: CommandObject) -> None:
+    """One user: who, where they stand, their plan, since when and when last,
+    their settings, and the numbers /me shows them."""
+    if not await _admin_only(m):
+        return
+    if (user := await _named(m, command, "user")) is None:
+        return
+    today = store.day()
+    spans = [(days, store.user_numbers(user.id, store.day(1 - days), today))
+             for days in texts.ME_DAYS]
+    await m.answer(texts.user_html(user, spans, admin=user.id in ADMINS))
+
+
+@dp.message(Command("ban"))
+async def cmd_ban(m: Message, command: CommandObject) -> None:
+    """Close the bot to a user: no cards, no broadcast, «Доступ к боту закрыт»
+    to everything (account.Gate). Whatever is queued for them is dropped now,
+    not when its turn comes. An admin is refused: a ban does not hold them,
+    and saying it did would be a lie."""
+    if not await _admin_only(m):
+        return
+    if (user := await _named(m, command, "ban")) is None:
+        return
+    if user.id in ADMINS:
+        await m.answer(texts.ban_admin(user))
+        return
+    if not store.ban(user.id):
+        await m.answer(texts.already_banned(user))
+        return
+    dropped = store.outbox_skip(user.id)
+    _poke()  # the sender reads the queue again, without their rows
+    log.info("user %s banned by %s: %d queued message(s) dropped", user.id, m.from_user.id,
+             dropped)
+    await m.answer(texts.banned(user, dropped))
+    # A broadcast whose last rows were theirs is done now.
+    await _settled()
+
+
+@dp.message(Command("unban"))
+async def cmd_unban(m: Message, command: CommandObject) -> None:
+    """Lift a ban: the bot answers them again, and cards come by their
+    settings from the next order on — what was dropped stays dropped."""
+    if not await _admin_only(m):
+        return
+    if (user := await _named(m, command, "unban")) is None:
+        return
+    if not store.ban(user.id, False):
+        await m.answer(texts.not_banned(user))
+        return
+    log.info("user %s unbanned by %s", user.id, m.from_user.id)
+    await m.answer(texts.unbanned(user))
+
+
+@dp.message(Command("plan"))
+async def cmd_plan(m: Message, command: CommandObject) -> None:
+    """A user's plan, shown or set — the groundwork of a paid one. Only a
+    plan users.plans() names is set, and what it allows is users.allows'
+    alone: nothing here reads the name."""
+    if not await _admin_only(m):
+        return
+    words = (command.args or "").split()
+    if not words:
+        await m.answer(texts.PLAN_USAGE)
+        return
+    if len(words) > 1 and words[1].lower() not in users.plans():
+        await m.answer(texts.plan_unknown(words[1]))
+        return
+    if (user := store.find_user(words[0])) is None:
+        await m.answer(texts.user_not_found(words[0]))
+        return
+    if len(words) == 1:
+        await m.answer(texts.plan_shown(user))
+        return
+    plan = words[1].lower()
+    changed = store.set_plan(user.id, plan)
+    if changed:
+        log.info("user %s: plan %s -> %s, by %s", user.id, user.plan, plan, m.from_user.id)
+    await m.answer(texts.plan_set(user, plan, changed))
+
+
+# Callback data of the broadcast preview's buttons: `bc:<broadcast id>:<1 to
+# send, 0 to cancel>`. The text is in `broadcasts`, never on the button — it
+# is far past 64 bytes — so a tap after a restart still finds it.
+BROADCAST = "bc:"
+# The command in front of the text, as the message's HTML spells it.
+_BROADCAST_HEAD = re.compile(r"^/broadcast(?:@\w+)?\s*", re.IGNORECASE)
+
+
+@dp.message(Command("broadcast"))
+async def cmd_broadcast(m: Message, command: CommandObject) -> None:
+    """`/broadcast <text>`: the text kept as a draft and shown back exactly as
+    every reader will get it — its bold, italics and links too — with
+    «Отправить» and «Отмена». Nothing goes before «Отправить»."""
+    if not await _admin_only(m):
+        return
+    plain = (command.args or "").strip()
+    if not plain:
+        await m.answer(texts.BROADCAST_USAGE)
+        return
+    if len(plain) > texts.BROADCAST_CHARS:
+        await m.answer(texts.broadcast_too_long(len(plain)))
+        return
+    text = _BROADCAST_HEAD.sub("", m.html_text, count=1).strip()
+    broadcast_id = store.broadcast_draft(m.from_user.id, text)
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=texts.BROADCAST_SEND, style=ButtonStyle.PRIMARY,
+                             callback_data=f"{BROADCAST}{broadcast_id}:1"),
+        InlineKeyboardButton(text=texts.BROADCAST_CANCEL,
+                             callback_data=f"{BROADCAST}{broadcast_id}:0"),
+    ]])
+    await m.answer(texts.broadcast_preview(text, len(store.audience())), reply_markup=markup,
+                   link_preview_options=NO_PREVIEW)
+
+
+@dp.callback_query(F.data.startswith(BROADCAST))
+async def cb_broadcast(q: CallbackQuery) -> None:
+    """«Отправить» or «Отмена» under a preview. Admins only. «Отправить»
+    queues the text in the outbox for every user who takes messages
+    (store.audience, as they are at the tap), at OUTBOX_BULK: cards go first
+    and the broadcast in the room they leave, at Telegram's pace. A second
+    tap, on this copy or after a restart, sends nothing twice: the draft is
+    sent once (store.broadcast_send)."""
+    if q.from_user.id not in ADMINS:
+        await _answer(q, texts.BROADCAST_ADMINS, alert=True)
+        return
+    ref = _INTENT_REF.fullmatch(q.data.removeprefix(BROADCAST))
+    row = store.broadcast(int(ref[1])) if ref else None
+    if row is None:
+        await _answer(q, texts.BROADCAST_GONE, alert=True)
+        return
+    broadcast_id, chat = row["id"], q.message.chat.id if q.message else q.from_user.id
+    if row["state"] != "draft":
+        await _answer(q, f"Рассылка #{broadcast_id} {texts.BROADCAST_STATES[row['state']]}.")
+    elif ref[2] == "0":
+        store.broadcast_cancel(broadcast_id)
+        await _answer(q, texts.BROADCAST_CANCELLED)
+        await _send(chat, 0, texts.BROADCAST_CANCELLED)
+    else:
+        readers = store.audience()
+        if cfg.dry_run:
+            store.broadcast_send(broadcast_id, [])
+            log.info("[dry-run] would broadcast #%s to %d user(s):\n%s\n", broadcast_id,
+                     len(readers), row["text"])
+            said = texts.BROADCAST_DRY
+        else:
+            queued = store.broadcast_send(broadcast_id, readers)
+            _poke()
+            if queued:
+                log.info("broadcast #%s by %s queued for %d user(s)", broadcast_id,
+                         q.from_user.id, queued)
+            said = (texts.broadcast_queued(broadcast_id, queued) if queued
+                    else texts.BROADCAST_NOBODY if queued == 0
+                    else f"Рассылка #{broadcast_id} уже отправляется.")
+        await _answer(q)
+        await _send(chat, 0, said)
+    # The preview's buttons have done their work, whichever it was.
+    if q.message:
+        try:
+            await bot.edit_message_reply_markup(chat_id=chat, message_id=q.message.message_id,
+                                                reply_markup=None)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            log.debug("broadcast #%s: the preview's buttons stay", broadcast_id)

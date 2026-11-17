@@ -54,7 +54,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `core/registry.py` | the `Source` protocol, loading by name, the supervisor |
 | `core/notify.py` | the three hooks the core reaches the outside world through |
 | `core/logs.py` | the log line rules and the ring buffer `/logs` reads |
-| `delivery/telegram.py` | the bot: commands, rendering, delivery, recap |
+| `delivery/telegram.py` | the bot: commands, rendering, delivery, recap, the owner's view and the broadcast |
 | `sources/*/store.py` | each platform's own tables — chat list, subreddits, cursors, ledgers — on the core's connection |
 | `sources/telegram/` | MTProto reader: live events + history polling |
 | `sources/reddit/` | subreddits, read off Reddit's `new.rss`; `rss.py` is the client and the Atom parser |
@@ -115,7 +115,7 @@ the one for the part you touch rather than all of them; paths are under
 | [reddit.md](docs/reddit.md) | the Atom-feed reader: its settings, the `/add` check and the shared request slot, the mark and paging, the hourly sweep, the job subreddits' narrow feed, throttling and loss alerts | `sources/reddit/` |
 | [hn.md](docs/hn.md) | the monthly hiring threads off Algolia: which threads, finding them each month, reading their comments, retries, replaying real threads with `hnprobe.py` | `sources/hn/`, `scripts/hnprobe.py` |
 | [mail.md](docs/mail.md) | the read-only mailbox: forum topics picked by their headers, LinkedIn alerts checked by DKIM and read by the line, roles, the cursor, alerts, `mailprobe.py` | `sources/mail/`, `scripts/mailprobe.py` |
-| [bot.md](docs/bot.md) | every command and card button, the command menu, `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок» | `delivery/telegram.py`, `delivery/outbox.py`, `core/notify.py`, `core/logs.py` |
+| [bot.md](docs/bot.md) | every command and card button, the command menu, the users and their settings, the outbox, the owner's view (`/users`, `/user`, `/ban`, `/plan`, `/broadcast`), `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок» | `delivery/telegram.py`, `delivery/outbox.py`, `core/notify.py`, `core/logs.py` |
 | [stats.md](docs/stats.md) | the `stats` counters per feed, per platform and per model, the shapes of `/stats`, the daily recap, how long counters and orders are kept | a counter, `/stats` or the recap |
 | [pipeline.md](docs/pipeline.md) | the three niches and the two sections; stage 2's strict gate: the reject reasons, `evidence`, tiers A, B and V, title-only vacancies; what is read out of every post — niches, the pay in dollars, country and currency; who gets a post; the three dedup passes | `core/pipeline.py`, `core/dedup.py`, `core/match.py`, the stage prompts in `core/llm.py` |
 | [llm.md](docs/llm.md) | providers and `MODEL_*` chains, going around a failing model, the reserve and what it costs; what happens when every model is down | the calls in `core/llm.py`, the providers in `core/config.py`, `scripts/llmprobe.py` |

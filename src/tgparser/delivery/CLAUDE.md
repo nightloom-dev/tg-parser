@@ -1,7 +1,8 @@
 # delivery/
 
 `telegram.py` is the bot and the only output: every card, command answer,
-alert and recap goes out through it. `account.py` is the users' side of it —
+alert, recap and broadcast goes out through it, and the owner's commands —
+`/users`, `/user`, `/ban`, `/unban`, `/plan`, `/broadcast` — are at its end. `account.py` is the users' side of it —
 `/start` and the setup, `/settings`, `/me`, `/pause`, `/resume`, `/stop`, the gate
 that turns a banned user away, the old subscribers' invitation — on a router
 `telegram.py` includes, and imports nothing of `telegram.py`; `texts.py` is
@@ -39,20 +40,22 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
 - **Nothing is sent to many users but through the outbox.** `deliver` queues
   (`store.outbox_add`, then `_poke`); `outbox.Sender` sends, drawing a card
   for its reader when its turn comes (`_send_row`). Anything else for many
-  users — M5's broadcast — is `store.outbox_add(ids, batch=…,
-  priority=store.OUTBOX_BULK, body={"text": html})`. Never a loop of
-  `_send` over users: it knows neither Telegram's limits nor a restart. **Alerts go to the admins only,**
-  and a failed alert is logged rather than raised. A user who blocked the bot
-  is marked unreachable and counted, never alerted.
+  users is a batch of body rows at `store.OUTBOX_BULK` — `/broadcast`'s is
+  `store.broadcast_send`, which queues and marks it sent in one transaction,
+  and `_settled` reports it once the outbox has none of it left. Never a
+  loop of `_send` over users: it knows neither Telegram's limits nor a
+  restart. **Alerts and a broadcast's report go to the admins only,** and a
+  failed alert is logged rather than raised. A user who
+  blocked the bot is marked unreachable and counted, never alerted.
 - **A settings button carries what it offers too** (`u:<w|e>:<verb>:<args>`),
   under 64 bytes, and nothing about a walk lives in memory: every screen is
   drawn from the store, so a tap after a restart works. Every tap is answered.
   A new handler for buttons goes before `_leftovers`, the catch-all router.
 - **A plan is never checked by name**: `users.allows(user.plan)` says what it
   allows.
-- **`DRY_RUN`:** cards, card edits, the recap, alerts and the old
-  subscribers' invitation go to the log instead of Telegram; commands and the
-  settings screens still answer.
+- **`DRY_RUN`:** cards, card edits, the recap, alerts, a broadcast and the
+  old subscribers' invitation go to the log instead of Telegram; commands and
+  the settings screens still answer.
 - **A card is its reader's:** `render` draws it in one place, `_card` for one
   viewer — their own «Отписал» (`store.marks`), and on an admin's card «Блок»
   and what only admins see. A tap redraws the tapped copy, and a block the

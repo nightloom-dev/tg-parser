@@ -42,8 +42,9 @@ The platform-neutral middle: everything between a source handing over a
   country, a vacancy's company, format and place. Its docstring is the
   payload contract the matching reads.
 - `config.py` — settings, providers and model chains, fail-fast validation.
-- `store.py` — SQLite: claims, `pending`, orders, deliveries, the outbox, marks,
-  blocks, users and their own numbers, stats, the journal.
+- `store.py` — SQLite: claims, `pending`, orders, deliveries, the outbox and
+  the broadcasts it sends, marks, blocks, users and their own numbers, stats,
+  the journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
 - `llm.py` — stages 1 and 2 and their prompts; the fallback along each chain. Nothing
   is asked of a model about an order after stage 2.

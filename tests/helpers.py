@@ -7,6 +7,7 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import contextlib
 import json
+import os
 import random
 import re
 import sqlite3
@@ -15,6 +16,9 @@ from datetime import UTC, datetime
 
 import httpx2
 import openai
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
 from src.tgparser.core import llm, notify, pipeline, store, users
 from src.tgparser.core import niches as catalog
@@ -421,6 +425,110 @@ def args(text: str):
 
 # --- users -------------------------------------------------------------------
 
+class Phone:
+    """One person's chat with the bot, through the real dispatcher.
+
+    `send` types a message, `tap` presses a button by its label on a screen
+    (the last one by default). Every message the bot sends or edits is kept by
+    its id, so a screen is read as it stands now, and an old one can still be
+    tapped the way a person scrolling up would."""
+
+    def __init__(self, user_id: int, name: str = "Анна", chat_type: str = "private"):
+        self.who = User(id=user_id, is_bot=False, first_name=name, username=f"u{user_id}")
+        self.chat = Chat(id=user_id if chat_type == "private" else -user_id, type=chat_type)
+        self.screens: dict[int, tuple[str, object]] = {}
+        self.sent: list[str] = []      # every message the bot sent, in order
+        self.toasts: list[str] = []    # every answer to a tap
+        self.edits: list[int] = []     # the ids of the messages edited
+        self.last = 0                  # the screen a tap lands on by default
+        self.fail_edit: str | None = None
+        self._ids = 100
+        phone = self
+
+        class FakeBot(Bot):
+            async def __call__(self, method, request_timeout=None):
+                kind = type(method).__name__
+                if kind == "SendMessage":
+                    phone._ids += 1
+                    phone.sent.append(method.text)
+                    phone.screens[phone._ids] = (method.text, method.reply_markup)
+                    phone.last = phone._ids
+                elif kind == "EditMessageText":
+                    if phone.fail_edit:
+                        raise TelegramBadRequest(method=method, message=phone.fail_edit)
+                    phone.edits.append(method.message_id)
+                    phone.screens[method.message_id] = (method.text, method.reply_markup)
+                    phone.last = method.message_id
+                elif kind == "SendRichMessage":
+                    # /help and the admins' commands, through the module's
+                    # own bot, which _feed points here.
+                    rich = method.rich_message
+                    phone.sent.append(rich.html if rich.html else bot._plain(rich.blocks))
+                elif kind == "AnswerCallbackQuery":
+                    phone.toasts.append(method.text or "")
+                return True
+
+        self.bot = FakeBot(token=os.environ["BOT_TOKEN"])
+
+    def _feed(self, update: Update) -> None:
+        # What a handler sends through the module's bot rather than the one
+        # the update came with lands here too, and never on the network.
+        with patched(bot, "bot", self.bot):
+            asyncio.run(bot.dp.feed_update(self.bot, update))
+
+    def send(self, text: str, entities: list | None = None) -> list[str]:
+        """What the bot answered to it. `entities`: its bold, links and the
+        rest, as Telegram hands them over."""
+        before = len(self.sent)
+        self._feed(Update(update_id=1, message=Message(
+            message_id=1, date=datetime.now(UTC), chat=self.chat, from_user=self.who, text=text,
+            entities=entities)))
+        return self.sent[before:]
+
+    def buttons(self, message_id: int | None = None) -> list:
+        _, markup = self.screens[message_id or self.last]
+        return [b for row in (markup.inline_keyboard if markup else []) for b in row]
+
+    def labels(self, message_id: int | None = None) -> list[str]:
+        return [b.text for b in self.buttons(message_id)]
+
+    def text(self, message_id: int | None = None) -> str:
+        return self.screens[message_id or self.last][0]
+
+    def press(self, data: str, message_id: int | None = None) -> str:
+        """A tap with this callback data — a button an older version drew,
+        say. The answer it got."""
+        before = len(self.toasts)
+        self._feed(Update(update_id=1, callback_query=CallbackQuery(
+            id="1", from_user=self.who, chat_instance="ci", data=data,
+            message=Message(message_id=message_id or self.last, date=datetime.now(UTC),
+                            chat=self.chat),
+        )))
+        assert len(self.toasts) == before + 1, f"the tap on {data} was answered once"
+        return self.toasts[-1]
+
+    def tap(self, label: str, message_id: int | None = None) -> str:
+        found = [b for b in self.buttons(message_id) if b.text == label]
+        assert found, f"no «{label}» on the screen: {self.labels(message_id)}"
+        return self.press(found[0].callback_data, message_id)
+
+
+@contextlib.contextmanager
+def nobody(*user_ids: int):
+    """These ids are nobody's to begin with, and nobody's again after."""
+    forget_users(*user_ids)
+    try:
+        yield
+    finally:
+        forget_users(*user_ids)
+
+
+def set_up(user_id: int, settings: users.Settings | None = None) -> None:
+    store.join(user_id, "Готовый")
+    store.save_settings(user_id, settings or everything())
+    store.set_flag(user_id, "set_up", True)
+
+
 def everything() -> users.Settings:
     """Settings that want every card: both sections, every niche whole."""
     return users.Settings(sections=["order", "vacancy"],
@@ -434,8 +542,10 @@ MATCHED = {"tier": "a", "section": "order", "niches": {"dev": []}}
 
 
 def forget_users(*user_ids: int) -> None:
-    """Users gone from the shared database, as if they never pressed /start."""
+    """Users gone from the shared database, as if they never pressed /start:
+    nothing is owed to them either."""
     store.conn().executemany("DELETE FROM users WHERE user_id = ?", [(u,) for u in user_ids])
+    store.conn().executemany("DELETE FROM outbox WHERE chat_id = ?", [(u,) for u in user_ids])
     store.conn().commit()
 
 
@@ -482,14 +592,16 @@ def flush(post=None, *, clock: FakeClock | None = None, rate: float = 25.0, lost
     """Everything the outbox owes, sent through the bot's own send with
     Telegram replaced by `post` (async (chat_id, text, markup) -> message id),
     or by one that takes everything, on a fake clock. What that one took:
-    [(chat_id, text, markup)]."""
+    [(chat_id, text, markup)]. A loss is told to `lost`, if any; a broadcast
+    that drains is reported as the bot reports it (bot._settled)."""
     took = []
 
     async def anything(chat_id, text, markup):
         took.append((chat_id, text, markup))
         return 100_000 + len(took)
 
-    sender = outbox.Sender(bot._send_row, rate=rate, clock=clock or FakeClock(), lost=lost)
+    sender = outbox.Sender(bot._send_row, rate=rate, clock=clock or FakeClock(), lost=lost,
+                           settled=bot._settled)
     with patched(bot, "_post", post or anything), patched(bot, "sender", sender):
         asyncio.run(sender.run(until_empty=True))
     return took

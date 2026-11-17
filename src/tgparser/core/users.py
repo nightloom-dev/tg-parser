@@ -220,6 +220,12 @@ PLANS: dict[str, Allows] = {
 }
 
 
+def plans() -> tuple[str, ...]:
+    """The plans there are, by name: what /plan may set. Which of them allows
+    what is `allows`'s alone."""
+    return tuple(PLANS)
+
+
 def allows(plan: str | None) -> Allows:
     """The one place that decides what a plan allows. A plan nobody knows —
     one an older or a newer version wrote — gets the default plan's, so a
@@ -267,6 +273,13 @@ class User:
         """Whether anything is sent to them at all, before what is matched."""
         return (self.set_up and self.reachable
                 and not (self.paused or self.stopped or self.banned))
+
+    @property
+    def takes_messages(self) -> bool:
+        """Whether a message that is not a card — a broadcast — is sent to
+        them: they have not stopped the bot, been banned or blocked it. A pause
+        is of the cards, and setup is not needed to be told what is new."""
+        return self.reachable and not (self.stopped or self.banned)
 
     @property
     def allows(self) -> Allows:

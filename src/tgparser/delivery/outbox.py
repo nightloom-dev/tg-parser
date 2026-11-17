@@ -18,7 +18,10 @@ queued, one row per user, before anything is sent, and sent from here:
 
 What is sent is the caller's (`send`): it draws the row when its turn comes
 and writes down that it went, in the transaction that takes it off the queue,
-so a restart sends what is left and nothing twice.
+so a restart sends what is left and nothing twice. The caller is told of the
+first message given up on of each order or batch (`lost`), and of every row
+once it has left the queue one way or another (`settled`): a broadcast is
+reported when its last row has.
 """
 
 import asyncio
@@ -81,8 +84,10 @@ class Sender:
         self, send: Callable[[object], Awaitable[None]], *, rate: float,
         clock: Clock | None = None, per_chat: float = PER_CHAT,
         lost: Callable[[object, str], Awaitable[None]] | None = None,
+        settled: Callable[[object], Awaitable[None]] | None = None,
     ) -> None:
-        self.send, self.rate, self.per_chat, self.on_lost = send, rate, per_chat, lost
+        self.send, self.rate, self.per_chat = send, rate, per_chat
+        self.on_lost, self.on_settled = lost, settled
         self.clock = clock or Clock()
         self.stir = asyncio.Event()
         # The page needs reading again: rows were added, or came due.
@@ -205,6 +210,13 @@ class Sender:
             self.flying.pop(row["id"], None)
             self.busy.discard(chat)
             self.stir.set()
+        # Not when cancelled: the row is still owed, and the next start
+        # settles it.
+        if self.on_settled is not None:
+            try:
+                await self.on_settled(row)
+            except Exception:
+                log.exception("outbox: what follows %s could not be done", _what(row))
 
     def _unreachable(self, chat: int) -> None:
         """The reader blocked the bot or is gone: marked unreachable at the
@@ -221,10 +233,13 @@ class Sender:
 
     async def _lose(self, row, exc: Exception) -> None:
         why = _why(exc)
-        store.outbox_lost(row["id"], why)
+        first = store.outbox_lost(row["id"], why)
         log.warning("outbox: gave up on %s for %s after %d tries: %s",
                     _what(row), row["chat_id"], row["tries"] + 1, why)
-        if self.on_lost is not None:
+        # Once per order or batch, kept by the outbox's own lost rows: a card
+        # Telegram cannot take fails for everyone alike, and a restart must not
+        # say it again.
+        if first and self.on_lost is not None:
             try:
                 await self.on_lost(row, why)
             except Exception:

@@ -3,16 +3,22 @@ and reworded together: the greeting, every setup and settings screen and its
 buttons, the summary, the answers to /pause, /resume and /stop, the refusal a
 banned user gets, the invitation the old feed's subscribers get, the words on
 a card and its buttons, the answers to «Отписал», /help and the command menu.
+And the owner's view of the users — /users, /user, /ban, /unban, /plan,
+/broadcast — since it names users, their settings and their numbers in the
+very words of the screens above.
 
 Russian, short, on «ты», one question per screen. Niches and countries are
 named from their catalogs (core/niches.py, core/users.py), never here: a niche
 added there shows up on every screen without a line changing in this file.
-The admins' texts — /status, /stats, the alerts, the lines only an admin's
-card carries — stay with the code that draws them in telegram.py.
+The rest of the admins' texts — /status, /stats, the alerts, the lines only
+an admin's card carries — stay with the code that draws them in telegram.py.
 """
 
+import html
+from datetime import datetime
+
+from ..core import config, users
 from ..core import niches as catalog
-from ..core import users
 
 # --- the sections, as every screen names them --------------------------------
 
@@ -200,6 +206,14 @@ def summary(s: users.Settings, budget: bool, markets: bool) -> str:
     return "\n".join(lines)
 
 
+def user_summary(user: users.User) -> str:
+    """A user's settings as their own summary shows them: the budget only
+    with orders on, and the budget and countries only if their plan has the
+    filters."""
+    filters = user.allows.filters
+    return summary(user.settings, filters and "order" in user.settings.sections, filters)
+
+
 # --- answers to a tap, shown for a moment on top of the chat ------------------
 
 NEED_SECTION = "Выбери хотя бы один раздел"
@@ -320,19 +334,225 @@ def me_html(spans: list[tuple[int, dict[str, int]]], paused: bool = False) -> st
                       "заказ или вакансия под твои настройки. Поменять их — /settings."]
         return "\n".join(lines)
     for days, numbers in spans:
-        cards, pitched = numbers.get("cards", 0), numbers.get("pitched", 0)
-        lines += ["", f"<b>За {days} {plural(days, 'день', 'дня', 'дней')}:</b> "
-                      f"{cards} {plural(cards, 'карточка', 'карточки', 'карточек')}"
-                      f" · 📨 отписал {pitched} {plural(pitched, 'раз', 'раза', 'раз')}"]
-        if not cards:
-            continue
-        sections = [f"{icon} {name} {numbers[f'cards:{key}']}"
-                    for key, (icon, name, _) in SECTIONS.items() if numbers.get(f"cards:{key}")]
-        lines.append(" · ".join(sections))
-        found = [f"{n.icon} {n.label} {numbers[f'cards:niche:{n.key}']}"
-                 for n in catalog.CATALOG if numbers.get(f"cards:niche:{n.key}")]
-        if found:
-            lines.append(" · ".join(found))
+        lines += ["", *_span(days, numbers)]
+    return "\n".join(lines)
+
+
+def _span(days: int, numbers: dict[str, int]) -> list[str]:
+    """One range of a user's own numbers: the cards and the marks, then the
+    cards by section and by niche, when there were any."""
+    cards, pitched = numbers.get("cards", 0), numbers.get("pitched", 0)
+    lines = [f"<b>За {days} {plural(days, 'день', 'дня', 'дней')}:</b> "
+             f"{cards} {plural(cards, 'карточка', 'карточки', 'карточек')}"
+             f" · 📨 отписал {pitched} {plural(pitched, 'раз', 'раза', 'раз')}"]
+    if not cards:
+        return lines
+    sections = [f"{icon} {name} {numbers[f'cards:{key}']}"
+                for key, (icon, name, _) in SECTIONS.items() if numbers.get(f"cards:{key}")]
+    lines.append(" · ".join(sections))
+    found = [f"{n.icon} {n.label} {numbers[f'cards:niche:{n.key}']}"
+             for n in catalog.CATALOG if numbers.get(f"cards:niche:{n.key}")]
+    if found:
+        lines.append(" · ".join(found))
+    return lines
+
+
+# --- the owner's view --------------------------------------------------------
+
+# The states besides getting cards, as /users counts them now: one flag
+# each, so a user can be in two.
+USER_STATES = (
+    ("paused", "⏸ на паузе"),
+    ("stopped", "⏹ остановили"),
+    ("unreachable", "📵 заблокировали бота"),
+    ("banned", "🚫 забанены"),
+)
+# How many of the newest users /users lists.
+LATEST_USERS = 10
+# The days /users calls "this week", today included, as /me's first range.
+WEEK = ME_DAYS[0]
+
+
+def _when(at: float, year: bool = False) -> str:
+    """dd.mm HH:MM in RECAP_TZ, the bot's clock, with the year if asked."""
+    if not at:
+        return "—"
+    return f"{datetime.fromtimestamp(at, config.tz()):{'%d.%m.%Y %H:%M' if year else '%d.%m %H:%M'}}"
+
+
+def who(user: users.User) -> str:
+    """«Анна @anna» — the name Telegram last showed and the username. HTML."""
+    name = html.escape(user.name or "без имени")
+    return f"{name} @{html.escape(user.username)}" if user.username else name
+
+
+def state(user: users.User) -> str:
+    """Where a user stands, in a few words: every flag that keeps cards from
+    them, or that they get them."""
+    found = [label for on, label in (
+        (user.banned, "🚫 забанен(а)"), (not user.reachable, "📵 заблокировал(а) бота"),
+        (user.stopped, "⏹ остановил(а) бота"), (user.paused, "⏸ на паузе"),
+        (not user.set_up, "⏳ не настроил(а) ленту")) if on]
+    return " · ".join(found) or "✅ получает карточки"
+
+
+def users_html(counts: dict[str, int], today: dict[str, int],
+               sections: dict[str, int], niches: dict[str, int],
+               latest: list[users.User]) -> str:
+    """/users: how many there are, came and used the bot (`counts`, the
+    week's store.user_counts; `today`, today's), in which state; what the
+    users who get cards chose (`sections`, `niches`: how many chose each);
+    the newest of them."""
+    c = counts
+    lines = [
+        "👥 <b>Пользователи</b>", "",
+        (f"Всего <b>{c['total']}</b>: настроили ленту {c['set_up']}, "
+         f"не настроили {c['total'] - c['set_up']}"),
+        (f"Новых: сегодня {today['new']}, за {WEEK} {plural(WEEK, 'день', 'дня', 'дней')} "
+         f"{c['new']} (настроили {c['new_set_up']})"),
+        (f"Активных за {WEEK} {plural(WEEK, 'день', 'дня', 'дней')}: {c['active']} — "
+         "получили карточку или пользовались ботом"),
+        f"✅ Получают карточки: {c['gets_cards']}",
+        " · ".join(f"{label} {c[key]}" for key, label in USER_STATES),
+        "", "<b>Что выбрали</b> те, кто получает карточки:",
+    ]
+    if c["gets_cards"]:
+        lines.append(" · ".join(f"{icon} {name} {sections.get(key, 0)}"
+                                for key, (icon, name, _) in SECTIONS.items()))
+        lines.append(" · ".join(f"{n.icon} {n.label} {niches.get(n.key, 0)}"
+                                for n in catalog.CATALOG))
+    else:
+        lines.append("никто пока не получает.")
+    lines += ["", f"<b>Последние {len(latest)}</b>" if latest else "<b>Пока никого</b>"]
+    lines += [f"• {who(u)} · <code>{u.id}</code> · {_when(u.joined)} · {state(u)}"
+              for u in latest]
+    if latest:
+        lines += ["", "Подробно о ком-то — /user id или @username"]
+    return "\n".join(lines)
+
+
+def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
+              admin: bool = False) -> str:
+    """/user: who they are, where they stand, their plan, since when and
+    when last, their settings, and their own numbers over `spans` — what /me
+    shows them."""
+    marks = (["👑 админ"] if admin else []) + (["🗂 из старой ленты"] if user.legacy else [])
+    lines = [
+        f"👤 <b>{who(user)}</b> · <code>{user.id}</code>",
+        state(user),
+        f"План: <b>{html.escape(user.plan)}</b>" + (" · " + " · ".join(marks) if marks else ""),
+        f"С нами с {_when(user.joined, year=True)} · последний раз {_when(user.active)}",
+        "", "<b>Настройки</b>" + ("" if user.set_up else " (настройка не закончена)"),
+        user_summary(user),
+    ]
+    for days, numbers in spans:
+        lines += ["", *_span(days, numbers)]
+    return "\n".join(lines)
+
+
+def user_usage(command: str) -> str:
+    return f"Укажи пользователя: /{command} id или /{command} @username — их видно в /users."
+
+
+def user_not_found(ref: str) -> str:
+    return (f"Не нашёл пользователя «{html.escape(ref[:64])}». Подойдёт id или @username — "
+            "их видно в /users. Пользователь — тот, кто нажимал /start.")
+
+
+def ban_admin(user: users.User) -> str:
+    return (f"{who(user)} — админ (ADMIN_IDS), его не забанить: бан на админов не действует, "
+            "чтобы владелец не мог закрыть бот сам от себя.")
+
+
+def banned(user: users.User, dropped: int) -> str:
+    return (f"🚫 {who(user)} забанен(а): карточки и рассылки больше не приходят, на любую "
+            "команду бот отвечает «Доступ к боту закрыт»."
+            + (f" Убрано из очереди: {dropped}." if dropped else "")
+            + f"\nСнять — /unban {user.id}")
+
+
+def already_banned(user: users.User) -> str:
+    return f"{who(user)} уже забанен(а). Снять — /unban {user.id}"
+
+
+def unbanned(user: users.User) -> str:
+    return (f"✅ {who(user)} разбанен(а): бот снова отвечает, карточки — по настройкам "
+            "с ближайшего заказа.")
+
+
+def not_banned(user: users.User) -> str:
+    return f"{who(user)} и так не забанен(а)."
+
+
+PLAN_USAGE = "Так: /plan id или @username — какой план сейчас; /plan id план — сменить."
+
+
+def plans_line() -> str:
+    return "Планы: " + ", ".join(users.plans()) + "."
+
+
+def plan_shown(user: users.User) -> str:
+    return f"План {who(user)}: <b>{html.escape(user.plan)}</b>. {plans_line()}"
+
+
+def plan_unknown(plan: str) -> str:
+    return f"Плана «{html.escape(plan[:32])}» нет. {plans_line()}"
+
+
+def plan_set(user: users.User, plan: str, changed: bool) -> str:
+    if not changed:
+        return f"У {who(user)} и так план <b>{html.escape(plan)}</b>."
+    return f"✅ План {who(user)}: <b>{html.escape(plan)}</b>."
+
+
+# --- /broadcast ----------------------------------------------------------------
+
+# The longest text a broadcast takes: Telegram's 4096 characters, less room
+# for the preview's lines over it.
+BROADCAST_CHARS = 3800
+BROADCAST_USAGE = (
+    "Напиши текст сразу после команды:\n/broadcast Привет! У бота новая ниша — …\n\n"
+    "Жирный, курсив и ссылки сохранятся. Сначала покажу, как это будет выглядеть, "
+    "и отправлю только после «Отправить».")
+BROADCAST_SEND = "📣 Отправить"
+BROADCAST_CANCEL = "Отмена"
+BROADCAST_CANCELLED = "Рассылка отменена — никто её не получил."
+BROADCAST_NOBODY = "Отправлять некому: все остановили бота, забанены или заблокировали его."
+BROADCAST_DRY = "🧪 DRY_RUN: рассылка не отправлена — что и кому ушло бы, записано в лог."
+BROADCAST_GONE = "Этой рассылки уже нет."
+BROADCAST_ADMINS = "Рассылку отправляют только админы."
+BROADCAST_STATES = {"sending": "уже отправляется", "done": "уже отправлена",
+                    "cancelled": "отменена"}
+
+
+def broadcast_too_long(n: int) -> str:
+    return f"Слишком длинно: {n} символов, а влезает {BROADCAST_CHARS}. Сократи и пришли снова."
+
+
+def broadcast_preview(text: str, readers: int) -> str:
+    """The preview: whom it goes to, then the text exactly as they get it."""
+    return (f"📣 <b>Рассылка — предпросмотр.</b> Получат {readers}: все, кроме тех, кто "
+            "остановил бота, забанен или заблокировал его. Ниже — ровно то, что придёт:\n"
+            f"━━━━━━━━━━\n{text}")
+
+
+def broadcast_queued(broadcast_id: int, readers: int) -> str:
+    return (f"📣 Рассылка #{broadcast_id} пошла: {readers} "
+            f"{plural(readers, 'получатель', 'получателя', 'получателей')}. Карточки заказов "
+            "идут первыми, рассылка — в промежутках. Пришлю отчёт, когда она разойдётся.")
+
+
+def broadcast_report(row) -> str:
+    """When a broadcast has left the queue: how many it reached, how many
+    could not be sent, how many were dropped for a reader gone since."""
+    lines = [f"📣 <b>Рассылка #{row['id']} разошлась</b>",
+             f"✅ Доставлено: {row['sent']} из {row['queued']}"]
+    if row["lost"]:
+        lines.append(f"⚠️ Не доставлено: {row['lost']} — Telegram не принял, "
+                     "подробности в /logs outbox")
+    if row["skipped"]:
+        lines.append(f"Пропущено: {row['skipped']} — с начала рассылки остановили бота, "
+                     "забанены или заблокировали его")
     return "\n".join(lines)
 
 

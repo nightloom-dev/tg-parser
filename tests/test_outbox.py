@@ -174,7 +174,7 @@ def test_a_failure_is_tried_again_and_a_card_that_never_goes_is_counted():
         told.append(text)
 
     before = _today()
-    with card_readers(reader), patched(bot, "alert", alert), patched(bot, "_lost_told", set()):
+    with card_readers(reader, reader + 1), patched(bot, "alert", alert):
         try:
             for order_id in (flaky, broken, refused):
                 store.outbox_add([reader], batch=f"order:{order_id}", order_id=order_id)
@@ -195,8 +195,14 @@ def test_a_failure_is_tried_again_and_a_card_that_never_goes_is_counted():
                 "the admins are told, once an order"
             assert "не доставлено сегодня" in bot.outbox_line(), "and /status says so"
             assert "undelivered" in bot.LOST, "/stats lists it among what may be lost"
+
+            # The same card lost for another reader, after a restart: counted,
+            # and not told again — the outbox's own lost row remembers it.
+            store.outbox_add([reader + 1], batch=f"order:{refused}", order_id=refused)
+            flush(telegram, clock=clock, lost=bot._lost)
+            assert store.reach(refused)["lost"] == 2 and len(told) == 2, told
         finally:
-            _clean(reader)
+            _clean(reader, reader + 1)
             store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
             store.conn().commit()
 
@@ -384,11 +390,13 @@ def test_status_shows_the_queue():
     order_id, _ = _order("в очереди")
     try:
         store.outbox_add([reader], batch=f"order:{order_id}", order_id=order_id)
+        store.outbox_add([reader, reader + 1], batch="broadcast:0", priority=store.OUTBOX_BULK,
+                         body={"text": "Новости"})
         line = bot.outbox_line()
-        assert "В очереди на отправку: 1 (карточек 1)" in line, line
+        assert "В очереди на отправку: 3 (карточек 1, рассылки 2)" in line, line
         assert any("В очереди на отправку" in block for block in bot.status_lines())
     finally:
-        _clean(reader)
+        _clean(reader, reader + 1)
     assert "Очередь на отправку пуста" in bot.outbox_line() or "В очереди" in bot.outbox_line()
     json.dumps(store.outbox_depth())
 

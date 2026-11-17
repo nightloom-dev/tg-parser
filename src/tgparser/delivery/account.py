@@ -185,7 +185,7 @@ def _nav(user: users.User, mode: str, screen: str) -> list[InlineKeyboardButton]
 
 
 def _summary(user: users.User) -> str:
-    return texts.summary(user.settings, _budget_applies(user), user.allows.filters)
+    return texts.user_summary(user)
 
 
 def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboardMarkup]:
