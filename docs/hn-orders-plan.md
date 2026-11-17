@@ -1,5 +1,7 @@
 # План: Hacker News как источник заказов
 
+> Design history of the team's feed: the score, the drafts and the team profile it mentions were removed — the product now is in [docs/product/](product/).
+
 Статус: реализовано в этой ветке. Как это работает, описано в README, раздел
 [Hacker News](hn.md). Этот файл фиксирует замеры, решения и то, что
 осталось сделать. До этого README откладывал «на потом» ежемесячный тред

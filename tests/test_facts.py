@@ -241,8 +241,9 @@ def test_the_strict_gate_still_turns_away_what_no_feed_wants():
 
 def test_a_niche_the_model_invents_never_reaches_the_stored_order():
     """Only the catalog's keys are stored, whatever the model wrote; a post
-    that passes with no niche at all is still delivered, and counted
-    `no_niche` so a prompt that stops naming them shows in /stats."""
+    that passes with no niche at all is stored with none — it reaches no
+    user, only the admins' /last — and counted `no_niche`, so a prompt that
+    stops naming them shows in /stats."""
     source = "facts:invented"
     texts = {"logo": "Нужен логотип для барбершопа «Бритва» и визитки, 7 000 ₽.",
              "none": "Нужен человек сделать сайт-визитку для студии йоги «Лотос», 20 000 ₽."}
