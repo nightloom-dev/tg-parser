@@ -27,6 +27,7 @@ from tests.helpers import (
     MATCHED,
     ORDER,
     FakeClock,
+    LatencyClock,
     card_readers,
     flush,
     gibberish,
@@ -116,6 +117,51 @@ def test_five_hundred_users_get_a_card_each_within_telegram_s_limits():
                 "each card counted in its reader's own numbers"
         finally:
             _clean(*readers)
+
+
+def test_many_orders_for_the_same_readers_go_at_the_rate():
+    """A hundred orders queued for the same forty readers, every request
+    taking a fifth of a second as Telegram's do: the queue still goes at
+    SEND_RATE from the first second. Each order lists its readers in the same
+    order, so a page of the orders' first turns would be the same few chats,
+    each allowed one message a second — nine a second where twenty-five are
+    allowed, as it was. And no limit is broken on the way."""
+    readers = range(730_000, 730_040)
+    orders, latency = 100, 0.2
+    clock = LatencyClock()
+    sent: list[tuple[float, int]] = []
+
+    async def telegram(row) -> None:
+        at = clock.now()
+        await clock.sleep(latency)
+        if row["chat_id"] in readers:
+            sent.append((at, row["chat_id"]))
+
+    async def run(sender: outbox.Sender) -> None:
+        task = asyncio.create_task(sender.run(until_empty=True))
+        await clock.drive(task)
+        await task
+
+    for n in range(orders):
+        store.outbox_add(readers, batch=f"order:busy{n}", body={"text": "x"})
+    try:
+        asyncio.run(run(outbox.Sender(telegram, rate=25, clock=clock)))
+    finally:
+        _clean(*readers)
+    assert len(sent) == orders * len(readers), "every message, once"
+    moments = sorted(at for at, _ in sent)
+    rate = (len(moments) - 1) / (moments[-1] - moments[0])
+    assert rate > 0.92 * 25, f"{rate:.1f} a second in all, not near the 25 allowed"
+    early = sum(at < moments[0] + 20 for at in moments) / 20
+    assert early > 0.95 * 25, f"{early:.1f} a second at first, not near the 25 allowed"
+    assert all(later - earlier >= 1.0 - 1e-9
+               for earlier, later in zip(moments, moments[25:], strict=False)), \
+        "never more than 25 in any second"
+    by_chat = defaultdict(list)
+    for at, chat in sent:
+        by_chat[chat].append(at)
+    assert all(b - a >= outbox.PER_CHAT - 1e-9 for times in by_chat.values()
+               for a, b in pairwise(sorted(times))), "never two in one chat within a second"
 
 
 def test_a_reader_who_blocked_the_bot_is_marked_unreachable_and_skipped():

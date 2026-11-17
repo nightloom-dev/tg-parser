@@ -161,7 +161,12 @@ transaction, and `delivery/outbox.py` sends them:
 * cards before anything else — a broadcast is queued at `OUTBOX_BULK` and
   goes in the room the cards leave — and the orders take turns: the first
   card of each order queued, then the second of each, so an order that comes
-  in while another's five hundred are going starts at once;
+  in while another's five hundred are going starts at once. What is read off
+  the queue at a time holds one row per chat, that chat's own next, and is
+  read again whenever none of it can go yet: every order lists its readers
+  in the same order, so a page of every order's first turns would be a few
+  chats owed many cards each, and a backlog of a hundred orders would go at a
+  few messages a second instead of `SEND_RATE`;
 * each card drawn when its turn comes, for its reader, with every link the
   order has by then; written down in `deliveries` and the reader's own
   numbers in the transaction that takes it off the queue. A restart sends

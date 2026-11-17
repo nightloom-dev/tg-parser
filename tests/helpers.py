@@ -6,6 +6,8 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import heapq
+import itertools
 import json
 import os
 import random
@@ -586,6 +588,57 @@ class FakeClock(outbox.Clock):
                 return
             await asyncio.sleep(0)
         self.t += max(0.0, timeout)
+
+
+class LatencyClock(outbox.Clock):
+    """Time that passes only when everything waits on it, as a real clock's
+    does but in no time: whatever sleeps wakes in the order it is due, so a
+    request that takes a while overlaps the ones sent after it, the way a
+    request to Telegram does. `drive` moves it on until a task ends."""
+
+    def __init__(self, at: float = 1_800_000_000.0) -> None:
+        self.t = at
+        self.timers: list = []
+        self.order = itertools.count()
+
+    def now(self) -> float:
+        return self.t
+
+    def _timer(self, seconds: float) -> asyncio.Future:
+        due = asyncio.get_running_loop().create_future()
+        heapq.heappush(self.timers, (self.t + max(0.0, seconds), next(self.order), due))
+        return due
+
+    async def sleep(self, seconds: float) -> None:
+        await self._timer(seconds)
+
+    async def wait(self, event: asyncio.Event, timeout: float) -> None:
+        if event.is_set():
+            return
+        timer, woken = self._timer(timeout), asyncio.ensure_future(event.wait())
+        try:
+            await asyncio.wait({timer, woken}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            timer.cancel()
+            woken.cancel()
+
+    async def drive(self, task: asyncio.Task) -> None:
+        """Until `task` ends: whenever every task waits, time jumps to the
+        next sleeper due and wakes it."""
+        idle = 0
+        while not task.done():
+            for _ in range(20):
+                await asyncio.sleep(0)
+            while self.timers and self.timers[0][2].done():
+                heapq.heappop(self.timers)
+            if not self.timers:
+                idle += 1
+                assert idle < 1000, "everything waits, and on nothing the clock can bring"
+                continue
+            idle = 0
+            at, _, due = heapq.heappop(self.timers)
+            self.t = max(self.t, at)
+            due.set_result(None)
 
 
 def flush(post=None, *, clock: FakeClock | None = None, rate: float = 25.0, lost=None) -> list:

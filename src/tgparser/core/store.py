@@ -1212,11 +1212,19 @@ def outbox_due(at: float, limit: int, skip: Iterable[int] = ()) -> list[sqlite3.
     """The next rows to send at `at`, in the order they go: by priority, then
     a turn for every batch — the first card of each order, then the second of
     each — so a new order's cards start at once, and do not wait behind the
-    five hundred of the one before. `skip`: rows being sent right now."""
+    five hundred of the one before. `skip`: rows being sent right now.
+
+    One row per chat, its own next: a chat takes one message a second, and
+    every order queues its readers in the same order, so a page of every
+    order's first turns would be a few chats owed many cards each — a hundred
+    orders queued, two chats a page, and two messages a second instead of
+    twenty-five. A chat whose next row is in the air has none here."""
     skip = set(skip)
     rows = _db.execute(
-        "SELECT * FROM (SELECT o.*, ROW_NUMBER() OVER (PARTITION BY batch ORDER BY id) turn"
-        " FROM outbox o WHERE lost = 0 AND not_before <= ?)"
+        "SELECT * FROM (SELECT t.*, ROW_NUMBER() OVER"
+        " (PARTITION BY chat_id ORDER BY priority, turn, id) next FROM"
+        " (SELECT o.*, ROW_NUMBER() OVER (PARTITION BY batch ORDER BY id) turn"
+        " FROM outbox o WHERE lost = 0 AND not_before <= ?) t) WHERE next = 1"
         " ORDER BY priority, turn, id LIMIT ?", (at, limit + len(skip))).fetchall()
     return [row for row in rows if row["id"] not in skip][:limit]
 

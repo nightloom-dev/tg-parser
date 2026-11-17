@@ -9,7 +9,9 @@ queued, one row per user, before anything is sent, and sent from here:
   rate      at most `rate` (SEND_RATE, 25) messages in any second, spaced
             evenly, and never two in one chat less than PER_CHAT apart;
   turns     cards before anything else, and the orders take turns
-            (store.outbox_due), so a second order is not held back;
+            (store.outbox_due), so a second order is not held back; the
+            page read off the queue holds one row per chat, so a hundred
+            orders queued for the same readers still keep every chat busy;
   failures  "retry after" stops everything for as long as asked; a reader who
             blocked the bot is marked unreachable at the first refusal and
             their rows are dropped; a request Telegram rejects as such is
@@ -144,12 +146,21 @@ class Sender:
                 if (slot := self._slot()) > now:
                     await self.clock.sleep(slot - now)
                     continue
-                if self.stale or not self.page:
+                read = self.stale or not self.page
+                if read:
                     self.stale = False
                     self.page = store.outbox_due(now, PAGE, self.flying)
                 # A Telegram that hangs must not grow the requests in the air
                 # without bound.
-                row = self._pick(now) if len(self.flying) < 2 * self.rate else None
+                room = len(self.flying) < 2 * self.rate
+                row = self._pick(now) if room else None
+                if row is None and room and not read:
+                    # The page holds one row per chat, so what is left of it
+                    # may be only chats just written to while the next row of
+                    # each that has been sent waits unread: read it again
+                    # before waiting.
+                    self.page = store.outbox_due(now, PAGE, self.flying)
+                    row = self._pick(now)
                 if row is not None:
                     self._launch(row, now)
                     continue
