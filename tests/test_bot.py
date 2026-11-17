@@ -210,6 +210,22 @@ def test_help_names_every_command_and_works_in_a_group():
     assert balanced(bot.help_text(admin=True)) and balanced(bot.help_text(admin=False))
 
 
+def test_help_names_whom_to_write_to_only_when_there_is_someone():
+    """SUPPORT_CONTACT, empty by default: /help names nobody. Set, a user
+    reads whom to write to with a question or a niche the bot lacks."""
+    saved = os.environ.pop("SUPPORT_CONTACT", None)
+    try:
+        assert "Напиши" not in bot.help_text(admin=False), "nobody named by default"
+        os.environ["SUPPORT_CONTACT"] = "@feed_help <team>"
+        text = bot.help_text(admin=False)
+        assert "нужна ниша, которой здесь нет? Напиши @feed_help &lt;team&gt;" in text, text
+        assert balanced(text)
+    finally:
+        os.environ.pop("SUPPORT_CONTACT", None)
+        if saved is not None:
+            os.environ["SUPPORT_CONTACT"] = saved
+
+
 def test_an_old_card_s_text_link_is_answered_and_subscribes_nobody():
     """Cards used to carry a signed `/start text_<id>_<sig>` link that sent the
     message an order was read from. Nothing sends it now, and a tap on one

@@ -590,9 +590,16 @@ COMMANDS = (
 GROUP_COMMAND = ("help", "что умеет бот")
 
 
-def help_html(commands: list[str]) -> str:
+def support(contact: str) -> str:
+    """The line of /help that says whom to write to (SUPPORT_CONTACT)."""
+    return (f"<p>Вопрос, или нужна ниша, которой здесь нет? Напиши {html.escape(contact)}"
+            " — отвечает человек.</p>")
+
+
+def help_html(commands: list[str], contact: str = "") -> str:
     """/help for everyone, rich HTML: what the bot does, the two sections, the
-    buttons on a card, the commands (`commands`, written out by the caller)."""
+    buttons on a card, the commands (`commands`, written out by the caller),
+    and whom to write to, when SUPPORT_CONTACT names anyone (`contact`)."""
     return (
         "<h3>🤖 Что умеет бот</h3>"
         f"<p>Присылаю свежие заказы и вакансии для фрилансеров: {_niche_list()}. "
@@ -609,5 +616,6 @@ def help_html(commands: list[str]) -> str:
              "нажми ещё раз, чтобы снять отметку"),
         ])
         + "<h4>Команды</h4>" + _ul(commands)
+        + (support(contact) if contact else "")
         + "<p>Бот бесплатный.</p>"
     )

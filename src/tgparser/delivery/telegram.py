@@ -89,6 +89,13 @@ ADMINS = config.ids("ADMIN_IDS")
 SEND_RATE_DEFAULT = 25.0
 
 
+def support_contact() -> str:
+    """SUPPORT_CONTACT: whom a user writes to with a question or a niche the
+    bot does not have — a @username, a link or an address — named in /help.
+    Empty, /help names nobody."""
+    return os.environ.get("SUPPORT_CONTACT", "").strip()
+
+
 def send_rate() -> float:
     """SEND_RATE, checked: a number from 1 to 30."""
     raw = os.environ.get("SEND_RATE", "").strip() or str(SEND_RATE_DEFAULT)
@@ -1708,7 +1715,7 @@ def help_text(admin: bool) -> str:
     """/help: what the bot does, its sections, the buttons on a card and the
     commands (texts.help_html), then, for an admin, theirs. Rich HTML: as
     eight paragraphs of plain text it was the one message nobody read."""
-    out = texts.help_html([_usage(c) for c in PUBLIC_COMMANDS])
+    out = texts.help_html([_usage(c) for c in PUBLIC_COMMANDS], support_contact())
     if admin:
         out += "".join([
             "<h4>Для админов</h4>",
