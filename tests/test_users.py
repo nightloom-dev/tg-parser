@@ -293,6 +293,9 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
 
         kept = store.user(6120).settings
         assert phone.send("/stop") == [texts.STOPPED]
+        assert "Хорошо" in texts.STOPPED and "/start" in texts.STOPPED
+        assert dict(texts.COMMANDS)["stop"] == "больше ничего не присылать (настройки сохранятся)", \
+            "the menu tells /stop from /pause"
         restart()
         assert state() == (False, True, False) and store.user(6120).settings == kept, \
             "stopped, with the settings kept"

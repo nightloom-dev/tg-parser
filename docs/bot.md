@@ -8,7 +8,7 @@
 | `/settings` | DM | anyone | the menu: sections, niches and sub-niches, budget, countries — each changed on its own — and pause or resume; before setup, the setup |
 | `/me` | DM | anyone | their own numbers for the last 7 and 30 days: the cards that came, by section and by niche, and how many times they pressed «Отписал»; and that the feed is paused, if it is |
 | `/pause`, `/resume` | DM | anyone | no cards for now, settings kept / cards again (`/resume` undoes `/stop` too) |
-| `/stop` | DM | anyone | no cards at all, settings kept; `/start` or `/resume` brings them back |
+| `/stop` | DM | anyone | no cards at all, settings kept — the menu says «больше ничего не присылать (настройки сохранятся)», so it is not taken for `/pause`; `/start` or `/resume` brings them back |
 | `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (`SUPPORT_CONTACT`, only when set), that it is free; plus the admin part if you are one |
 | `/status` | anywhere | admin | are the sources and the models alive, what is the queue, what is configured |
 | `/llm [days]` | anywhere | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
