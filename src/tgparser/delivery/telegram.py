@@ -818,11 +818,13 @@ def render_stats(
 
 def product_numbers(first_day: str, last_day: str, data: dict[str, dict[str, int]]) -> dict:
     """What the product block reads over an inclusive range of days: the
-    users (store.user_counts), everyone's cards and marks by section and niche
+    users (store.user_counts) and who paused, stopped, blocked the bot or came
+    back (store.user_stats), everyone's cards and marks by section and niche
     (store.all_user_numbers), what the outbox gave up on or dropped, and the
     cards it gave up on, from the feeds' `undelivered` in `data`."""
     return {
         "users": store.user_counts(first_day, last_day),
+        "moves": store.user_stats(first_day, last_day),
         "cards": store.all_user_numbers(first_day, last_day),
         "delivery": store.delivery_stats(first_day, last_day),
         "undelivered": sum(counters.get("undelivered", 0) for counters in data.values()),
@@ -835,7 +837,8 @@ def _share(part: int, whole: int) -> str:
 
 def render_product(header: str, product: dict) -> list:
     """The product block, the report's first message: how many users there
-    are, came and used the bot; the cards they got and marked «Отписал», in
+    are, came and used the bot, and how many paused, stopped, blocked the bot
+    or came back over the period; the cards they got and marked «Отписал», in
     all, by section and by niche, with the share marked; and the messages
     the outbox gave up on or dropped."""
     u, numbers = product["users"], product["cards"]
@@ -849,6 +852,10 @@ def render_product(header: str, product: dict) -> list:
     now = [f"получают карточки {u['gets_cards']}"] + [
         f"{label} {u[key]}" for key, label in texts.USER_STATES if u.get(key)]
     blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Сейчас: "), " · ".join(now)]))
+    moves = product.get("moves", {})
+    blocks.append(InputRichBlockParagraph(text=[
+        RichTextBold(text="За период: "),
+        " · ".join(f"{label} {moves.get(key, 0)}" for key, label in texts.USER_MOVES)]))
 
     rows = [("Всего", "")] + [
         (f"{icon} {name}", f":{key}") for key, (icon, name, _) in texts.SECTIONS.items()
@@ -1155,8 +1162,7 @@ async def _send(
         # each would bury the alerts that matter. Nothing here sends anything,
         # which is also what keeps alert(), which sends through this function,
         # from chasing its own tail over an admin who blocked the bot.
-        if store.set_flag(chat_id, "reachable", False):
-            store.bump(store.GLOBAL, "user:unreachable")
+        if store.set_flag(chat_id, "reachable", False):  # counted there, once
             log.info("user %s blocked the bot: nothing is sent to them now", chat_id)
         else:
             log.warning("Telegram refused a message to %s/%s", chat_id, thread_id)

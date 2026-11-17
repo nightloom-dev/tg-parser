@@ -741,14 +741,39 @@ def save_settings(user_id: int, settings: users.Settings) -> None:
 _FLAGS = frozenset({"set_up", "paused", "stopped", "banned", "reachable"})
 
 
+# What a flag that changes counts under GLOBAL, on the day it changes: who
+# left and who came back over a period, which the flags — the state now —
+# cannot say. A user who blocked the bot is counted the first time Telegram
+# refuses them, once.
+_MOVES = {("paused", True): "user:paused", ("stopped", True): "user:stopped",
+          ("paused", False): "user:resumed", ("stopped", False): "user:resumed",
+          ("reachable", False): "user:unreachable"}
+
+
 def set_flag(user_id: int, flag: str, on: bool) -> bool:
     """True when the flag changed: what tells a first refusal from Telegram
-    from the ones after it, or a ban from a ban already there."""
+    from the ones after it, or a ban from a ban already there. A pause, a
+    stop, a return from either and a blocked bot are counted (`_MOVES`) in
+    the same transaction."""
     if flag not in _FLAGS:
         raise ValueError(f"{flag!r} is not a user flag")
-    cur = _db.execute(f"UPDATE users SET {flag} = ? WHERE user_id = ? AND {flag} != ?",
-                      (int(on), user_id, int(on)))
-    _db.commit()
+    with _db:
+        cur = _db.execute(f"UPDATE users SET {flag} = ? WHERE user_id = ? AND {flag} != ?",
+                          (int(on), user_id, int(on)))
+        if cur.rowcount and (kind := _MOVES.get((flag, bool(on)))):
+            _count(GLOBAL, kind)
+    return cur.rowcount > 0
+
+
+def resume(user_id: int) -> bool:
+    """Neither paused nor stopped any more — /resume, «Включить ленту» —
+    counted `user:resumed` once, whichever of the two it undid. True when
+    either was on."""
+    with _db:
+        cur = _db.execute("UPDATE users SET paused = 0, stopped = 0"
+                          " WHERE user_id = ? AND (paused = 1 OR stopped = 1)", (user_id,))
+        if cur.rowcount:
+            _count(GLOBAL, "user:resumed")
     return cur.rowcount > 0
 
 
@@ -867,8 +892,9 @@ def invite_queue(body: dict) -> int:
 
 def user_stats(first_day: str, last_day: str) -> dict[str, int]:
     """{kind: n} of the counters about users over an inclusive range, kept
-    under GLOBAL as `user:<what>` — `user:unreachable`, a user found to have
-    blocked the bot."""
+    under GLOBAL as `user:<what>` (set_flag's `_MOVES`): `user:paused`,
+    `user:stopped`, `user:resumed`, and `user:unreachable`, a user found to
+    have blocked the bot."""
     rows = _db.execute(
         "SELECT kind, SUM(n) n FROM stats WHERE day BETWEEN ? AND ? AND source = ?"
         " AND kind LIKE 'user:%' GROUP BY kind",

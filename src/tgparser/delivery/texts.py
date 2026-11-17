@@ -367,6 +367,14 @@ USER_STATES = (
     ("unreachable", "📵 заблокировали бота"),
     ("banned", "🚫 забанены"),
 )
+# What users did over a period, as the product block of /stats and the recap
+# count it (store.user_stats): every time, so one user can be in two.
+USER_MOVES = (
+    ("user:paused", "⏸ поставили на паузу"),
+    ("user:stopped", "⏹ остановили бота"),
+    ("user:unreachable", "📵 заблокировали бота"),
+    ("user:resumed", "▶️ включили снова"),
+)
 # How many of the newest users /users lists.
 LATEST_USERS = 10
 # The days /users calls "this week", today included, as /me's first range.

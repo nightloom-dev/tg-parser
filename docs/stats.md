@@ -60,9 +60,14 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `mail` | `letters`, `foreign`, `li_off` | every letter handled, the ones from no watched forum, and LinkedIn alerts left unread by `MAIL_LINKEDIN=0` |
 
 Users are counted under the process-wide key too, as `user:<what>`, read
-by `store.user_stats`: `user:unreachable` is a user found to have blocked the
-bot, the day Telegram first refused a message to them — counted once per
-user, where it used to be an alert each. Who the users are, and in which
+by `store.user_stats`, on the day it happened — counted where the flag
+changes (`store.set_flag`, `store.resume`), so nothing else has to remember
+to: `user:paused` and `user:stopped`, a user who paused or stopped the bot;
+`user:resumed`, one who turned the feed back on after either — `/resume`,
+«Включить ленту», `/start` after `/stop` — once per return, whichever it
+undid; and `user:unreachable`, a user found to have blocked the bot, the day
+Telegram first refused a message to them — counted once per user, where it
+used to be an alert each. Who the users are, and in which
 state, is the `users` table itself (see [bot.md](bot.md#users-setup-settings-and-who-gets-cards)).
 
 The outbox is counted there too, read by `store.delivery_stats` and shown in
@@ -103,6 +108,9 @@ message is the **product block**, the users and their cards over the period:
   one of its days; how many got a card;
 * now: how many get cards, and how many are paused, stopped, unreachable or
   banned (only the states someone is in);
+* over the period: how many times users paused, stopped or blocked the bot,
+  and turned the feed back on (`user:*` above) — the churn the states now
+  cannot show; always shown, zeros included;
 * a table of the cards delivered and the «Отписал» pressed over the period,
   and the share marked, in all, then by section and by niche (only the rows
   that have a number). A card counts under each of the reader's niches it is

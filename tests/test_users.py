@@ -296,6 +296,14 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
         phone.send("/stop")
         (back,) = phone.send("/start")
         assert texts.STATUS_PAUSED in back and texts.RESUME in phone.labels()
+        phone.send("/stop")
+        assert phone.send("/resume") == [texts.RESUMED]
+
+        # Every one of those, counted on its day for the owner's report: a
+        # /resume that undid a pause and a stop at once is one return.
+        today = store.day()
+        assert store.user_stats(today, today) == {
+            "user:paused": 3, "user:stopped": 4, "user:resumed": 6}
 
 
 def test_user_commands_belong_in_a_dm():

@@ -335,9 +335,10 @@ def apply(user: users.User, data: str) -> tuple[str, str, str]:
         if not user.set_up:
             return go(user, WIZARD, "sum")
         on = _on(args[0])
-        store.set_flag(user.id, "paused", on)
-        if not on:
-            store.set_flag(user.id, "stopped", False)
+        if on:
+            store.set_flag(user.id, "paused", True)
+        else:
+            store.resume(user.id)
         return EDIT, "menu", texts.PAUSED_TOAST if on else texts.RESUMED_TOAST
     if verb == "sec" and len(args) == 2 and args[0] in allow.sections:
         key, on = args[0], _on(args[1])
@@ -526,8 +527,7 @@ async def cmd_resume(m: Message) -> None:
     elif not (user.paused or user.stopped):
         await m.answer(texts.ALREADY_ON)
     else:
-        store.set_flag(user.id, "paused", False)
-        store.set_flag(user.id, "stopped", False)
+        store.resume(user.id)
         await m.answer(texts.RESUMED)
 
 

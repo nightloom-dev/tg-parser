@@ -250,8 +250,7 @@ class Sender:
         first refusal, counted once, and nothing more queued for them is
         sent. Counted, not alerted — with many users, an alert each would
         bury the ones that matter."""
-        if store.set_flag(chat, "reachable", False):
-            store.bump(store.GLOBAL, "user:unreachable")
+        if store.set_flag(chat, "reachable", False):  # counted there, once
             log.info("user %s blocked the bot: nothing is sent to them now", chat)
         dropped = store.outbox_skip(chat)
         self.page = [row for row in self.page if row["chat_id"] != chat]

@@ -178,7 +178,16 @@ def test_the_product_block_of_stats_counts_the_fixture():
         for ago, source, kind, n in ((1, "telegram:-1009100", "undelivered", 1),
                                      (1, store.GLOBAL, "delivery:lost", 2),
                                      (2, store.GLOBAL, "delivery:skipped", 3),
-                                     (9, store.GLOBAL, "delivery:skipped", 50)):
+                                     (9, store.GLOBAL, "delivery:skipped", 50),
+                                     # Who left and who came back: two paused
+                                     # yesterday, one stopped, one blocked the
+                                     # bot, one came back today; a week before,
+                                     # five paused.
+                                     (1, store.GLOBAL, "user:paused", 2),
+                                     (2, store.GLOBAL, "user:stopped", 1),
+                                     (3, store.GLOBAL, "user:unreachable", 1),
+                                     (0, store.GLOBAL, "user:resumed", 1),
+                                     (9, store.GLOBAL, "user:paused", 5)):
             store.conn().execute("INSERT INTO stats VALUES (?,?,?,?)",
                                  (store.day(-ago), source, kind, n))
         store.conn().commit()
@@ -191,6 +200,8 @@ def test_the_product_block_of_stats_counts_the_fixture():
         "Пользователи · Статистика за 7 дн.",
         "Пользователи: всего 7 · новых 4 (настроили 3) · активных 3 · получали карточки 3",
         NOW,
+        ("За период: ⏸ поставили на паузу 2 · ⏹ остановили бота 1 · 📵 заблокировали бота 1"
+         " · ▶️ включили снова 1"),
         "Карточки · Получено · Отписал · Доля",
         "Всего · 6 · 1 · 17 %",
         "📝 Заказы · 4 · 1 · 25 %",
@@ -206,9 +217,11 @@ def test_the_product_block_of_stats_counts_the_fixture():
          " так что по нишам сумма бывает больше."),
     ], week
     # Today alone: Анна and Дина came, Анна got three cards and used the bot.
-    assert today.split("\n")[1:7] == [
+    assert today.split("\n")[1:8] == [
         "Пользователи: всего 7 · новых 2 (настроили 1) · активных 1 · получали карточки 1",
         NOW,
+        ("За период: ⏸ поставили на паузу 0 · ⏹ остановили бота 0 · 📵 заблокировали бота 0"
+         " · ▶️ включили снова 1"),
         "Карточки · Получено · Отписал · Доля",
         "Всего · 3 · 0 · 0 %",
         "📝 Заказы · 2 · 0 · 0 %",
@@ -599,3 +612,5 @@ def test_the_recap_goes_to_the_admins_and_to_no_user():
         "the users and their cards first"
     assert "Пользователи: всего 12 · новых 0 · активных 2 · получали карточки 1" in sent[0][1], \
         "yesterday's: Борис used the bot, Егор got a card"
+    assert "За период: ⏸ поставили на паузу 0 · ⏹ остановили бота 0" in sent[0][1], \
+        "and who left and came back"
