@@ -73,7 +73,8 @@ answered with buttons, the message edited in place, «← Назад» on every 
 sections → niches → the sub-niches of each chosen niche, a screen each, a
 niche starting whole («✅ Все направления»; a tap on a sub-niche narrows it to
 that one, taking the last one off makes it whole again) → the lowest budget,
-with a switch for orders that name none (skipped with orders off) → the
+then «А заказы, где бюджет не указан?» answered «Показывать» or «Не
+показывать», the one in force marked (skipped with orders off) → the
 countries and currencies to leave out, none by default → a summary with
 «✅ Готово» and «✏️ Изменить», which opens the parts below and comes back to
 the summary. «Дальше» past a question with nothing chosen is answered «Выбери

@@ -221,8 +221,11 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         rows = _grid([(texts.budget_button(b), _button(
             texts.checked(texts.budget_button(b), b == s.min_budget_usd), mode, "bud", b))
             for b in users.BUDGETS], width=3)
-        rows.append([_button(texts.NO_BUDGET_SHOWN if s.show_no_budget else
-                             texts.NO_BUDGET_HIDDEN, mode, "nob", int(not s.show_no_budget))])
+        # The body's last question, answered by two buttons rather than one
+        # switch whose label has to be read twice to tell what it does.
+        rows.append([_button(texts.checked(label, s.show_no_budget == on), mode, "nob", int(on))
+                     for label, on in ((texts.NO_BUDGET_SHOW, True),
+                                       (texts.NO_BUDGET_HIDE, False))])
     elif screen == "mkt":
         body = texts.MARKETS_BODY + ("\n" + texts.MARKETS_NONE if mode == WIZARD else "")
         text = _heading(user, mode, screen, texts.TITLES["mkt"]) + "\n\n" + body

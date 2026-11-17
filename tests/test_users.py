@@ -38,9 +38,17 @@ from tests.helpers import (
 
 def chosen(phone: Phone) -> list[str]:
     """The labels marked chosen on the current screen — the choices, not the
-    switch for orders without a budget, which is marked either way."""
+    answer for orders without a budget, one of which is marked either way."""
+    answers = {texts.checked(label, True) for label in (texts.NO_BUDGET_SHOW, texts.NO_BUDGET_HIDE)}
     return [label for label in phone.labels()
-            if label.startswith(texts.CHOSEN) and label != texts.NO_BUDGET_SHOWN]
+            if label.startswith(texts.CHOSEN) and label not in answers]
+
+
+def no_budget(phone: Phone) -> list[str]:
+    """The two answers for orders without a budget, as the screen labels them."""
+    answers = (texts.NO_BUDGET_SHOW, texts.NO_BUDGET_HIDE)
+    return [label for label in phone.labels()
+            if label.removeprefix(texts.CHOSEN + " ") in answers]
 
 
 # --- the setup ---------------------------------------------------------------
@@ -95,8 +103,14 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         assert "Шаг 4 из 5" in phone.text() and "вакансии это не влияет" in phone.text()
         assert chosen(phone) == ["✅ Любой"], "any budget until told otherwise"
         phone.tap("от $300")
-        phone.tap(texts.NO_BUDGET_SHOWN)
-        assert chosen(phone) == ["✅ от $300"] and texts.NO_BUDGET_HIDDEN in phone.labels()
+        assert "А заказы, где бюджет не указан?" in phone.text()
+        assert no_budget(phone) == ["✅ Показывать", "Не показывать"], \
+            "both answers, the one in force marked"
+        phone.tap(texts.NO_BUDGET_HIDE)
+        assert chosen(phone) == ["✅ от $300"]
+        assert no_budget(phone) == ["Показывать", "✅ Не показывать"]
+        assert phone.tap("✅ Не показывать") == "" and not store.user(6101).settings.show_no_budget, \
+            "the marked one again changes nothing"
         phone.tap(texts.NEXT)
 
         assert "Шаг 5 из 5" in phone.text() and texts.MARKETS_NONE in phone.text()
@@ -228,12 +242,12 @@ def test_every_part_of_settings_changes_only_that_part():
         phone.tap(texts.DONE)
         same_but(store.user(6110).settings)
 
-        same_but(after("bud", "от $1 000", texts.NO_BUDGET_SHOWN, texts.BACK),
+        same_but(after("bud", "от $1 000", texts.NO_BUDGET_HIDE, texts.BACK),
                  min_budget_usd=1000, show_no_budget=False)
         phone.send("/settings")
         phone.tap(texts.PARTS["bud"])
         phone.tap("от $100")
-        phone.tap(texts.NO_BUDGET_HIDDEN)
+        phone.tap(texts.NO_BUDGET_SHOW)
         phone.tap(texts.BACK)
 
         same_but(after("mkt", "🇰🇿 Казахстан, ₸", "🚫 Украина, ₴", texts.BACK),
