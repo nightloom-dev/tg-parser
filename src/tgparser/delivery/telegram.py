@@ -41,7 +41,7 @@ from typing import NamedTuple
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ButtonStyle, ParseMode
+from aiogram.enums import ButtonStyle, ChatType, ParseMode
 from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
@@ -1684,6 +1684,11 @@ async def cb_stale(q: CallbackQuery) -> None:
     up on it; the next redraw of the card takes it away."""
     await _answer(q, texts.STALE)
 
+
+# Anything else written in a DM — free text, a mistyped command — gets told
+# where things are instead of silence. In a group the bot is not the one
+# spoken to, so it stays quiet there.
+_leftovers.message.register(account.unknown, F.chat.type == ChatType.PRIVATE)
 
 dp.include_routers(account.router, _leftovers)
 

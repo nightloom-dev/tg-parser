@@ -97,7 +97,13 @@ longer applies — a sub-niche of a niche since turned off, the budget with
 orders off — brings up the screen that does. A setup screen tapped after
 setup acts as the part of the settings it is. Data this version cannot read is
 answered «Эта кнопка больше не работает» and the user's current screen. Every
-tap is answered, so none spins.
+tap is answered, so none spins. So is whatever is written in the DM that no
+command takes — free text, a sticker, a mistyped command (`account.unknown`, on
+the last router, after every command): before setup it gets the greeting and
+the setup, as `/settings` would; after, «Я не читаю сообщения — всё
+настраивается кнопками» and where `/settings`, `/me` and `/help` are. In a
+group nothing is answered, and a banned user gets nothing (to a command, the
+short refusal).
 
 **States.** A user gets cards when they have finished setup and are not
 paused, stopped, banned or unreachable (`User.gets_cards`,

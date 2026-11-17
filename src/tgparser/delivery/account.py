@@ -545,6 +545,22 @@ async def cmd_stop(m: Message) -> None:
     await m.answer(texts.STOPPED)
 
 
+async def unknown(m: Message) -> None:
+    """Whatever a user writes in the DM that no command takes: free text, a
+    sticker, a mistyped command. Nobody reads it, so instead of silence the
+    bot says where things are — someone not set up yet gets the greeting and
+    the setup it opens, as /settings would give them; someone set up, the
+    buttons and the commands. Registered after every command (telegram.py's
+    last router); a banned user never gets this far (the Gate)."""
+    who = m.from_user
+    user = store.user(who.id)
+    if user is None or not user.set_up:
+        user = store.join(who.id, who.full_name, who.username)
+        await _send_screen(m, user, WIZARD, "hi")
+        return
+    await m.answer(texts.UNKNOWN)
+
+
 # --- the gate ----------------------------------------------------------------
 
 class Gate(BaseMiddleware):

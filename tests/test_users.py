@@ -316,6 +316,30 @@ def test_user_commands_belong_in_a_dm():
         assert "Что умеет бот" in help_, "/help answers anywhere"
 
 
+def test_free_text_and_a_mistyped_command_get_told_where_things_are():
+    with nobody(6122, 6123):
+        # Not set up yet: the greeting and the setup it opens, as /start gives.
+        newcomer = Phone(6122)
+        greeting, _ = account.render(store.join(6122, "Анна"), account.WIZARD, "hi")
+        for said in ("привет", "/settigns"):
+            assert newcomer.send(said) == [greeting], said
+            assert newcomer.labels() == [texts.START], said
+
+        # Set up: where the buttons and the commands are — and the commands
+        # themselves still answer as before, the catch-all being the last.
+        set_up(6123)
+        user = Phone(6123)
+        for said in ("привет", "/settigns", "как настроить бюджет?"):
+            assert user.send(said) == [texts.UNKNOWN], said
+        assert user.send("/pause") == [texts.PAUSED]
+        assert "Что умеет бот" in user.send("/help")[0]
+        menu, _ = account.render(store.user(6123), account.EDIT, "menu")
+        assert user.send("/settings") == [menu], "a command is never taken for free text"
+
+        # In a group the bot is not the one spoken to.
+        assert Phone(6123, chat_type="supergroup").send("привет") == []
+
+
 # --- the ban -----------------------------------------------------------------
 
 def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
