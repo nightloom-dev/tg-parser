@@ -416,7 +416,8 @@ def render(
         foot.append(_banned(ban))
     if len(links) > 1:
         foot.append(texts.reposts(len(links) - 1, [
-            f'<a href="{e(u)}">{i + 1}</a>' for i, u in enumerate(links[:REPOSTS_SHOWN])]))
+            f'<a href="{e(u)}">{i}</a>'
+            for i, u in enumerate(links[1:1 + REPOSTS_SHOWN], start=1)]))
     # A blank line between the blocks, carried by the block's first line rather
     # than a line of its own: _clip drops whole lines, and a gap must go with them.
     lines: list[str] = []

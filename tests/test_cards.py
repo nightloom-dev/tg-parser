@@ -477,7 +477,11 @@ def test_a_very_long_post_is_cut_to_fit():
     assert 4000 < bot._units(card) <= 4096, "as much of the post as fits, and no more"
     assert card.endswith("…</blockquote>"), "cut inside the quote, and said so"
     assert card.startswith("<b>Допилить REST API магазина</b>"), "the head is never what goes"
-    assert "🔁 Ещё в 2 чатах" in card, "the first link is the button, the rest are reposts"
+    assert '🔁 Ещё в 2 местах: <a href="https://t.me/c/1/1">1</a> · ' \
+        '<a href="https://t.me/c/2/1">2</a>\n' in card, \
+        "the first link is the button, the rest are reposts, numbered from 1"
+    assert '"https://t.me/c/0/1"' not in card, "the post itself is not among its copies"
+    assert texts.reposts(1, ["a"]) == "🔁 Ещё в 1 месте: a"
     wide = _drawn(CARD, [], "&<>" * 3000)
     assert wide.endswith("…</blockquote>") and "&amp;&lt;&gt;" in wide, \
         "escaping, which only lengthens it, is measured too"
@@ -520,8 +524,9 @@ def test_what_only_an_admin_s_card_says():
     assert "🧩 <i>Без ниши — никому не уходит</i>" in _drawn(nowhere, admin=True).split("\n")
     assert "Без ниши" not in _drawn(nowhere), "a user is never sent one to be told so"
     reposted = _drawn(CARD, [f"https://t.me/c/{i}/1" for i in range(200)])
-    assert "🔁 Ещё в 199 чатах" in reposted and reposted.count("<a href") == bot.REPOSTS_SHOWN \
-        and f"+{200 - bot.REPOSTS_SHOWN}" in reposted, "a bot's burst is a count, not a wall"
+    assert "🔁 Ещё в 199 местах" in reposted and reposted.count("<a href") == bot.REPOSTS_SHOWN \
+        and f"</a> +{199 - bot.REPOSTS_SHOWN}" in reposted, \
+        "a bot's burst is a count, not a wall: the links shown and the rest add up"
     assert "Отписано" not in reposted and "Ops" not in reposted, "no marks, no names"
 
 

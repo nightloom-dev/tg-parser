@@ -276,15 +276,13 @@ ORIGINAL = "📄 <i>Текст поста:</i>"
 
 
 def reposts(more: int, links_html: list[str]) -> str:
-    """The copies of the post in `more` other chats, by number: «🔁 Ещё в 2
-    чатах: 1 · 2 · 3», and past the links shown, how many are not: «+40»."""
-    rest = more + 1 - len(links_html)
-    return (f"🔁 Ещё в {more} {_chats(more)}: " + " · ".join(links_html)
-            + (f" +{rest}" if rest > 0 else ""))
-
-
-def _chats(n: int) -> str:
-    return plural(n, "чате", "чатах", "чатах")
+    """The post's `more` other copies — the post itself is the button — a
+    link each by number: «🔁 Ещё в 3 местах: 1 · 2 · 3», «местах» since a
+    copy may be a chat, a subreddit or HN; and past the links shown, how many
+    are not: «+40»."""
+    rest = more - len(links_html)
+    return (f"🔁 Ещё в {more} {plural(more, 'месте', 'местах', 'местах')}: "
+            + " · ".join(links_html) + (f" +{rest}" if rest > 0 else ""))
 
 
 POST_BUTTON = "🔗 Пост"

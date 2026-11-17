@@ -183,7 +183,9 @@ between them:
    кнопке «🔗 Пост»», or «заказа»);
 3. the client, then the platform, the feed and the time posted («👽 Reddit ·
    r/forhire · 🕐 29.09 20:28»), and the links to the post's other copies,
-   ten at most and a count of the rest. A LinkedIn alert's card says
+   numbered from 1 — the post itself is the button — ten at most and a count
+   of the rest («🔁 Ещё в 12 местах: 1 · … · 10 +2»: a copy may be a chat, a
+   subreddit or HN). A LinkedIn alert's card says
    «📬 LinkedIn» and no feed: the feed is the owner's saved search, whose
    place can contradict the card's;
 4. the post's own words (`orders.text`) folded in a `<blockquote expandable>`,
