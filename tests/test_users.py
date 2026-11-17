@@ -747,6 +747,12 @@ def test_help_says_what_the_bot_does_in_russian():
     assert "сразу" in greeting and "последние сутки" in greeting, \
         "what comes, when, and what the setup ends with"
 
+    # «Отписал» is a mark for oneself, and every place that names it says so
+    # in the same words: the answer to the tap, the menu, /help, /me.
+    assert "только тебе" in texts.PITCH_ON and "только тебе" in text
+    assert "«Отписал»" in dict(bot.PUBLIC_COMMANDS)["me"]
+    assert "отклик клиенту отправлен" in text
+
 
 # --- /me ---------------------------------------------------------------------
 
@@ -788,12 +794,12 @@ def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
             store.conn().commit()
 
             lines = me().split("\n")
-            week = lines.index("<b>За 7 дней:</b> 3 карточки · 📨 отписал 1 раз")
+            week = lines.index("<b>За 7 дней:</b> 3 карточки · 📨 «Отписал»: 1")
             assert lines[week + 1:week + 3] == [
                 "📝 Заказы 2 · 💼 Вакансии 1",
                 f"{label['dev']} 2 · {label['design']} 2",
             ], lines
-            month = lines.index("<b>За 30 дней:</b> 8 карточек · 📨 отписал 1 раз")
+            month = lines.index("<b>За 30 дней:</b> 8 карточек · 📨 «Отписал»: 1")
             assert lines[month + 1:month + 3] == [
                 "📝 Заказы 7 · 💼 Вакансии 1",
                 f"{label['dev']} 2 · {label['design']} 2 · {label['video']} 5",
@@ -801,7 +807,7 @@ def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
             assert lines[0] == "📊 <b>Твоя лента</b>" and len("\n".join(lines)) < 600
 
             store.mark(orders[1], reader, False)
-            assert "отписал 0 раз" in me(), "a mark taken back is taken off"
+            assert "«Отписал»: 0" in me(), "a mark taken back is taken off"
             store.set_flag(reader, "paused", True)
             assert "/resume" in me(), "and a paused feed says how to resume it"
     finally:

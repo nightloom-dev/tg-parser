@@ -416,7 +416,10 @@ makes nobody a user: whoever tapped it wanted one message, not a feed.
 were worth writing to. Every card carries a **📨 Отписал** button on a row of
 its own, under the post: whoever wrote to the client presses it.
 
-* The mark is the user's own. Only the card tapped is redrawn, and its button
+* The mark is the user's own, and every place that names it says so: the
+  answer to the tap («Отмечено — видно только тебе»), `/help` (a mark for
+  yourself that the reply has gone to the client), the menu's `/me` and the
+  `/me` line «📨 «Отписал»: N». Only the card tapped is redrawn, and its button
   turns into **✅ Отписал**; nobody else's card changes, and no card names
   who wrote. The users are not a team any more but strangers who each got the
   card: a client written to by one of them is still open to the rest, and

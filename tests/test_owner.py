@@ -266,9 +266,9 @@ def test_user_shows_one_user_s_settings_plan_and_numbers():
         assert boris[settings + 1:settings + 4] == [
             "📝 Только заказы", f"{LABEL['dev']}: все направления",
             "💰 Любой бюджет, и без бюджета тоже"]
-        week = boris.index("<b>За 7 дней:</b> 2 карточки · 📨 отписал 1 раз")
+        week = boris.index("<b>За 7 дней:</b> 2 карточки · 📨 «Отписал»: 1")
         assert boris[week + 1:week + 3] == ["📝 Заказы 2", f"{LABEL['dev']} 2"]
-        assert "<b>За 30 дней:</b> 9 карточек · 📨 отписал 1 раз" in boris
+        assert "<b>За 30 дней:</b> 9 карточек · 📨 «Отписал»: 1" in boris
 
         vera = ask("9103")
         assert "⏸ на паузе" in vera and "💼 Только вакансии" in vera

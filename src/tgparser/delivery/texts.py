@@ -299,7 +299,7 @@ POST_BUTTON = "🔗 Пост"
 PITCH_BUTTON = "📨 Отписал"
 PITCHED_BUTTON = "✅ Отписал"
 
-PITCH_ON = "Отмечено: ты написал(а) клиенту. Нажал(а) по ошибке — нажми ещё раз."
+PITCH_ON = "Отмечено — видно только тебе. Если по ошибке, нажми ещё раз."
 PITCH_OFF = "Отметка снята."
 PITCH_ALREADY_ON = "Уже отмечено — карточка обновлена."
 PITCH_ALREADY_OFF = "Отметки уже нет — карточка обновлена."
@@ -358,7 +358,7 @@ def _span(days: int, numbers: dict[str, int]) -> list[str]:
     cards, pitched = numbers.get("cards", 0), numbers.get("pitched", 0)
     lines = [f"<b>За {days} {plural(days, 'день', 'дня', 'дней')}:</b> "
              f"{cards} {plural(cards, 'карточка', 'карточки', 'карточек')}"
-             f" · 📨 отписал {pitched} {plural(pitched, 'раз', 'раза', 'раз')}"]
+             f" · 📨 «Отписал»: {pitched}"]
     if not cards:
         return lines
     sections = [f"{icon} {name} {numbers[f'cards:{key}']}"
@@ -594,7 +594,7 @@ def plural(n: int, one: str, few: str, many: str) -> str:
 COMMANDS = (
     ("start", "настроить ленту"),
     ("settings", "разделы, ниши, бюджет, страны"),
-    ("me", "сколько пришло карточек и сколько раз отписал"),
+    ("me", "сколько пришло и сколько отмечено «Отписал»"),
     ("pause", "поставить ленту на паузу"),
     ("resume", "снова присылать"),
     ("help", "что умеет бот"),
@@ -625,8 +625,8 @@ def help_html(commands: list[str], contact: str = "") -> str:
         "<h4>Кнопки под карточкой</h4>"
         + _ul([
             "<b>🔗 Пост</b> — открыть заказ там, где его нашли",
-            ("<b>📨 Отписал</b> — отметить, что написал(а) клиенту: видно только тебе, "
-             "нажми ещё раз, чтобы снять отметку"),
+            ("<b>📨 Отписал</b> — отметка для себя, что отклик клиенту отправлен: "
+             "видно только тебе, повторное нажатие снимает её"),
         ])
         + "<h4>Команды</h4>" + _ul(commands)
         + (support(contact) if contact else "")
