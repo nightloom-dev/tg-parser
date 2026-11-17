@@ -59,7 +59,7 @@ def test_the_eval_set_loads_as_a_run_would():
     assert len(measured) == len(rows) == len(posts), "every row of the seed is labelled"
     labels = {row["label"] for row in rows}
     assert {"order", "vacancy", "not_order"} <= labels, labels
-    assert labels - {"order", "vacancy", "not_order"} <= set(llm.REJECT_REASONS), labels
+    assert labels - {"order", "vacancy", "not_order", "doubtful"} <= set(llm.REJECT_REASONS), labels
     for row in rows:
         assert set(row.get("accept", ())) <= set(llm.REJECT_REASONS), row
     assert "not_dev" not in labels, "the old name of not_niche"
@@ -147,7 +147,8 @@ def test_the_eval_expects_what_the_bot_does():
     and a doubtful card are no delivery."""
     with _eval_module() as ev:
         assert ev._wanted("order") and ev._wanted("vacancy")
-        assert not any(ev._wanted(reason) for reason in (*llm.REJECT_REASONS, "not_order"))
+        assert not any(ev._wanted(reason)
+                       for reason in (*llm.REJECT_REASONS, "not_order", "doubtful"))
 
         def delivered(tier, label, outcome="order"):
             result = {"stage1": {"passed": True},
@@ -160,6 +161,8 @@ def test_the_eval_expects_what_the_bot_does():
         assert not delivered("b", "order"), "a doubtful card is sent to nobody"
         assert not delivered(None, "no_pay", outcome="rejected")
         assert delivered("a", "no_pay"), "a reason let through is a card that should not be"
+        assert not delivered("b", "doubtful") and delivered("a", "doubtful"), \
+            "a post with only its role to quote is held back, and one let through is a fault"
 
 
 def test_the_eval_counts_a_card_in_its_niche():

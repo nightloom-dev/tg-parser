@@ -10,6 +10,9 @@ row of dump_all.py's journal.jsonl — plus:
           "vacancy"    a post the bot must deliver as a vacancy's card, one
                        that is only a title (a LinkedIn listing) too
           "not_order"  nobody trying to get work done: chatter, news, a question
+          "doubtful"   an offer of work with nothing to quote but its role,
+                       which stage 2 leaves in tier B: stored and sent to
+                       nobody, so the run expects no card
           a reason     one of stage 2's rejects ("not_niche", "digest", ...):
                        work, but not work anybody's feed should carry. Turned
                        away, so the run expects no card
@@ -71,7 +74,7 @@ from src.tgparser.core.config import cfg  # noqa: E402
 
 log = logging.getLogger("eval")
 
-LABELS = ("order", "vacancy", "not_order", *llm.REJECT_REASONS)
+LABELS = ("order", "vacancy", "not_order", "doubtful", *llm.REJECT_REASONS)
 # Stage 2 calls at once. The bot runs five; a free model's rate limit is the
 # usual ceiling here, and the chain goes round a model that says so anyway.
 PARALLEL = 4

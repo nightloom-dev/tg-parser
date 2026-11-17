@@ -194,7 +194,7 @@ is the funnel with names on it.
 `scripts/eval.py` measures what the journal can only show after the fact: how
 many real orders the gates let through. It reads a labelled set — capture rows,
 or rows of `journal.jsonl`, with a `label`: `order`, `vacancy`, `not_order`,
-or the stage-2 reason a post should be turned away with — and asks each stage about
+`doubtful`, or the stage-2 reason a post should be turned away with — and asks each stage about
 every labelled row, so a stage-1 miss does not hide what stage 2 would have
 said. A row without a label is context: a chat capture can be labelled here
 and there and keep its conversation.
@@ -215,7 +215,10 @@ answers; `--runs` repeats it and flags the posts whose verdict moves;
 `--shuffle SEED` reorders the stage-1 batches, each post keeping its context;
 `--min-recall 0.95` exits 1 below that, or when nothing could be measured, for
 holding a prompt edit to a number. A row is labelled `order`, `vacancy`,
-`not_order` or one of stage 2's reasons. An `order` and a `vacancy` are
+`not_order`, `doubtful` or one of stage 2's reasons. A `doubtful` row is an
+offer of work with nothing to quote but its role («need a web developer,
+paid»): stage 2 leaves it in tier B, which reaches nobody, so no card is
+expected and a tier-A card is counted as a non-order let through. An `order` and a `vacancy` are
 expected as a card of their own kind — an order read as a vacancy, or the
 other way round, is a miss, since it reaches the wrong readers; a vacancy
 whose post is `title_only` is expected as a card too. A tier-B card counts as
