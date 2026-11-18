@@ -311,6 +311,7 @@ class BoardsSource:
         if answer.listings is None:
             # Not changed since the last read: nothing new, and a clean read.
             store.bump_platform(NAME, "unchanged")
+            boards_store.ok_at(board.key, now)
             registry.beat(NAME)
             await self._check_quiet(board, now)
             return
@@ -318,6 +319,9 @@ class BoardsSource:
         listings = list({listing.id: listing for listing in answer.listings}.values())
         added = boards_store.added(board.key)
         first = added is None
+        # The last read that came back clean: a listing dated before it and
+        # not in it went up where that read could not see it.
+        clean = boards_store.last_ok(board.key) or 0
         seen = boards_store.known(board.key, (listing.id for listing in listings))
         # Not one listing the board showed before is in its answer: it has
         # turned over whole since the last read, and whatever went up and
@@ -338,9 +342,15 @@ class BoardsSource:
                 # dropped a newer one and an older one moved up.
                 old += 1
                 pipeline.skipped(post, "before_added")
+            elif stale and listing.at <= clean:
+                # Dated before a clean read that did not show it: the board
+                # listed it late, under the date it went up elsewhere. Not a
+                # read that came too late, and too old now to be news.
+                old += 1
+                pipeline.skipped(post, "listed_late")
             elif stale:
-                # Went up while the board was being read, and too old by the
-                # time it was shown: a loss, counted and alerted.
+                # Went up while the board could not be read, and too old by
+                # the time it was: a loss, counted and alerted.
                 lost.append(post)
                 pipeline.skipped(post, "too_old")
             elif first and not listing.at:
@@ -356,6 +366,7 @@ class BoardsSource:
         # the next read hands it over again — whatever did get through, the
         # claim ledger drops. Same for the validators and the heartbeat.
         boards_store.remember(board.key, (listing.id for listing in listings), now)
+        boards_store.ok_at(board.key, now)
         if first:
             boards_store.begin(board.key, now)
         if handed:
@@ -415,8 +426,10 @@ class BoardsSource:
             await notify.alert(f"{head}\n{html.escape(str(exc)[:300])}\n\n{hint}")
         except Exception:
             # The error is already in the log; an alert that cannot be sent
-            # must not cost the other boards their reads.
+            # must not cost the other boards their reads, and is tried again
+            # with the next failed read.
             log.exception("could not alert about board %s", board.key)
+            boards_store.unflag(board.key, "told")
 
     async def _tell_lost(self, board: Board, lost: list[Post], gap: bool) -> None:
         """Listings the board showed too late to read, or none at all: what
@@ -468,6 +481,7 @@ class BoardsSource:
             )
         except Exception:
             log.exception("could not alert about the quiet board %s", board.key)
+            boards_store.unflag(board.key, "alerted")
 
 
 def build() -> BoardsSource:

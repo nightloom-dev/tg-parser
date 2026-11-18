@@ -10,7 +10,10 @@ import os
 import pathlib
 import re
 import time
+import types
 from collections import Counter
+
+import aiohttp
 
 from src.tgparser.core import notify, pipeline, registry, store
 from src.tgparser.delivery import telegram as bot
@@ -317,7 +320,7 @@ def test_boards_hand_over_a_listing_as_a_post():
     b = board("t_post", label="Remote OK")
     now = int(time.time())
     item = listing("x1", company="  Acme   Labs ", location="Berlin", salary="$5k a month",
-                   kind="contract", tags=("rust", "web3"), age=120)
+                   kind="contract", tags=("rust", "web3"), at=now - 120)
     post = boards.normalize(b, item, now)
     assert post.source == "boards:t_post" and post.platform == "boards"
     assert post.external_id == "x1" and post.url == "https://example.org/job/x1"
@@ -467,12 +470,27 @@ def test_boards_one_board_s_trouble_is_its_own():
         poll(source, client, b)
         assert len(sent) == 2 and "BOARDS" in sent[1], "a new refusal after a clean read is told again"
 
+        forbidden = board("t_fail_403", token="T_403_TOKEN")
+        client.answers = [feeds.BoardFatal("HTTP 403: forbidden", status=403)]
+        poll(source, client, forbidden)
+        assert len(sent) == 3 and "T_403_TOKEN" in sent[2], "a 403 to a keyed read: the key too"
+        sent.pop()
+
         moved = feeds.BoardFatal("HTTP 302: sent to /web3-jobs-api", kind="redirect", status=302)
         keyed_too = board("t_fail_key", token="T_KEY_TOKEN")
         client.answers = [moved]
         poll(source, client, keyed_too)
         assert len(sent) == 3 and "T_KEY_TOKEN" in sent[2], \
             "web3.career sends a key it refuses to the page that sells one: check the key"
+
+
+def test_boards_read_a_keyed_board_with_its_key():
+    keyed = board("t_keyed", token="T_KEYED")
+    client = FakeClient(answer(listing("k1")))
+    with reading("t_keyed", boards_=(keyed,), tokens={"t_keyed": "the-key"}):
+        poll(boards.BoardsSource(), client, keyed)
+    drain()
+    assert client.asked[-1][1] == "the-key"
 
 
 def test_boards_tell_of_a_board_that_stays_down():
@@ -535,7 +553,7 @@ def test_boards_say_so_once_when_a_board_goes_quiet():
         # A restart, as every deploy is: told once all the same.
         poll(boards.BoardsSource(), client, b)
         assert len(sent) == 1 and "Board t_quiet" in sent[0] and "2 дн." in sent[0], sent
-        assert "t_quiet" in sent[0], "and which word to drop from BOARDS"
+        assert "<code>t_quiet</code>" in sent[0], "and which word to drop from BOARDS"
         client.answers = [answer(listing("q1"), listing("q2"))]
         poll(source, client, b)
         drain()
@@ -543,6 +561,46 @@ def test_boards_say_so_once_when_a_board_goes_quiet():
                              " WHERE board = 't_quiet'")
         poll(source, client, b)
         assert len(sent) == 2, "a new spell after a new listing is told again"
+
+    # A feed that stopped answers 304 for ever: that is a quiet board too.
+    stuck = board("t_quiet_304", quiet=86400)
+    client = FakeClient(answer(listing("s1"), validators=('"e"', "")),
+                        feeds.Answer(None, ('"e"', "")))
+    with alerts() as sent:
+        poll(source, client, stuck)
+        drain()
+        store.conn().execute("UPDATE board_state SET last_new = last_new - 2 * 86400"
+                             " WHERE board = 't_quiet_304'")
+        poll(source, client, stuck)
+        assert len(sent) == 1 and "2 дн." in sent[0], sent
+
+    # And so is one that fails every read, with what it fails with.
+    down = board("t_quiet_down", quiet=86400)
+    client = FakeClient(answer(listing("d1")), feeds.BoardError("HTTP 503: down", kind="5xx"))
+    with alerts() as sent:
+        poll(source, client, down)
+        drain()
+        store.conn().execute("UPDATE board_state SET last_new = last_new - 2 * 86400"
+                             " WHERE board = 't_quiet_down'")
+        poll(source, client, down)
+        assert any("2 дн." in text and "Последняя ошибка: HTTP 503" in text for text in sent), sent
+
+    # An alert that could not be sent is tried again with the next read.
+    lost = board("t_quiet_unsent", quiet=86400)
+    client = FakeClient(answer(listing("u1")))
+
+    async def refuse(text):
+        raise RuntimeError("Telegram is down")
+
+    poll(source, client, lost)
+    drain()
+    store.conn().execute("UPDATE board_state SET last_new = last_new - 2 * 86400"
+                         " WHERE board = 't_quiet_unsent'")
+    with patched(notify, "alert", refuse):
+        poll(source, client, lost)
+    with alerts() as sent:
+        poll(source, client, lost)
+        assert len(sent) == 1, "not lost because Telegram was down the first time"
 
 
 def test_boards_forget_a_listing_a_month_after_it_went():
@@ -554,6 +612,60 @@ def test_boards_forget_a_listing_a_month_after_it_went():
         "renewed by every read it is in, forgotten only once the board stops showing it"
 
 
+def test_boards_draw_the_line_at_max_age_exactly():
+    t = 1_800_000_000
+    b = board("t_edge")
+    source = boards.BoardsSource()
+    boards_store.begin("t_edge", t - 86400)
+    boards_store.remember("t_edge", ["seen"], t - 86400)
+    client = FakeClient(answer(listing("seen", at=t - 86400),
+                               listing("edge", at=t - boards.MAX_AGE),
+                               listing("past", at=t - boards.MAX_AGE - 1),
+                               listing("half", at=t - boards.MAX_AGE // 2 - 1)))
+    with patched(boards, "time", types.SimpleNamespace(time=lambda: t)), alerts():
+        poll(source, client, b)
+    assert sorted(p.external_id for p in drain()) == ["edge", "half"], \
+        "BOARDS_MAX_AGE old is still new; a second more is not"
+
+
+def test_boards_ledger_is_each_board_s_own():
+    boards_store.remember("t_ledger_a", ["42"], 1000)
+    assert boards_store.known("t_ledger_b", ["42"]) == set(), \
+        "Remote OK and web3.career both number their listings: one id, two listings"
+    many = [str(n) for n in range(1200)]
+    boards_store.remember("t_ledger_a", many, 1000)
+    assert boards_store.known("t_ledger_a", many) == set(many), "past SQLite's limit on parameters"
+
+    # A read forgets what no board has shown for a month, and only that.
+    now = int(time.time())
+    boards_store.remember("t_ledger_old", ["gone"], now - boards_store.FORGET_AFTER - 60)
+    boards_store.remember("t_ledger_other", ["recent"], now - 86400)
+    poll(boards.BoardsSource(), FakeClient(answer(listing("r1"))), board("t_ledger_c"))
+    drain()
+    assert boards_store.known("t_ledger_old", ["gone"]) == set()
+    assert boards_store.known("t_ledger_other", ["recent"]) == {"recent"}, \
+        "another board's listings shown yesterday are not forgotten"
+
+
+def test_boards_count_what_they_read():
+    b = board("t_count")
+    source = boards.BoardsSource()
+    today = store.day()
+    before = store.platform_stats(today, today).get("boards", {})
+    client = FakeClient(answer(listing("c1", age=60), listing("c1", age=60), listing("c2", age=30)))
+    poll(source, client, b)
+    drain()
+    client.answers = [answer(listing("c1", age=60), listing("c2", age=30), listing("c3", age=10))]
+    store.conn().execute("DELETE FROM board_seen WHERE board = 't_count' AND item = 'c2'")
+    store.conn().commit()
+    poll(source, client, b)
+    drain()
+    after = store.platform_stats(today, today)["boards"]
+    for kind, n in (("fetched", 2 + 3), ("fresh", 2 + 1)):
+        assert after.get(kind, 0) - before.get(kind, 0) == n, \
+            f"{kind}: a listing twice in one answer is one, and one the claim ledger drops is not new"
+
+
 def test_boards_tell_what_they_lose():
     b = board("t_lost")
     source = boards.BoardsSource()
@@ -563,20 +675,25 @@ def test_boards_tell_what_they_lose():
     with alerts() as sent:
         poll(source, client, b)
         drain()
-        # The board was first read ten days ago.
-        store.conn().execute("UPDATE board_state SET added = added - 10 * 86400"
-                             " WHERE board = 't_lost'")
+        # The board was first read ten days ago, and last read cleanly four
+        # days ago: the bot was down since.
+        store.conn().execute("UPDATE board_state SET added = added - 10 * 86400,"
+                             " last_ok = ? WHERE board = 't_lost'",
+                             (int(time.time()) - boards.MAX_AGE - 2 * 3600,))
         client.answers = [answer(listing("l1", age=600), listing("l2", age=300),
                                  listing("late", age=boards.MAX_AGE + 3600),
+                                 listing("backdated", age=boards.MAX_AGE + 3 * 3600),
                                  listing("ancient", age=30 * 86400), listing("l3", age=60))]
         poll(source, client, b)
         assert [p.external_id for p in drain()] == ["l3"]
         assert journalled("boards:t_lost", "late")["reason"] == "too_old", \
-            "up while the board was read, and shown too late: a loss"
+            "up while the board could not be read, and too old once it could: a loss"
+        assert journalled("boards:t_lost", "backdated")["reason"] == "listed_late", \
+            "dated before a clean read that did not show it: listed late, not missed"
         assert journalled("boards:t_lost", "ancient")["reason"] == "before_added", \
             "up before the board was first read: moved up when a newer one went, not lost"
         assert len(sent) == 1 and "https://example.org/job/late" in sent[0] \
-            and "ancient" not in sent[0], sent
+            and "backdated" not in sent[0] and "ancient" not in sent[0], sent
         sent.clear()
 
         # The whole answer new: everything that went up and scrolled off
@@ -586,7 +703,7 @@ def test_boards_tell_what_they_lose():
         assert [p.external_id for p in drain()] == ["n1", "n2"], "what is there is read all the same"
         assert len(sent) == 1 and "сменилась целиком" in sent[0], sent
         after = store.platform_stats(today, today)["boards"]
-        for kind, n in (("lost", 1), ("gap", 1), ("old", 1)):
+        for kind, n in (("lost", 1), ("gap", 1), ("old", 2), ("fetched", 2 + 6 + 2)):
             assert after.get(kind, 0) - before.get(kind, 0) == n, kind
 
     empty = board("t_empty_first")
@@ -755,6 +872,46 @@ class FakeSession:
         return self.responses.pop(0)
 
 
+def test_boards_client_backs_off_as_asked():
+    b = board("t_backoff", url="https://example.org/feed", form="remoteok")
+    waits: list[float] = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    class Waiting(ScriptedClient):
+        def __init__(self, *script, after=None, retries=2):
+            super().__init__(*script, retries=retries)
+            self.after = after
+
+        async def _attempt(self, board, params, headers, token):
+            status, body = self.script.pop(0)
+            self.raise_for_status(status, {"Retry-After": self.after} if self.after else {},
+                                  body, token)
+            return status, body, ("", "")
+
+    with patched(feeds.asyncio, "sleep", sleep):
+        asyncio.run(Waiting((429, b""), (200, REMOTEOK_JSON), after="30").read(b))
+        assert waits == [30.0], "Retry-After as the board said it"
+        waits.clear()
+        try:
+            asyncio.run(Waiting((503, b""), (503, b""), (503, b"")).read(b))
+        except feeds.BoardError as exc:
+            assert exc.kind == "5xx" and not isinstance(exc, feeds.BoardFatal)
+        assert len(waits) == 2 and 8 <= waits[0] <= 12 and 16 <= waits[1] <= 24, \
+            f"ten seconds, then twice that, a little spread: {waits}"
+        waits.clear()
+        try:
+            asyncio.run(Waiting((429, b""), (200, REMOTEOK_JSON), after="3600").read(b))
+        except feeds.BoardError as exc:
+            assert exc.retry_after == 3600.0, "left to the adapter, which waits it out"
+        else:
+            raise AssertionError("an hour is not slept through in a retry")
+        assert waits == []
+        asyncio.run(Waiting((429, b""), (200, REMOTEOK_JSON), after="-5").read(b))
+        assert waits and waits[0] >= 0, "a negative header is no spin"
+
+
 def test_boards_client_reads_one_request_as_asked():
     keyed = board("t_http", url="https://example.org/api", form="web3career", token="T")
     client = feeds.Client(retries=0)
@@ -769,11 +926,29 @@ def test_boards_client_reads_one_request_as_asked():
     assert client._session.asked[0][1]["allow_redirects"] is False, \
         "a board read with a key is not followed to the page that sells one"
 
+    class Exploding(FakeSession):
+        def get(self, url, **kwargs):
+            raise aiohttp.TooManyRedirects(
+                types.SimpleNamespace(real_url="https://example.org/api?limit=100&token=se%2Fkrit"),
+                (), message="too many redirects for https://example.org/api?token=se/krit")
+
+    client._session = Exploding()
+    try:
+        asyncio.run(client.read(keyed, token="se/krit"))
+    except feeds.BoardError as exc:
+        assert exc.kind == "net" and "krit" not in str(exc), exc
+    else:
+        raise AssertionError("aiohttp's error is a failed read")
+
     plain_board = board("t_http", url="https://example.org/feed.rss")
-    client._session = FakeSession(FakeResponse(200, REMOTIVE_RSS, {"ETag": '"x"'}))
-    got = asyncio.run(client.read(plain_board))
-    assert len(got.listings) == 1 and got.validators == ('"x"', "")
-    assert client._session.asked[0][1]["allow_redirects"] is True, "a feed that moved is followed"
+    client._session = FakeSession(FakeResponse(
+        200, REMOTIVE_RSS, {"ETag": '"x"', "Last-Modified": "Wed, 18 Nov 2026 14:32:48 GMT"}))
+    got = asyncio.run(client.read(plain_board, validators=('"w"', "Tue, 17 Nov 2026 10:00:00 GMT")))
+    assert len(got.listings) == 1 and got.validators == ('"x"', "Wed, 18 Nov 2026 14:32:48 GMT")
+    asked = client._session.asked[0][1]
+    assert asked["allow_redirects"] is True, "a feed that moved is followed"
+    assert asked["headers"] == {"If-None-Match": '"w"',
+                                "If-Modified-Since": "Tue, 17 Nov 2026 10:00:00 GMT"}
 
     client._session = FakeSession(FakeResponse(403, b"<html>Just a moment...</html>",
                                                {"cf-mitigated": "challenge"}))
@@ -868,12 +1043,31 @@ def test_boards_report_on_themselves():
         lines = source.describe()
         assert "<code>boards:remoteok</code>" in lines[0] and 'href="https://remoteok.com"' in lines[0]
         assert "раз в 6ч" in lines[1], "Remotive is read four times a day, as it asks"
-        assert "BOARDS" in source.legend()[0]
+        assert "BOARDS" in source.legend()[0] and "раз в 15м" in source.legend()[0]
         *warnings, marks, today = source.vitals()
         assert marks.startswith("доски: remoteok"), marks
         assert today.startswith("сегодня: опросов")
-        source._failed["remotive"] = "HTTP 503"
+        source._failed["remotive"] = "HTTP 503 <b>"
         assert "remotive ⚠️ не читается" in source.vitals()[-2]
+        assert "⚠️ HTTP 503 &lt;b&gt;" in source.describe()[1], "an error is shown, escaped"
+
+    with reading("t_seen_a", "t_seen_b", "t_seen_a",
+                 boards_=(board("t_seen_a", quiet=86400), board("t_seen_b")), tokens={}):
+        assert [b.key for b in boards.selected()] == ["t_seen_a", "t_seen_b"], "BOARDS twice is once"
+        now = int(time.time())
+        boards_store.begin("t_seen_a", now - 3 * 86400)
+        boards_store.renew("t_seen_a", now - 2 * 86400)
+        boards_store.begin("t_seen_b", now - 3600)
+        lines = source.describe()
+        assert "новая вакансия 2д назад" in lines[0] and "⚠️ давно ничего нового" in lines[0], lines
+        assert "новых ещё не было" in lines[1] and "⚠️" not in lines[1], lines
+        today = store.day()
+        store.bump_platform("boards", "poll_fail")
+        store.bump_platform("boards", "err:5xx")
+        store.bump_platform("boards", "lost")
+        warnings = source.vitals()[:-2]
+        assert any(w.startswith("⚠️ неудачных опросов") and "5xx×" in w for w in warnings), warnings
+        assert any("потерянных вакансий" in w for w in warnings), warnings
 
         built = registry.load(["boards"])
         assert [s.name for s in built] == ["boards"] and isinstance(built[0], boards.BoardsSource)

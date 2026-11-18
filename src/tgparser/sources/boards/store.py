@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS board_state (
     last_new      INTEGER,                    -- the last read that handed over a listing
     alerted       INTEGER NOT NULL DEFAULT 0, -- the quiet spell since has been alerted
     last_read     INTEGER,                    -- the last request, answered or not
+    last_ok       INTEGER,                    -- the last clean read
     failing_since INTEGER NOT NULL DEFAULT 0, -- the first of the failed reads since a clean one
     told          INTEGER NOT NULL DEFAULT 0  -- the failure has been alerted
 ) WITHOUT ROWID;
@@ -151,6 +152,17 @@ def last_read(board: str) -> int | None:
     return None if row is None or row["last_read"] is None else int(row["last_read"])
 
 
+def ok_at(board: str, at: int) -> None:
+    """The board read cleanly at `at`, and what it showed is handed over."""
+    _set(board, "last_ok = ?", at)
+
+
+def last_ok(board: str) -> int | None:
+    """When the board last read cleanly; None if never."""
+    row = _row(board)
+    return None if row is None or row["last_ok"] is None else int(row["last_ok"])
+
+
 def failing(board: str, at: int) -> int:
     """A read of the board failed at `at`: when its run of failures began."""
     _set(board, "failing_since = CASE failing_since WHEN 0 THEN ? ELSE failing_since END", at)
@@ -160,6 +172,12 @@ def failing(board: str, at: int) -> int:
 def first_told(board: str) -> bool:
     """True the first time this run of failures is alerted. Atomic."""
     return _once(board, "told")
+
+
+def unflag(board: str, flag: str) -> None:
+    """Take back `first_quiet` or `first_told`: the alert they allowed could not
+    be sent, and the next read tries it again."""
+    _set(board, f"{flag} = 0")
 
 
 def _once(board: str, flag: str) -> bool:

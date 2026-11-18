@@ -296,8 +296,6 @@ def when(value: object) -> int:
                 return 0
             if not (text.isascii() and text.isdigit()):
                 return _date(text)
-            if len(text) > 16:
-                return 0
             number = int(text)
     except (ValueError, OverflowError):
         return 0
