@@ -488,6 +488,13 @@ def test_add_asks_the_archive_again_but_never_inside_a_wait_it_named():
             "ten minutes outlast every retry: one request, and the answer at once"
         assert reddit_store.subreddits() == {}
 
+        # The rounds were told to wait: the check keeps to it without asking.
+        rounds = _types.SimpleNamespace(owed=lambda: 900.0)
+        with subreddits(), probing(newest) as made, patched(source, "_api", rounds):
+            answer = asyncio.run(source.add("r/retrysub"))
+        assert isinstance(answer, registry.Later) and answer.wait == 900.0, answer
+        assert made == [] and reddit_store.subreddits() == {}
+
 
 def test_reddit_keeps_its_interval_across_a_restart():
     """A fatal reaches the supervisor on purpose, and the supervisor restarts
@@ -587,6 +594,13 @@ def test_reddit_settings_are_checked_at_startup():
             assert "claim retention" in str(exc)
         else:
             raise AssertionError("a post older than its claim would be read as new again")
+    with patched(reddit, "MAX_AGE", 3000):
+        try:
+            source.validate()
+        except SystemExit as exc:
+            assert "has to be at least" in str(exc), exc
+        else:
+            raise AssertionError("the alert that reading stopped would come after the loss")
     records = []
 
     class Catch(logging.Handler):

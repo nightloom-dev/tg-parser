@@ -48,7 +48,7 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `reddit` | `poll`, `poll_fail`, `requests` | rounds made, the ones that left a subreddit unread (whatever stopped them), and requests to the archive, `/add` checks included |
 | `reddit` | `err:<kind>` | every failed request by what it was — `busy` (the archive's 422), `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries and `/add` checks included |
 | `reddit` | `fetched`, `fresh` | posts received, read twice included, and new posts queued |
-| `reddit` | `late` | new posts written before their subreddit's cursor: ones the archive read only after the subreddit was read past them |
+| `reddit` | `late` | new posts written before their subreddit's cursor: ones the archive read only after the subreddit was read past them, found by the ten-minute look back or the hourly six-hour sweep |
 | `reddit` | `removed`, `approved` | posts Reddit hid when the archive read them, journalled once each, and hidden ones delivered after a moderator approved them |
 | `reddit` | `foreign` | posts the archive gave for another subreddit than the one asked for; not read |
 | `reddit` | `gap` | subreddits whose cursor was older than `REDDIT_MAX_AGE` when they were read again, and lost what was written in between; alerted every time, with the times |

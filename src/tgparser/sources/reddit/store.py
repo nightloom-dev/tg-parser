@@ -44,6 +44,17 @@ CREATE TABLE IF NOT EXISTS reddit_held (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS reddit_held_due ON reddit_held (next_at) WHERE next_at IS NOT NULL;
 
+-- Posts a round could not read any more — a subreddit whose cursor was older
+-- than REDDIT_MAX_AGE by the time it was read — written in the same
+-- transaction that moves the cursor past them, and deleted once the admins
+-- have been told. A round that crashes or is stopped before it alerts leaves
+-- them here for the next one.
+CREATE TABLE IF NOT EXISTS reddit_lost (
+    name  TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    until INTEGER NOT NULL
+);
+
 -- The mark of the reader before this one, which read Reddit's Atom feed: when
 -- its last complete poll began. Only read, to start each subreddit's cursor
 -- there the first time — what was written since went unread when the feed
@@ -92,13 +103,36 @@ def cursors() -> dict[str, int]:
     return {row["name"]: int(row["at"]) for row in rows}
 
 
-def move(name: str, at: int, *, back: bool = False) -> None:
+def move(name: str, at: int, *, back: bool = False,
+         lost: tuple[int, int] | None = None) -> None:
     """A subreddit read up to `at`. Never backwards, unless `back` says the
-    cursor there was wrong — written by a clock that was ahead."""
+    cursor there was wrong — written by a clock that was ahead. `lost` is the
+    stretch the read could not reach any more, (since, until), kept to be
+    alerted: the cursor never moves past a loss nobody will hear of.
+
+    Nothing for a subreddit /remove took off the list while it was read."""
     db = store.conn()
     keep = "excluded.at" if back else "MAX(reddit_cursor.at, excluded.at)"
-    db.execute("INSERT INTO reddit_cursor (name, at) VALUES (?, ?)"
-               f" ON CONFLICT(name) DO UPDATE SET at = {keep}", (name, int(at)))
+    # `WHERE` is what SQLite needs to tell the SELECT from the upsert after it.
+    cur = db.execute("INSERT INTO reddit_cursor (name, at) SELECT ?, ?"
+                     " WHERE EXISTS (SELECT 1 FROM reddit_subs WHERE name = ?)"
+                     f" ON CONFLICT(name) DO UPDATE SET at = {keep}", (name, int(at), name))
+    if lost and cur.rowcount:
+        db.execute("INSERT INTO reddit_lost (name, since, until) VALUES (?,?,?)",
+                   (name, int(lost[0]), int(lost[1])))
+    db.commit()
+
+
+def losses() -> list[sqlite3.Row]:
+    """Losses not alerted yet, the oldest first."""
+    return store.conn().execute(
+        "SELECT rowid, name, since, until FROM reddit_lost ORDER BY since, name").fetchall()
+
+
+def told(rowids: list[int]) -> None:
+    """Losses the admins have been told of."""
+    db = store.conn()
+    db.executemany("DELETE FROM reddit_lost WHERE rowid = ?", [(r,) for r in rowids])
     db.commit()
 
 
@@ -109,10 +143,12 @@ def covered() -> int | None:
 
 
 def hold(post_id: str, name: str, created: int, why: str, next_at: int | None) -> bool:
-    """A hidden post, the first time it is read. False when it was read before."""
+    """A hidden post, the first time it is read. False when it was read before,
+    or its subreddit is no longer on the list."""
     db = store.conn()
     cur = db.execute("INSERT OR IGNORE INTO reddit_held (id, name, created, why, next_at)"
-                     " VALUES (?,?,?,?,?)", (post_id, name, created, why, next_at))
+                     " SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM reddit_subs WHERE name = ?)",
+                     (post_id, name, created, why, next_at, name))
     db.commit()
     return cur.rowcount > 0
 

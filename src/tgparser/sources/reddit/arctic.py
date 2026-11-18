@@ -216,6 +216,14 @@ class Archive:
                 delay = min(delay * 3, RETRY_MAX)
         raise AssertionError("unreachable")  # pragma: no cover
 
+    def owed(self) -> float:
+        """Seconds left of a wait the archive named, 0 when there is none."""
+        try:
+            now = asyncio.get_running_loop().time()
+        except RuntimeError:
+            return 0.0
+        return max(0.0, self._not_before - now)
+
     def _owe(self, seconds: float) -> None:
         loop = asyncio.get_running_loop()
         self._not_before = max(self._not_before, loop.time() + seconds)

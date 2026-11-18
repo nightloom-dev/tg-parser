@@ -94,6 +94,14 @@ REQUEST_GAP = 0.5
 # reads after its subreddit was read past it is found here, the claim ledger
 # drops what is read twice, and `late` counts what this finds.
 LOOKBACK = 600
+# Once an hour (and at the first round after a start) every subreddit is read
+# from SWEEP_DEPTH before its cursor rather than LOOKBACK: a post the archive
+# adds well after it was written — filling in its own outage once it reads
+# Reddit live again, say — is behind every cursor by then. The claim ledger
+# drops the repeats, and `late` counts what it finds. ~One request a
+# subreddit an hour.
+SWEEP_EVERY = 3600.0
+SWEEP_DEPTH = 6 * 3600
 # Pages of one subreddit in one round. A round reads every subreddit, so one
 # that is days behind — after an outage — catches up a thousand posts a round
 # rather than holding the rest up; it is read on from there next round.
@@ -286,10 +294,18 @@ class RedditSource:
         # Reddit it is. In memory; the next round asks again.
         self._frontier: int | None = None
         self._frontier_at = 0.0
-        # The cursor the admins were told stands still, until it moves again.
-        self._stale: int | None = None
+        # The subreddits the admins were told are unread, and the ones they
+        # were told are past REDDIT_MAX_AGE, until each is read again.
+        self._stale: set[str] = set()
+        self._overdue: set[str] = set()
+        # When a round last read every subreddit SWEEP_DEPTH back; never at
+        # the start, so the first round after one does.
+        self._swept = 0.0
         # Whether a round has run since the start, for /list.
         self._polled = False
+        # The rounds' client while it runs: a wait the archive named it is
+        # one /add has to keep to as well.
+        self._api: Archive | None = None
 
     def validate(self) -> None:
         # Checked against the values this module actually holds, not against the
@@ -299,11 +315,20 @@ class RedditSource:
         if INTERVAL != _INTERVAL_SET:
             log.warning("REDDIT_INTERVAL=%.0f reads as %.0f: a round is a request per"
                         " subreddit at least", _INTERVAL_SET, INTERVAL)
-        if not INTERVAL < MAX_AGE < store.CLAIM_KEEP:
+        if MAX_AGE >= store.CLAIM_KEEP:
             raise SystemExit(
-                f"REDDIT_MAX_AGE={MAX_AGE} has to be longer than REDDIT_INTERVAL"
-                f" ({INTERVAL:.0f}) and shorter than the {store.CLAIM_KEEP // 86400}-day"
-                " claim retention — past that an old post is read as new again"
+                f"REDDIT_MAX_AGE={MAX_AGE} has to be shorter than the"
+                f" {store.CLAIM_KEEP // 86400}-day claim retention — past that an old"
+                " post is read as new again"
+            )
+        # The alert that reading stopped has to come while what it missed can
+        # still be read, and a round's look back must not be cut short by the
+        # age limit: a post found there but too old would be dropped unseen.
+        if MAX_AGE < (least := STALE_AFTER + INTERVAL + LOOKBACK):
+            raise SystemExit(
+                f"REDDIT_MAX_AGE={MAX_AGE} has to be at least {least:.0f}: the alert that"
+                f" Reddit is not read comes {registry.span(STALE_AFTER)} after it stops,"
+                " and has to come before what was missed is too old to read"
             )
         if not RECHECK:
             log.warning("REDDIT_MAX_AGE=%d leaves no room to look hidden posts up again"
@@ -484,6 +509,12 @@ class RedditSource:
         the answer is "not now" (registry.Later). A subreddit the archive has
         never seen a post of is one nobody can read, whatever the reason.
         """
+        if self._api is not None and (wait := self._api.owed()) > 0:
+            # The archive told the rounds to wait: the check would only be
+            # one more request inside its limit.
+            return registry.Later(
+                f"Не удалось проверить r/{html.escape(sub)}: Arctic Shift просил подождать"
+                f" {registry.span(wait)}. Не добавлен — попробуй позже.", wait), None
         api = Archive(user_agent=USER_AGENT, retries=0)
         try:
             async with api:
@@ -524,6 +555,7 @@ class RedditSource:
 
     async def run(self, sink: Sink) -> None:
         async with Archive(user_agent=USER_AGENT, parallel=PARALLEL, gap=REQUEST_GAP) as api:
+            self._api = api
             subs = reddit_store.subreddits()
             log.info("reading %s out of Arctic Shift every %.0fs",
                      ", ".join(f"r/{s}" for s in subs) or "nothing yet — /add r/<name>",
@@ -558,42 +590,32 @@ class RedditSource:
         store.bump_platform(NAME, "poll")
         tally: Counter[str] = Counter()
         failed: dict[str, str] = {}
-        lost: list[tuple[str, int, int]] = []
+        sweep = now - self._swept >= SWEEP_EVERY
         done = False
         try:
-            try:
-                frontier = await api.newest()
-            except ArchiveFatal:
-                # The question every round starts with refused as asked: the
-                # API changed. The supervisor logs it whole and backs off.
-                raise
-            except ArchiveError as exc:
-                log.warning("the archive would not say how far it has read Reddit; the"
-                            " next round asks again: %s", exc)
-                frontier = None
-            if frontier is None:
-                failed["*"] = "no frontier"
-            else:
-                self._frontier, self._frontier_at = frontier, now
-                if (lag := now - frontier) > FRONTIER_LAG:
-                    log.warning("the archive's newest post is %s old: it is behind Reddit,"
-                                " and no subreddit is read past it", registry.span(lag))
-                await self._read_all(api, sink, subs, frontier, now, tally, failed, lost)
-            await self._recheck(api, sink, subs, now, tally)
+            await self._round(api, sink, subs, now, sweep, tally, failed)
             done = True
+        except Exception:
+            # What the round wrote down as lost is told before the error goes
+            # up; a round that is cancelled leaves it to the next one.
+            await self._alert_lost()
+            raise
         finally:
             # Whatever ended the round: what it read before a fatal still
             # counts, and a round that raised is a failed one.
             if failed or not done:
                 tally["poll_fail"] += 1
             self._count(api, tally)
+        if sweep and not failed:
+            self._swept = now
         if failed and "*" not in failed:
             sample = "; ".join(f"r/{sub}: {why}" for sub, why in list(failed.items())[:5])
             log.warning("%d of %d subreddits not read this round, read again at the next:"
                         " %s%s", len(failed), len(subs), sample,
                         " …" if len(failed) > 5 else "")
-        log.info("%d new of %d fetched from %d subreddits%s%s",
-                 tally["fresh"], tally["fetched"], len(subs) - len(failed),
+        log.info("%d new of %d fetched from %d subreddits%s%s%s",
+                 tally["fresh"], tally["fetched"], 0 if "*" in failed else len(subs) - len(failed),
+                 f" {registry.span(SWEEP_DEPTH)} back" if sweep else "",
                  f", {tally['removed']} hidden by Reddit" if tally["removed"] else "",
                  f", {tally['approved']} approved late" if tally["approved"] else "")
         if tally["late"]:
@@ -607,14 +629,35 @@ class RedditSource:
             # "reddit is alive" can mean here, since a quiet subreddit answers
             # with the same empty list as a busy one.
             registry.beat(NAME)
-        if lost:
-            await self._alert_lost(lost)
+        await self._alert_lost()
         await self._mind(subs, time.time())
         self._check_missing(subs, now)
 
+    async def _round(self, api: Archive, sink: Sink, subs: dict[str, int], now: float,
+                     sweep: bool, tally: Counter, failed: dict[str, str]) -> None:
+        try:
+            frontier = await api.newest()
+        except ArchiveFatal:
+            # The question every round starts with refused as asked: the API
+            # changed. The supervisor logs it whole and backs off.
+            raise
+        except ArchiveError as exc:
+            log.warning("the archive would not say how far it has read Reddit; the"
+                        " next round asks again: %s", exc)
+            frontier = None
+        if frontier is None:
+            failed["*"] = "no frontier"
+        else:
+            self._frontier, self._frontier_at = frontier, now
+            if (lag := now - frontier) > FRONTIER_LAG:
+                log.warning("the archive's newest post is %s old: it is behind Reddit,"
+                            " and no subreddit is read past it", registry.span(lag))
+            await self._read_all(api, sink, subs, frontier, now,
+                                 SWEEP_DEPTH if sweep else LOOKBACK, tally, failed)
+        await self._recheck(api, sink, now, tally)
+
     async def _read_all(self, api: Archive, sink: Sink, subs: dict[str, int], frontier: int,
-                        now: float, tally: Counter, failed: dict[str, str],
-                        lost: list[tuple[str, int, int]]) -> None:
+                        now: float, depth: int, tally: Counter, failed: dict[str, str]) -> None:
         cursors = reddit_store.cursors()
         # The Atom reader's mark: what was written since went unread when the
         # feed went away, and a subreddit with no cursor yet starts there.
@@ -632,11 +675,12 @@ class RedditSource:
             elif cursor is not None:
                 start = cursor
             elif legacy is not None:
-                start = max(legacy - LOOKBACK, added)
+                start = max(legacy, added)
             else:
                 start = added
             try:
-                moved = await self._read(api, sink, sub, added, start, frontier, now, tally)
+                moved = await self._read(api, sink, sub, added, start, depth, frontier, now,
+                                         tally)
             except ArchiveFatal as exc:
                 failed[sub] = str(exc)
                 log.error("the archive refused r/%s: %s", sub, exc)
@@ -647,10 +691,17 @@ class RedditSource:
             if moved is None:
                 failed[sub] = "no way past a full page"
                 return
-            reddit_store.move(sub, moved, back=back)
-            owed = max(start, added)
-            if not back and owed < now - MAX_AGE:
-                lost.append((sub, owed, int(now - MAX_AGE)))
+            owed, until = max(start, added), int(now - MAX_AGE)
+            if back or owed >= until:
+                reddit_store.move(sub, moved, back=back)
+                return
+            # Read past a stretch nobody will read now: kept with the cursor in
+            # one transaction, counted and logged before anything else can
+            # happen, and alerted at the end of the round — or of the next.
+            reddit_store.move(sub, moved, lost=(owed, until))
+            store.bump_platform(NAME, "gap")
+            log.error("r/%s: posts written %s to %s are older than REDDIT_MAX_AGE now and"
+                      " not read", sub, _when(owed), _when(until))
 
         # One task per subreddit; the client keeps PARALLEL of them talking to
         # the archive at a time. A bug in one is everybody's: the group cancels
@@ -660,9 +711,10 @@ class RedditSource:
                 group.create_task(one(sub, added))
 
     async def _read(self, api: Archive, sink: Sink, sub: str, added: int, start: int,
-                    frontier: int, now: float, tally: Counter) -> int | None:
-        """Read one subreddit from LOOKBACK before `start`, oldest first; where
-        its cursor goes now, or None for nowhere.
+                    depth: int, frontier: int, now: float, tally: Counter) -> int | None:
+        """Read one subreddit from `depth` before `start` — LOOKBACK, or
+        SWEEP_DEPTH once an hour — oldest first; where its cursor goes now, or
+        None for nowhere.
 
         To the archive's end of it, the cursor is the round's start, or the
         archive's newest post if that is older: what it has not read yet is
@@ -672,7 +724,7 @@ class RedditSource:
         floor = max(added, int(now - MAX_AGE))
         # `after` is exclusive in the archive: a second early, so a post written
         # in the second the subreddit was added is read too.
-        after = max(start - LOOKBACK, floor - 1)
+        after = max(start - depth, floor - 1)
         read: set[str] = set()
         newest: int | None = None
         for _ in range(PAGES):
@@ -721,8 +773,9 @@ class RedditSource:
             # Hidden by Reddit: nobody can answer it, and its body is gone.
             # Journalled and counted once, and looked up again later when a
             # moderator may still approve it.
-            again = (created + RECHECK_AFTER
-                     if RECHECK and created and why not in FINAL else None)
+            # Due whether or not RECHECK is on now, so turning it on later
+            # finds them; with it off they are never looked up.
+            again = created + RECHECK_AFTER if created and why not in FINAL else None
             if reddit_store.hold(post.external_id, sub, created, why, again):
                 tally["removed"] += 1
                 pipeline.skipped(post, "removed", why)
@@ -732,8 +785,7 @@ class RedditSource:
             if created and created < start:
                 tally["late"] += 1
 
-    async def _recheck(self, api: Archive, sink: Sink, subs: dict[str, int], now: float,
-                       tally: Counter) -> None:
+    async def _recheck(self, api: Archive, sink: Sink, now: float, tally: Counter) -> None:
         """Look the hidden posts that are due up again, and hand over the ones
         Reddit shows now: approved by a moderator after the archive first read
         them. A lookup that fails is made again next round."""
@@ -751,6 +803,8 @@ class RedditSource:
                             exc)
                 return
             found = {item["id"]: item for item in rows}
+            # Asked after the lookup: /remove may have come in the meantime.
+            subs = reddit_store.subreddits()
             for held in due:
                 item, sub, created = found.get(held["id"]), held["name"], held["created"]
                 if sub not in subs:
@@ -763,7 +817,13 @@ class RedditSource:
                     reddit_store.later(held["id"],
                                        again if again + INTERVAL < created + MAX_AGE else None)
                     continue
-                post = normalize(item, sub)
+                try:
+                    post = normalize(item, sub)
+                except Exception:
+                    # One post nobody can read must not stop every round here.
+                    log.exception("could not read hidden post %s of r/%s again, dropped",
+                                  held["id"], sub)
+                    post = None
                 if (post is not None and post.source == f"{NAME}:{sub}"
                         and post.created_at >= max(subs[sub], now - MAX_AGE)
                         and await sink(post)):
@@ -772,54 +832,73 @@ class RedditSource:
                 reddit_store.later(held["id"], None)
 
     async def _mind(self, subs: dict[str, int], now: float) -> None:
-        """Tell the admins once that subreddits have gone unread for
-        STALE_AFTER, while there is still time to read what they missed; and
-        once more when every one of them is read again."""
-        oldest = self._oldest(subs)
-        if now - oldest <= STALE_AFTER:
-            if self._stale is not None:
-                self._stale = None
+        """Tell the admins of each subreddit that goes unread for STALE_AFTER,
+        once, while there is still time to read what it missed; once more of one
+        still unread when what it missed starts to grow too old to read; and
+        when every one of them is read again."""
+        behind = {sub: at for sub, at in self._behind(subs).items() if now - at > STALE_AFTER}
+        if not behind:
+            if self._stale:
+                self._stale, self._overdue = set(), set()
                 await self._tell("✅ <b>Reddit снова дочитан</b> до этой минуты."
                                  " Если что-то потеряно, об этом было отдельное сообщение.")
             return
-        if self._stale is not None:
-            return
-        self._stale = oldest
-        behind = sorted(sub for sub, at in self._behind(subs).items() if now - at > STALE_AFTER)
-        names = ", ".join(f"r/{sub}" for sub in behind[:10])
-        if len(behind) > 10:
-            names += f" и ещё {len(behind) - 10}"
-        log.error("%d subreddits not read for %s (since %s): %s", len(behind),
-                  registry.span(now - oldest), _when(oldest), ", ".join(behind))
-        why = ""
-        if (lag := self._lag()) is not None and lag > FRONTIER_LAG:
-            why = (f" Архив Arctic Shift сам отстаёт: его последний пост написан"
-                   f" {registry.span(lag)} назад.")
-        until = oldest + MAX_AGE
-        await self._tell(
-            "⚠️ <b>Reddit не дочитывается</b>\n"
-            f"Сабреддитов, прочитанных только до {_when(oldest)}"
-            f" ({registry.span(now - oldest)} назад): {len(behind)} из {len(subs)} — {names}.{why}"
-            f" Пропущенное дочитается, если чтение наладится до {_when(until)}: старше"
-            f" REDDIT_MAX_AGE ({registry.span(MAX_AGE)}) посты как новые не читаются."
-            "\n\nПодробности: /status"
-        )
+        new = sorted(set(behind) - self._stale)
+        overdue = sorted(sub for sub, at in behind.items()
+                         if at < now - MAX_AGE and sub not in self._overdue)
+        # One that is read again drops out, and is named again if it falls
+        # behind again.
+        self._stale = set(behind)
+        self._overdue = (self._overdue & self._stale) | set(overdue)
+        if new:
+            oldest = min(behind[sub] for sub in new)
+            log.error("%d subreddits not read for %s (since %s): %s", len(new),
+                      registry.span(now - oldest), _when(oldest), ", ".join(new))
+            why = ""
+            if (lag := self._lag()) is not None and lag > FRONTIER_LAG:
+                why = (f" Архив Arctic Shift сам отстаёт: его последний пост написан"
+                       f" {registry.span(lag)} назад.")
+            more = len(behind) - len(new)
+            await self._tell(
+                "⚠️ <b>Reddit не дочитывается</b>\n"
+                f"Сабреддитов, прочитанных только до {_when(oldest)}"
+                f" ({registry.span(now - oldest)} назад): {len(new)} из {len(subs)} —"
+                f" {_names(new)}.{why}"
+                + (f" И ещё {more} — из прошлого сообщения." if more else "")
+                + f" Пропущенное дочитается, если чтение наладится до {_when(oldest + MAX_AGE)}:"
+                f" старше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}) посты как новые не читаются."
+                "\n\nПодробности: /status"
+            )
+        if overdue:
+            since = min(behind[sub] for sub in overdue)
+            log.error("%d subreddits unread for longer than REDDIT_MAX_AGE, posts are being"
+                      " lost: %s", len(overdue), ", ".join(overdue))
+            await self._tell(
+                "🚨 <b>Reddit: посты теряются</b>\n"
+                f"Не читаются дольше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}):"
+                f" {_names(overdue)}. Посты, написанные там с {_when(since)}, уже не прочитать"
+                " как новые, и с каждой минутой их больше. Точные часы придут отдельным"
+                " сообщением, когда чтение наладится."
+            )
 
-    async def _alert_lost(self, lost: list[tuple[str, int, int]]) -> None:
-        """What a round could not read any more, with the times, so it can be
-        read by hand. Every time: a loss is never one too many to hear about."""
-        store.bump_platform(NAME, "gap", len(lost))
-        for sub, since, until in lost:
-            log.error("r/%s: posts written %s to %s are older than REDDIT_MAX_AGE now and"
-                      " not read", sub, _when(since), _when(until))
-        lines = [f"r/{sub}: с {_when(since)} по {_when(until)}" for sub, since, until in lost[:10]]
-        if len(lost) > 10:
-            lines.append(f"…и ещё {len(lost) - 10} сабреддитов")
+    async def _alert_lost(self) -> None:
+        """What rounds could not read any more, with the times, so it can be read
+        by hand. Every time: a loss is never one too many to hear about. Kept in
+        the store until told, so what a round that crashed lost is told by the
+        next one."""
+        rows = reddit_store.losses()
+        if not rows:
+            return
+        lines = [f"r/{row['name']}: с {_when(row['since'])} по {_when(row['until'])}"
+                 for row in rows[:10]]
+        if len(rows) > 10:
+            lines.append(f"…и ещё {len(rows) - 10}")
         await self._tell(
             "🚨 <b>Reddit: часть постов потеряна</b>\n"
             f"Эти сабреддиты не читались дольше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}),"
             " и посты, написанные тогда, уже не читаются как новые:\n" + "\n".join(lines)
         )
+        reddit_store.told([row["rowid"] for row in rows])
 
     async def _tell(self, text: str) -> None:
         try:
@@ -841,6 +920,11 @@ class RedditSource:
             log.warning("not one post from r/%s in a day of reading — a private or banned"
                         " subreddit looks exactly like a quiet one from here",
                         ", r/".join(missing))
+
+
+def _names(subs: list[str]) -> str:
+    names = ", ".join(f"r/{sub}" for sub in subs[:10])
+    return names + (f" и ещё {len(subs) - 10}" if len(subs) > 10 else "")
 
 
 def _when(at: float) -> str:

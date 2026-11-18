@@ -18,7 +18,7 @@ and of any post too old to read by the time it came back. The client is
 | Variable | Default | Meaning |
 |---|---|---|
 | `REDDIT_INTERVAL` | `300` | seconds between the starts of two rounds — how late an order may arrive, on top of the ~15s the archive takes to read it; under 60 it reads as 60, with a warning, since a round is a request per subreddit |
-| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new, and so the longest outage nothing is lost in; has to be longer than the interval and shorter than the 7-day claim retention, and over 40h for the second look at hidden posts (below) |
+| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new, and so the longest outage nothing is lost in; has to be shorter than the 7-day claim retention and at least the hour before the stale alert plus an interval and the ten-minute look back, and over 40h for the second look at hidden posts (below) |
 | `REDDIT_USER_AGENT` | `tg-parser/0.1 (+…)` | the archive asks callers to say who they are; put your contact in it |
 
 `REDDIT_LIMIT` and `REDDIT_JOBS_DEPTH` belonged to the Atom reader and are read
@@ -68,6 +68,13 @@ few hundred, 151s the worst — and not strictly in the order they were written,
 so a post can turn up in the archive after its subreddit was read past it. The
 ten-minute look back finds it; the claim ledger drops what is read twice, and
 `late` in `/stats reddit` counts what it finds.
+
+Once an hour, and at the first round after a start, every subreddit is read
+six hours back instead (`SWEEP_DEPTH`): a post the archive adds hours after it
+was written — filling in an outage of its own once it reads Reddit live again —
+is behind every cursor by then, and would be found no other way. It costs about
+one request a subreddit an hour; what it finds is counted as `late` too. A
+round in which a subreddit failed is no sweep, so the next round sweeps again.
 
 A page holds a hundred posts, and `after` is exclusive in the archive: the next
 page is asked for from the second of the last post again, so several posts
@@ -133,18 +140,24 @@ other.
 ## When reading stops
 
 A subreddit unread for an hour (or three intervals, if that is longer) — every
-round since failed, or none ran — is an alert, once: which subreddits, since
-when, and by when reading has to be back for nothing to be lost, which is the
-oldest cursor plus `REDDIT_MAX_AGE`. It says so too when the archive itself is
-behind Reddit by more than a quarter of an hour. When every subreddit is read
-again, a second message says that.
+round since failed, or none ran — is an alert, once per subreddit: which ones,
+since when, and by when reading has to be back for nothing to be lost, which is
+the oldest cursor among them plus `REDDIT_MAX_AGE`. One that falls behind while
+others still are is named in an alert of its own. It says so too when the
+archive itself is behind Reddit by more than a quarter of an hour. A subreddit
+still unread once its cursor is older than `REDDIT_MAX_AGE` is alerted once
+more: what it missed is being lost by the minute. When every subreddit is read
+again, a message says that, and one that falls behind after is named afresh.
 
 A subreddit whose cursor is older than `REDDIT_MAX_AGE` by the time it is read
 lost what was written in between: the round reads it from the age limit, the
 admins get an alert with the times for every such subreddit, so the posts can
 be read by hand, and `gap` goes up in `/stats reddit`. Every time — a loss is
-never one alert too many. Alerts that cannot be sent in a minute go to the log
-whole.
+never one alert too many. The stretch is written to `reddit_lost` in the same
+transaction that moves the cursor past it, and counted and logged right then;
+the alert goes out at the end of the round, or before the error goes up when
+the round fails, and a round that is stopped half-way leaves it to the next
+one. Alerts that cannot be sent in a minute go to the log whole.
 
 A cursor ahead of the clock by more than five minutes — written by a clock that
 was wrong — would make every post up to it look read; the subreddit is read
@@ -158,7 +171,8 @@ subreddit exactly like a quiet one.
 
 The Atom reader kept one mark for every subreddit in `reddit_read`: when its
 last complete poll began. A subreddit with no cursor yet starts its first read
-there (less the look back), or where it was added if that is later, so the days
+there (less the look back, or the six hours of a sweep), or where it was added
+if that is later, so the days
 between the feeds going away and this version are read — as far as
 `REDDIT_MAX_AGE` reaches; what is older is alerted as lost like any other gap.
 `/status` counts from the mark too until the first round has run. The mark is

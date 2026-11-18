@@ -221,6 +221,7 @@ def test_reddit_keeps_a_cursor_where_a_read_failed():
         reddit_store.move("keepa", int(now - 900))
         reddit_store.move("keepb", int(now - 900))
         source = reddit.RedditSource()
+        source._swept = now                         # rounds that look LOOKBACK back
         registry._state("reddit")["last_ok"] = 0.0
         before = ops()
         asyncio.run(source._poll(archive, pipeline.sink))
@@ -248,7 +249,7 @@ def test_reddit_says_once_when_subreddits_go_unread_and_when_they_are_back():
     now = time.time()
     busy = arctic.ArchiveError("HTTP 503", kind="5xx", status=503)
     archive = FakeArchive([archived("s1", "stalea", now - 60)], fail={"newest": busy})
-    with subreddits("stalea", "staleb", at=int(now - 86400)), reddit_alerts() as alerts:
+    with subreddits("stalea", "staleb", at=int(now - 10 * 86400)), reddit_alerts() as alerts:
         reddit_store.move("stalea", int(now - 2 * 3600))
         reddit_store.move("staleb", int(now - 600))
         source = reddit.RedditSource()
@@ -261,15 +262,34 @@ def test_reddit_says_once_when_subreddits_go_unread_and_when_they_are_back():
         asyncio.run(source._poll(archive, pipeline.sink))
         assert len(alerts) == 1, "once, not every round"
 
+        # Another one falls behind while the first still is: named on its own.
+        reddit_store.move("staleb", int(now - 600))
+        store.conn().execute("UPDATE reddit_cursor SET at = ? WHERE name = 'staleb'",
+                             (int(now - 3 * 3600),))
+        store.conn().commit()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert len(alerts) == 2 and "1 из 2 — r/staleb" in alerts[1], alerts[1:]
+        assert "И ещё 1 — из прошлого сообщения" in alerts[1]
+
+        # Unread past REDDIT_MAX_AGE: what it missed is being lost, said now.
+        store.conn().execute("UPDATE reddit_cursor SET at = ? WHERE name = 'stalea'",
+                             (int(now - reddit.MAX_AGE - 600),))
+        store.conn().commit()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert len(alerts) == 3 and "посты теряются" in alerts[2] and "r/stalea" in alerts[2]
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert len(alerts) == 3, "once"
+
         del archive.fail["newest"]
         asyncio.run(source._poll(archive, pipeline.sink))
-        assert len(alerts) == 2 and "снова дочитан" in alerts[1], alerts
+        assert "снова дочитан" in alerts[-1] and any("потеряна" in a for a in alerts[3:]), alerts
         assert ids(drain()) == ["s1"], "and what it missed is read"
 
 
 def test_reddit_says_what_is_too_old_to_read_any_more():
     """A subreddit unread for longer than REDDIT_MAX_AGE: what was written then
-    is not read as new, and the admins are told which hours, every time."""
+    is not read as new, and the admins are told which hours, every time — by
+    the next round, when the one that read past it crashed before it could."""
     now = time.time()
     archive = FakeArchive([archived("o1", "oldsub", now - reddit.MAX_AGE - 3600),
                            archived("o2", "oldsub", now - 60)])
@@ -282,6 +302,30 @@ def test_reddit_says_what_is_too_old_to_read_any_more():
         assert len(lost) == 1 and "r/oldsub: с " in lost[0], alerts
         assert grew(before, "gap") == 1
         assert reddit_store.cursors()["oldsub"] > now - 5, "and it is read up to now"
+        assert reddit_store.losses() == [], "told, and not again"
+
+    archive = FakeArchive([archived("o3", "lostsub", now - 60), archived("x1", "crashsub", now)])
+
+    async def sink(post):
+        if post.source == "reddit:crashsub":
+            raise RuntimeError("database is locked")
+        return await pipeline.sink(post)
+
+    with subreddits("lostsub", "crashsub", at=int(now - 10 * 86400)), \
+            reddit_alerts() as alerts:
+        reddit_store.move("lostsub", int(now - reddit.MAX_AGE - 7200))
+        reddit_store.move("crashsub", int(now - 600))
+        before = ops()
+        try:
+            asyncio.run(reddit.RedditSource()._poll(archive, sink))
+        except* RuntimeError as group:
+            assert "database is locked" in str(group.exceptions[0]), group
+        else:
+            raise AssertionError("the sink's error goes up to the supervisor")
+        assert grew(before, "gap") == 1 and reddit_store.cursors()["lostsub"] > now - 5
+        assert len(alerts) == 1 and "r/lostsub: с " in alerts[0], \
+            "the cursor went past it, so it is told before the error goes up"
+        drain()
 
 
 def test_reddit_starts_where_the_atom_reader_stopped():
@@ -296,9 +340,10 @@ def test_reddit_starts_where_the_atom_reader_stopped():
         store.conn().execute("INSERT INTO reddit_read (id, at) VALUES (1, ?)", (mark,))
         store.conn().commit()
         source = reddit.RedditSource()
+        source._swept = now
         assert source._oldest(reddit_store.subreddits()) == mark, "/status counts from it too"
         asyncio.run(source._poll(archive, pipeline.sink))
-        assert dict(archive.asked) == {"legacya": mark - 2 * reddit.LOOKBACK,
+        assert dict(archive.asked) == {"legacya": mark - reddit.LOOKBACK,
                                        "legacyb": int(now - 600) - 1}, archive.asked
         assert ids(drain()) == ["g1"]
 
@@ -330,3 +375,28 @@ def test_reddit_files_nothing_under_a_subreddit_it_does_not_belong_to():
         before = ops()
         asyncio.run(reddit.RedditSource()._poll(archive, pipeline.sink))
         assert drain() == [] and grew(before, "foreign") == 1
+
+
+def test_reddit_reads_hours_back_once_an_hour():
+    """A post the archive adds hours after it was written — filling in its own
+    outage — is behind every cursor by then. Once an hour, and at the first
+    round after a start, every subreddit is read SWEEP_DEPTH back."""
+    now = time.time()
+    archive = FakeArchive([archived("w1", "sweepsub", now - 60)])
+    with subreddits("sweepsub", at=int(now - 86400)):
+        reddit_store.move("sweepsub", int(now - 300))
+        source = reddit.RedditSource()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert archive.asked == [("sweepsub", int(now - 300) - reddit.SWEEP_DEPTH)]
+        assert ids(drain()) == ["w1"]
+
+        archive.items.append(archived("w0", "sweepsub", now - 3 * 3600))
+        archive.asked.clear()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert archive.asked[0][1] > now - 2 * reddit.LOOKBACK and not drain(), \
+            "between sweeps, a LOOKBACK"
+
+        source._swept -= reddit.SWEEP_EVERY
+        before = ops()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert ids(drain()) == ["w0"] and grew(before, "late") == 1, ops()
