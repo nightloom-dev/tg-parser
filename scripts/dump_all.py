@@ -22,15 +22,14 @@ one file to copy off the box.
                   last --days, over IMAP with EXAMINE and BODY.PEEK, each post
                   it makes plus `prod`; a letter with none is its verdict alone
   reddit.jsonl    --reddit: every post of the last --days in every subreddit
-                  the bot reads — plus `prod`. Read in groups small enough for
-                  each listing to reach the whole week under Reddit's floor (a
-                  group that hits it is split), a page every 75s: hours for two
-                  hundred subreddits, and resumable with the same -o. Not from
-                  the VPS: the bot spends the host's whole anonymous budget, and
-                  a dump beside it gets both of them 429s. Run it from another
-                  machine on a copy of the database (--db), --no-telegram. The
-                  copy with `sqlite3 tgparser.db ".backup copy.db"`, never `cp`:
-                  a live WAL database copied by hand can be torn
+                  the bot reads, out of the Arctic Shift archive the bot reads
+                  — plus `prod`, and `hidden` for a post Reddit hid (title
+                  only). A request per subreddit and per hundred posts, one at a
+                  time: minutes for two hundred subreddits, and resumable with
+                  the same -o. Fine beside the bot, or anywhere else on a copy
+                  of the database (--db): the copy with
+                  `sqlite3 tgparser.db ".backup copy.db"`, never `cp`: a live
+                  WAL database copied by hand can be torn
   journal.jsonl   the `journal` table, every source: each post's text, what
                   each stage made of it, which model said so, under which
                   prompt — the rejected ones included — and for an order
@@ -55,15 +54,17 @@ one file to copy off the box.
             — `outcome` says which when the journal has it (`blocked` for a
             block); these are the ones to check for lost orders
   skipped   turned away by the reader before the models, by design: `reason`
-            says why (no text, a subreddit added after it, a letter's subject)
+            says why (no text, a letter's subject, a subreddit post Reddit
+            hid: `removed`)
   lost      the bot had it and never judged it: given up after a week in the
             queue, a queue row that would not load, a journal row left at
             queued with nothing queued, or a post the reader came to too late
-            to read (`too_old`). As bad as missed
+            to read (`too_old`, written by the Atom-feed reader). As bad as
+            missed
   dup       mail only: a topic or a role the mailbox ledger had already
   unread    posted after the bot last read the feed — above a chat's cursor,
-            a letter past the mailbox's, a post since the last complete
-            Reddit poll or the last HN poll — e.g. while it was stopped
+            a letter past the mailbox's, a post past its subreddit's cursor
+            or since the last HN poll — e.g. while it was stopped
   missed    none of the above, and new enough to know — the reader lost it
   null      too old to tell: claims are kept a week, and nothing posted before
             the chat, the subreddit, the forum or LinkedIn reading was added
@@ -87,9 +88,9 @@ readable by their owner only, and `dump-*` is in .gitignore.
 On the VPS, with TG_DUMP_SESSION, in one go; on TG_SESSION, Telegram with the
 bot stopped and the rest once it is back:
 
-    uv run python scripts/dump_all.py --days 7 --hn --mail
+    uv run python scripts/dump_all.py --days 7 --hn --mail --reddit
     uv run python scripts/dump_all.py --days 7 -o dump-tg              # stopped
-    uv run python scripts/dump_all.py --days 7 --no-telegram --hn --mail  # back up
+    uv run python scripts/dump_all.py --days 7 --no-telegram --hn --mail --reddit  # back up
 
 Anywhere else, on a copy:
 
@@ -548,40 +549,19 @@ def _mail(known: Known, db: sqlite3.Connection, args) -> tuple[dict, list[dict]]
     return report, rows
 
 
-# A multireddit's week of posts, at most, for its listing to reach that far back
-# before Reddit's floor (a thousand entries; rd.FLOOR_AT is where an end counts
-# as the floor) — and subreddits in one URL, at most.
-GROUP_POSTS = 300
-GROUP_SUBS = 50
-
-
-def _pack(volumes: dict[str, int]) -> list[list[str]]:
-    """Subreddits into multireddits whose week fits under the floor: first fit,
-    busiest first — so a run cut short has checked the busiest. A guess, from
-    the bot's own claims; a group that hits the floor anyway is split."""
-    groups: list[tuple[int, list[str]]] = []
-    for sub, n in sorted(volumes.items(), key=lambda kv: (-kv[1], kv[0])):
-        for i, (total, members) in enumerate(groups):
-            if total + n <= GROUP_POSTS and len(members) < GROUP_SUBS:
-                groups[i] = (total + n, [*members, sub])
-                break
-        else:
-            groups.append((n, [sub]))
-    return [members for _, members in groups]
-
-
 async def _reddit(known: Known, db: sqlite3.Connection, args, out: Path) -> dict:
-    """Every post of the last --days in every subreddit the bot reads.
+    """Every post of the last --days in every subreddit the bot reads, out of
+    the Arctic Shift archive the bot reads them from: one subreddit at a time,
+    oldest first, a page per hundred posts. Resumable: run it again with the
+    same -o and the subreddits already read are skipped.
 
-    The bot's own listing — all of them in one URL — reaches a few hours back
-    before Reddit's floor, so the check reads them in groups small enough to
-    reach the whole week, a page every REQUEST_GAP as the bot asks: hours for
-    two hundred subreddits. Resumable: run it again with the same -o and the
-    groups already read are skipped. On a copy read later, a post the bot
-    found late — approved by a moderator, or by its hourly sweep — after the
-    copy was made shows as missed: look it up before calling it lost."""
+    `hidden` is why Reddit hid a post when the archive last read it — removed,
+    held for the moderators, deleted — and such a post is its title alone. The
+    archive reads a post again ~36h after it was written, so a post a moderator
+    approved since shows hidden until then, and the bot's journal (`skipped`,
+    reason `removed`) says the same of it."""
     from src.tgparser.sources.reddit import adapter as rd
-    from src.tgparser.sources.reddit.rss import Reddit, RedditError, RedditFatal
+    from src.tgparser.sources.reddit.arctic import MAX_LIMIT, Archive, ArchiveError
 
     tables = _tables(db)
     if "reddit_subs" not in tables:
@@ -591,144 +571,83 @@ async def _reddit(known: Known, db: sqlite3.Connection, args, out: Path) -> dict
     if args.reddit_sub:
         subs = {k: v for k, v in subs.items() if k in {x.lower().removeprefix("r/")
                                                        for x in args.reddit_sub}}
+    cursors = {row["name"]: int(row["at"]) for row in
+               db.execute("SELECT name, at FROM reddit_cursor")} \
+        if "reddit_cursor" in tables else {}
     mark = db.execute("SELECT at FROM reddit_read WHERE id = 1").fetchone() \
         if "reddit_read" in tables else None
-    # Since the last complete poll began, less the slack the next one reads
-    # back over: not necessarily read yet.
-    unread_from = (int(mark["at"]) if mark else 0) - rd.SLACK
     since = known.made - args.days * 86400
-    volumes = dict.fromkeys(subs, 0)
-    for row in db.execute("SELECT source, COUNT(*) n FROM seen WHERE source LIKE 'reddit:%'"
-                          " AND at >= ? GROUP BY source", (since,)):
-        if (name := row["source"].split(":", 1)[1]) in volumes:
-            volumes[name] = row["n"]
     done_file, rows_file = out / "reddit-done.json", out / "reddit.jsonl"
     done = set(json.loads(done_file.read_text())) if done_file.exists() else set()
-    queue = _pack({k: v for k, v in volumes.items() if k not in done})
-    asks = sum(-(-sum(volumes[s] for s in g) // 100) + 1 for g in queue)
-    print(f"    {len(subs)} subreddits, {len(done)} done before, {len(queue)} group(s),"
-          f" ~{asks} requests, ~{asks * rd.REQUEST_GAP / 3600:.1f}h", flush=True)
-    report: dict = {"subreddits": len(subs), "since": int(since), "groups": [],
-                    "incomplete": [], "short": []}
-    last = [float("-inf")]
-    # Groups whose listing ended short of the week once: an end under the floor
-    # can be Reddit having a moment (the bot reads it so), asked once more.
-    retried: set[tuple[str, ...]] = set()
+    queue = [sub for sub in subs if sub not in done]
+    print(f"    {len(subs)} subreddits, {len(done)} done before, {len(queue)} to read",
+          flush=True)
+    report: dict = {"subreddits": len(subs), "since": int(since), "incomplete": []}
     failures = 0
-
-    async def pace() -> None:
-        wait = last[0] + rd.REQUEST_GAP - time.monotonic()
-        if wait > 0:
-            await asyncio.sleep(wait)
-        last[0] = time.monotonic()
-
-    # retries=0, and a failed page is a request of its own REQUEST_GAP later, as
-    # the bot asks: a retry inside Reddit's window is how a 429 becomes a 403.
-    async with Reddit((), user_agent=rd.USER_AGENT, retries=0) as api:
-        while queue:
-            group = queue.pop(0)
-            api.subreddits = tuple(group)
+    async with Archive(user_agent=rd.USER_AGENT, gap=rd.REQUEST_GAP) as api:
+        for sub in queue:
+            # Since the subreddit's cursor, less the stretch every read of it
+            # starts back over: not necessarily read yet. One with no cursor
+            # starts where the Atom reader stopped.
+            cursor = cursors.get(sub, int(mark["at"]) if mark else 0)
+            unread_from = cursor - rd.LOOKBACK
             rows: list[dict] = []
             ids: set[str] = set()
-            after, spare, tries, pages, oldest, stopped = "", [], 0, 0, None, "pages"
+            after, pages, stopped = int(since) - 1, 0, "pages"
             while pages < args.reddit_pages:
-                if oldest is not None and oldest < since:
-                    stopped = "since"
-                    break
-                await pace()
                 try:
-                    batch = await api.entries(after)
-                except RedditFatal as exc:
-                    stopped = f"fatal: {exc}"
-                    break
-                except RedditError as exc:
-                    tries += 1
-                    if tries < 3:
-                        continue
+                    batch = await api.posts(sub, after)
+                except ArchiveError as exc:
                     stopped = f"error: {exc}"
                     break
-                tries = 0
-                new = [entry for entry in batch if entry.get("id") and entry["id"] not in ids]
-                if not new:
-                    if after and spare:
-                        # Empty after an entry that has left the listing since, as
-                        # Reddit answers the end too: one further up tells them apart.
-                        after = spare.pop()
-                        continue
-                    stopped = "end"
-                    break
                 pages += 1
-                for entry in new:
-                    ids.add(entry["id"])
-                    post = rd.normalize(entry)
-                    if post is None or post.source.split(":", 1)[1] not in subs:
+                new = [item for item in batch if item["id"] not in ids]
+                for item in new:
+                    ids.add(item["id"])
+                    post = rd.normalize(item, sub)
+                    if post is None or post.source != f"reddit:{sub}":
                         continue
                     created = post.created_at
-                    if created:
-                        oldest = created if oldest is None else min(oldest, created)
                     if created and created < since:
                         continue
-                    rows.append({**_lean(post), **_prod(
+                    rows.append({**_lean(post), "hidden": item.get("removed"), **_prod(
                         known, post.source, post.external_id, post.url, created,
-                        subs[post.source.split(":", 1)[1]], created >= unread_from)})
-                spare = [entry["id"] for entry in new[-1 - rd.SPARE:-1]]
-                after = new[-1]["id"]
-            else:
-                if oldest is not None and oldest < since:
-                    stopped = "since"
-            # The floor, or a refusal of the whole URL: read the halves instead.
-            floored = (stopped == "pages" or stopped.startswith("fatal")
-                       or (stopped == "end" and len(ids) >= rd.FLOOR_AT))
-            if floored and len(group) > 1:
-                half = len(group) // 2
-                queue[:0] = [group[:half], group[half:]]
-                print(f"    {len(group)} subreddits reach only {_ago(oldest)} back:"
-                      " split in two", flush=True)
-                continue
+                        subs[sub], created >= unread_from)})
+                dated = [item["created_utc"] for item in batch if item["created_utc"]]
+                if len(batch) < MAX_LIMIT:
+                    stopped = "end"
+                    break
+                if not new or not dated or max(dated) - 1 <= after:
+                    stopped = "stuck"
+                    break
+                after = max(dated) - 1
             if stopped.startswith("error"):
                 # Not done, nothing written: the next run with the same -o reads
-                # the group again. Three in a row is Reddit refusing this address.
-                report["incomplete"] += [{"sub": sub, "stopped": stopped} for sub in group]
+                # it again. Three in a row is the archive refusing this address.
+                report["incomplete"].append({"sub": sub, "stopped": stopped})
                 failures += 1
-                print(f"    r/{group[0]}: {stopped}", flush=True)
+                print(f"    r/{sub}: {stopped}", flush=True)
                 if failures >= 3:
-                    report["error"] = (f"three groups in a row failed ({stopped}); run again"
-                                       " later with the same -o to go on")
+                    report["error"] = (f"three subreddits in a row failed ({stopped}); run"
+                                       " again later with the same -o to go on")
                     break
                 continue
             failures = 0
-            short = stopped == "end" and len(ids) < rd.FLOOR_AT
-            if short and tuple(group) not in retried:
-                retried.add(tuple(group))
-                queue.append(group)
-                continue
-            report["groups"].append({"subs": len(group), "first": group[0], "pages": pages,
-                                     "entries": len(ids), "oldest": oldest, "stopped": stopped})
-            if short:
-                # Ended twice before the week with fewer entries than the floor:
-                # a subreddit that young or that quiet, most likely. Worth a look.
-                report["short"] += [{"sub": sub, "reached": oldest} for sub in group]
-            elif stopped != "since":
-                # The floor with one subreddit in the URL, or a refusal of it:
-                # what lay deeper than `oldest` was not checked.
-                report["incomplete"] += [{"sub": sub, "reached": oldest, "stopped": stopped}
-                                         for sub in group]
+            if stopped != "end":
+                # --reddit-pages ran out, or a page with no way past it: what
+                # lay after the last post read was not checked.
+                report["incomplete"].append({"sub": sub, "stopped": stopped, "pages": pages})
             with rows_file.open("a", encoding="utf-8") as fh:
                 for row in rows:
                     fh.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
-            done.update(group)
+            done.add(sub)
             done_file.write_text(json.dumps(sorted(done)))
-            print(f"    r/{group[0]}{f' +{len(group) - 1}' if len(group) > 1 else ''}:"
-                  f" {len(rows)} posts, {pages} page(s), {stopped} · {len(queue)} group(s) left",
-                  flush=True)
+            print(f"    r/{sub}: {len(rows)} posts, {pages} page(s), {stopped}"
+                  f" · {len(queue) - len(done & set(queue))} left", flush=True)
     every = [json.loads(line) for line in rows_file.open(encoding="utf-8")] \
         if rows_file.exists() else []
     report.update(posts=len(every), prod=_tally(every))
     return report
-
-
-def _ago(at: float | None) -> str:
-    return "nothing" if at is None else f"{(time.time() - at) / 3600:.0f}h"
 
 
 def _write(path: Path, rows: list[dict]) -> None:
@@ -862,9 +781,9 @@ def main() -> None:
     ap.add_argument("--hn", action="store_true", help="the HN threads too, off Algolia")
     ap.add_argument("--mail", action="store_true", help="the mailbox too, over IMAP, read-only")
     ap.add_argument("--reddit", action="store_true",
-                    help="the subreddits' listing too — not from the bot's own host")
-    ap.add_argument("--reddit-pages", type=int, default=15,
-                    help="pages of 100 per group of subreddits at most (default 15)")
+                    help="the subreddits too, out of the Arctic Shift archive")
+    ap.add_argument("--reddit-pages", type=int, default=50,
+                    help="pages of 100 per subreddit at most (default 50)")
     ap.add_argument("--reddit-sub", action="append",
                     help="only this subreddit; repeatable")
     args = ap.parse_args()

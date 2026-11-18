@@ -1,211 +1,198 @@
 # Reddit
 
-Read off Reddit's own Atom feed — `https://www.reddit.com/r/<subs>/new.rss` —
-rather than its API or a scraping service: no Reddit app, no OAuth refresh, no
-per-account rate budget, no bill. One request returns the newest submissions
-with their bodies whole.
+Read out of [Arctic Shift](https://arctic-shift.photon-reddit.com), a public
+archive of Reddit that reads every new post seconds after it is written and
+serves it over a plain JSON API: no key, no Reddit app, no OAuth, no bill.
+Reddit's own anonymous ways in are gone — since November 2026 its Atom feeds
+(`/r/<sub>/new.rss`, what this reader used before) answer 404 and its `.json`
+listings 403 — and its API wants a registered app and OAuth this project does
+not depend on.
+
+The price is a dependency on one person's archive. It promises nothing: it
+says it may answer slowly or not at all, and Reddit's terms do not bless
+third-party archives. So nothing here assumes it is up — a round that cannot
+read it keeps every cursor, the admins hear of a subreddit unread for an hour,
+and of any post too old to read by the time it came back. The client is
+`sources/reddit/arctic.py`; the reading and the alerts are `adapter.py`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `REDDIT_INTERVAL` | `300` | seconds between polls — how late an order may arrive; under 150, two of the ~75s request slots `/add` shares, it reads as 150, with a warning |
-| `REDDIT_LIMIT` | `100` | entries per page — 100 is Reddit's ceiling; under 50 it reads as 50, with a warning, since a smaller page only costs requests |
-| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new; has to stay under the 7-day claim retention |
-| `REDDIT_USER_AGENT` | `tg-parser/0.1 (+…)` | Reddit throttles a faceless caller hardest; put your contact in it |
-| `REDDIT_JOBS_DEPTH` | `86400` | how far back, in seconds, the narrow feed of job subreddits reads once an hour; `0` turns it off, and it can be no deeper than `REDDIT_MAX_AGE` |
+| `REDDIT_INTERVAL` | `300` | seconds between the starts of two rounds — how late an order may arrive, on top of the ~15s the archive takes to read it; under 60 it reads as 60, with a warning, since a round is a request per subreddit |
+| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new, and so the longest outage nothing is lost in; has to be longer than the interval and shorter than the 7-day claim retention, and over 40h for the second look at hidden posts (below) |
+| `REDDIT_USER_AGENT` | `tg-parser/0.1 (+…)` | the archive asks callers to say who they are; put your contact in it |
+
+`REDDIT_LIMIT` and `REDDIT_JOBS_DEPTH` belonged to the Atom reader and are read
+by nothing now; the log names either one at startup when it is still set.
+
+## The subreddit list
 
 Which subreddits are read is not configuration. They are added and removed from
 the bot, exactly like Telegram chats — `/add r/forhire`, `/remove r/forhire` (or
-its `reddit:forhire` key) — and kept in the `reddit_subs` table,
-so a change takes effect at the next poll without a restart and survives one. A
-fresh deployment reads nothing until the first `/add`, and says so at startup.
+its `reddit:forhire` key) — and kept in the `reddit_subs` table, so a change
+takes effect at the next round without a restart and survives one. A fresh
+deployment reads nothing until the first `/add`, and says so at startup.
 
-`/add` checks before it writes anything down: one request for
-`/r/<name>/new.rss?limit=1`, with no retries and no redirects followed, since
-Reddit sends a name nobody registered to its search page. A subreddit that does
-not exist, is private, banned or quarantined is refused with the reason. One
-Reddit would not answer about right then (a 429, the anti-bot wall, a timeout)
-is not added either — the list is meant to be checked, not hopeful — but that
-answer is "not now" (`registry.Later`), and `/add` asks again by itself: up to
-three tries, 30s and then 60s apart, and only the last answer reaches the admin.
-A single `/add` that has to wait says so first, and one still checking after
-15s says that. The check and the poll's pages take turns on one slot and are
-never less than 75s apart — production's anonymous budget answers 429 to
-anything much closer than a minute, so a pasted list of a hundred takes hours.
-A process that has just started counts its start as a request, since the one
-before it may have asked seconds ago. A `Retry-After` too long for the poll's
-own retries is remembered and sat out by whoever asks next. An `/add` check
-queues for its turn behind a poll's page for up to three minutes — the rest of
-that page's gap, the page, a gap of its own — so only a wait Reddit named turns
-it away, at once and naming how long; a retry waits it out when it fits into
-the retries left. The name has to be
-Reddit-shaped (letters, digits and `_`, 2–21 characters), and the list stops at
-300: every subreddit adds to how fast the one listing turns over. Measured on
-2026-10-11: Reddit reads a URL of 300 names (3.3 KB) whole — r/AskReddit, put
-300th, filled the first page — so the ceiling is about how deep the listing
-reaches in hours, not about what Reddit accepts.
+`/add` checks before it writes anything down: one request for the subreddit's
+newest post in the archive, with no retries. A name the archive has no post of
+is refused — no such subreddit, or one nobody outside it has ever read. One the
+archive could not answer about right then (its 422 "Timeout. Maybe slow down a
+bit", a 429, a timeout) is not added either, but that answer is "not now"
+(`registry.Later`), and `/add` asks again by itself: up to three tries, 30s and
+then 60s apart. The answer names the newest post and how old it is; one older
+than a month comes with a warning, since the archive cannot tell a quiet
+subreddit from a private or banned one. The name has to be Reddit-shaped
+(letters, digits and `_`, 2–21 characters).
 
-Several subreddits are one request, not one each: Reddit reads `a+b+c` in the
-path as a multireddit and answers with the merged listing, so three subreddits
-cost exactly what one does. Each post is still filed under the subreddit it was
-found in — `Post.source` comes from the entry's own `category`, not from the
-list asked for — so the per-feed statistics in `/stats` stay honest and a
-subreddit that never produces an order can be dropped on evidence.
+The list stops at 300, because every subreddit is a request of its own every
+round: the archive answers `a,b` and `a+b` with an empty list rather than an
+error (checked 2026-11-18), so there is no merged listing to read. At two
+requests in flight, half a second apart, three hundred take about four minutes
+a round.
 
-A subreddit has no cursor the way a Telegram chat does, and a quiet one's
-hundred newest posts reach back months. So a post is read as new only if it was
-written after its subreddit was added and within `REDDIT_MAX_AGE`: `/add` does
-not replay a backlog of stale orders, every one of them billed, and a post that
-old never outlives its own claim. A claim is kept seven days, and without the
-age limit a slow subreddit's oldest entries came back as new orders a week
-later. Skipped posts are counted once each as `stale`.
+## A round
 
-A page is a hundred entries: 44.9h back on the two busiest job subreddits, ~9h
-on ten of them, ~30 min on 197 that included big general ones (r/ChatGPT,
-r/programming; measured 2026-10-01). The 197 read on 2026-10-10 wrote ~69 posts
-an hour, a page an hour and a half; `/status` shows the pace as it is. A poll does not stop at one. It keeps a mark in `reddit_read` —
-when the last complete poll began — and turns pages, `?after=` the last entry
-read, until the last ten entries it has read are covered, in a row: written
-before the mark (less five minutes: a post is not in the listing the instant it
-is written, and the listing is minutes out of order here and there) and either
-already in the claim ledger or too old to read. Only then does it move the mark
-to its own start. In a row, ten of them, and read rather than merely old,
-because an entry hours out of place turns up at the top of a page now and then
-— new to the ledger, read like any other, and no sign that the gap above it is
-closed. A quiet poll is one page up to about 500 posts an hour across the list;
-after a restart or a run of 429s it is as many as the gap takes, each one its
-own request 75s after the one before.
+Every `REDDIT_INTERVAL` seconds, counted from the start of the last round, so a
+restart does not make the interval shorter:
 
-Once an hour a poll reads on past the mark, to 1200 entries in all: twelve
-pages, ~17h of 197 subreddits and 7–13h of 300, depending on how busy the new
-ones are. A post that turns up in the listing below where polls stop is found
-no other way: one a moderator approved hours after it was written, since Reddit
-files it under when it was written, or one of a subreddit the merged listing
-left out for a while. What a sweep finds, and any post written before the mark
-that is read only now, is counted as `late` in `/stats reddit`. A post approved
-later than the sweep reaches is not read, and nothing counts it; at 300
-subreddits that line moves from ~17h to 7–13h. In the six days to 2026-10-10
-the sweep found 2 orders written 7h or more before it ran, both in
-r/ProgrammingJobs, which is what the narrow feed below is for.
+1. **How far the archive has read Reddit.** One request for the newest post in
+   the whole archive. No subreddit is read past it, so a post the archive has
+   not read yet is still ahead of every cursor. When this request fails, the
+   round reads nothing: without it no cursor can be moved safely.
+2. **Every subreddit from its cursor.** A cursor per subreddit in
+   `reddit_cursor`: the moment up to which it is read. A read starts
+   `LOOKBACK` (10 min) before it, oldest first, a hundred posts a page.
+3. **The hidden posts due a second look** (below).
 
-Late approvals happen in the job-board subreddits: in the week to 2026-10-10,
-29 of the 55 posts the reader missed were in r/B2BForHire, r/ForHireFreelance
-and r/ProgrammingJobs, and the 37 subreddits with `forhire`, `hiring` or `jobs`
-in the name gave 154 of the 215 Reddit orders at ~16 posts an hour. So those
-are read a second time, on their own, half an hour off the sweep: the narrow
-feed, the same `new.rss` with only their names in it, read down to
-`REDDIT_JOBS_DEPTH` (a day, ~4 pages) once an hour. Which subreddits are in it
-is the name, so one added with `/add` joins it by itself; they stay in the
-merged listing too. Everything it reads goes through the same sink, so the
-claim ledger drops what the merged listing read already; what is left was
-written before the mark and missed, and is counted as `jobs_late`. It is a
-safety net, not a reader: it has no mark and raises no alert, and a pass that
-fails (a page that fails once, a listing that makes no sense) is counted as
-`jobs_fail` and made again at the next poll, with nothing lost that the next
-pass will not read; so is one that ends short of the depth with fewer than 500
-entries read, an empty listing above all, since that is Reddit having a moment
-rather than the end. A refusal (a `RedditFatal`, say every job subreddit gone
-private) waits the hour instead. The pass is kept a quarter of an hour clear of
-the merged sweep, so the two never queue up twenty minutes of pages between
-two polls. It costs ~4 requests an hour of the ~48 there are.
-`/status` shows when the last pass was and how far back it read, and `/list`
-says which subreddits it covers.
+The archive reads a post ~14s after it is written — measured 2026-11-18 over a
+few hundred, 151s the worst — and not strictly in the order they were written,
+so a post can turn up in the archive after its subreddit was read past it. The
+ten-minute look back finds it; the claim ledger drops what is read twice, and
+`late` in `/stats reddit` counts what it finds.
 
-A poll that does not get back to the mark leaves it where it was, and the next
-poll reads the same stretch again from the top; the claim ledger keeps what is
-read twice from being delivered twice. That covers a page that failed three
-tries, a fatal half-way, a page that keeps repeating the listing above the
-entry it was asked after (Reddit answers an id it never had with page one), an
-entry with no id to turn the page at, a page with nothing on it that can be
-dated, a listing that holds subreddits not on the list (a redirect to
-r/popular: none of it is read), a first page whose newest entry is well older
-than the newest one the last complete poll saw (a copy stuck in some cache),
-and a wait Reddit named that is longer than the interval. A page shorter than
-a hundred is not taken for the end — Reddit filters what it will not show after
-it cuts the page — and an empty page after an entry is not taken at its word
-either: Reddit answers an entry that has left the listing since (removed,
-deleted) with an empty page, the same as the end, so the page is asked for
-again after the entry above it, and the one above that. Past the real end it
-brings back nothing new.
+A page holds a hundred posts, and `after` is exclusive in the archive: the next
+page is asked for from the second of the last post again, so several posts
+written in one second are all read across a page break. A subreddit's cursor,
+once it is read to the end, goes to the round's start or the archive's newest
+post, whichever is older. One that is days behind — after an outage — reads ten
+pages a round (`PAGES`), a thousand posts, and goes on from where they ended
+next round rather than holding the others up.
 
-Down to the mark a poll reads as far as 3000 entries, thirty pages: a day or
-so of 300 subreddits, 18–30h depending on how busy they are. Reddit itself
-served 3000 entries of 299 subreddits, ~27h, without reaching an end
-(2026-10-11; the thousand-entry floor it once had is gone), so the depth is
-the bot's choice: an outage shorter than that costs nothing, and the catch-up
-after it is ~40 minutes of pages. Where the listing does end, what it means
-depends on where. Three covered entries at its very end — a listing that ends
-just past the mark — or all of a first page of fewer than ten entries is
-everything read. Five hundred entries in or deeper, or at the 3000, it is as
-deep as the poll goes, and what lay between there and the mark is lost: the
-admins get an alert with both times, so it can be read by hand, `gap` goes up
-in `/stats reddit`, and the mark moves on, since nothing deeper is coming. So
-does a post written after the mark that is older than `REDDIT_MAX_AGE` by now.
-Anywhere else an end is Reddit having a moment, and the next poll reads from
-the top: a full page followed by three empty answers is no reason to write off
-what lies below it.
+A post is read as new only if it was written after its subreddit was added and
+within `REDDIT_MAX_AGE`: `/add` does not replay a backlog of stale orders, every
+one of them billed, and a post that old never outlives its own claim, kept a
+week — without the age limit it would come back as a new order once its claim
+was swept. The read is asked from there, so older posts are not even fetched.
 
-The first poll of this version, on a database with claims and no mark, starts
-from the last Reddit claim (the version before read up to there, a page a poll)
-and writes that mark before its first request, so a first poll that fails
-half-way leaves the next one the mark rather than its own claims to stop on. A
-fresh database starts from now. A mark ahead of the clock — a clock stepped
-back — would make every claim look covered; the poll that finds one reads the
-whole listing instead and puts the mark back on the clock. Never delete the row
-by hand: the mark it would be rebuilt from is the last claim, and a poll that
-failed half-way just made that. After rolling back to a version without the
-mark and forward again, the first poll reads deep and may raise one false loss
-alert; that is the safe price. A list emptied and filled again owes nothing: an
-empty list moves the mark too.
+A post the archive files under another subreddit than the one asked for is not
+read, and `foreign` counts it; `Post.source` is the subreddit the post itself
+names, so the per-feed statistics in `/stats` stay honest.
 
-A mark that stands still for an hour (or three intervals, if that is longer) —
-every poll since failed, or none ran — is an alert of its own, once, with the
-time of the last complete poll and the time by which polls have to be back for
-the catch-up to read everything: the 3000 entries turned into hours at the pace
-the last complete read hours deep saw (a sweep or a catch-up, 600 entries or
-more; before the first one since the start it says it in entries), less the
-few minutes a catch-up needs past the mark. When that time is gone already, it
-says so, and how far back a poll started now would still read. It is checked before every page, since one
-poll can take a while, and not on the first poll of this version, whose mark is
-the version before's. `/status` shows how long ago the mark was (⚠️ past that
-point) and, from the same pace, how many hours the sweep and the catch-up
-reach; a complete poll after the alert says so.
-Only a complete poll counts as a successful one there, and every poll that is
-not complete is a `poll_fail`. Alerts go out after the mark is written, and one
-that cannot be sent in a minute goes to the log whole.
+### Requests and errors
 
-A page that fails is asked again on its own turn, 75s and any wait Reddit named
-later, up to three tries; the client itself does not retry, because a retry 30s
-later inside Reddit's window is a 429 that turns into the anti-bot 403. A wait
-Reddit names that is longer than 120s is left to the next poll. The client
-reads Reddit's own `Retry-After` and, when it sends none, the
-`x-ratelimit-reset` beside it — an anonymous budget answers `remaining: 0.0`
-and `reset: 22` with no `Retry-After` anywhere. A 403 is read twice over:
-Reddit's anti-bot wall answers one with an HTML page and clears like any
-throttle, while a subreddit that is gone or private refuses in JSON, so the body
-is what decides. Every other 4xx — a path Reddit will not serve, a `User-Agent`
-it refuses — is not retried at all: it goes to the supervisor, which logs it and
-backs off. The next poll still waits out `REDDIT_INTERVAL` counted from the
-last one, so a restart after a fatal does not ask the same rejected question
-every five seconds. A 200 whose body is not an Atom feed counts as a wait
-rather than an answer; Reddit serves a block page with that status, and it
-would otherwise read as a subreddit with nothing new in it, quietly and for
-ever. An empty listing is not read as "nothing new" either: the mark stays.
+`PARALLEL` (2) requests at a time, `REQUEST_GAP` (0.5s) between two starting:
+under the "couple of requests per second" the archive says a normal user never
+has to think about. Every answer carries `X-RateLimit-Reset`; a 429 is waited
+out for that long by every request after it, not just the one that got it.
+A 408, 422, 429 or 5xx, a timeout or a dropped connection is tried twice more,
+5s and 15s later (or after the wait the 429 named, when that is under a
+minute). Any other 4xx is the archive refusing the question as asked — a
+parameter it no longer takes — and is not retried: for a subreddit it is that
+subreddit's failure, for the round's first request it goes to the supervisor,
+which logs it and backs off. A 200 whose body is not `{"data": [...]}` is an
+error too, never an empty subreddit. Every failed attempt is counted in
+`/stats reddit` as `err:<kind>`.
 
-Measured from the production host: six requests a minute apart, all 200, 100
-entries each, ~1.4s per request. From a different address the same sequence
-mixed 429s in with the 200s, which is what the backoff is for.
+A subreddit whose read fails keeps its cursor, and the next round reads that
+stretch again; the others move on. Only a round that read every subreddit is a
+heartbeat for `/status`; any other is a `poll_fail`.
 
-Checked and rejected: `search.rss?q=flair:Hiring` filters server-side and would
-halve the entries, but flairs are per-subreddit vocabulary — r/slavelabour
-spells the same thing `[TASK]` — and the query returns an empty feed, not an
-error, for any subreddit without that flair. `new.rss` whole is the honest read.
+## What Reddit hides
+
+The archive reads a post when it is written, and a post Reddit hides at that
+moment — held by the spam filter or AutoModerator for a moderator, removed,
+deleted — is archived as its title alone, with `[removed]` or `[deleted]` for a
+body and `removed_by_category` saying why (`reddit`, `moderator`,
+`automod_filtered`, `deleted`, …). Nobody can answer such a post, so it is not
+an order; it goes to the journal as `skipped`, reason `removed`, with why in
+`note`, and is counted once as `removed`, however many rounds read it again.
+
+The archive reads every post a second time "after roughly 36 hours", which is
+when a post a moderator approved in between shows its body. So a hidden post is
+kept in `reddit_held` and looked up again by id 40h after it was written, then
+every 8h while the next look would still find it young enough to read as new.
+One that shows now is delivered then — late, but not lost — and counted as
+`approved`; its journal row goes from `skipped` to `queued`. A post its author
+deleted, or that Reddit's own staff took down, is not looked up again: waiting
+changes nothing. With `REDDIT_MAX_AGE` under 40h there is no second look, and
+the startup log says so.
+
+A post approved in the minutes after it was written, before the archive got to
+it, needs none of this: the archive reads it shown, and it arrives like any
+other.
+
+## When reading stops
+
+A subreddit unread for an hour (or three intervals, if that is longer) — every
+round since failed, or none ran — is an alert, once: which subreddits, since
+when, and by when reading has to be back for nothing to be lost, which is the
+oldest cursor plus `REDDIT_MAX_AGE`. It says so too when the archive itself is
+behind Reddit by more than a quarter of an hour. When every subreddit is read
+again, a second message says that.
+
+A subreddit whose cursor is older than `REDDIT_MAX_AGE` by the time it is read
+lost what was written in between: the round reads it from the age limit, the
+admins get an alert with the times for every such subreddit, so the posts can
+be read by hand, and `gap` goes up in `/stats reddit`. Every time — a loss is
+never one alert too many. Alerts that cannot be sent in a minute go to the log
+whole.
+
+A cursor ahead of the clock by more than five minutes — written by a clock that
+was wrong — would make every post up to it look read; the subreddit is read
+again from its floor and the cursor put back on the clock.
+
+A subreddit that has been on the list a day since the start with nothing read
+from it is named in the log once: the archive answers a private or banned
+subreddit exactly like a quiet one.
+
+## From the Atom reader
+
+The Atom reader kept one mark for every subreddit in `reddit_read`: when its
+last complete poll began. A subreddit with no cursor yet starts its first read
+there (less the look back), or where it was added if that is later, so the days
+between the feeds going away and this version are read — as far as
+`REDDIT_MAX_AGE` reaches; what is older is alerted as lost like any other gap.
+`/status` counts from the mark too until the first round has run. The mark is
+read and never written; a fresh database has none and starts every subreddit
+where it was added. The Atom reader's counters (`pages`, `jobs_*`, `stale`,
+`short`) keep their labels in `/stats` for the days they were counted.
+
+## In the bot
+
+`/list reddit` shows each subreddit, how long ago its newest post was written,
+and when it was added. `/status` shows how far every subreddit is read (⚠️ past
+the hour that is alerted), how far behind Reddit the archive is when that is
+more than a quarter of an hour, how many hidden posts wait for a second look
+and how many were approved today, any loss or failed round, and today's rounds,
+requests, new posts and hidden ones.
+
+## The text
 
 On `r/forhire` the title carries the tag and the headline — `[Hiring] Django
 dev for a 3-week build` — and plenty of posts say everything there, so it is
-part of the text the models read. The Atom `content` is the selftext whole, not
-a truncated preview; it arrives as HTML escaped twice, and the adapter takes
-both passes off and drops the tags. Beyond that the selection is the same as
-Telegram's — the same stage-1 classifier, the same strict gate, the same dedup
-— so a `[For Hire]` post is rejected by the model as `self_promo`, not by a
-filter here. If the stage-1 bill on those ever matters, a tag prefilter in the
-adapter is the place for it.
+part of the text the models read, above the selftext. The selftext is Reddit's
+own Markdown with `&`, `<` and `>` written as entities: they are taken back, and
+the zero-width space Reddit's editor writes where someone wanted a blank line is
+dropped. A link post's text is its title. Beyond that the selection is the same
+as Telegram's — the same stage-1 classifier, the same strict gate, the same
+dedup — so a `[For Hire]` post is rejected by the model as `self_promo`, not by
+a filter here.
+
+`scripts/dump_all.py --reddit` reads the same archive back a week for every
+subreddit and says what production did with each post (`hidden` is why Reddit
+hid one); see [the journal](operations.md#the-journal).
+
+Checked and rejected: Arctic Shift's `fields` cannot select
+`removed_by_category` or `permalink` (a 400), so posts are fetched whole, ~3 KB
+each; reading the whole archive's newest posts in one stream instead of a
+request per subreddit would fetch every post on Reddit to keep a few hundred
+subreddits' worth.

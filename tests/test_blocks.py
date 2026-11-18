@@ -16,11 +16,11 @@ from src.tgparser.delivery import texts
 from src.tgparser.sources.hn import adapter as hn
 from src.tgparser.sources.mail import adapter as mail
 from src.tgparser.sources.reddit import adapter as reddit
-from src.tgparser.sources.reddit import rss
+from src.tgparser.sources.reddit import arctic
 from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import (
+    ARCHIVED,
     BOT_ORDER,
-    FEED,
     HN_FREELANCER,
     HN_ORDER,
     HN_STORY,
@@ -66,11 +66,11 @@ def test_every_platform_names_whom_a_block_would_block():
         "one key across every chat of the platform"
     assert post("telegram:-1", "1", "x", "l", "@spam").author_key is None, "a name alone is no key"
 
-    entry = rss.parse(FEED)[0]
+    entry = arctic.row(ARCHIVED[0])
     assert reddit.normalize(entry).author_key == "reddit:someclient"
-    assert reddit.normalize(dict(entry, author="/u/SomeClient")).author_key == "reddit:someclient", \
+    assert reddit.normalize(dict(entry, author="SomeClient")).author_key == "reddit:someclient", \
         "reddit's names are case-insensitive"
-    assert reddit.normalize(dict(entry, author="/u/[deleted]")).author_key is None, \
+    assert reddit.normalize(dict(entry, author="[deleted]")).author_key is None, \
         "a deleted account is everybody's"
 
     assert hn.normalize(HN_ORDER, HN_FREELANCER, HN_STORY["title"]).author_key == "hn:fnmnlmusic"

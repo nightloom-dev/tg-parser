@@ -237,11 +237,11 @@ their letters, which live in code, not names — and a bare `/add` says so.
 A pasted list goes to `/add` in one go: each reference is added in turn,
 `ADD_GAP` (5s) apart so a dozen lookups or joins do not land in the same second,
 and the answers come back as one report, a reference that failed included. A
-reference whose source answered "not now" — Reddit throttling the check, the
+reference whose source answered "not now" — the Reddit archive too busy for the check, the
 Telegram reader reconnecting — is tried again before the list moves on
 (`ADD_TRIES`, pauses of `ADD_RETRY_GAP` 30s and then 60s), so a report comes
 back later but with nothing left to re-type by hand. The report arrives ten references at a time: a hundred subreddits take
-hours, and a restart in the middle would otherwise take the whole report with
+ten minutes, and a restart in the middle would otherwise take the whole report with
 it, and a part that cannot be sent does not stop the references after it.
 Pasting the list again after a restart is cheap — what is already on it answers
 "уже в списке" without a request. Once one reference
@@ -322,10 +322,9 @@ settings that look exactly like a quiet day. Then:
   since (only once it has been: before that it is the process's uptime), and
   the last error. Then, what the source says about itself: Reddit how many
   subreddits it reads, how long ago everything was read up to (⚠️ past the
-  hour that is alerted), how many hours back the hourly sweep and a catch-up
-  reach at the pace of the last deep read, the narrow feed (how many
-  subreddits, its last pass, how far back it read, what it found today) and
-  today's polls, pages and new posts; Hacker News
+  hour that is alerted), how far behind Reddit the archive is when that is
+  over a quarter of an hour, the hidden posts waiting for a second look, and
+  today's rounds, requests, new posts and hidden ones; Hacker News
   whether this month's thread was found for each of `HN_THREADS` (⚠️ from the
   5th when it was not) and today's polls and new posts; the mailbox when
   the last letter came, how long the last topic took from the forum's outbox to

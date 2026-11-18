@@ -77,7 +77,7 @@ def tail(service: str = "", limit: int = 30) -> list[str]:
 def services() -> list[str]:
     """Which services have said anything at all, for the command's own help.
 
-    A source is named by its package — `sources.reddit.rss` is reddit — and
+    A source is named by its package — `sources.reddit.arctic` is reddit — and
     everything else by its module, so `pipeline` and `llm` are separate keys
     rather than one indistinguishable `core`.
     """

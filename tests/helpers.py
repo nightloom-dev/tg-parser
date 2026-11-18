@@ -13,6 +13,7 @@ import os
 import random
 import re
 import sqlite3
+import time
 from collections import Counter
 from datetime import UTC, datetime
 
@@ -29,7 +30,7 @@ from src.tgparser.core.models import Post
 from src.tgparser.delivery import outbox
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.hn import threads as hn_threads
-from src.tgparser.sources.reddit import adapter as reddit
+from src.tgparser.sources.reddit import arctic
 from src.tgparser.sources.reddit import store as reddit_store
 from src.tgparser.sources.telegram import adapter as reader
 
@@ -223,90 +224,113 @@ def plain_all(reports: list[list]) -> str:
 
 # --- reddit ------------------------------------------------------------------
 
-# One `/r/forhire+slavelabour/new.rss`, trimmed to two entries and otherwise as
-# Reddit writes it: the body escaped twice, `updated` later than `published`,
-# the feed's own category naming the whole multireddit and each entry's naming
-# the one subreddit it came from.
-FEED = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
-<category term="forhire+slavelabour" label="r/forhire+slavelabour"/>
-<updated>2026-09-19T08:31:00+00:00</updated>
-<id>/r/forhire+slavelabour/new/.rss</id>
-<link rel="self" href="https://www.reddit.com/r/forhire+slavelabour/new.rss" type="application/atom+xml"/>
-<title>newest submissions : forhire+slavelabour</title>
-<entry>
-  <author><name>/u/someclient</name><uri>https://www.reddit.com/user/someclient</uri></author>
-  <category term="forhire" label="r/forhire"/>
-  <content type="html">&lt;!-- SC_OFF --&gt;&lt;div class="md"&gt;&lt;p&gt;Need a REST API &amp;amp; a small admin panel.&lt;/p&gt; &lt;p&gt;Budget 2000 USD.&lt;br/&gt; DM me.&lt;/p&gt;&lt;/div&gt;&lt;!-- SC_ON --&gt;</content>
-  <id>t3_1abc2de</id>
-  <link href="https://www.reddit.com/r/forhire/comments/1abc2de/hiring_django_dev/"/>
-  <updated>2026-09-19T09:00:00+00:00</updated>
-  <published>2026-09-19T08:30:00+00:00</published>
-  <title>[Hiring] Django dev for a 3-week build</title>
-</entry>
-<entry>
-  <author><name>/u/otherclient</name></author>
-  <category term="slavelabour" label="r/slavelabour"/>
-  <content type="html">&lt;div class="md"&gt;&lt;p&gt;Нужен бот с оплатой. $50.&lt;/p&gt;&lt;/div&gt;</content>
-  <id>t3_zz9top</id>
-  <link href="https://www.reddit.com/r/slavelabour/comments/zz9top/task_telegram_bot/"/>
-  <updated>2026-09-19T08:31:00+00:00</updated>
-  <published>2026-09-19T08:31:00+00:00</published>
-  <title>[TASK] Telegram bot</title>
-</entry>
-</feed>
-"""
+# Two posts as the Arctic Shift archive answers `/api/posts/search`, trimmed to
+# what anything reads: one a client wrote, with Reddit's own entities in its
+# selftext and a zero-width space where they wanted a blank line, and one that
+# Reddit's spam filter is holding for the moderators.
+ARCHIVED = [
+    {"id": "1abc2de", "subreddit": "forhire", "author": "someclient",
+     "title": "[Hiring] Django dev for a 3-week build",
+     "selftext": "Need a REST API &amp; a small admin panel.\n\nBudget &lt;2000 USD.\n"
+                 "DM me.\n\n&#x200B;",
+     "created_utc": 1789806600, "retrieved_on": 1789806614,
+     "permalink": "/r/forhire/comments/1abc2de/hiring_django_dev/",
+     "url": "https://www.reddit.com/r/forhire/comments/1abc2de/hiring_django_dev/",
+     "removed_by_category": None, "link_flair_text": "Hiring", "is_self": True},
+    {"id": "zz9top", "subreddit": "slavelabour", "author": "otherclient",
+     "title": "[TASK] Telegram bot", "selftext": "[removed]",
+     "created_utc": 1789806660, "retrieved_on": 1789806671,
+     "permalink": "/r/slavelabour/comments/zz9top/task_telegram_bot/",
+     "url": "https://www.reddit.com/r/slavelabour/comments/zz9top/task_telegram_bot/",
+     "removed_by_category": "reddit", "link_flair_text": "Task", "is_self": True},
+]
 
 
-class FakeFeed:
-    """rss.Reddit, minus Reddit. Its retries are tested separately. A list is
-    the whole listing, served a page at a time the way Reddit serves it: `after`
-    an entry that is not in it is an empty page."""
+def archived(post_id: str, sub: str, created: float, title: str | None = None,
+             body: str = "Need it done.", removed: str | None = None, **more) -> dict:
+    """One post as the archive keeps it."""
+    return {"id": post_id, "subreddit": sub, "author": f"client_{post_id}",
+            "title": title if title is not None else f"[Hiring] {post_id}",
+            "selftext": "[removed]" if removed else body, "created_utc": int(created),
+            "permalink": f"/r/{sub}/comments/{post_id}/x/", "removed_by_category": removed,
+            **more}
 
-    url = "https://www.reddit.com/r/forhire+slavelabour/new.rss"
 
-    def __init__(self, outcome, errors=None):
-        self.outcome = outcome
-        self.subreddits = ()
-        self.asked: list[tuple[str, ...]] = []
-        self.after: list[str] = []
-        # What rss.Reddit counts per failed attempt, retries included.
+class FakeArchive:
+    """arctic.Archive, minus the archive. `items` is everything it holds, in its
+    own spelling, served the way it serves them: one subreddit, written after
+    `after`, oldest first, a hundred at most. `fail` maps a subreddit — or
+    "newest", "ids" — to the exception to raise instead, or to a list of them,
+    raised one per request until it runs out."""
+
+    def __init__(self, items=(), *, frontier=None, fail=None, errors=None):
+        self.items = list(items)
+        self.frontier = frontier
+        self.fail = dict(fail or {})
+        self.asked: list[tuple[str, int]] = []
+        self.looked_up: list[list[str]] = []
         self.errors = Counter(errors or {})
+        self.requests = 0
 
-    async def entries(self, after=""):
-        self.asked.append(self.subreddits)
-        self.after.append(after)
-        if isinstance(self.outcome, Exception):
-            raise self.outcome
-        ids = [row.get("id") for row in self.outcome]
-        if after and after not in ids:
-            return []
-        start = ids.index(after) + 1 if after else 0
-        return self.outcome[start:start + reddit.LIMIT]
+    def _failing(self, key):
+        exc = self.fail.get(key)
+        if isinstance(exc, list):
+            exc = exc.pop(0) if exc else None
+        if exc is not None:
+            raise exc
+
+    async def newest(self):
+        self.requests += 1
+        self._failing("newest")
+        return int(time.time()) if self.frontier is None else self.frontier
+
+    async def posts(self, subreddit, after, limit=100):
+        self.requests += 1
+        self.asked.append((subreddit, after))
+        self._failing(subreddit)
+        rows = sorted((item for item in self.items
+                       if str(item.get("subreddit", "")).lower() == subreddit
+                       and item["created_utc"] > after), key=lambda item: item["created_utc"])
+        return [arctic.row(item) for item in rows[:limit]]
+
+    async def by_ids(self, ids):
+        self.requests += 1
+        wanted = list(ids)
+        self.looked_up.append(wanted)
+        self._failing("ids")
+        held = {item["id"]: item for item in self.items}
+        return [arctic.row(held[i]) for i in wanted if i in held]
+
+    async def latest(self, subreddit):
+        self.requests += 1
+        self._failing(subreddit)
+        rows = [item for item in self.items if str(item.get("subreddit", "")).lower() == subreddit]
+        return arctic.row(max(rows, key=lambda item: item["created_utc"])) if rows else None
 
 
 @contextlib.contextmanager
 def subreddits(*names: str, at: int = 0):
     """The subreddit list for the length of one test, put back afterwards —
-    every check shares one database. `at` is when they were added, which is
-    also the floor a post has to be newer than."""
+    every check shares one database — with no cursors, hidden posts or Atom
+    mark left over from another. `at` is when they were added, which is also
+    the floor a post has to be newer than."""
     saved = reddit_store.subreddits()
     conn = store.conn()
-    conn.execute("DELETE FROM reddit_subs")
-    conn.commit()
+
+    def clear():
+        for table in ("reddit_subs", "reddit_cursor", "reddit_held", "reddit_read"):
+            conn.execute(f"DELETE FROM {table}")
+        conn.commit()
+
+    clear()
     for name in names:
         reddit_store.add(name, at)
     try:
         yield
     finally:
-        conn.execute("DELETE FROM reddit_subs")
-        conn.commit()
+        clear()
         for name, added_at in saved.items():
             reddit_store.add(name, added_at)
-
-
-def iso(at: float) -> str:
-    return datetime.fromtimestamp(at, UTC).isoformat()
 
 
 def drain() -> list[Post]:

@@ -22,15 +22,15 @@ from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import (
     NICHED,
     ORDER,
-    FakeFeed,
+    FakeArchive,
     _restart,
     _settle,
     answered,
     api_error,
+    archived,
     collecting,
     drain,
     gibberish,
-    iso,
     journalled,
     judge,
     letter,
@@ -373,16 +373,15 @@ def test_what_a_source_turns_away_is_journalled_once_and_never_over_a_verdict():
     assert (row["outcome"], row["reason"]) == ("skipped", "self_promo")
     assert "We build n8n flows" in row["post"]["text"], "the whole letter, to read back"
 
+    # Hidden by Reddit when the archive read it: its title alone, and why.
     now = time.time()
-    rows = [{"id": f"t3_jr{i}", "title": f"[Hiring] journal {i}", "body": "x",
-             "subreddit": "journalsub", "permalink": f"/r/journalsub/comments/jr{i}/x/",
-             "created_utc": iso(now - age)} for i, age in ((1, reddit.MAX_AGE + 3600), (2, 60))]
-    with subreddits("journalsub", at=int(now - 2 * reddit.MAX_AGE)):
-        source = reddit.RedditSource()
-        asyncio.run(source._poll(FakeFeed(rows), pipeline.sink))
+    archive = FakeArchive([archived("jr1", "journalsub", now - 120, removed="moderator"),
+                           archived("jr2", "journalsub", now - 60)])
+    with subreddits("journalsub", at=int(now - 3600)):
+        asyncio.run(reddit.RedditSource()._poll(archive, pipeline.sink))
         drain()
     row = journalled("reddit:journalsub", "jr1")
-    assert (row["outcome"], row["reason"]) == ("skipped", "too_old")
+    assert (row["outcome"], row["reason"], row["note"]) == ("skipped", "removed", "moderator")
     assert journalled("reddit:journalsub", "jr2")["outcome"] == "queued"
 
     # A post read when it was new, and seen again as old a poll later, keeps
@@ -398,7 +397,7 @@ def test_what_a_source_turns_away_is_journalled_once_and_never_over_a_verdict():
     assert store.journal_row("reddit:journalsub", "jr2") is None
     # Written once: the reason a source first gave stands.
     pipeline.skipped(post("reddit:journalsub", "jr1", "x", "u"), "before_added")
-    assert journalled("reddit:journalsub", "jr1")["reason"] == "too_old"
+    assert journalled("reddit:journalsub", "jr1")["reason"] == "removed"
 
 
 def test_the_journal_outlives_a_claim_and_names_what_was_given_up():
