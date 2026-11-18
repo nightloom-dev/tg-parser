@@ -38,8 +38,11 @@ them are filtered out for everyone, as they are today.
 ## Where the posts come from
 
 The same places as today: Telegram chats and channels, subreddits, the Hacker
-News hiring threads and the mailbox (the n8n and Make job boards, LinkedIn job
-alerts). Only the owner adds and removes them. Users do not suggest sources.
+News hiring threads, the job boards that publish a feed or an API their terms
+let a script read (Remote OK, Hashtag Web3, web3.career, CryptoJobsList,
+Remotive — added on the owner's request on 2026-11-18, see
+[boards.md](../boards.md)) and the mailbox (the n8n and Make job boards,
+LinkedIn job alerts). Only the owner adds and removes them. Users do not suggest sources.
 The rule that no site whose terms forbid scripts is read stays.
 
 ## What a user gets

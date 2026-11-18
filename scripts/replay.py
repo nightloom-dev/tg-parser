@@ -9,8 +9,9 @@ real pipeline offline.
 
 A capture from any other source works the same way: a row that carries its own
 `source`, `external_id` and `url` is replayed as that post, whatever platform it
-came from. scripts/hnprobe.py writes rows like that for Hacker News, and
-scripts/mailprobe.py -o for the forum boards in the mailbox.
+came from. scripts/hnprobe.py writes rows like that for Hacker News,
+scripts/boardprobe.py -o for the job boards, and scripts/mailprobe.py -o for
+the forum boards in the mailbox.
 
 It is safe to run with the production .env sourced for the provider key: the
 run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env says.

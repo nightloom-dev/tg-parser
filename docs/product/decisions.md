@@ -543,3 +543,35 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   week it was given; nemotron-3.5-super let 39 of its 40 through. The board's
   line sells the reader nothing, and the opening is what a freelancer looking
   for work would want.
+
+## Taken while adding the job boards
+
+The owner asked on 2026-11-18 for five boards to be read, RSS allowed:
+Remote OK, Hashtag Web3, web3.career, CryptoJobsList and Remotive. How they are
+read was decided here; see [boards.md](../boards.md).
+
+- **web3.career is read only with its API key** (`WEB3CAREER_TOKEN`), and is
+  off until the owner sets one. — It has no feed without the key: both its JSON
+  and its RSS take one, free from web3.career/web3-jobs-api.
+- **Remotive is read through its RSS feed, four times a day at most.** — Its
+  feed's terms invite sharing with a link back and the board named, which the
+  card does; its general terms forbid reposting listings to "messaging
+  groups". Taken as the owner's "the first five, RSS freely"; dropping
+  `remotive` from `BOARDS` undoes it.
+- **A board's first read hands over its last three days; an undated listing
+  then is skipped** (`before_added`). — A dated listing is new or not by its
+  date, like a subreddit post; CryptoJobsList dates none, and its feed of 100
+  could be a month deep. To start a board with nothing, lower
+  `BOARDS_MAX_AGE` for its first read.
+- **A listing's author is its employer**, so «Блок» blocks a company on every
+  board (`boards:<company>`). — The boards have no posters of their own; the
+  spam a block is for is an agency flooding them.
+- **A listing with no description is a title-only post** and becomes a short
+  vacancy card with the link, as a LinkedIn alert's role does. — Hashtag Web3
+  gives only the fields for one listing in twenty.
+- **Remote OK's closing paragraph is cut from every listing.** — Its tag is
+  the reader's IP address in base64: this server's address, on every card.
+- **No pre-filter by the board's category before the models.** — Stage 1 is
+  cheap and reads the role in the first line; a board's categories («Web3 /
+  Crypto», «1510 Global Business Services») say little a filter could trust.
+  If the boards' share of stage-1 calls hurts, this is the lever.

@@ -4,13 +4,15 @@ Order-hunting aggregator. Several platforms are read in parallel, a two-stage
 LLM pipeline picks out real client orders and vacancies, and a Telegram bot
 delivers each one to the DMs of the users who set up their feed with `/start`.
 
-Four sources share the full pipeline — Telegram chats over MTProto,
+Five sources share the full pipeline — Telegram chats over MTProto,
 subreddits out of the Arctic Shift archive of Reddit, the monthly Hacker News hiring threads
-off Algolia's search API, and a mailbox: the n8n and Make community job boards
-and LinkedIn job alerts, read out of the letters rather than off the sites. The
-chats and subreddits are managed from the bot with `/add` and `/remove`; the HN
-threads find themselves every month; the mailbox reads whatever the account is
-subscribed to. They share everything downstream of the read:
+off Algolia's search API, the job boards that publish their listings as a feed
+or an API (Remote OK, Hashtag Web3, web3.career, CryptoJobsList, Remotive), and
+a mailbox: the n8n and Make community job boards and LinkedIn job alerts, read
+out of the letters rather than off the sites. The chats and subreddits are
+managed from the bot with `/add` and `/remove`; the HN threads find themselves
+every month; the boards are a list in the code; the mailbox reads whatever the
+account is subscribed to. They share everything downstream of the read:
 one normalised post, one classifier, one strict gate, one dedup ledger, one feed.
 
 The feed is for freelancers and job seekers in three niches — development,
@@ -59,6 +61,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `sources/telegram/` | MTProto reader: live events + history polling |
 | `sources/reddit/` | subreddits, read out of the Arctic Shift archive; `arctic.py` is its client |
 | `sources/hn/` | Hacker News hiring threads, read off `hn.algolia.com`; `api.py` is the client, `threads.py` the list |
+| `sources/boards/` | job boards read off their RSS feeds and APIs; `feeds.py` is the client and the readers, `boards.py` the list |
 | `sources/mail/` | forum job boards: IMAP reader, header filter, into the queue |
 | `sources/mail/linkedin.py` | LinkedIn job alerts in the same mailbox: signature check, letter → a post per role ([docs/mail.md](docs/mail.md#linkedin-job-alerts-by-mail)) |
 | `__main__.py` | validation, wiring, one supervised task per source |
@@ -67,6 +70,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `scripts/deploy.sh`, `deploy/tgparser.service.in` | the deploy on the VPS and the systemd unit it renders — see [deployment](docs/operations.md#deployment) (repo root) |
 | `scripts/mailprobe.py` | dump real forum and LinkedIn letters, read-only, to check the filter; `-o` writes them as `replay.py` input, `--save` as `.eml` |
 | `scripts/hnprobe.py` | dump real HN threads, read-only, as `replay.py` input |
+| `scripts/boardprobe.py` | read the real job boards, read-only, as `replay.py` input |
 | `scripts/dump_all.py` | on the VPS: every chat's last days, each message with what the pipeline did with it, plus the journal, `orders` and the counters — for testing the prompts; read-only on the database |
 | `scripts/eval.py` | how many real orders the two gates let through, on a labelled set: per stage, per model, per run — see [testing the gates](docs/operations.md#testing-the-gates) |
 | `scripts/capture.py` | the capture format `replay.py`, `eval.py` and `dump_all.py` share |
@@ -114,6 +118,7 @@ the one for the part you touch rather than all of them; paths are under
 | [sources.md](docs/sources.md) | the `Source` protocol and the `Post` a source hands over, the sink and the supervisor; Telegram's reading modes and why it stores an `access_hash` | a new platform, `core/registry.py`, `core/models.py`, `sources/telegram/` |
 | [reddit.md](docs/reddit.md) | the Arctic Shift reader: its settings, the `/add` check, a cursor per subreddit and paging, the posts Reddit hides and the second look at them, rate limits, stale and loss alerts, the move from the Atom reader | `sources/reddit/` |
 | [hn.md](docs/hn.md) | the monthly hiring threads off Algolia: which threads, finding them each month, reading their comments, retries, replaying real threads with `hnprobe.py` | `sources/hn/`, `scripts/hnprobe.py` |
+| [boards.md](docs/boards.md) | the job boards: which ones and why only those, what is read from each and on what terms, the board's own ledger of listings, first reads, validators, a listing as a post, refusals and quiet boards, `boardprobe.py` | `sources/boards/`, `scripts/boardprobe.py` |
 | [mail.md](docs/mail.md) | the read-only mailbox: forum topics picked by their headers, LinkedIn alerts checked by DKIM and read by the line, roles, the cursor, alerts, `mailprobe.py` | `sources/mail/`, `scripts/mailprobe.py` |
 | [bot.md](docs/bot.md) | every command and card button, the command menu, the users and their settings, the outbox, the owner's view (`/users`, `/user`, `/ban`, `/plan`, `/broadcast`), `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок» | `delivery/telegram.py`, `delivery/outbox.py`, `core/notify.py`, `core/logs.py` |
 | [stats.md](docs/stats.md) | the `stats` counters per feed, per platform and per model, the shapes of `/stats`, the daily recap, how long counters and orders are kept | a counter, `/stats` or the recap |

@@ -20,8 +20,8 @@
 | `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
 | `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
-| `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
-| `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the users and their cards, the totals, then one report per platform; with a name, that platform alone (see [stats.md](stats.md)) |
+| `/list [telegram\|reddit\|hn\|boards\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📋` job boards, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
+| `/stats [days] [telegram\|reddit\|hn\|boards\|mail\|key\|дни]` | anywhere | admin | the users and their cards, the totals, then one report per platform; with a name, that platform alone (see [stats.md](stats.md)) |
 | `/users` | anywhere | admin | how many users there are, joined today and this week, were active this week, got set up; how many get cards, are paused, stopped, unreachable or banned; what the ones who get cards chose; the ten newest (see [The owner's view](#the-owners-view)) |
 | `/user <id\|@username>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and their cards and «Отписал» for the last 7 and 30 days |
 | `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
@@ -326,7 +326,9 @@ settings that look exactly like a quiet day. Then:
   over a quarter of an hour, the hidden posts waiting for a second look, and
   today's rounds, requests, new posts and hidden ones; Hacker News
   whether this month's thread was found for each of `HN_THREADS` (⚠️ from the
-  5th when it was not) and today's polls and new posts; the mailbox when
+  5th when it was not) and today's polls and new posts; the job boards
+  which of `BOARDS` read and which do not, and today's polls and new
+  listings; the mailbox when
   the last letter came, how long the last topic took from the forum's outbox to
   a card, and today's cycles. What is wrong — posts lost, the listing read
   only up to too long ago, failed polls or cycles with their errors by kind —
@@ -473,7 +475,8 @@ next to «Отписал».
   their own rather than a link on the bot's.
 * One block covers every feed of the platform: the key is
   `<platform>:<id>` — `telegram:<sender id>`, `reddit:<name>`, `hn:<handle>`,
-  `mail:<forum>/<handle>` — so a bot spamming twenty chats is one tap. In
+  `boards:<company>`, `mail:<forum>/<handle>` — so a bot spamming twenty
+  chats is one tap, and an agency spamming every job board too. In
   Telegram it is the sender's numeric id, not the name on the card: two people
   can share a display name, and a bot changes its own. A channel's own posts
   and an anonymous admin's have the chat itself as the sender and get no

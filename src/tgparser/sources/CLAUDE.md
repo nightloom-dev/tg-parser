@@ -39,4 +39,5 @@ One package per platform. What a source owes the core, field by field, is in
 |---|---|
 | `telegram/` | [reading modes](../../../docs/sources.md#reading-modes-telegram), [the access_hash](../../../docs/sources.md#why-telegram-sources-store-an-access_hash) |
 | `reddit/`, `hn/` | [reddit.md](../../../docs/reddit.md), [hn.md](../../../docs/hn.md) |
+| `boards/` | [boards.md](../../../docs/boards.md) — which boards and why only those |
 | `mail/`, `mail/linkedin.py` | [forum job boards](../../../docs/mail.md#forum-job-boards-by-mail), [LinkedIn job alerts](../../../docs/mail.md#linkedin-job-alerts-by-mail) |

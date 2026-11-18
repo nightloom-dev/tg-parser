@@ -45,6 +45,9 @@ from src.tgparser.core import (  # noqa: E402, F401
 )
 from src.tgparser.core.models import Post  # noqa: E402, F401
 from src.tgparser.delivery import telegram as bot  # noqa: E402, F401
+from src.tgparser.sources.boards import adapter as boards  # noqa: E402, F401
+from src.tgparser.sources.boards import feeds as board_feeds  # noqa: E402, F401
+from src.tgparser.sources.boards import store as boards_store  # noqa: E402
 from src.tgparser.sources.hn import adapter as hn  # noqa: E402, F401
 from src.tgparser.sources.hn import api as hn_api  # noqa: E402, F401
 from src.tgparser.sources.hn import store as hn_store  # noqa: E402
@@ -62,6 +65,7 @@ tg_store.install()
 mail_store.install()
 reddit_store.install()
 hn_store.install()
+boards_store.install()
 # The spacing between requests to Reddit is real time. The tests that are about
 # it set their own; everywhere else it would only be minutes of sleeping.
 reddit.REQUEST_GAP = 0.0
