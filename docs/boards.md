@@ -25,7 +25,7 @@ web3.career up to 100 a read.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BOARDS` | every board that can be read as configured | which boards, by their key in `sources/boards/boards.py`; unset, the ones that take a key are read only once it is set |
+| `BOARDS` | every board | which boards, by their key in `sources/boards/boards.py`; one that takes a key is read once it is set, and until then is skipped — the others are read, and `/list`, `/status` and the log say which key is missing |
 | `BOARDS_INTERVAL` | `900` | seconds between reads of a board — how late a listing may arrive; a board that asks for fewer reads (`Board.every`) is read less often |
 | `BOARDS_MAX_AGE` | `259200` | oldest listing, in seconds, still read as new, and how far back a board is read the first time; longer than every board's interval and lag together (Remotive's 6 h and a day), or the bot will not start |
 | `WEB3CAREER_TOKEN` | — | web3.career's API key, free from web3.career/web3-jobs-api; it goes in the query of every read and never into a log |

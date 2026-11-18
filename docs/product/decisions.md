@@ -550,9 +550,11 @@ The owner asked on 2026-11-18 for five boards to be read, RSS allowed:
 Remote OK, Hashtag Web3, web3.career, CryptoJobsList and Remotive. How they are
 read was decided here; see [boards.md](../boards.md).
 
-- **web3.career is read only with its API key** (`WEB3CAREER_TOKEN`), and is
-  off until the owner sets one. — It has no feed without the key: both its JSON
-  and its RSS take one, free from web3.career/web3-jobs-api.
+- **Every board is on by default, web3.career with them, read once its API
+  key is set** (`WEB3CAREER_TOKEN`). — It has no feed without the key: both its
+  JSON and its RSS take one, free from web3.career/web3-jobs-api. A key missing
+  skips that board and says so in `/list` and `/status`; it does not stop the
+  bot from starting, which would take every other source down with it.
 - **Remotive is read through its RSS feed, four times a day at most.** — Its
   feed's and API's terms invite sharing with a link back and the board named,
   which the card does; its general terms forbid reposting listings to

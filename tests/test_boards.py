@@ -770,6 +770,21 @@ def test_boards_read_each_board_on_its_own_time():
     asyncio.run(main())
     assert read.count("t_stuck") == 1 and read.count("t_fast") >= 1, read
 
+    read.clear()
+    paid = board("t_paid", token="T_PAID")
+
+    async def without_key():
+        with reading("t_fast", "t_paid", boards_=(fast, paid), tokens={}), \
+                patched(boards, "Client", lambda: Stalling()), \
+                patched(boards, "INTERVAL", 0.05):
+            try:
+                await asyncio.wait_for(boards.BoardsSource().run(pipeline.sink), 0.2)
+            except TimeoutError:
+                pass
+
+    asyncio.run(without_key())
+    assert "t_fast" in read and "t_paid" not in read, "a board without its key is not asked"
+
     class Answering(Stalling):
         async def read(self, b, *, token="", validators=("", "")):
             return answer(listing(f"{b.key}-1"))
@@ -991,7 +1006,9 @@ def test_boards_refuse_a_configuration_they_cannot_read():
 
     assert refused(WANTED=["remoteok", "remotiv"]), "a typo in BOARDS is not read as nothing"
     assert refused(WANTED=[]), "nothing to read is not a way to run"
-    assert refused(WANTED=["web3career"], TOKENS={}), "a board that takes a key, without it"
+    assert refused(WANTED=["web3career"], TOKENS={}), "only a board that takes a key, without it"
+    assert not refused(WANTED=["remoteok", "web3career"], TOKENS={}), \
+        "a key missing skips its board, and is no reason for the bot not to start"
     assert not refused(WANTED=["web3career"], TOKENS={"web3career": "k"})
     assert refused(WANTED=["remotive"], MAX_AGE=6 * 3600), \
         "a listing could age out between two of Remotive's reads"
@@ -1018,11 +1035,12 @@ def test_boards_adapter_names_no_board():
     env = {name: os.environ.pop(name, None) for name in ("BOARDS", "WEB3CAREER_TOKEN")}
     try:
         fresh = importlib.reload(boards)
-        assert fresh.WANTED == [b.key for b in board_list.BOARDS if not b.token], \
-            "unset, BOARDS is every board that can be read as configured"
+        assert fresh.WANTED == [b.key for b in board_list.BOARDS], "unset, BOARDS is every board"
+        assert [b.key for b in fresh.readable()] == [b.key for b in board_list.BOARDS if not b.token], \
+            "read, those that need no key"
         os.environ["WEB3CAREER_TOKEN"] = "k"
         fresh = importlib.reload(boards)
-        assert "web3career" in fresh.WANTED, "and one that takes a key, once it has it"
+        assert "web3career" in [b.key for b in fresh.readable()], "and one that takes a key, once it has it"
     finally:
         os.environ.pop("WEB3CAREER_TOKEN", None)
         for name, value in env.items():
@@ -1044,6 +1062,9 @@ def test_boards_report_on_themselves():
         assert "<code>boards:remoteok</code>" in lines[0] and 'href="https://remoteok.com"' in lines[0]
         assert "раз в 6ч" in lines[1], "Remotive is read four times a day, as it asks"
         assert "BOARDS" in source.legend()[0] and "раз в 15м" in source.legend()[0]
+        with reading("remoteok", "web3career", tokens={}):
+            assert "⚠️ не читается: нет ключа в WEB3CAREER_TOKEN" in source.describe()[1]
+            assert "web3career ⚠️ нет ключа WEB3CAREER_TOKEN" in source.vitals()[-2]
         *warnings, marks, today = source.vitals()
         assert marks.startswith("доски: remoteok"), marks
         assert today.startswith("сегодня: опросов")

@@ -49,10 +49,11 @@ MAX_AGE = int(os.environ.get("BOARDS_MAX_AGE", str(3 * 86400)))
 TOKENS = {board.key: os.environ.get(board.token, "").strip()
           for board in BOARDS if board.token}
 # Keys from boards.BOARDS, in the order they are listed in /list. Unset, it is
-# every board that can be read as configured: those that take a key only once
-# their key is set, so this module never has to name one.
-WANTED = [word.lower() for word in words(
-    "BOARDS", " ".join(board.key for board in BOARDS if not board.token or TOKENS[board.key]))]
+# every board, so this module never has to name one. A board that takes a key
+# is read once its key is set; until then it is skipped, and /list, /status
+# and the log say what to set — a key missing is no reason for the bot not to
+# start, the other boards and every other source with it.
+WANTED = [word.lower() for word in words("BOARDS", " ".join(board.key for board in BOARDS))]
 # How long a board may fail every read before the admins are told: a blip
 # mends by itself within an interval or two, a board down for hours does not.
 # A refusal (BoardFatal) is told at once.
@@ -69,6 +70,16 @@ def selected() -> list[Board]:
     """The boards BOARDS asks for, in its order, each once."""
     by_key = {board.key: board for board in BOARDS}
     return [by_key[key] for key in dict.fromkeys(WANTED) if key in by_key]
+
+
+def keyless(board: Board) -> bool:
+    """A board that takes a key and has none: not read until it is set."""
+    return bool(board.token) and not TOKENS.get(board.key)
+
+
+def readable() -> list[Board]:
+    """The boards BOARDS asks for that can be read as configured."""
+    return [board for board in selected() if not keyless(board)]
 
 
 def interval(board: Board) -> float:
@@ -154,15 +165,15 @@ class BoardsSource:
                 f"BOARDS names {' '.join(unknown)!r}, which is not a board this source knows;"
                 f" the known ones are {' '.join(keys)} (sources/boards/boards.py)"
             )
-        for board in selected():
-            if board.token and not TOKENS.get(board.key):
-                raise SystemExit(
-                    f"BOARDS names {board.key}, whose API takes a key: put it in {board.token}"
-                    f" (free, from {board.site}), or drop {board.key} from BOARDS"
-                )
+        if not readable():
+            raise SystemExit(
+                "BOARDS names only boards whose API takes a key, and no key is set: put it in "
+                + " or ".join(board.token for board in selected())
+                + ", or name another board"
+            )
         if INTERVAL <= 0:
             raise SystemExit(f"BOARDS_INTERVAL={INTERVAL:.0f} has to be a positive number of seconds")
-        for board in selected():
+        for board in readable():
             # A listing is this old when the board first shows it, and an
             # interval older by the read after: past MAX_AGE, it is never read.
             if (oldest := interval(board) + board.lag) >= MAX_AGE:
@@ -184,6 +195,9 @@ class BoardsSource:
         for board in selected():
             line = (f'<a href="{html.escape(board.site)}">{html.escape(board.label)}</a>'
                     f" · <code>{NAME}:{board.key}</code> · раз в {registry.span(interval(board))}")
+            if keyless(board):
+                lines.append(f"{line} · ⚠️ не читается: нет ключа в {html.escape(board.token)}")
+                continue
             added, last = boards_store.added(board.key), boards_store.last_new(board.key)
             if added is None:
                 line += " · ещё не читали"
@@ -207,7 +221,9 @@ class BoardsSource:
         """Under the boards' line in /status: which of them read, and today's numbers."""
         marks = []
         for board in selected():
-            if board.key in self._failed:
+            if keyless(board):
+                mark = f"⚠️ нет ключа {board.token}"
+            elif board.key in self._failed:
                 mark = "⚠️ не читается"
             elif boards_store.added(board.key) is None:
                 mark = "ещё не читали"
@@ -230,7 +246,11 @@ class BoardsSource:
     # --- reading ------------------------------------------------------------
 
     async def run(self, sink: Sink) -> None:
-        boards = selected()
+        for board in selected():
+            if keyless(board):
+                log.warning("not reading %s: its API takes a key, and %s is not set (free, from"
+                            " %s)", board.key, board.token, board.site)
+        boards = readable()
         async with Client() as client:
             log.info("reading %s", ", ".join(
                 f"{board.label} every {interval(board):.0f}s" for board in boards))
