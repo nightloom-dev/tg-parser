@@ -200,7 +200,20 @@ def test_the_dump_reads_every_subreddit_back_a_week_out_of_the_archive():
         assert by["q03"]["hidden"] == "reddit" and by["q04"]["hidden"] is None
 
     with patched(arctic, "Archive", Archive), tempfile.TemporaryDirectory() as tmp:
-        report, rows = run(tmp, reddit_pages=2, reddit_sub=["r/a1"])
-        assert report["subreddits"] == 1 and len(rows) == 199, \
+        failing.append("q1")
+        report, rows = run(tmp, reddit_pages=2, reddit_sub=["r/a1", "r/q1"])
+        assert report["subreddits"] == 2 and len(rows) == 199, \
             "two pages, the second from the second of the first one's last post"
-        assert report["incomplete"] == [{"sub": "a1", "stopped": "pages", "pages": 2}]
+        cut = {"sub": "a1", "stopped": "pages", "pages": 2}
+        assert report["incomplete"] == [cut, {"sub": "q1", "stopped": "error: HTTP 422: Timeout"}]
+        # Resumed a day later: the same window, and a1 still said to be cut short.
+        known.made += 86400
+        # A run that stopped after a1's rows and before it was marked done.
+        done = pathlib.Path(tmp) / "reddit-done.json"
+        done.write_text(json.dumps(dict(json.loads(done.read_text()), done=[])))
+        report, rows = run(tmp, reddit_pages=2, reddit_sub=["r/a1", "r/q1"])
+        assert report["incomplete"] == [cut], report
+        assert report["since"] == now - 7 * 86400
+        quiet = sum(at >= now - 7 * 86400 for at in posts["q1"])
+        assert len(rows) == report["posts"] == 199 + quiet, "each row once, read twice or not"
+        known.made -= 86400

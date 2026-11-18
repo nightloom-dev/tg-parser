@@ -11,6 +11,8 @@ import os
 import time
 from collections import Counter
 
+import aiohttp
+
 from src.tgparser.core import pipeline, registry, store
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.reddit import adapter as reddit
@@ -262,7 +264,8 @@ def test_archive_asks_again_after_a_moment_and_not_after_a_refusal():
         api, session = client([busy, busy, (200, '{"data": [{"id": "a", "created_utc": 1}]}', {})])
         rows = asyncio.run(api.posts("forhire", 0))
         assert [r["id"] for r in rows] == ["a"] and len(session.asked) == 3
-        assert slept == [arctic.RETRY_BASE, arctic.RETRY_BASE * 3], slept
+        # Sat out in the pacing step, with every other request: "slow down".
+        assert [round(s) for s in slept] == [arctic.RETRY_BASE, arctic.RETRY_BASE * 3], slept
         assert api.errors == Counter(busy=2)
 
         slept.clear()
@@ -278,7 +281,7 @@ def test_archive_asks_again_after_a_moment_and_not_after_a_refusal():
         slept.clear()
         api, session = client([(429, "", {"X-RateLimit-Reset": "20"}), (200, '{"data": []}', {})])
         asyncio.run(api.posts("forhire", 0))
-        assert 20.0 in slept, slept
+        assert [round(s) for s in slept] == [20], slept
 
         slept.clear()
         api, session = client([(429, "", {"X-RateLimit-Reset": "600"})])
@@ -289,6 +292,29 @@ def test_archive_asks_again_after_a_moment_and_not_after_a_refusal():
         else:
             raise AssertionError("a ten-minute wait is not sat through")
         assert len(session.asked) == 1 and not slept, "nor knocked on again inside it"
+        try:
+            asyncio.run(api.posts("other", 0))
+        except arctic.ArchiveError as exc:
+            assert exc.kind == "wait" and exc.retry_after > 590, exc
+        else:
+            raise AssertionError("a request inside the wait fails at once")
+        assert len(session.asked) == 1 and api.errors == Counter({"429": 1}), \
+            "not asked, and no failed request counted for it"
+
+        # A reset in milliseconds is not a wait of fifty years; infinity is none.
+        api, session = client([(429, "", {"X-RateLimit-Reset": "1795001019894"})])
+        try:
+            asyncio.run(api.posts("forhire", 0))
+        except arctic.ArchiveError:
+            pass
+        else:
+            raise AssertionError("past RETRY_MAX: not sat through")
+        assert 0 < api._not_before - time.monotonic() <= arctic.OWE_MAX
+        slept.clear()
+        api, session = client([(429, "", {"X-RateLimit-Reset": "inf"}),
+                               (200, '{"data": []}', {})])
+        asyncio.run(api.posts("forhire", 0))
+        assert slept == [arctic.RETRY_BASE] and len(session.asked) == 2, slept
 
         api, session = client([(400, '{"error": "bad"}', {})])
         try:
@@ -299,11 +325,15 @@ def test_archive_asks_again_after_a_moment_and_not_after_a_refusal():
             raise AssertionError("a 400 is final")
         assert len(session.asked) == 1 and api.errors == Counter(fatal=1)
 
-        api, session = client([(TimeoutError(), "", {})], retries=0)
-        try:
-            asyncio.run(api.posts("forhire", 0))
-        except arctic.ArchiveError as exc:
-            assert exc.kind == "timeout"
+        for failure, kind in ((TimeoutError(), "timeout"),
+                              (aiohttp.ClientConnectionError("reset"), "net")):
+            api, session = client([(failure, "", {})], retries=0)
+            try:
+                asyncio.run(api.posts("forhire", 0))
+            except arctic.ArchiveError as exc:
+                assert exc.kind == kind and not isinstance(exc, arctic.ArchiveFatal), exc
+            else:
+                raise AssertionError(f"{kind} is a failure")
 
 
 def test_archive_keeps_to_a_couple_of_requests_a_second():

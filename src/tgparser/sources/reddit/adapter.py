@@ -115,13 +115,15 @@ STALE_AFTER = max(3600.0, 3 * INTERVAL)
 # How far behind Reddit the archive may be before /status and the stale alert
 # say so: the newest post it has, against the clock.
 FRONTIER_LAG = 900.0
-# A hidden post is looked up again once the archive has read it a second time,
-# "after roughly 36 hours", and then every RECHECK_EVERY while it is young
-# enough to be read as new: a post a moderator approves after it was held by
-# the spam filter or AutoModerator is delivered then, late but not lost. Only
-# while REDDIT_MAX_AGE leaves room for it (RECHECK).
-RECHECK_AFTER = 40 * 3600
-RECHECK_EVERY = 8 * 3600
+# A hidden post is looked up again once the archive has read it a second time —
+# 48h after it was written, 48.1h at the latest (2026-11-18) — and a post a
+# moderator approved in between, after the spam filter or AutoModerator held
+# it, is delivered then, late but not lost. One the archive has not read again
+# by then is looked up every RECHECK_EVERY while it is young enough to be read
+# as new; one it has read again and still hides is done with, since the archive
+# reads it no more. Only while REDDIT_MAX_AGE leaves room for it (RECHECK).
+RECHECK_AFTER = 49 * 3600
+RECHECK_EVERY = 4 * 3600
 RECHECK = RECHECK_AFTER + INTERVAL < MAX_AGE
 # Lookups of MAX_IDS hidden posts in one round, at most.
 RECHECK_BATCHES = 4
@@ -152,6 +154,8 @@ _AUTHOR_KEYS = ("username", "author", "userName", "authorName")
 _TIME_KEYS = ("createdAt", "created_utc", "createdUtc", "created", "date", "timestamp")
 
 # The post id inside any reddit permalink: /r/<sub>/comments/<id>/<slug>.
+# Reddit's ids: base 36, lower case.
+_BASE36 = re.compile(r"^[0-9a-z]{1,16}$")
 _ID_IN_URL = re.compile(r"/comments/([a-z0-9]+)", re.IGNORECASE)
 # And the subreddit in front of it.
 _SUB_IN_URL = re.compile(r"/r/([a-z0-9_]+)", re.IGNORECASE)
@@ -645,6 +649,10 @@ class RedditSource:
             log.warning("the archive would not say how far it has read Reddit; the"
                         " next round asks again: %s", exc)
             frontier = None
+        else:
+            if frontier is None:
+                log.warning("the archive answered with no newest post: nothing to read"
+                            " up to, the next round asks again")
         if frontier is None:
             failed["*"] = "no frontier"
         else:
@@ -796,8 +804,26 @@ class RedditSource:
             due = reddit_store.due(int(now), MAX_IDS)
             if not due:
                 return
+            # One id the archive cannot read is a 400 for the whole lookup, and
+            # the same batch would be due again every round.
+            for held in due:
+                if not _BASE36.match(held["id"]):
+                    log.warning("hidden post %r of r/%s has no id the archive reads; not"
+                                " looked up again", held["id"], held["name"])
+                    reddit_store.later(held["id"], None)
+            due = [held for held in due if _BASE36.match(held["id"])]
+            if not due:
+                continue
             try:
-                rows = await api.by_ids(row["id"] for row in due)
+                rows = await api.by_ids(held["id"] for held in due)
+            except ArchiveFatal as exc:
+                # Refused as asked: asking again changes nothing. They stay
+                # journalled as hidden; a late approval among them is not read.
+                log.error("the archive refused to look %d hidden posts up again; they are"
+                          " not looked up any more: %s", len(due), exc)
+                for held in due:
+                    reddit_store.later(held["id"], None)
+                continue
             except ArchiveError as exc:
                 log.warning("could not look hidden posts up again; the next round tries: %s",
                             exc)
@@ -810,9 +836,14 @@ class RedditSource:
                 if sub not in subs:
                     reddit_store.later(held["id"], None)
                     continue
+                if item is not None and item.get("removed") and item.get("reread"):
+                    # Read a second time and hidden still: the archive will not
+                    # read it again, so nothing later would show an approval.
+                    reddit_store.later(held["id"], None)
+                    continue
                 if item is None or item.get("removed"):
-                    # Still hidden, or not in the archive at all. Again while it
-                    # is young enough to be read as new when it does show.
+                    # Not read again yet, or not in the archive at all. Again
+                    # while it is young enough to be read as new when it shows.
                     again = int(now + RECHECK_EVERY)
                     reddit_store.later(held["id"],
                                        again if again + INTERVAL < created + MAX_AGE else None)

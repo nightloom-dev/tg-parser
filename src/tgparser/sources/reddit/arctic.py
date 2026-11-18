@@ -19,9 +19,11 @@ What it does not do, measured on 2026-11-18:
   a test round), and a caller over its limit gets a 429 and
   `X-RateLimit-Reset`, the seconds until it may ask again.
 - Show a post as it is now. A post is archived the moment it is written and
-  read again about 36 hours later. One that Reddit's spam filter or a
-  subreddit's AutoModerator holds for the moderators is archived as
-  `[removed]`, and an approval shows only when it is read again.
+  read once more 48 hours later (86 of 100 r/forhire posts, 48.0–48.1h; the
+  other 14 were never read again), and `_meta.retrieved_2nd_on` says when.
+  One that Reddit's spam filter or a subreddit's AutoModerator holds for the
+  moderators is archived as `[removed]`, and an approval shows only when it
+  is read again.
 - Let `removed_by_category` be one of the `fields` it trims an answer to, so a
   post is asked for whole: ~3 KB of it.
 """
@@ -30,6 +32,7 @@ import asyncio
 import html
 import json
 import logging
+import math
 from collections import Counter
 from collections.abc import Iterable
 from typing import Self
@@ -52,8 +55,13 @@ TIMEOUT = 30.0
 RETRIES = 2
 RETRY_BASE = 5.0
 # The longest wait a retry sits through, the archive's own reset included. One
-# longer than this is left to the next round rather than shortened to fit.
+# longer than this is left to the next round rather than shortened to fit, and
+# every request until it is over fails at once instead of queueing behind it.
 RETRY_MAX = 60.0
+# The longest wait the archive can name that is believed: its window is a
+# minute, and a reset given in milliseconds, or as infinity, must not park the
+# reader for ever with nothing raised and nobody told.
+OWE_MAX = 3600.0
 
 # What a body reads when Reddit would not show the post to a reader who is no
 # moderator of its subreddit: removed by them or by Reddit, or deleted.
@@ -112,6 +120,7 @@ def row(item: dict) -> dict:
     permalink = item.get("permalink") or (
         f"/r/{sub}/comments/{post_id}/" if sub and post_id else "")
     created = item.get("created_utc")
+    meta = item.get("_meta") if isinstance(item.get("_meta"), dict) else {}
     return {
         "id": post_id,
         "title": _text(item.get("title")),
@@ -122,6 +131,9 @@ def row(item: dict) -> dict:
         "subreddit": sub,
         "removed": str(removed) if removed else None,
         "flair": str(item.get("link_flair_text") or ""),
+        # Whether the archive has read the post a second time: after that,
+        # what it says of it is all it will ever say.
+        "reread": bool(meta.get("retrieved_2nd_on")),
     }
 
 
@@ -197,22 +209,31 @@ class Archive:
     async def _get(self, path: str, params: dict[str, str]) -> list:
         delay = RETRY_BASE
         for attempt in range(self._retries + 1):
+            if (owed := self.owed()) > RETRY_MAX:
+                # Inside a wait the archive named that is longer than any
+                # retry sits through: not asked, and not counted as a failed
+                # request, since none was made.
+                raise ArchiveError(f"the archive asked to wait {owed:.0f}s more",
+                                   kind="wait", retry_after=owed)
             try:
                 return await self._attempt(path, params)
             except ArchiveError as exc:
                 self.errors[exc.kind] += 1
                 if isinstance(exc, ArchiveFatal):
                     raise
-                if exc.retry_after is not None:
-                    # A wait the archive named is everybody's: the requests
-                    # running beside this one must not knock inside it either.
-                    self._owe(exc.retry_after)
                 wait = exc.retry_after if exc.retry_after is not None else delay
+                # A wait the archive named, or its "slow down a bit", is
+                # everybody's: the requests running beside this one must not
+                # knock inside it either, so it is sat out in _turn with them.
+                shared = exc.retry_after is not None or exc.kind == "busy"
+                if shared:
+                    self._owe(wait)
                 if attempt == self._retries or wait > RETRY_MAX:
                     raise
                 log.warning("%s — asking again in %.0fs (%d/%d)",
                             exc, wait, attempt + 1, self._retries)
-                await asyncio.sleep(wait)
+                if not shared:
+                    await asyncio.sleep(wait)
                 delay = min(delay * 3, RETRY_MAX)
         raise AssertionError("unreachable")  # pragma: no cover
 
@@ -226,7 +247,7 @@ class Archive:
 
     def _owe(self, seconds: float) -> None:
         loop = asyncio.get_running_loop()
-        self._not_before = max(self._not_before, loop.time() + seconds)
+        self._not_before = max(self._not_before, loop.time() + min(seconds, OWE_MAX))
 
     async def _turn(self) -> None:
         """Wait for this request's start: `gap` after the last one began, and
@@ -281,11 +302,14 @@ def _answer(status: int, headers, body: str) -> list:
             # the wait. Retry-After first, should it ever send one.
             for raw in (headers.get("Retry-After"), headers.get("X-RateLimit-Reset")):
                 try:
-                    # Clamped at the bottom only: a negative header would make
-                    # the backoff a spin, and the top is not ours to shorten.
-                    exc.retry_after = max(0.0, float(raw or ""))
+                    wait = float(raw or "")
                 except ValueError:
                     continue
+                if not math.isfinite(wait):
+                    continue
+                # Clamped at the bottom here, so a negative header is no spin;
+                # the top is OWE_MAX, where it is kept.
+                exc.retry_after = max(0.0, wait)
                 break
         raise exc
     if status >= 400:

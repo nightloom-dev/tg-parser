@@ -157,10 +157,11 @@ def test_reddit_journals_what_reddit_hides_and_holds_it_for_a_second_look():
 
 
 def test_reddit_delivers_a_hidden_post_once_a_moderator_approves_it():
-    """The archive reads a post again ~36h after it was written. A post that
+    """The archive reads a post again 48h after it was written. A post that
     was hidden then and is shown now was approved in between: delivered then,
-    late and not lost. One still hidden is asked about again while it is young
-    enough to be read as new, and a lookup that failed is made next round."""
+    late and not lost. One the archive has not read again yet is asked about
+    again while it is young enough to be read as new; one it read again and
+    still hides is done with; a lookup that failed is made next round."""
     now = time.time()
     old = int(now - reddit.RECHECK_AFTER - 600)
     # Written so long ago that eight more hours would take it past MAX_AGE.
@@ -172,7 +173,7 @@ def test_reddit_delivers_a_hidden_post_once_a_moderator_approves_it():
         hidden = archived("ap1", "approvesub", old, removed="reddit")
         pipeline.skipped(reddit.normalize(arctic.row(hidden), "approvesub"), "removed", "reddit")
         for post_id, sub in (("ap1", "approvesub"), ("st1", "approvesub"),
-                             ("nf1", "approvesub"), ("gn1", "gonesub")):
+                             ("nf1", "approvesub"), ("gn1", "gonesub"), ("rr1", "approvesub")):
             reddit_store.hold(post_id, sub, old, "reddit", old + reddit.RECHECK_AFTER)
         reddit_store.hold("lt1", "approvesub", last, "moderator", int(now - 1))
         reddit_store.hold("ex1", "approvesub", int(now - reddit.MAX_AGE - 60), "reddit",
@@ -181,12 +182,14 @@ def test_reddit_delivers_a_hidden_post_once_a_moderator_approves_it():
             archived("ap1", "approvesub", old, title="[Hiring] approved"),
             archived("st1", "approvesub", old, removed="moderator"),
             archived("lt1", "approvesub", last, removed="moderator"),
+            archived("rr1", "approvesub", old, removed="moderator",
+                     _meta={"retrieved_2nd_on": old + 48 * 3600}),
             archived("gn1", "gonesub", old),
         ], fail={"ids": [arctic.ArchiveError("HTTP 422", kind="busy", status=422)]})
         source = reddit.RedditSource()
         before = ops()
         asyncio.run(source._poll(archive, pipeline.sink))
-        assert not drain() and reddit_store.waiting() == 5, \
+        assert not drain() and reddit_store.waiting() == 6, \
             "a lookup that failed leaves them due; one past REDDIT_MAX_AGE is forgotten"
         assert journalled("reddit:approvesub", "ap1")["outcome"] == "skipped"
 
@@ -194,7 +197,7 @@ def test_reddit_delivers_a_hidden_post_once_a_moderator_approves_it():
         store.conn().execute("DELETE FROM reddit_subs WHERE name = 'gonesub'")
         store.conn().commit()
         asyncio.run(source._poll(archive, pipeline.sink))
-        assert sorted(archive.looked_up[-1]) == ["ap1", "gn1", "lt1", "nf1", "st1"]
+        assert sorted(archive.looked_up[-1]) == ["ap1", "gn1", "lt1", "nf1", "rr1", "st1"]
         assert ids(drain()) == ["ap1"] and grew(before, "approved") == 1, ops()
         assert journalled("reddit:approvesub", "ap1")["outcome"] == "queued"
         held = {r["id"]: r["next_at"] for r in store.conn().execute(
@@ -203,10 +206,19 @@ def test_reddit_delivers_a_hidden_post_once_a_moderator_approves_it():
         assert held["st1"] >= now + reddit.RECHECK_EVERY - 5, "still hidden: again later"
         assert held["nf1"] >= now + reddit.RECHECK_EVERY - 5, "not in the archive: the same"
         assert held["lt1"] is None, "too old to be new by the next look: not again"
+        assert held["rr1"] is None, "read a second time and still hidden: the last word"
 
         archive.looked_up.clear()
         asyncio.run(source._poll(archive, pipeline.sink))
         assert archive.looked_up == [] and not drain(), "nothing due until then"
+
+        # An id the archive cannot read would fail every lookup it is in.
+        reddit_store.hold("BAD id", "approvesub", old, "reddit", int(now - 1))
+        reddit_store.hold("ok2", "approvesub", old, "reddit", int(now - 1))
+        archive.fail["ids"] = arctic.ArchiveFatal("HTTP 400: bad ids", status=400)
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert archive.looked_up[-1] == ["ok2"], archive.looked_up
+        assert reddit_store.waiting() == 2, "refused as asked: neither is asked about again"
 
 
 def test_reddit_keeps_a_cursor_where_a_read_failed():

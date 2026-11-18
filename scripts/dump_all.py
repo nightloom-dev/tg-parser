@@ -557,7 +557,7 @@ async def _reddit(known: Known, db: sqlite3.Connection, args, out: Path) -> dict
 
     `hidden` is why Reddit hid a post when the archive last read it — removed,
     held for the moderators, deleted — and such a post is its title alone. The
-    archive reads a post again ~36h after it was written, so a post a moderator
+    archive reads a post again 48h after it was written, so a post a moderator
     approved since shows hidden until then, and the bot's journal (`skipped`,
     reason `removed`) says the same of it."""
     from src.tgparser.sources.reddit import adapter as rd
@@ -576,13 +576,23 @@ async def _reddit(known: Known, db: sqlite3.Connection, args, out: Path) -> dict
         if "reddit_cursor" in tables else {}
     mark = db.execute("SELECT at FROM reddit_read WHERE id = 1").fetchone() \
         if "reddit_read" in tables else None
-    since = known.made - args.days * 86400
+    # What a run before this one with the same -o got through: the subreddits
+    # it read, the ones of them it had to cut short, and the moment it read
+    # back to, so a resumed run reads the same window and reports the same.
     done_file, rows_file = out / "reddit-done.json", out / "reddit.jsonl"
-    done = set(json.loads(done_file.read_text())) if done_file.exists() else set()
+    state = json.loads(done_file.read_text()) if done_file.exists() else {}
+    since = int(state.get("since", known.made - args.days * 86400))
+    done = set(state.get("done", ()))
+    cut: list[dict] = list(state.get("incomplete", ()))
+
+    def save() -> None:
+        done_file.write_text(json.dumps({"since": since, "done": sorted(done),
+                                         "incomplete": cut}))
+
     queue = [sub for sub in subs if sub not in done]
     print(f"    {len(subs)} subreddits, {len(done)} done before, {len(queue)} to read",
           flush=True)
-    report: dict = {"subreddits": len(subs), "since": int(since), "incomplete": []}
+    report: dict = {"subreddits": len(subs), "since": since, "incomplete": []}
     failures = 0
     async with Archive(user_agent=rd.USER_AGENT, gap=rd.REQUEST_GAP) as api:
         for sub in queue:
@@ -593,7 +603,7 @@ async def _reddit(known: Known, db: sqlite3.Connection, args, out: Path) -> dict
             unread_from = cursor - rd.LOOKBACK
             rows: list[dict] = []
             ids: set[str] = set()
-            after, pages, stopped = int(since) - 1, 0, "pages"
+            after, pages, stopped = since - 1, 0, "pages"
             while pages < args.reddit_pages:
                 try:
                     batch = await api.posts(sub, after)
@@ -633,20 +643,27 @@ async def _reddit(known: Known, db: sqlite3.Connection, args, out: Path) -> dict
                     break
                 continue
             failures = 0
+            cut = [entry for entry in cut if entry["sub"] != sub]
             if stopped != "end":
                 # --reddit-pages ran out, or a page with no way past it: what
                 # lay after the last post read was not checked.
-                report["incomplete"].append({"sub": sub, "stopped": stopped, "pages": pages})
+                cut.append({"sub": sub, "stopped": stopped, "pages": pages})
             with rows_file.open("a", encoding="utf-8") as fh:
                 for row in rows:
                     fh.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
             done.add(sub)
-            done_file.write_text(json.dumps(sorted(done)))
+            save()
             print(f"    r/{sub}: {len(rows)} posts, {pages} page(s), {stopped}"
                   f" · {len(queue) - len(done & set(queue))} left", flush=True)
+    report["incomplete"] = cut + report["incomplete"]
     every = [json.loads(line) for line in rows_file.open(encoding="utf-8")] \
         if rows_file.exists() else []
-    report.update(posts=len(every), prod=_tally(every))
+    # A run stopped between writing a subreddit's rows and marking it done
+    # reads it again: its rows once.
+    unique = list({(row["source"], row["external_id"]): row for row in every}.values())
+    if len(unique) < len(every):
+        _write(rows_file, unique)
+    report.update(posts=len(unique), prod=_tally(unique))
     return report
 
 

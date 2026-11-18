@@ -18,7 +18,7 @@ and of any post too old to read by the time it came back. The client is
 | Variable | Default | Meaning |
 |---|---|---|
 | `REDDIT_INTERVAL` | `300` | seconds between the starts of two rounds — how late an order may arrive, on top of the ~15s the archive takes to read it; under 60 it reads as 60, with a warning, since a round is a request per subreddit |
-| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new, and so the longest outage nothing is lost in; has to be shorter than the 7-day claim retention and at least the hour before the stale alert plus an interval and the ten-minute look back, and over 40h for the second look at hidden posts (below) |
+| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new, and so the longest outage nothing is lost in; has to be shorter than the 7-day claim retention and at least the hour before the stale alert plus an interval and the ten-minute look back, and over 49h for the second look at hidden posts (below) |
 | `REDDIT_USER_AGENT` | `tg-parser/0.1 (+…)` | the archive asks callers to say who they are; put your contact in it |
 
 `REDDIT_LIMIT` and `REDDIT_JOBS_DEPTH` belonged to the Atom reader and are read
@@ -57,7 +57,8 @@ restart does not make the interval shorter:
 1. **How far the archive has read Reddit.** One request for the newest post in
    the whole archive. No subreddit is read past it, so a post the archive has
    not read yet is still ahead of every cursor. When this request fails, the
-   round reads nothing: without it no cursor can be moved safely.
+   round reads no subreddit — without it no cursor can be moved safely — and
+   only looks hidden posts up again.
 2. **Every subreddit from its cursor.** A cursor per subreddit in
    `reddit_cursor`: the moment up to which it is read. A read starts
    `LOOKBACK` (10 min) before it, oldest first, a hundred posts a page.
@@ -99,10 +100,16 @@ names, so the per-feed statistics in `/stats` stay honest.
 `PARALLEL` (2) requests at a time, `REQUEST_GAP` (0.5s) between two starting:
 under the "couple of requests per second" the archive says a normal user never
 has to think about. Every answer carries `X-RateLimit-Reset`; a 429 is waited
-out for that long by every request after it, not just the one that got it.
-A 408, 422, 429 or 5xx, a timeout or a dropped connection is tried twice more,
-5s and 15s later (or after the wait the 429 named, when that is under a
-minute). Any other 4xx is the archive refusing the question as asked — a
+out for that long by every request after it, not just the one that got it, and
+so is the pause after a 422 "slow down a bit". A 408, 422, 429 or 5xx, a
+timeout or a dropped connection is tried twice more, 5s and 15s later (or after
+the wait the 429 named, when that is under a minute). A wait longer than a
+minute is not sat out: every request inside it fails at once without being
+made, so the round ends and the next one asks again, and the stale alert comes
+if it lasts. A wait the archive names is believed up to an hour — its window is
+a minute, and a reset in milliseconds must not stop the reader for good — and
+`/add` keeps to the one the rounds were given, answering "not now" without a
+request. Any other 4xx is the archive refusing the question as asked — a
 parameter it no longer takes — and is not retried: for a subreddit it is that
 subreddit's failure, for the round's first request it goes to the supervisor,
 which logs it and backs off. A 200 whose body is not `{"data": [...]}` is an
@@ -123,15 +130,25 @@ body and `removed_by_category` saying why (`reddit`, `moderator`,
 an order; it goes to the journal as `skipped`, reason `removed`, with why in
 `note`, and is counted once as `removed`, however many rounds read it again.
 
-The archive reads every post a second time "after roughly 36 hours", which is
-when a post a moderator approved in between shows its body. So a hidden post is
-kept in `reddit_held` and looked up again by id 40h after it was written, then
-every 8h while the next look would still find it young enough to read as new.
-One that shows now is delivered then — late, but not lost — and counted as
-`approved`; its journal row goes from `skipped` to `queued`. A post its author
-deleted, or that Reddit's own staff took down, is not looked up again: waiting
-changes nothing. With `REDDIT_MAX_AGE` under 40h there is no second look, and
-the startup log says so.
+The archive reads a post once more 48 hours after it was written — 48.0–48.1h
+for 86 of 100 r/forhire posts measured on 2026-11-18, and the other 14 were
+never read again — and marks it with `_meta.retrieved_2nd_on`; that is when a
+post a moderator approved in between shows its body. So a hidden post is kept
+in `reddit_held` and looked up again by id 49h after it was written. One that
+shows now is delivered then — late, but not lost — and counted as `approved`;
+its journal row goes from `skipped` to `queued`. One the archive has read again
+and still hides is done with: nothing later would show an approval. One it has
+not read again yet is looked up every 4h while the next look would still find
+it young enough to read as new. A post its author deleted, or that Reddit's own
+staff took down, is not looked up at all: waiting changes nothing. A lookup the
+archive refuses as asked (a 400) is not made again for those posts, and the
+log says so. With `REDDIT_MAX_AGE` under 49h there is no second look, and the
+startup log says so.
+
+The share is large: of those 100 r/forhire posts, 81 were still hidden two
+days on — 49 by the subreddit's moderators (AutoModerator among them), 32 by
+Reddit's spam filter. Whatever a moderator approves later reaches the feed two
+days late, and one approved after the archive's second read never does.
 
 A post approved in the minutes after it was written, before the archive got to
 it, needs none of this: the archive reads it shown, and it arrives like any
