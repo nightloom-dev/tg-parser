@@ -327,8 +327,8 @@ settings that look exactly like a quiet day. Then:
   today's rounds, requests, new posts and hidden ones; Hacker News
   whether this month's thread was found for each of `HN_THREADS` (⚠️ from the
   5th when it was not) and today's polls and new posts; the job boards
-  which of `BOARDS` read and which do not, and today's polls and new
-  listings; the mailbox when
+  which of `BOARDS` read and which do not, listings lost today, and today's
+  polls and new listings; the mailbox when
   the last letter came, how long the last topic took from the forum's outbox to
   a card, and today's cycles. What is wrong — posts lost, the listing read
   only up to too long ago, failed polls or cycles with their errors by kind —
@@ -361,8 +361,8 @@ collapsed, each provider in use with its URL, whether its key is set and its
 timeout.
 
 The heartbeat behind it is `registry.beat(name)`, called at the end of a cycle
-the source already runs: the reddit poll, the HN poll, the mailbox cycle, the
-Telegram poll and sweep loops. No extra request to anyone, and no change to any interval.
+the source already runs: the reddit poll, the HN poll, a job board's read,
+the mailbox cycle, the Telegram poll and sweep loops. No extra request to anyone, and no change to any interval.
 `registry.supervise` records the crashes and, after two in a row, alerts the
 admins directly — otherwise `/status` only answers when somebody thinks to ask,
 and nobody asks until the orders have already stopped. A run counts as

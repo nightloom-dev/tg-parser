@@ -12,9 +12,10 @@ adapter's own `normalize`. For every board it prints how many listings came
 back, how many carry a date and a description, and the span of their dates.
 
 No database, no queue, no model: nothing is remembered and nothing is sent, so
-the next real read sees exactly what it would have. A board that takes a key
-(web3.career) is read only with its key in the environment, as the adapter
-reads it; the key is never printed.
+the next real read sees exactly what it would have — but a probe is a request
+like the bot's own, and Remotive's four reads a day include it: `-b` reads one
+board. A board that takes a key (web3.career) is read only with its key in the
+environment, as the adapter reads it; the key is never printed.
 """
 
 import argparse
@@ -63,7 +64,9 @@ async def probe(keys: list[str], show: bool, out: Path | None) -> int:
             print(f"== {board.key}: {board.label}, {board.url}")
             print(f"   {len(listings)} listings: {len(dated)} dated"
                   f" ({_day(dated[0]) if dated else '—'} … {_day(dated[-1]) if dated else '—'}),"
-                  f" {sum(1 for p in posts if p.title_only)} with no description\n")
+                  f" {sum(1 for p in posts if p.title_only)} with no description"
+                  + (f", {answer.dropped} entries read as no listing" if answer.dropped else "")
+                  + "\n")
             for post in posts:
                 if show:
                     first = post.text.splitlines()[0][:90]

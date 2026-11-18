@@ -733,7 +733,10 @@ OPS_LABELS = {
         ("unchanged", "лента не менялась"),
         ("fetched", "вакансий в лентах"),
         ("fresh", "новых"),
-        ("old", "старых пропущено"),
+        ("old", "висели до первого чтения"),
+        ("lost", "пришли слишком старыми, потеряны"),
+        ("gap", "разрывов ленты, вакансии потеряны"),
+        ("unreadable", "записей не разобрать"),
         ("quiet", "доска затихла"),
     ),
     "mail": (
@@ -748,7 +751,7 @@ ERROR_LABELS = {
     "429": "429", "5xx": "5xx", "busy": "перегружен", "antibot": "анти-бот",
     "timeout": "таймаут", "net": "сеть", "notfeed": "не лента", "redirect": "редирект",
     "fatal": "отказ", "error": "прочее", "imap": "IMAP", "other": "не почтовые",
-    "notjson": "не JSON",
+    "notjson": "не JSON", "parse": "не разобрать",
 }
 # How far back orders themselves survive (store.prune_seen), which is not how
 # far back the counters go. Anything derived from `orders` — the top stack —

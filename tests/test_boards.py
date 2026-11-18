@@ -224,9 +224,13 @@ def test_boards_read_each_board_the_way_it_writes():
         "apply_url, exactly as it came"
     assert w3.body == "Write contracts." and w3.salary == "$120k - $150k"
     assert w3.at == 1795007032
-    roots, = feeds.web3career(b'[{"id": "1", "title": "Designer", "url": "https://web3.career/d/1",'
-                              b' "location": "Berlin", "remote": true}]')
-    assert roots.location == "Berlin (remote)", "the documented fallback: the root is the listings"
+    roots = feeds.web3career(
+        b'[{"id": "1", "title": "Designer", "apply_url": "https://web3.career/d/1?utm_source=api",'
+        b' "location": "Berlin", "remote": true},'
+        b' {"id": "2", "title": "Writer", "url": "https://web3.career/w/2"}]')
+    assert [(job.id, job.location) for job in roots] == [("1", "Berlin (remote)")], \
+        "the documented fallback: the root is the listings"
+    assert roots.dropped == 1, "its terms name apply_url, not url: a listing without it is no card"
 
 
 def test_boards_turn_away_what_is_not_a_feed():
@@ -244,6 +248,7 @@ def test_boards_turn_away_what_is_not_a_feed():
     assert feeds.web3career(b"[]") == [], "an empty answer is no listings, not a broken one"
     nameless = REMOTIVE_RSS.replace(b"<title>Senior React Full-stack Developer</title>", b"")
     assert feeds.rss(nameless) == [], "a listing with no title is skipped, not a crash"
+    assert feeds.rss(nameless).dropped == 1, "and counted"
 
 
 def test_boards_read_every_date_they_write():
@@ -256,6 +261,54 @@ def test_boards_read_every_date_they_write():
     assert feeds.when(1794873629000) == 1794873629, "milliseconds, as JavaScript writes them"
     for nothing in (None, "", "yesterday", True, -5, "0"):
         assert feeds.when(nothing) == 0, nothing
+    # What once took the whole source down: a date that makes int() raise.
+    for garbage in ("\u00b2", "9" * 5000, float("inf"), float("nan"), 10**30, "1e999",
+                    "Sat, 14 Nov 99999 20:33:53 GMT", [], {}):
+        assert feeds.when(garbage) == 0, garbage
+
+
+def test_boards_cut_what_the_board_wrote_and_keep_what_the_employer_did():
+    # CryptoJobsList's «Apply here 👉» glued to the employer's last sentence.
+    glued = ("<p>Join us.<strong>Apply here</strong> \U0001f449 "
+             '<a href="https://cryptojobslist.com/jobs/x?utm_medium=RSS">Engineer</a></p>\n')
+    assert feeds.describe(glued)[0] == "Join us.", feeds.describe(glued)
+    markdown = ("<p>Join us.</p>**Apply here** \U0001f449 "
+                "[IT Engineer](https://cryptojobslist.com/jobs/it-engineer?utm_medium=RSS)")
+    assert feeds.describe(markdown)[0] == "Join us.", "and in markdown, as a fifth of them are"
+    own = "<p>We pay well.</p><p>Apply here: https://acme.example/careers</p>"
+    assert feeds.describe(own)[0].endswith("Apply here: https://acme.example/careers"), \
+        "an employer's own «apply here» is the employer's"
+
+    # A field line that says something the listing's own field does not stays.
+    body, lifted = feeds.describe("<p>Location: Ohio residents only</p><p>Build it.</p>",
+                                  {"location": "Remote"})
+    assert body == "Location: Ohio residents only\n\nBuild it." and lifted == {}, body
+    body, lifted = feeds.describe("<p>Location: 100% remote</p><p>Build it.</p>", {"location": ""})
+    assert body == "Build it." and lifted == {"location": "100% remote"}, "one that fills a gap is lifted"
+    odd = HASHTAG_RSS.replace(b"<p><strong>Position:</strong> Deal Pricing</p>",
+                              b"<p><strong>Position:</strong> Full-time, remote</p>")
+    assert feeds.rss(odd)[1].title == "Deal Pricing at Stripe", \
+        "a description's first line never stands in for the board's own title"
+
+    # Remote OK: double-encoded text read back, an escaped description read twice.
+    assert feeds.mend("Engineer \u00e2\x80\x94 Kubernetes at Sotheby\u00e2\x80\x99s") == \
+        "Engineer \u2014 Kubernetes at Sotheby\u2019s"
+    assert feeds.mend("R\u00e9sum\u00e9 \u00e9\u00bb") == "R\u00e9sum\u00e9 \u00e9\u00bb", \
+        "Latin-1 that is not UTF-8 read wrongly stays as it is"
+    assert feeds.plain("&lt;p&gt;&lt;span&gt;Ship it&lt;/span&gt;&lt;/p&gt;") == "Ship it"
+    assert feeds.plain("<p>budget &lt;$500 &amp; up</p>") == "budget <$500 & up"
+
+    # The reader's own IP address, whatever the paragraph round it says.
+    reworded = "Say SUNNY, tag RMTYwLjc5LjEwNi4yMzU= (#RMTYwLjc5LjEwNi4yMzU=). Requirements: Rust."
+    assert "RMTY" not in feeds.unmark(reworded) and "Requirements: Rust." in feeds.unmark(reworded)
+    job, = feeds.remoteok(REMOTEOK_JSON.replace(
+        b'"position": "Backend Engineer"', b'"position": "Backend Engineer \xc3\xa2\xc2\x80\xc2\x94 API"'))
+    assert job.title == "Backend Engineer \u2014 API", job.title
+
+    # Markup a hostile feed could write to hold the event loop: linear now.
+    started = time.monotonic()
+    feeds.plain("<script>" * 20_000 + "<" * 100_000 + "<!--" * 20_000)
+    assert time.monotonic() - started < 2, "quadratic markup"
 
 
 # --- a listing as a post -------------------------------------------------------
@@ -297,7 +350,8 @@ def test_boards_hand_over_each_listing_once():
     poll(source, client, b)
     assert [p.external_id for p in drain()] == ["a"], \
         "the first read: what is new enough, and nothing nobody can date"
-    assert journalled("boards:t_once", "old")["reason"] == "too_old"
+    assert journalled("boards:t_once", "old")["reason"] == "before_added", \
+        "up before the board was first read: by design, not a loss (`too_old` is one)"
     assert journalled("boards:t_once", "undated")["reason"] == "before_added"
 
     poll(source, client, b)
@@ -402,15 +456,68 @@ def test_boards_one_board_s_trouble_is_its_own():
         client.answers = [refused]
         poll(source, client, keyed)
         poll(source, client, keyed)
+        poll(boards.BoardsSource(), client, keyed)
         assert len(sent) == 1 and "T_FAIL_TOKEN" in sent[0], \
-            "a refusal is told once, with what to check, and not again at every read"
+            "a refusal is told once, with what to check — not again at every read, nor by a deploy"
         client.answers = [answer(listing("f1"))]
         poll(source, client, keyed)
         drain()
-        assert "t_fail" not in source._failed and "t_fail" not in source._told
+        assert "t_fail" not in source._failed
         client.answers = [feeds.BoardFatal("HTTP 404: gone", status=404)]
         poll(source, client, b)
         assert len(sent) == 2 and "BOARDS" in sent[1], "a new refusal after a clean read is told again"
+
+        moved = feeds.BoardFatal("HTTP 302: sent to /web3-jobs-api", kind="redirect", status=302)
+        keyed_too = board("t_fail_key", token="T_KEY_TOKEN")
+        client.answers = [moved]
+        poll(source, client, keyed_too)
+        assert len(sent) == 3 and "T_KEY_TOKEN" in sent[2], \
+            "web3.career sends a key it refuses to the page that sells one: check the key"
+
+
+def test_boards_tell_of_a_board_that_stays_down():
+    b = board("t_down")
+    source = boards.BoardsSource()
+    client = FakeClient(feeds.BoardError("HTTP 503: down", kind="5xx", status=503))
+    with alerts() as sent:
+        poll(source, client, b)
+        assert sent == [], "a blip mends by itself"
+        store.conn().execute("UPDATE board_state SET failing_since = failing_since - ?"
+                             " WHERE board = 't_down'", (boards.FAIL_ALERT,))
+        poll(source, client, b)
+        poll(boards.BoardsSource(), client, b)
+        assert len(sent) == 1 and "Board t_down не читается" in sent[0] and "503" in sent[0], sent
+        client.answers = [answer(listing("d1"))]
+        poll(source, client, b)
+        drain()
+        assert boards_store.failing("t_down", 10**9) == 10**9, "a clean read ends the run of failures"
+
+
+def test_boards_a_bug_in_one_board_is_that_board_s():
+    b = board("t_bug")
+    source = boards.BoardsSource()
+    today = store.day()
+    before = store.platform_stats(today, today).get("boards", {})
+    client = FakeClient(KeyError("guid"))
+    poll(source, client, b)  # does not raise into the loop that reads every board
+    assert "KeyError" in source._failed["t_bug"]
+    after = store.platform_stats(today, today)["boards"]
+    assert after.get("err:error", 0) - before.get("err:error", 0) == 1
+
+    # An answer not one entry of which reads as a listing: the board changed
+    # its format, which is a failed read, not a board with nothing new.
+    unreadable = feeds.Answer([], ('"e"', ""), dropped=40)
+    client.answers = [unreadable]
+    poll(source, client, b)
+    assert "none of the 40 entries" in source._failed["t_bug"]
+    assert "t_bug" not in source._validators, "nor is it asked next time whether that changed"
+    some = feeds.Answer([listing("g1")], ("", ""), dropped=2)
+    client.answers = [some]
+    poll(source, client, b)
+    drain()
+    after = store.platform_stats(today, today)["boards"]
+    assert after.get("unreadable", 0) - before.get("unreadable", 0) == 2, \
+        "entries that read as no listing are lost with no post to journal: counted"
 
 
 def test_boards_say_so_once_when_a_board_goes_quiet():
@@ -445,6 +552,125 @@ def test_boards_forget_a_listing_a_month_after_it_went():
     assert boards_store.forget(2000) >= 1
     assert boards_store.known("t_forget", ["gone", "up"]) == {"up"}, \
         "renewed by every read it is in, forgotten only once the board stops showing it"
+
+
+def test_boards_tell_what_they_lose():
+    b = board("t_lost")
+    source = boards.BoardsSource()
+    today = store.day()
+    before = store.platform_stats(today, today).get("boards", {})
+    client = FakeClient(answer(listing("l1", age=600), listing("l2", age=300)))
+    with alerts() as sent:
+        poll(source, client, b)
+        drain()
+        # The board was first read ten days ago.
+        store.conn().execute("UPDATE board_state SET added = added - 10 * 86400"
+                             " WHERE board = 't_lost'")
+        client.answers = [answer(listing("l1", age=600), listing("l2", age=300),
+                                 listing("late", age=boards.MAX_AGE + 3600),
+                                 listing("ancient", age=30 * 86400), listing("l3", age=60))]
+        poll(source, client, b)
+        assert [p.external_id for p in drain()] == ["l3"]
+        assert journalled("boards:t_lost", "late")["reason"] == "too_old", \
+            "up while the board was read, and shown too late: a loss"
+        assert journalled("boards:t_lost", "ancient")["reason"] == "before_added", \
+            "up before the board was first read: moved up when a newer one went, not lost"
+        assert len(sent) == 1 and "https://example.org/job/late" in sent[0] \
+            and "ancient" not in sent[0], sent
+        sent.clear()
+
+        # The whole answer new: everything that went up and scrolled off
+        # between two reads is gone, and nobody can say what it was.
+        client.answers = [answer(listing("n1", age=120), listing("n2", age=60))]
+        poll(source, client, b)
+        assert [p.external_id for p in drain()] == ["n1", "n2"], "what is there is read all the same"
+        assert len(sent) == 1 and "сменилась целиком" in sent[0], sent
+        after = store.platform_stats(today, today)["boards"]
+        for kind, n in (("lost", 1), ("gap", 1), ("old", 1)):
+            assert after.get(kind, 0) - before.get(kind, 0) == n, kind
+
+    empty = board("t_empty_first")
+    client = FakeClient(answer())
+    with alerts() as sent:
+        poll(source, client, empty)
+        client.answers = [answer(listing("e1"))]
+        poll(source, client, empty)
+        drain()
+        assert sent == [], "a board that showed nothing before has nothing to overlap"
+
+
+def test_boards_keep_to_their_pace_across_a_restart():
+    b = board("t_pace", every=6 * 3600)
+    source = boards.BoardsSource()
+    poll(source, FakeClient(answer(listing("p1"))), b)
+    drain()
+    due = source._due(b) - time.time()
+    assert 6 * 3600 - 60 < due <= 6 * 3600, due
+    later = boards.BoardsSource()
+    assert later._due(b) - time.time() > 6 * 3600 - 60, \
+        "a deploy does not read Remotive a fifth time in a day"
+
+    slow = feeds.BoardError("HTTP 429: slow down", kind="429", status=429)
+    slow.retry_after = 3 * 86400
+    poll(source, FakeClient(slow), b)
+    assert source._due(b) - time.time() > 86400 - 60, "a long Retry-After is honoured, up to a day"
+    assert source._due(b) - time.time() <= boards.HOLD_MAX
+
+    store.conn().execute("UPDATE board_state SET last_read = ? WHERE board = 't_pace'",
+                         (int(time.time()) + 30 * 86400,))
+    assert boards.BoardsSource()._due(b) - time.time() <= 6 * 3600 + 1, \
+        "a last read in the future is a clock that was ahead, not a month to wait"
+
+
+def test_boards_read_each_board_on_its_own_time():
+    """One board stuck in its retries holds up no other."""
+    fast, stuck = board("t_fast"), board("t_stuck")
+    read: list[str] = []
+
+    class Stalling(FakeClient):
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def read(self, b, *, token="", validators=("", "")):
+            read.append(b.key)
+            if b.key == "t_stuck":
+                await asyncio.Event().wait()
+            return answer()
+
+    async def main():
+        source = boards.BoardsSource()
+        with reading("t_fast", "t_stuck", boards_=(fast, stuck), tokens={}), \
+                patched(boards, "Client", lambda: Stalling()), \
+                patched(boards, "INTERVAL", 0.05):
+            try:
+                await asyncio.wait_for(source.run(pipeline.sink), 0.5)
+            except TimeoutError:
+                pass
+
+    asyncio.run(main())
+    assert read.count("t_stuck") == 1 and read.count("t_fast") >= 1, read
+
+    class Answering(Stalling):
+        async def read(self, b, *, token="", validators=("", "")):
+            return answer(listing(f"{b.key}-1"))
+
+    async def broken(post):
+        raise RuntimeError("database is locked")
+
+    async def crash():
+        with reading("t_crash", boards_=(board("t_crash"),), tokens={}), \
+                patched(boards, "Client", lambda: Answering()):
+            await boards.BoardsSource().run(broken)
+
+    try:
+        asyncio.run(crash())
+    except RuntimeError as exc:
+        assert "database is locked" in str(exc), "the supervisor is shown what broke"
+    else:
+        raise AssertionError("a sink that raises reaches the supervisor")
 
 
 # --- the client ------------------------------------------------------------------
@@ -496,6 +722,76 @@ def test_boards_client_retries_a_blip_and_not_a_refusal():
             raise AssertionError("a page that is not the feed is not an empty feed")
         assert broken.errors == Counter({"notfeed": 3})
     assert feeds.scrub("url='https://x/api?token=abc'", "abc") == "url='https://x/api?token=***'"
+    scrubbed = feeds.scrub("https://x/api?limit=1&token=ab%2Bc/d%3D: ab+c/d=", "ab+c/d=")
+    assert scrubbed.startswith("https://x/api?limit=1&token=***") and "ab" not in scrubbed, \
+        "however the key was encoded on the way: " + scrubbed
+
+
+class FakeResponse:
+    def __init__(self, status, body=b"", headers=None):
+        self.status, self.headers = status, headers or {}
+        self.content = self
+        self._body = body
+
+    async def iter_chunked(self, size):
+        for start in range(0, len(self._body), size):
+            yield self._body[start:start + size]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return None
+
+
+class FakeSession:
+    """aiohttp's session, answering from a script and keeping what it was asked."""
+
+    def __init__(self, *responses):
+        self.responses, self.asked = list(responses), []
+
+    def get(self, url, **kwargs):
+        self.asked.append((url, kwargs))
+        return self.responses.pop(0)
+
+
+def test_boards_client_reads_one_request_as_asked():
+    keyed = board("t_http", url="https://example.org/api", form="web3career", token="T")
+    client = feeds.Client(retries=0)
+    client._session = FakeSession(FakeResponse(
+        302, b"", {"Location": "https://web3.career/web3-jobs-api?token=sekrit"}))
+    try:
+        asyncio.run(client.read(keyed, token="sekrit"))
+    except feeds.BoardFatal as exc:
+        assert exc.kind == "redirect" and exc.status == 302 and "sekrit" not in str(exc), exc
+    else:
+        raise AssertionError("a refused key sent elsewhere is a refusal")
+    assert client._session.asked[0][1]["allow_redirects"] is False, \
+        "a board read with a key is not followed to the page that sells one"
+
+    plain_board = board("t_http", url="https://example.org/feed.rss")
+    client._session = FakeSession(FakeResponse(200, REMOTIVE_RSS, {"ETag": '"x"'}))
+    got = asyncio.run(client.read(plain_board))
+    assert len(got.listings) == 1 and got.validators == ('"x"', "")
+    assert client._session.asked[0][1]["allow_redirects"] is True, "a feed that moved is followed"
+
+    client._session = FakeSession(FakeResponse(403, b"<html>Just a moment...</html>",
+                                               {"cf-mitigated": "challenge"}))
+    try:
+        asyncio.run(client.read(plain_board))
+    except feeds.BoardError as exc:
+        assert exc.kind == "antibot" and not isinstance(exc, feeds.BoardFatal), exc
+    else:
+        raise AssertionError("a browser check is no feed")
+
+    with patched(feeds, "MAX_BYTES", 1000):
+        client._session = FakeSession(FakeResponse(200, b"x" * 5000))
+        try:
+            asyncio.run(client.read(plain_board))
+        except feeds.BoardError as exc:
+            assert exc.kind == "notfeed" and "not read" in str(exc), exc
+        else:
+            raise AssertionError("an answer past the cap is not read into memory")
 
 
 # --- configuration -----------------------------------------------------------------
@@ -524,6 +820,10 @@ def test_boards_refuse_a_configuration_they_cannot_read():
     assert not refused(WANTED=["web3career"], TOKENS={"web3career": "k"})
     assert refused(WANTED=["remotive"], MAX_AGE=6 * 3600), \
         "a listing could age out between two of Remotive's reads"
+    assert refused(WANTED=["remotive"], MAX_AGE=26 * 3600), \
+        "Remotive shows a listing a day after it went up, dated then: a day and six hours old"
+    assert not refused(WANTED=["remotive"], MAX_AGE=31 * 3600)
+    assert not refused(WANTED=["remoteok"], MAX_AGE=26 * 3600), "a board with no lag needs no day"
     assert refused(WANTED=["remoteok"], INTERVAL=0)
     odd = board("odd", form="atom")
     assert refused(WANTED=["odd"], BOARDS=(odd,)), "a form with no reader"
@@ -560,8 +860,11 @@ def test_boards_adapter_names_no_board():
 def test_boards_report_on_themselves():
     source = boards.BoardsSource()
     with reading("remoteok", "remotive", tokens={}):
-        assert source.titles() == {"boards:remoteok": "Remote OK", "boards:remotive": "Remotive"}, \
+        titles = source.titles()
+        assert titles["boards:remoteok"] == "Remote OK" and titles["boards:remotive"] == "Remotive", \
             "a board is named as it names itself: the credit its terms ask for"
+        assert titles["boards:hashtagweb3"] == "Hashtag Web3", \
+            "a board dropped from BOARDS keeps its name on the cards it already sent"
         lines = source.describe()
         assert "<code>boards:remoteok</code>" in lines[0] and 'href="https://remoteok.com"' in lines[0]
         assert "раз в 6ч" in lines[1], "Remotive is read four times a day, as it asks"

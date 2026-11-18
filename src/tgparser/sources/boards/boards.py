@@ -34,6 +34,10 @@ class Board:
     #: The least time between two reads, in seconds, when the board asks for
     #: fewer reads than BOARDS_INTERVAL makes, or a read is heavy. 0: none.
     every: int = 0
+    #: How long the board holds a listing back after it went up, dated when it
+    #: went up: it is that old when it is first shown. BOARDS_MAX_AGE has to
+    #: cover it and an interval on top, or the board's every listing is too old.
+    lag: int = 0
     #: How long the board may go without a listing new to it before the admins
     #: are told. A feed that stopped being updated answers 200 all the same —
     #: remote3.co's had stood still for three months when it was looked at.
@@ -103,6 +107,7 @@ BOARDS = (
         form="rss",
         site="https://remotive.com",
         every=6 * 3600,
+        lag=DAY,
         quiet=14 * DAY,
     ),
 )

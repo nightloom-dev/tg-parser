@@ -57,9 +57,10 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `hn` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries included |
 | `hn` | `fetched`, `fresh` | comments received, replies included, and new posts queued |
 | `hn` | `no_thread` | a thread in `HN_THREADS` with no story this month by the 5th; alerted once a month |
-| `boards` | `poll`, `poll_fail` | reads of a board, and the ones that came back with nothing |
-| `boards` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notfeed`, `fatal` — retries included |
-| `boards` | `unchanged`, `fetched`, `fresh`, `old` | reads the board answered "not modified", listings received, new ones queued, and new ones too old to be new (`too_old`, or undated on a board's first read) |
+| `boards` | `poll`, `poll_fail` | reads of a board, and the ones that failed |
+| `boards` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notfeed`, `antibot` (a Cloudflare check), `fatal`, `redirect` (a keyed read sent elsewhere: the key refused), `parse` (an answer with no entry that reads as a listing), `error` (a bug in reading) — retries included |
+| `boards` | `unchanged`, `fetched`, `fresh`, `old` | reads the board answered "not modified", listings received, new ones queued, and new ones up before the board was first read and too old now, or undated on its first read (`before_added`) |
+| `boards` | `lost`, `gap`, `unreadable` | the losses, each alerted: listings shown too late to be read (`too_old`), reads that found the board's whole answer new — what scrolled past in between was never read — and entries of an answer that read as no listing (no id, title or link) |
 | `boards` | `quiet` | a board with nothing new for longer than its `quiet`; alerted once per quiet spell |
 | `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
 | `mail` | `letters`, `foreign`, `li_off` | every letter handled, the ones from no watched forum, and LinkedIn alerts left unread by `MAIL_LINKEDIN=0` |
