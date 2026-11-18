@@ -5,7 +5,7 @@ LLM pipeline picks out real client orders and vacancies, and a Telegram bot
 delivers each one to the DMs of the users who set up their feed with `/start`.
 
 Four sources share the full pipeline — Telegram chats over MTProto,
-subreddits off Reddit's own Atom feed, the monthly Hacker News hiring threads
+subreddits out of the Arctic Shift archive of Reddit, the monthly Hacker News hiring threads
 off Algolia's search API, and a mailbox: the n8n and Make community job boards
 and LinkedIn job alerts, read out of the letters rather than off the sites. The
 chats and subreddits are managed from the bot with `/add` and `/remove`; the HN
@@ -57,7 +57,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `delivery/telegram.py` | the bot: commands, rendering, delivery, recap, the owner's view and the broadcast |
 | `sources/*/store.py` | each platform's own tables — chat list, subreddits, cursors, ledgers — on the core's connection |
 | `sources/telegram/` | MTProto reader: live events + history polling |
-| `sources/reddit/` | subreddits, read off Reddit's `new.rss`; `rss.py` is the client and the Atom parser |
+| `sources/reddit/` | subreddits, read out of the Arctic Shift archive; `arctic.py` is its client |
 | `sources/hn/` | Hacker News hiring threads, read off `hn.algolia.com`; `api.py` is the client, `threads.py` the list |
 | `sources/mail/` | forum job boards: IMAP reader, header filter, into the queue |
 | `sources/mail/linkedin.py` | LinkedIn job alerts in the same mailbox: signature check, letter → a post per role ([docs/mail.md](docs/mail.md#linkedin-job-alerts-by-mail)) |
@@ -112,7 +112,7 @@ the one for the part you touch rather than all of them; paths are under
 | Doc | What it covers | Read it before touching |
 |---|---|---|
 | [sources.md](docs/sources.md) | the `Source` protocol and the `Post` a source hands over, the sink and the supervisor; Telegram's reading modes and why it stores an `access_hash` | a new platform, `core/registry.py`, `core/models.py`, `sources/telegram/` |
-| [reddit.md](docs/reddit.md) | the Atom-feed reader: its settings, the `/add` check and the shared request slot, the mark and paging, the hourly sweep, the job subreddits' narrow feed, throttling and loss alerts | `sources/reddit/` |
+| [reddit.md](docs/reddit.md) | the Arctic Shift reader: its settings, the `/add` check, a cursor per subreddit and paging, the posts Reddit hides and the second look at them, rate limits, stale and loss alerts, the move from the Atom reader | `sources/reddit/` |
 | [hn.md](docs/hn.md) | the monthly hiring threads off Algolia: which threads, finding them each month, reading their comments, retries, replaying real threads with `hnprobe.py` | `sources/hn/`, `scripts/hnprobe.py` |
 | [mail.md](docs/mail.md) | the read-only mailbox: forum topics picked by their headers, LinkedIn alerts checked by DKIM and read by the line, roles, the cursor, alerts, `mailprobe.py` | `sources/mail/`, `scripts/mailprobe.py` |
 | [bot.md](docs/bot.md) | every command and card button, the command menu, the users and their settings, the outbox, the owner's view (`/users`, `/user`, `/ban`, `/plan`, `/broadcast`), `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок» | `delivery/telegram.py`, `delivery/outbox.py`, `core/notify.py`, `core/logs.py` |

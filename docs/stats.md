@@ -45,13 +45,14 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 
 | Platform | Metric | Meaning |
 |---|---|---|
-| `reddit` | `poll`, `poll_fail`, `pages` | polls made, the ones that stopped short of the mark (whatever stopped them), and pages read |
-| `reddit` | `err:<kind>` | every failed request by what it was — `429`, `antibot`, `5xx`, `timeout`, `net`, `notfeed`, `redirect`, `fatal` — retries and `/add` checks included |
-| `reddit` | `fetched`, `fresh`, `stale` | entries received, new posts queued, posts too old to be new |
-| `reddit` | `gap` | a complete poll that lost posts: the end of the listing or the 3000-entry catch-up reached before the mark, or posts past `REDDIT_MAX_AGE` written after it; alerted every time, with the times |
-| `reddit` | `late` | posts written before the mark that were read only now — out of place in the listing, or found by the hourly sweep below where polls stop |
-| `reddit` | `jobs_pass`, `jobs_fail`, `jobs_late` | the narrow feed's hourly passes, the ones that stopped short (made again at the next poll), and the posts it found that the merged listing had missed |
-| `reddit` | `short` | before paging: a listing that turned over faster than it was read; kept for the days before |
+| `reddit` | `poll`, `poll_fail`, `requests` | rounds made, the ones that left a subreddit unread (whatever stopped them), and requests to the archive, `/add` checks included |
+| `reddit` | `err:<kind>` | every failed request by what it was — `busy` (the archive's 422), `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries and `/add` checks included |
+| `reddit` | `fetched`, `fresh` | posts received, read twice included, and new posts queued |
+| `reddit` | `late` | new posts written before their subreddit's cursor: ones the archive read only after the subreddit was read past them, found by the ten-minute look back or the hourly six-hour sweep |
+| `reddit` | `removed`, `approved` | posts Reddit hid when the archive read them, journalled once each, and hidden ones delivered after a moderator approved them |
+| `reddit` | `foreign` | posts the archive gave for another subreddit than the one asked for; not read |
+| `reddit` | `gap` | subreddits whose cursor was older than `REDDIT_MAX_AGE` when they were read again, and lost what was written in between; alerted every time, with the times |
+| `reddit` | `pages`, `stale`, `short`, `jobs_pass`, `jobs_fail`, `jobs_late` | the Atom reader's, kept for the days it counted them: pages read, posts too old to be new, a listing that turned over faster than it was read, and the job subreddits' narrow feed |
 | `hn` | `poll`, `poll_fail` | polls made, and the ones that came back with nothing |
 | `hn` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries included |
 | `hn` | `fetched`, `fresh` | comments received, replies included, and new posts queued |

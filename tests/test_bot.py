@@ -101,7 +101,7 @@ def test_the_log_buffer_keeps_one_line_per_record():
     for nothing: what the bot has to answer is which error it was."""
     logs.setup()
     logs.BUFFER.clear()
-    logging.getLogger("tgparser.sources.reddit.rss").warning("429 from reddit")
+    logging.getLogger("tgparser.sources.reddit.arctic").warning("429 from reddit")
     try:
         raise ValueError("boom")
     except ValueError:
@@ -110,7 +110,7 @@ def test_the_log_buffer_keeps_one_line_per_record():
     assert len(logs.BUFFER) == 2, "the ring handler is installed by setup()"
     only_reddit = logs.tail("reddit")
     assert len(only_reddit) == 1 and "429 from reddit" in only_reddit[0]
-    assert "sources.reddit.rss" in only_reddit[0], "the line says which module said it"
+    assert "sources.reddit.arctic" in only_reddit[0], "the line says which module said it"
     trace = logs.tail("pipeline")[0]
     assert "ValueError: boom" in trace, "the exception survives"
     assert "\n" not in trace and "Traceback" not in trace, "the frames do not"
@@ -349,7 +349,7 @@ def test_logs_command_answers_even_with_an_empty_buffer():
     # already over 4096, and the clip used to take `</pre>` off the end with
     # them: the send was refused whole and /logs answered nothing.
     for i in range(40):
-        logging.getLogger("tgparser.sources.reddit.rss").warning(
+        logging.getLogger("tgparser.sources.reddit.arctic").warning(
             "reddit: giving up after 3 attempts: %s", "HTTP 429: " + "x" * 300
         )
     loud = Msg()

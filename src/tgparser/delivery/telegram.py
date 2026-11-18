@@ -692,19 +692,22 @@ OPS_LABELS = {
     "reddit": (
         ("poll", "опросов"),
         ("poll_fail", "неудачных"),
-        ("pages", "страниц"),
-        ("fetched", "записей получено"),
+        ("requests", "запросов к архиву"),
+        ("fetched", "постов получено"),
         ("fresh", "новых"),
-        ("late", "найдено глубже прошлого опроса"),
-        # The narrow feed of job subreddits: its hourly passes, the ones that
-        # stopped short, and the posts it found that the merged listing missed.
+        ("late", "архив прочитал позже"),
+        ("removed", "скрыто Reddit"),
+        ("approved", "одобрено позже"),
+        ("foreign", "не из того сабреддита"),
+        ("gap", "разрывов, посты потеряны"),
+        # Kept for the days of the Atom-feed reader: its pages, the job
+        # subreddits' narrow feed, the posts too old to be new, and before
+        # paging, a listing that turned over faster than it was read.
+        ("pages", "страниц"),
         ("jobs_pass", "проходов узкой ленты"),
         ("jobs_fail", "неудачных проходов узкой ленты"),
         ("jobs_late", "найдено узкой лентой"),
         ("stale", "старых пропущено"),
-        ("gap", "разрывов, посты потеряны"),
-        # Kept for the days before paging: a listing that turned over faster
-        # than it was read, and lost what fell off its end.
         ("short", "выдача короче интервала"),
     ),
     "hn": (
@@ -723,9 +726,10 @@ OPS_LABELS = {
     ),
 }
 ERROR_LABELS = {
-    "429": "429", "5xx": "5xx", "antibot": "анти-бот", "timeout": "таймаут",
-    "net": "сеть", "notfeed": "не лента", "redirect": "редирект", "fatal": "отказ",
-    "error": "прочее", "imap": "IMAP", "other": "не почтовые", "notjson": "не JSON",
+    "429": "429", "5xx": "5xx", "busy": "перегружен", "antibot": "анти-бот",
+    "timeout": "таймаут", "net": "сеть", "notfeed": "не лента", "redirect": "редирект",
+    "fatal": "отказ", "error": "прочее", "imap": "IMAP", "other": "не почтовые",
+    "notjson": "не JSON",
 }
 # How far back orders themselves survive (store.prune_seen), which is not how
 # far back the counters go. Anything derived from `orders` — the top stack —
@@ -1821,23 +1825,23 @@ async def cmd_help(m: Message) -> None:
 
 # Between two sources of one /add: about the pace of typing them by hand. A
 # dozen username lookups or joins within a second is the burst Telegram floods
-# and bans for. Reddit spaces its checks further apart on its own.
+# and bans for; a subreddit's check is one request to the archive.
 ADD_GAP = 5.0
 # How many times one reference is tried while its source answers "not now"
 # (registry.Later), and the pause before the n-th retry is n times the gap.
 # Retried right away rather than after the rest of the list: Reddit's throttle
-# refused every other check of a pasted list, and the turn right after a
-# refusal is the one it answers. A wait Reddit named replaces the pause when it
-# is the longer one; Reddit's own spacing is its check's business — it queues
-# for its turn (reddit.PROBE_PATIENCE) rather than come back with "not now".
+# refused every other check of a pasted list when subreddits were checked on
+# Reddit itself, and the Arctic Shift archive answers a busy moment with a 422
+# that is gone in seconds. A wait the source named replaces the pause when it
+# is the longer one.
 ADD_TRIES = 3
 ADD_RETRY_GAP = 30.0
 # References per message of a long /add's report. A list of a hundred
-# subreddits takes hours, and a deploy in the middle of it would otherwise
+# references takes minutes, and a deploy in the middle of it would otherwise
 # take the whole report with it.
 ADD_REPORT_EVERY = 10
 # A single /add that has not answered in this many seconds says it is still at
-# it: a Reddit check can queue for minutes behind a poll turning its pages.
+# it: a check that was told "not now" waits half a minute before it asks again.
 ADD_NOTE_AFTER = 15.0
 
 

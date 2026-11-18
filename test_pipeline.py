@@ -52,7 +52,7 @@ from src.tgparser.sources.hn import threads as hn_threads  # noqa: E402, F401
 from src.tgparser.sources.mail import adapter as mail  # noqa: E402, F401
 from src.tgparser.sources.mail import store as mail_store  # noqa: E402
 from src.tgparser.sources.reddit import adapter as reddit  # noqa: E402
-from src.tgparser.sources.reddit import rss  # noqa: E402, F401
+from src.tgparser.sources.reddit import arctic  # noqa: E402, F401
 from src.tgparser.sources.reddit import store as reddit_store  # noqa: E402
 from src.tgparser.sources.telegram import adapter as reader  # noqa: E402, F401
 from src.tgparser.sources.telegram import store as tg_store  # noqa: E402

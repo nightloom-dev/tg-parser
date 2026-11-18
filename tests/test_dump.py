@@ -9,9 +9,11 @@ import json
 import pathlib
 import sqlite3
 import time
-from datetime import UTC, datetime
 
 from src.tgparser.core.models import Post
+from src.tgparser.sources.reddit import adapter as rd
+from src.tgparser.sources.reddit import arctic
+from tests.helpers import archived, patched
 
 
 def test_the_dump_tells_a_lost_post_from_one_the_bot_read():
@@ -107,11 +109,12 @@ def test_the_dump_tells_a_lost_post_from_one_the_bot_read():
         imaplib.IMAP4_SSL, mail.examine, mail.USER, mail.PASSWORD = saved
 
 
-def test_the_dump_reads_every_subreddit_back_a_week_under_the_floor():
-    """Reddit serves a listing a thousand entries deep, and two hundred
-    subreddits in one URL are hours of it: the check reads them in groups, and
-    a group that hits the floor before the week is split until every one
-    reaches it. A post of the week nobody read is missed, whichever it was."""
+def test_the_dump_reads_every_subreddit_back_a_week_out_of_the_archive():
+    """Every subreddit read a week back out of the archive the bot reads, a
+    hundred posts a page. A post of the week nobody read is missed, one
+    written since the bot last read its subreddit unread, and a hidden one says
+    why. A subreddit the archive failed is left for the next run with the same
+    -o, which reads it alone; one cut short by --reddit-pages is said to be."""
     import importlib.util
     import tempfile
     import types
@@ -120,19 +123,19 @@ def test_the_dump_reads_every_subreddit_back_a_week_under_the_floor():
         "dump_all", pathlib.Path(__file__).parent.parent / "scripts" / "dump_all.py")
     dump = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(dump)
-    from src.tgparser.sources.reddit import adapter as rd
-    from src.tgparser.sources.reddit import rss
 
     now = int(time.time())
     # Two busy subreddits, a post every 12 minutes for 8 days, and ten quiet ones.
     names = ["a1", "a2"] + [f"q{i}" for i in range(10)]
     posts = {name: [now - k * (720 if name.startswith("a") else 86400 // 2)
                     for k in range(960 if name.startswith("a") else 16)] for name in names}
-    asked = []
+    held = {("q0", 3)}
+    asked: list[tuple[str, int]] = []
+    failing: list[str] = []
 
-    class Listing:
-        def __init__(self, subs, **kw):
-            self.subreddits = tuple(subs)
+    class Archive:
+        def __init__(self, **kw):
+            pass
 
         async def __aenter__(self):
             return self
@@ -140,41 +143,77 @@ def test_the_dump_reads_every_subreddit_back_a_week_under_the_floor():
         async def __aexit__(self, *exc):
             pass
 
-        async def entries(self, after=""):
-            asked.append(len(self.subreddits))
-            rows = sorted(((at, f"t3_{name}{k}", name) for name in self.subreddits
-                           for k, at in enumerate(posts[name])), reverse=True)[:1000]
-            ids = [row[1] for row in rows]
-            start = ids.index(after) + 1 if after else 0
-            return [{"id": i, "title": "t", "body": "b", "subreddit": name,
-                     "created_utc": datetime.fromtimestamp(at, UTC).isoformat(),
-                     "author": "/u/x", "permalink": f"/r/{name}/comments/{i[3:]}/"}
-                    for at, i, name in rows[start:start + 100]]
+        async def posts(self, sub, after, limit=100):
+            asked.append((sub, after))
+            if sub in failing:
+                failing.remove(sub)
+                raise arctic.ArchiveError("HTTP 422: Timeout", kind="busy", status=422)
+            rows = sorted((at, k) for k, at in enumerate(posts[sub]) if at > after)[:limit]
+            return [arctic.row(archived(f"{sub}{k}", sub, at,
+                                        removed="reddit" if (sub, k) in held else None))
+                    for at, k in rows]
 
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.execute("CREATE TABLE reddit_subs (name TEXT, added_at INT)")
     db.executemany("INSERT INTO reddit_subs VALUES (?, ?)", [(n, now - 30 * 86400) for n in names])
-    db.execute("CREATE TABLE seen (source TEXT, external_id TEXT, at INT)")
+    db.execute("CREATE TABLE reddit_cursor (name TEXT, at INT)")
+    # a1 read up to two hours ago; the rest have no cursor yet, and start where
+    # the Atom reader stopped ten minutes ago.
+    db.execute("INSERT INTO reddit_cursor VALUES ('a1', ?)", (now - 7200,))
     db.execute("CREATE TABLE reddit_read (id INT, at INT)")
     db.execute("INSERT INTO reddit_read VALUES (1, ?)", (now - 600,))
-    # The bot read everything but one busy post four days ago.
+    # The bot read everything but one busy post four days ago, and the newest
+    # two hours of a1.
+    unread = {k for k, at in enumerate(posts["a1"]) if at >= now - 7200 - rd.LOOKBACK}
     known = dump.Known(seen={f"reddit:{n}": {f"{n}{k}" for k in range(len(posts[n]))
-                                             if (n, k) != ("a2", 480)} for n in names},
+                                             if (n, k) != ("a2", 480)
+                                             and not (n == "a1" and k in unread)}
+                             for n in names},
                        horizon=now - 6 * 86400, made=now)
-    saved = rss.Reddit, rd.REQUEST_GAP, dump.GROUP_POSTS
-    # Every subreddit packed into one group, as a bot with no claims would guess.
-    rss.Reddit, rd.REQUEST_GAP, dump.GROUP_POSTS = Listing, 0, 10**6
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            args = types.SimpleNamespace(days=7, reddit_pages=15, reddit_sub=None)
-            with contextlib.redirect_stdout(None):
-                report = asyncio.run(dump._reddit(known, db, args, pathlib.Path(tmp)))
-            rows = [json.loads(line) for line in open(f"{tmp}/reddit.jsonl")]
-    finally:
-        rss.Reddit, rd.REQUEST_GAP, dump.GROUP_POSTS = saved
-    week = sum(at >= now - 7 * 86400 for times in posts.values() for at in times)
-    assert len(rows) == week and report["incomplete"] == [], report
-    missed = [r for r in rows if r["prod"] == "missed"]
-    assert [r["external_id"] for r in missed] == ["a2480"], missed
-    assert max(asked) == len(names) and min(asked) == 1, "split down to the busy ones alone"
+
+    def run(tmp, **more):
+        args = types.SimpleNamespace(**{"days": 7, "reddit_pages": 15, "reddit_sub": None,
+                                        **more})
+        with contextlib.redirect_stdout(None):
+            report = asyncio.run(dump._reddit(known, db, args, pathlib.Path(tmp)))
+        return report, [json.loads(line) for line in open(f"{tmp}/reddit.jsonl")]
+
+    with patched(arctic, "Archive", Archive), tempfile.TemporaryDirectory() as tmp:
+        failing.append("q5")
+        report, rows = run(tmp)
+        assert report["incomplete"] == [{"sub": "q5", "stopped": "error: HTTP 422: Timeout"}]
+        assert not any(r["source"] == "reddit:q5" for r in rows)
+        asked.clear()
+        report, rows = run(tmp)
+        assert {sub for sub, _ in asked} == {"q5"}, "the rest were read the first time"
+        assert report["incomplete"] == [] and report["subreddits"] == len(names), report
+        assert asked[0] == ("q5", now - 7 * 86400 - 1)
+
+        week = sum(at >= now - 7 * 86400 for times in posts.values() for at in times)
+        assert len(rows) == week == report["posts"], (len(rows), week, report)
+        assert len({(r["source"], r["external_id"]) for r in rows}) == week, "each one once"
+        by = {r["external_id"]: r for r in rows}
+        assert [r["external_id"] for r in rows if r["prod"] == "missed"] == ["a2480"]
+        assert {r["external_id"] for r in rows if r["prod"] == "unread"} == \
+            {f"a1{k}" for k in unread}
+        assert by["q03"]["hidden"] == "reddit" and by["q04"]["hidden"] is None
+
+    with patched(arctic, "Archive", Archive), tempfile.TemporaryDirectory() as tmp:
+        failing.append("q1")
+        report, rows = run(tmp, reddit_pages=2, reddit_sub=["r/a1", "r/q1"])
+        assert report["subreddits"] == 2 and len(rows) == 199, \
+            "two pages, the second from the second of the first one's last post"
+        cut = {"sub": "a1", "stopped": "pages", "pages": 2}
+        assert report["incomplete"] == [cut, {"sub": "q1", "stopped": "error: HTTP 422: Timeout"}]
+        # Resumed a day later: the same window, and a1 still said to be cut short.
+        known.made += 86400
+        # A run that stopped after a1's rows and before it was marked done.
+        done = pathlib.Path(tmp) / "reddit-done.json"
+        done.write_text(json.dumps(dict(json.loads(done.read_text()), done=[])))
+        report, rows = run(tmp, reddit_pages=2, reddit_sub=["r/a1", "r/q1"])
+        assert report["incomplete"] == [cut], report
+        assert report["since"] == now - 7 * 86400
+        quiet = sum(at >= now - 7 * 86400 for at in posts["q1"])
+        assert len(rows) == report["posts"] == 199 + quiet, "each row once, read twice or not"
+        known.made -= 86400
