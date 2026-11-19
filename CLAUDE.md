@@ -34,6 +34,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `scripts/eval.py`, `evals/` | [operations.md](docs/operations.md#testing-the-gates) |
 | `scripts/replay.py`, `scripts/capture.py`, `scripts/dump_all.py` | [the journal](docs/operations.md#the-journal), and the doc of the source replayed |
 | `test_pipeline.py`, `tests/` | [operations.md](docs/operations.md#tests) |
+| `tests/test_ux.py`, `scripts/screens.py` | [operations.md](docs/operations.md#the-screens-all-of-them), [bot.md](docs/bot.md) |
 
 ## Commands
 

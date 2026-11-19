@@ -275,3 +275,24 @@ in-memory database.
 
 GitHub Actions runs it on every push and pull request (`.github/workflows/test.yml`);
 the deploy runs it again on the VPS before it restarts anything.
+
+### The screens, all of them
+
+`tests/test_ux.py` holds every screen to the same bar at once. Its `walk()`
+is one long session with the bot through the real dispatcher, in a scratch
+database of its own: a new user's setup by the longest path and the shortest,
+the odd turns (a tap with nothing chosen, an old button, a command before
+setup), every part of `/settings`, the commands, a card of every kind and its
+buttons, `/me`, and what the owner reads about the users. Everything shown —
+a message, its buttons row by row, the answer to a tap — is one `Shot`, and
+the checks read the list, so a rule holds for a screen nobody wrote a check
+for. A new screen or command is added to the walk.
+
+```bash
+uv run python scripts/screens.py -o screens.md   # the same walk, written out to read
+```
+
+The checks cannot tell whether a screen reads well; a person can. Read the
+file before and after a change to a text, a button or a screen. It needs no
+secrets and sends nothing: a placeholder token and its own database, forced
+whatever `.env` says.
