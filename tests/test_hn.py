@@ -568,6 +568,26 @@ def test_hn_a_sink_that_breaks_leaves_nothing_unread():
             "the rest arrive with the next poll, and the first is not sent twice"
 
 
+def test_hn_a_stop_longer_than_max_age_is_counted_and_alerted():
+    """Off for longer than HN_MAX_AGE — by /off, or down — the comments of
+    the start of the stop are older than anything read as new, and no read
+    reaches them. Said once, not taken for a quiet week."""
+    sid = 91000351
+    api = FakeAlgolia({"freelancer": [hn_story(sid)]}, [])
+    source = hn.HNSource()
+    today = store.day()
+    before = store.platform_stats(today, today).get(hn.NAME, {}).get("gap", 0)
+    with hn_reading("freelancer"), hn_alerts() as sent:
+        asyncio.run(source._poll(api, pipeline.sink))
+        assert sent == [], "a first read has nothing behind it"
+        source._asked[sid] -= hn.MAX_AGE  # the reader stopped that long
+        asyncio.run(source._poll(api, pipeline.sink))
+        asyncio.run(source._poll(api, pipeline.sink))
+    assert len(sent) == 1 and "пропущены комментарии" in sent[0], sent
+    assert store.platform_stats(today, today)[hn.NAME]["gap"] == before + 1
+    assert any("пропусков в чтении" in line for line in source.vitals())
+
+
 def test_hn_one_broken_search_does_not_stop_the_others():
     sid_hiring, sid_free = 91000401, 91000402
     hiring = hn_story(sid_hiring, thread="Ask HN: Who is hiring?")

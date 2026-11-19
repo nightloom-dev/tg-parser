@@ -380,6 +380,13 @@ async def _run_while_on(source: Source, sink: Sink, switched: asyncio.Event) -> 
             finally:
                 woken.cancel()
             if run.done():
+                if run.cancelled():
+                    # Not by us: a cancellation the source's own code let out
+                    # (Telethon cancels its pending requests when its
+                    # connection drops). Raised as it is, it would read as the
+                    # supervisor's own and end it without a word; it is a
+                    # crash like any other.
+                    raise RuntimeError("the run was cancelled from inside the source")
                 run.result()
                 return False
     finally:
@@ -397,6 +404,19 @@ async def _run_while_on(source: Source, sink: Sink, switched: asyncio.Event) -> 
             # A run that crashed just as the process was told to stop: read,
             # so that asyncio does not report it as never retrieved.
             run.exception()
+
+
+async def _backoff(name: str, switched: asyncio.Event, delay: float) -> bool:
+    """Wait `delay` before a restart; True when the source is switched off
+    in the meantime, which ends the wait at once."""
+    switched.clear()
+    if not is_on(name):
+        return True
+    try:
+        await asyncio.wait_for(switched.wait(), delay)
+    except TimeoutError:
+        return False
+    return True
 
 
 async def supervise(source: Source, sink: Sink) -> None:
@@ -447,5 +467,11 @@ async def supervise(source: Source, sink: Sink) -> None:
             state["fails"] += 1
         await _alert_crash(source.name, state)
         log.info("restarting source %s in %.0fs", source.name, delay)
-        await asyncio.sleep(delay)
+        if await _backoff(source.name, switched, delay):
+            # Switched off meanwhile, and perhaps on again before this looked:
+            # /off and /on do not wait out a crash's backoff, and what follows
+            # them is a clean slate, as after any /on.
+            delay = RESTART_MIN
+            state.update(fails=0, error=None, alerted_at=None)
+            continue
         delay = min(delay * 2, RESTART_MAX)

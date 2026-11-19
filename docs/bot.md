@@ -507,9 +507,11 @@ had the posts. That is not a crash: nothing is counted under restarts and
 nobody is alerted. While it is off nothing starts it, and a source switched
 off before a restart is not started by it. `/on` starts it again from its
 cursors, as after a restart: it reads what was posted meanwhile as far as
-the platform gives it — Telegram from each chat's cursor, the mailbox from
-its uid, Reddit, HN and the boards within their `*_MAX_AGE`, and Reddit
-alerts a gap past it as it does after an outage.
+the platform gives it — Telegram from each chat's cursor (a live chat in
+full before its updates are taken), the mailbox from its uid, Reddit, HN and
+the boards within their `*_MAX_AGE`; Reddit and HN count and alert what is
+past it, as after an outage. A switch during a crash's backoff ends the wait
+at once.
 
 Everything else stays: the feeds in `/list` (headed «⏸ выключен»), their
 numbers in `/stats`, and what was read before `/off`, which still goes

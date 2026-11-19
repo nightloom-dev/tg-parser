@@ -285,6 +285,107 @@ def test_a_source_switched_off_stops_at_once_and_waits_for_on():
         quiet.setLevel(level)
 
 
+def test_a_source_that_cancels_itself_is_a_crash_not_the_end():
+    """A cancellation let out of the source's own code — Telethon cancels its
+    pending requests when its connection drops — used to read as the
+    supervisor's own and end it without a word: the platform never read
+    again, nobody told. It is a crash, restarted and counted."""
+    runs = []
+
+    class Selfish:
+        name = "selfish"
+
+        async def run(self, sink):
+            runs.append(1)
+            raise asyncio.CancelledError
+
+    async def go():
+        task = asyncio.create_task(registry.supervise(Selfish(), None))
+        for _ in range(500):
+            if len(runs) >= 3:
+                break
+            await asyncio.sleep(0.001)
+        assert not task.done(), "the supervisor is still there"
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    quiet = logging.getLogger("src.tgparser.core.registry")
+    saved = (quiet.level, registry.RESTART_MIN, registry.RESTART_MAX, notify.alert,
+             dict(registry.health))
+    quiet.setLevel(logging.CRITICAL)
+    registry.RESTART_MIN = registry.RESTART_MAX = 0.0
+
+    async def catch(text):
+        pass
+
+    notify.alert = catch
+    try:
+        asyncio.run(go())
+        state = dict(registry.health["selfish"])
+    finally:
+        (level, registry.RESTART_MIN, registry.RESTART_MAX, notify.alert, health) = saved
+        quiet.setLevel(level)
+        registry.health.clear()
+        registry.health.update(health)
+    assert len(runs) >= 3 and state["restarts"] >= 2 and "cancelled" in state["error"], state
+
+
+def test_off_and_on_do_not_wait_out_a_crash_s_backoff():
+    """A source that crashed waits before its restart, up to five minutes.
+    /off during that wait stops it at once, and /on starts it at once, from
+    a clean slate: no crash before the /off is held against it."""
+    runs = []
+
+    class Shaky:
+        name = "shaky"
+
+        async def run(self, sink):
+            runs.append(1)
+            if len(runs) == 1:
+                raise RuntimeError("first try fails")
+            while True:
+                await asyncio.sleep(0.01)
+
+    async def until(what):
+        for _ in range(500):
+            if what():
+                return
+            await asyncio.sleep(0.002)
+        raise AssertionError(f"never came: {runs}, {registry.health.get('shaky')}")
+
+    async def go():
+        task = asyncio.create_task(registry.supervise(Shaky(), None))
+        await until(lambda: registry.health.get("shaky", {}).get("fails") == 1)
+        registry.switch("shaky", on=False, by=7)
+        await asyncio.sleep(0.01)
+        assert registry.health["shaky"]["fails"] == 0, "the switch ended the wait"
+        registry.switch("shaky", on=True, by=7)
+        await until(lambda: len(runs) == 2)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    quiet = logging.getLogger("src.tgparser.core.registry")
+    saved = (quiet.level, registry.RESTART_MIN, notify.alert, dict(registry.health))
+    quiet.setLevel(logging.CRITICAL)
+    registry.RESTART_MIN = 300.0
+
+    async def catch(text):
+        pass
+
+    notify.alert = catch
+    try:
+        asyncio.run(go())
+    finally:
+        (level, registry.RESTART_MIN, notify.alert, health) = saved
+        quiet.setLevel(level)
+        registry.health.clear()
+        registry.health.update(health)
+        registry.switch("shaky", on=True)
+    assert len(runs) == 2, "started again at /on, not five minutes later"
+
+
 def test_add_to_a_switched_off_source_says_it_is_off():
     """A subreddit added while Reddit is off is added, and read only after
     /on: said under the answer, where it would otherwise be missed."""

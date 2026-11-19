@@ -25,9 +25,11 @@ One package per platform. What a source owes the core, field by field, is in
   numbers with `store.bump_platform`. `registry.supervise` restarts a source
   that raises, with backoff, and nothing else goes down with it.
 - `run` is cancelled by `/off` as well as by the process stopping, and `/on`
-  calls it again in the same process: on cancellation close what it opened
-  (a connection, a client, a thread's hold on one), so the next run starts
-  clean and nothing reads on while the platform is off.
+  calls it again in the same process: however it ends, cancelled or crashed,
+  close what it opened (a connection, a client, a thread's hold on one), so
+  the next run starts clean and nothing reads on while the platform is off.
+  A source that reads past what it can reach after a long stop counts and
+  alerts what it skipped, as Reddit and HN do.
 
 ## Rules
 

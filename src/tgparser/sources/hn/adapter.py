@@ -275,6 +275,8 @@ class HNSource:
         warnings = [f"⚠️ неудачных опросов: {ops.get('poll_fail', 0)}"
                     + (f" ({html.escape(errors)})" if errors else "")
                     ] if ops.get("poll_fail") or errors else []
+        if ops.get("gap"):
+            warnings.append(f"⚠️ пропусков в чтении: {ops['gap']}")
         return [*warnings, "треды: " + html.escape(" · ".join(found)),
                 f"сегодня: опросов {ops.get('poll', 0)} · новых постов {ops.get('fresh', 0)}"]
 
@@ -360,14 +362,38 @@ class HNSource:
         # answer unread, and the next read has to start where this one did.
         # Whatever did get through is dropped by the claim ledger. Same for the
         # heartbeat — a cycle is clean once its posts are handed over.
+        unread = [self._asked[sid] - OVERLAP for sid in reading
+                  if sid in self._asked and self._asked[sid] - OVERLAP < now - MAX_AGE]
         for sid in reading:
             self._asked[sid] = now
+        if unread:
+            await self._lost(min(unread), now - MAX_AGE)
         registry.beat(NAME)
         store.bump_platform(NAME, "fetched", len(hits))
         if fresh:
             store.bump_platform(NAME, "fresh", fresh)
             log.info("%d new of %d fetched", fresh, len(hits))
         await self._check_missing(now)
+
+    async def _lost(self, since: int, until: int) -> None:
+        """A stretch of comments no read will reach: the reader was stopped —
+        by /off, or a source down that long — for longer than MAX_AGE, past
+        which nothing is read as new. Counted, logged and alerted, once: the
+        stretch is gone either way, and nobody must take it for a quiet week."""
+        store.bump_platform(NAME, "gap")
+        log.error("comments written %s to %s are older than HN_MAX_AGE now and not read",
+                  _moment(since), _moment(until))
+        try:
+            await notify.alert(
+                "⚠️ <b>Hacker News: пропущены комментарии</b>\n"
+                f"Написанные с {_moment(since)} по {_moment(until)} UTC не прочитаны:"
+                f" источник не читался дольше HN_MAX_AGE ({MAX_AGE // 3600} ч),"
+                " а старше этого комментарии не считаются новыми."
+            )
+        except Exception:
+            # Counted and logged already; an alert that cannot be sent must
+            # not cost the poll that noticed.
+            log.exception("could not alert about the comments not read")
 
     async def _find(self, api: Algolia, now: int) -> None:
         """This month's threads and last month's, for everything HN_THREADS names.
@@ -435,6 +461,10 @@ class HNSource:
                 # The warning is already in the log; an alert that cannot be
                 # sent must not cost the poll that noticed.
                 log.exception("could not alert about the missing thread")
+
+
+def _moment(at: int) -> str:
+    return datetime.fromtimestamp(at, UTC).strftime("%d.%m %H:%M")
 
 
 def build() -> HNSource:

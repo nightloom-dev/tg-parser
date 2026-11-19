@@ -41,6 +41,9 @@ API_HASH = os.environ.get("TG_API_HASH", "")
 SESSION = os.environ.get("TG_SESSION", "")
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "75"))
 SWEEP_INTERVAL = int(os.environ.get("SWEEP_INTERVAL", "180"))
+# Between the pages of a live chat's backlog (_backlog), as between the
+# chats of a sweep: a long one is many requests in a row.
+BACKLOG_PAUSE = 1.0
 # Mass-joining in a short window is the classic spam signature. Sources that
 # are publicly readable never count against this — they are not joined.
 MAX_JOINS_PER_DAY = int(os.environ.get("MAX_JOINS_PER_DAY", "3"))
@@ -144,6 +147,9 @@ class TelegramSource:
         self._context: dict[int, deque[str]] = defaultdict(
             lambda: deque(maxlen=cfg.context_size + 1)
         )
+        # The live chats not yet read up to now in this run (_backlog): their
+        # updates wait until they are, see _on_new.
+        self._behind: set[int] = set()
 
     # --- lifecycle ----------------------------------------------------------
 
@@ -174,6 +180,8 @@ class TelegramSource:
 
     async def run(self, sink: Sink) -> None:
         self._sink = sink
+        # Before start(): its updates may come the moment it connects.
+        self._behind = {row["tg_id"] for row in tg_store.list_sources() if row["mode"] == "live"}
         client = self.client
         try:
             await client.start()
@@ -191,16 +199,18 @@ class TelegramSource:
             # connection.
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._until_disconnected())
+                group.create_task(self._backlog())
                 group.create_task(self._poll_loop())
                 group.create_task(self._sweep_loop())
-        except asyncio.CancelledError:
-            # Cancelled is switched off with /off, or the process stopping.
-            # Left connected, the client would go on taking the live chats'
-            # updates into the sink of a reader that is off; disconnected, the
-            # next run's start() connects it again, and the sweep reads what
-            # was posted meanwhile from each chat's cursor.
+        finally:
+            # However the run ends: cancelled by /off or by the process
+            # stopping, or crashed. Left connected, the client would go on
+            # taking the live chats' updates into the sink — of a reader that
+            # is off, or that waits out a crash's backoff and may be switched
+            # off meanwhile. Disconnected, the next run's start() connects it
+            # again, and _backlog reads what was posted meanwhile from each
+            # chat's cursor.
             await self._disconnect()
-            raise
 
     async def _disconnect(self) -> None:
         """Close the connection on the way out, without holding the way out up."""
@@ -365,6 +375,42 @@ class TelegramSource:
                 log.info("poll: %d new of %d read across %d chat(s)",
                          fresh, read, len(sources))
 
+    async def _backlog(self) -> None:
+        """Each live chat read from its cursor up to now, before its updates
+        are taken: what was posted while the reader was stopped — by /off, a
+        restart or a crash — is read in full, a page at a time, rather than
+        jumped over by the first update after it, which would move the
+        cursor past it for good. Until a chat is done, its updates wait
+        (_on_new); the history they are in is read here anyway."""
+        for tg_id in sorted(self._behind):
+            read = 0
+            # Until a page reads nothing: one that stops short may have been
+            # cut by a flood wait, not by the end of the history.
+            while (source := self._live(tg_id)) is not None:
+                got, _ = await self._catch_up(source)
+                read += got
+                if not got:
+                    break
+                await asyncio.sleep(BACKLOG_PAUSE)
+            # Its updates are taken from here on. The cursor is read first and
+            # nothing is awaited before the read starts, so what came while
+            # they waited is read from where the backlog ended, whatever an
+            # update moves the cursor to meanwhile.
+            source = self._live(tg_id)
+            self._behind.discard(tg_id)
+            if source is not None:
+                read += (await self._catch_up(source))[0]
+            if read:
+                log.info("backlog: %d message(s) of %s read since the reader stopped",
+                         read, source["title"] if source is not None else tg_id)
+        registry.beat(NAME)
+
+    @staticmethod
+    def _live(tg_id: int) -> sqlite3.Row | None:
+        """The live chat's row as it stands, or None once it is not one."""
+        return next((row for row in tg_store.list_sources()
+                     if row["tg_id"] == tg_id and row["mode"] == "live"), None)
+
     async def _sweep_loop(self) -> None:
         """Safety net for live sources: covers restarts, drops and missed updates."""
         while True:
@@ -389,6 +435,12 @@ class TelegramSource:
             return  # handler fired before run(); nothing to hand the message to
         for source in tg_store.list_sources():
             if source["tg_id"] == event.chat_id and source["mode"] == "live":
+                if source["tg_id"] in self._behind:
+                    # Not read up to now yet in this run: taken now, this
+                    # message would move the cursor past everything posted
+                    # while the reader was stopped. _backlog reads it with
+                    # the rest.
+                    return
                 await self._offer(source, event.message)
                 return
 

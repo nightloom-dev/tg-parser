@@ -46,16 +46,20 @@ suite asserts that nothing under `core/` imports a platform SDK.
 Each source runs under `registry.supervise`, which restarts it on its own with
 backoff from 5s to 5 min. An expired Telegram session or a Reddit outage takes
 down that adapter and nothing else — before, any unhandled exception killed the
-process and `Restart=always` was the retry loop.
+process and `Restart=always` was the retry loop. A cancellation the source's
+own code lets out — Telethon cancels its pending requests when its connection
+drops — is a crash too: taken for the supervisor's own, it ended the
+supervisor without a word, and the platform was never read again.
 
 The supervisor also follows the source's switch: `/off <name>` in the bot
 cancels its `run` and keeps it stopped, through restarts, until `/on <name>`
 ([Switching a platform off](bot.md#switching-a-platform-off)). So `run` is
 cancelled in two cases, `/off` and the process stopping, and both must leave
 the source able to start again in the same process: close what it opened —
-the Telegram reader disconnects its client, the mailbox's IMAP thread holds
-its lock until its request is done — and move no cursor past a post the sink
-does not have.
+the Telegram reader disconnects its client however its run ends, a crash
+included, the mailbox's IMAP thread holds its lock until its request is done —
+and move no cursor past a post the sink does not have. `/off` or `/on` during
+a crash's backoff ends the wait at once, and `/on` starts from a clean slate.
 
 ## Reading modes (Telegram)
 
@@ -70,7 +74,11 @@ does not have.
 A chat is probed when added. Publicly readable chats are polled on a timer
 and the account never joins them (`🕓`). Chats that require membership are
 joined and consumed from the live update stream (`⚡`), with a periodic sweep
-covering disconnects. Private invite links are always `⚡` and count against
+covering disconnects. Each time the reader starts — the process, a restart
+after a crash, `/on` — every `⚡` chat is first read from its cursor up to
+now, a page at a time, and its updates wait until it is: the first update
+after a stop used to move the cursor past everything posted meanwhile, which
+the sweep, reading from the cursor, then never reached. Private invite links are always `⚡` and count against
 `MAX_JOINS_PER_DAY`; if the account is already a member, no join happens and
 the quota is untouched.
 
