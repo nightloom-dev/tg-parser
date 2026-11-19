@@ -198,6 +198,8 @@ def test_what_a_card_counts_as_for_its_user():
     assert match.counted(_settings(niches={"video": users.ALL}),
                          _post(tier="v", section="vacancy", niches={"dev": []}), "pitched") \
         == ["pitched", "pitched:vacancy", "pitched:niche:dev"]
+    assert match.counted(_settings(), _post(), "cards", "reddit")[-1] == "cards:src:reddit", \
+        "and where it came from, when the bot names it"
 
 
 def test_each_new_order_reaches_exactly_the_users_it_matches():

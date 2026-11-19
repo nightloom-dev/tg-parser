@@ -77,14 +77,41 @@ The outbox is counted there too, read by `store.delivery_stats` and shown in
 gets it — blocked the bot, paused, stopped, banned — or its order is gone.
 
 Each user's own numbers are kept apart, in `user_days` (user, day, kind),
-never pruned: `cards`, `cards:<section>` and `cards:niche:<niche>` for every
-card delivered to them, `pitched`, `pitched:<section>` and
-`pitched:niche:<niche>` for every «Отписал» they pressed, on the day of the
-tap, and `used`, 1 on a day they wrote to the bot or tapped a button. A card
-counts under the post's niches that are the user's own, or all of the post's
-when none are. `store.user_numbers` reads one user's — `/me` shows the last 7
-and 30 days of them, `/user` the same to an admin — and
-`store.all_user_numbers` everyone's together, for the product block below.
+never pruned: `cards`, `cards:<section>`, `cards:niche:<niche>` and
+`cards:src:<place>` for every card delivered to them, `pitched` the same four
+ways for every «Отписал» they pressed, on the day of the tap, and `used`, 1
+on a day they wrote to the bot or tapped a button. A card counts under the
+post's niches that are the user's own, or all of the post's when none are.
+The place is where the post came from, as a user would say it
+(`telegram._place`, named in `texts.PLACES`): `telegram`, `reddit`, `hn`,
+`linkedin` for a LinkedIn alert, `mail` for a forum's letters («Форумы») —
+counted since it was added, so older days have the cards and no places.
+`store.user_numbers` reads one user's, and `store.all_user_numbers`
+everyone's together, for the product block below.
+
+**`/me`** (`account.own_numbers`, `texts.me_html`) shows a user theirs — and
+`/user` the same to an admin:
+
+* today and «За всё время» in a line each — the cards and the «Отписал»,
+  with the share marked when there is one to speak of (a mark counts on the
+  day of the tap, so a range can hold more marks than cards, and then no
+  share is said);
+* the last 7 and 30 days, today included, each with the cards by section —
+  and the marks of each, «📝 Заказы 18 (📨 4)» — by niche and by place;
+* a range that says no more than the one before it is left out: the month of
+  someone who came this week, «За всё время» of someone who came this month;
+* **what their filters kept from them** over the last 7 days
+  (`texts.KEPT_DAYS`): of the posts in their sections and niches, how many
+  each filter of their own turned away — the budget, «бюджет не указан», the
+  salary, «зарплата не указана», the work format, the country or currency —
+  each post once, under the first it fails (`match.why_not`). It is counted
+  when asked, off the orders still kept, and nowhere written down: a row per
+  user per post would be the one cost in the product that grows with users
+  times posts. So it reaches as far back as the orders do and no further, and
+  says nothing when nothing was kept back.
+
+It is a screen of the settings (`u:e:go:me`): «⚙️ Настройки» under it opens
+the menu in place, and the menu's «📊 Статистика» brings it back.
 `store.user_counts` reads the `users` table and `user_days` together: who
 there is and in which state now, and over a range of days who joined, who
 was active (a card or `used`) and who got a card.

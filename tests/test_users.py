@@ -27,6 +27,7 @@ from tests.helpers import (
     MATCHED,
     Phone,
     card_readers,
+    everything,
     flush,
     forget_users,
     nobody,
@@ -697,13 +698,13 @@ def test_every_screen_fits_telegram_and_never_dead_ends():
         sections=list(facts.SECTIONS),
         niches={n.key: [s.key for s in n.subs] for n in catalog.CATALOG}))
     walk = ["hi", "sec", "nic", *(f"sub.{n.key}" for n in catalog.CATALOG), "bud", "sal", "fmt",
-            "mkt", "sum", "menu"]
+            "mkt", "sum", "menu", "me"]
     for set_up_ in (False, True):
         user.set_up = set_up_
         for mode in (account.WIZARD, account.EDIT):
             for screen in walk + ["done"]:
                 if (screen in ("hi", "sum") and mode == account.EDIT) or \
-                        (screen == "menu" and mode == account.WIZARD):
+                        (screen in ("menu", "me") and mode == account.WIZARD):
                     continue
                 text, markup = account.render(user, mode, screen)
                 buttons = [b for row in markup.inline_keyboard for b in row]
@@ -712,7 +713,7 @@ def test_every_screen_fits_telegram_and_never_dead_ends():
                     assert len(b.callback_data.encode()) <= 64, b.callback_data
                     assert len(b.text) <= 40, b.text
                 assert "tier" not in text and "payload" not in text
-                first = screen in ("hi", "done") or (screen == "menu" and set_up_)
+                first = screen in ("hi", "done", "me") or (screen == "menu" and set_up_)
                 labels = [b.text for b in buttons]
                 if mode == account.EDIT and screen in ("sec", "bud", "sal", "fmt", "mkt"):
                     # A part of one screen: «Готово» back home, nothing to go
@@ -900,15 +901,16 @@ def test_help_says_what_the_bot_does_in_russian():
 # --- /me ---------------------------------------------------------------------
 
 def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
-    """The user's own numbers, as delivery and «Отписал» wrote them: cards by
-    section and niche, and the marks, for the last 7 and 30 days."""
+    """The user's own numbers, as delivery and «Отписал» wrote them: today and
+    in all in a line each, the week and the month by section — with its
+    marks — niche and place; a range that adds nothing is left out."""
     reader = 6190
     feed = "telegram:-1006190"
     label = {n.key: f"{n.icon} {n.label}" for n in catalog.CATALOG}
     dev = dict(MATCHED, title="Бот на aiogram", source=feed, niches={"dev": ["bots"]})
     both = dict(dev, title="Лендинг с дизайном", niches={"dev": [], "design": []})
     vacancy = dict(dev, title="Дизайнер в штат", tier="v", section="vacancy",
-                   niches={"design": []})
+                   niches={"design": []}, source="mail:li:42")
     phone = Phone(reader)
 
     def me() -> str:
@@ -917,8 +919,9 @@ def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
 
     try:
         assert texts.NOT_SET_UP in me(), "nothing to count before setup"
-        with card_readers(reader), patched(cfg, "dry_run", False):
-            assert "Карточек пока не было" in me()
+        with card_readers(reader), patched(cfg, "dry_run", False), \
+                patched(store, "orders_since", lambda at: []):
+            assert texts.ME_EMPTY in me() and phone.labels() == [texts.SETTINGS]
             orders = []
             for n, payload in enumerate((dev, both, vacancy)):
                 orders.append(store.insert_order(f"me fixture {n} {payload['title']}",
@@ -926,7 +929,21 @@ def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
                 asyncio.run(bot.deliver(orders[-1], payload, ["l"]))
             assert sorted(c for c, _, _ in flush() if c == reader) == [reader] * 3
             settings = store.user(reader).settings
-            assert store.mark(orders[1], reader, True, match.counted(settings, both, "pitched"))
+            assert store.mark(orders[1], reader, True,
+                              match.counted(settings, both, "pitched", "telegram"))
+
+            # A user of today: the week says what today cannot, and the month
+            # and «всё время» would only say the week again.
+            lines = me().split("\n")
+            assert lines[0] == texts.ME_HEAD
+            assert lines[2] == "<b>Сегодня:</b> 3 карточки · 📨 «Отписал»: 1 (33%)"
+            week = lines.index("<b>За 7 дней:</b> 3 карточки · 📨 «Отписал»: 1 (33%)")
+            assert lines[week + 1:] == [
+                "📝 Заказы 2 (📨 1) · 💼 Вакансии 1",
+                f"{label['dev']} 2 · {label['design']} 2",
+                "💬 Telegram 2 · 📬 LinkedIn 1",
+            ], lines
+
             # Older days, written as delivery would have: one 10 days ago, in
             # the month and not the week, and one 40 days ago, in neither.
             for ago, n in ((10, 5), (40, 100)):
@@ -935,27 +952,95 @@ def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
                     [(reader, store.day(-ago), kind, n)
                      for kind in ("cards", "cards:order", "cards:niche:video")])
             store.conn().commit()
-
             lines = me().split("\n")
-            week = lines.index("<b>За 7 дней:</b> 3 карточки · 📨 «Отписал»: 1")
-            assert lines[week + 1:week + 3] == [
-                "📝 Заказы 2 · 💼 Вакансии 1",
-                f"{label['dev']} 2 · {label['design']} 2",
-            ], lines
-            month = lines.index("<b>За 30 дней:</b> 8 карточек · 📨 «Отписал»: 1")
-            assert lines[month + 1:month + 3] == [
-                "📝 Заказы 7 · 💼 Вакансии 1",
+            month = lines.index("<b>За 30 дней:</b> 8 карточек · 📨 «Отписал»: 1 (12%)")
+            assert lines[month + 1:month + 4] == [
+                "📝 Заказы 7 (📨 1) · 💼 Вакансии 1",
                 f"{label['dev']} 2 · {label['design']} 2 · {label['video']} 5",
+                "💬 Telegram 2 · 📬 LinkedIn 1",
             ], lines
-            assert lines[0] == "📊 <b>Твоя лента</b>" and len("\n".join(lines)) < 600
+            assert lines[-1] == "<b>За всё время:</b> 108 карточек · 📨 «Отписал»: 1 (1%)", \
+                "everything since /start, in a line"
+            assert len("\n".join(lines)) < 700
 
             store.mark(orders[1], reader, False)
-            assert "«Отписал»: 0" in me(), "a mark taken back is taken off"
+            assert "«Отписал»: 0" in me() and "📨 1" not in me(), "a mark taken back is taken off"
+            # A mark of today on a card of another week: no share to speak of.
+            assert texts._marked(0, 1) == "📨 «Отписал»: 1" and "%" not in texts._marked(5, 0)
             store.set_flag(reader, "paused", True)
             assert "/resume" in me(), "and a paused feed says how to resume it"
+
+            # The numbers are a screen of the settings: a tap to the menu and back,
+            # in place.
+            edits = len(phone.edits)
+            phone.tap(texts.SETTINGS)
+            assert texts.MENU_HEAD in phone.text() and texts.STATS in phone.labels()
+            phone.tap(texts.STATS)
+            assert texts.ME_HEAD in phone.text() and len(phone.edits) == edits + 2
     finally:
         store.conn().execute("DELETE FROM user_days WHERE user_id = ?", (reader,))
         store.conn().execute("DELETE FROM marks WHERE user_id = ?", (reader,))
         store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
         store.conn().commit()
         forget_users(reader)
+
+
+def test_me_says_what_the_user_s_filters_kept_from_them():
+    """Of the posts of the last week in the user's sections and niches, how
+    many each of their own filters kept back — counted off the orders when
+    asked, each post once, under the first filter it fails."""
+    reader = 6191
+    mine = users.Settings(sections=["order", "vacancy"], niches={"dev": users.ALL},
+                          min_budget_usd=300, show_no_budget=False, min_salary_usd=2000,
+                          exclude_formats=["office"], exclude_countries=["RU"],
+                          exclude_currencies=["RUB"])
+    order = dict(MATCHED, budget_usd=500, currency="USD")
+    job = dict(MATCHED, tier="v", section="vacancy", budget_usd=3000, work_format="remote")
+    posts = [
+        order,                                             # theirs
+        dict(order, budget_usd=100),                       # budget
+        dict(order, budget_usd=50, country="RU"),          # budget, before the country
+        dict(order, budget_usd=None),                      # no_budget
+        dict(order, country="RU"),                         # country
+        dict(order, currency="RUB"),                       # currency
+        dict(job, budget_usd=1000),                        # salary
+        dict(job, work_format="office"),                   # format
+        dict(job, budget_usd=None),                        # theirs: shown without a salary
+        dict(order, niches={"design": []}, budget_usd=5),  # not their niche: nobody's filter
+        dict(order, tier="b", budget_usd=5),               # doubtful: goes to nobody anyway
+    ]
+    rows = [{"id": n, "payload": json.dumps(p)} for n, p in enumerate(posts)]
+    with nobody(reader), patched(store, "orders_since", lambda at: rows):
+        set_up(reader, mine)
+        user = store.user(reader)
+        _, kept = account.own_numbers(user)
+        assert kept == {"budget": 2, "no_budget": 1, "country": 1, "currency": 1,
+                        "salary": 1, "format": 1}, kept
+        phone = Phone(reader)
+        (answer,) = phone.send("/me")
+        lines = answer.split("\n")
+        head = lines.index("🔎 <b>За 7 дней фильтры скрыли 7 объявлений:</b>")
+        assert lines[head + 1:] == [
+            "💰 бюджет ниже $300 — 2", "💰 бюджет не указан — 1", "💵 зарплата ниже $2 000 — 1",
+            "🏠 формат работы — 1", "🌍 страна или валюта — 2",
+            "Смягчить фильтры — в настройках.",
+        ], lines
+        assert texts.ME_EMPTY in answer, "no card yet, and why is right under it"
+        assert phone.labels() == [texts.SETTINGS], "and the settings are a tap away"
+
+        # Nothing kept back, nothing said; and a plan without the filters
+        # keeps nothing back, whatever the settings say.
+        store.save_settings(reader, everything())
+        assert "🔎" not in phone.send("/me")[0]
+        store.save_settings(reader, mine)
+        with patched(users, "PLANS", dict(users.PLANS, lite=users.Allows(filters=False))):
+            store.set_plan(reader, "lite")
+            assert account.own_numbers(store.user(reader))[1] == {}
+
+    # Asked for how far back the orders are kept, and no further.
+    asked = []
+    with nobody(reader), patched(store, "orders_since", lambda at: asked.append(at) or []):
+        set_up(reader)
+        account.own_numbers(store.user(reader))
+    assert abs(asked[0] - (store.now() - texts.KEPT_DAYS * 86400)) < 5
+    assert texts.KEPT_DAYS * 86400 <= store.CLAIM_KEEP, "no further back than orders are kept"

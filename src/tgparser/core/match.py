@@ -136,11 +136,14 @@ def recipients(people: list[users.User], payload: dict) -> list[users.User]:
     return [u for u in people if wants(u, payload)]
 
 
-def counted(settings: users.Settings, payload: dict, what: str) -> list[str]:
+def counted(settings: users.Settings, payload: dict, what: str, place: str = "") -> list[str]:
     """What one card or one mark counts as in the user's own numbers
-    (store.user_days): `what` itself, `what:<section>`, and `what:niche:<key>`
+    (store.user_days): `what` itself, `what:<section>`, `what:niche:<key>`
     for each niche of the post that is one of the user's — every niche of the
     post when none is (an order from before niches, or a setting since
-    changed), so a card is never counted under no niche at all."""
+    changed), so a card is never counted under no niche at all — and
+    `what:src:<place>`, where it came from, when the caller names it: a
+    platform is the bot's to name, not this module's."""
     mine = [n for n in niches_of(payload) if n in settings.niches] or list(niches_of(payload))
-    return [what, f"{what}:{facts.section(payload)}", *(f"{what}:niche:{n}" for n in mine)]
+    return [what, f"{what}:{facts.section(payload)}", *(f"{what}:niche:{n}" for n in mine),
+            *([f"{what}:src:{place}"] if place else [])]

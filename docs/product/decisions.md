@@ -577,3 +577,25 @@ approved as written; what the plan left open was decided as it recommended.
 - **Users set up before this keep their feed as it was**: the new settings
   default to any salary, shown without one, every format. No migration: the
   settings are one JSON column.
+- **`/me` is a screen of the settings**, drawn in place: «⚙️ Настройки» under
+  the numbers, «📊 Статистика» in the menu. — It was a command and nothing
+  led to it or from it; a user who sees «бюджет скрыл 20» is one tap from
+  the budget.
+- **`/me` says today and «За всё время» in a line each, and breaks down the
+  week and the month**; a range that repeats the one before it is left out.
+  — Four full blocks were a screen of numbers nobody reads; a new user's
+  month is their week.
+- **The share marked is said beside the marks**, and each section carries its
+  own marks. — The vision's "share of cards marked" was the owner's number
+  only; it is the one a freelancer judges their week by.
+- **Cards are counted by where they came from** (`cards:src:<place>`):
+  Telegram, Reddit, Hacker News, LinkedIn, «Форумы». The bot names the place
+  (`telegram._place`) and `match.counted` only files it, since nothing in
+  `core/` names a source. Counted from the day it shipped; nothing is
+  back-filled, because `deliveries` is pruned with the orders.
+- **What a user's filters kept from them is counted when they ask**, off the
+  week of orders still on disk (`account.own_numbers`), never per post per
+  user. — Matching costs no writes today whether ten users get a post or a
+  thousand; a counter per filter per user per post would end that for a
+  number looked at now and then. The price is that it reaches back only as
+  far as the orders are kept, which is the week it speaks of.

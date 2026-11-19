@@ -52,6 +52,8 @@ DONE = "✅ Готово"
 PART_DONE = "Готово"
 CHANGE = "✏️ Изменить"
 SETTINGS = "⚙️ Настройки"
+# The user's own numbers (/me), from the menu of /settings.
+STATS = "📊 Статистика"
 PAUSE = "⏸ Пауза"
 RESUME = "▶️ Включить ленту"
 # What is chosen, and what is left out.
@@ -392,44 +394,134 @@ SAMPLE_NONE = ("🗂 За последние сутки под твои наст
 
 # --- /me ---------------------------------------------------------------------
 
-# The ranges /me shows, in days, today included.
+# The ranges /me breaks down by section, niche and place, in days, today
+# included.
 ME_DAYS = (7, 30)
+# The two it says in a line each: today alone, and everything since /start.
+ME_TODAY, ME_ALL = 1, 0
+# Every range /me reads, in the order it shows them (account.own_numbers).
+ME_SPANS = (ME_TODAY, *ME_DAYS, ME_ALL)
+# How far back /me counts what the user's filters kept from them, in days:
+# what the orders are kept for (store.prune_seen), since it is counted off
+# them when asked and nowhere written down.
+KEPT_DAYS = 7
+
+# Where a card came from, as a user's own numbers name it: place key
+# (telegram._place) -> (icon, name), in the order /me lists them. A forum's
+# letters are «Форумы»: that they came by mail is nobody's business but the
+# reader's.
+LINKEDIN = "linkedin"
+PLACES = {
+    "telegram": ("💬", "Telegram"),
+    "reddit": ("👽", "Reddit"),
+    "hn": ("🟧", "Hacker News"),
+    LINKEDIN: ("📬", "LinkedIn"),
+    "mail": ("📬", "Форумы"),
+}
+
+ME_HEAD = "📊 <b>Твоя лента</b>"
+ME_PAUSED = "⏸ Сейчас на паузе — заказы и вакансии не приходят. Включить: /resume"
+ME_EMPTY = ("Карточек пока не было: они приходят, как только появляется "
+            "заказ или вакансия под твои настройки. Поменять их — /settings.")
 
 
-def me_html(spans: list[tuple[int, dict[str, int]]], paused: bool = False) -> str:
+def me_html(spans: list[tuple[int, dict[str, int]]], kept: dict[str, int] | None = None,
+            settings: users.Settings | None = None, paused: bool = False) -> str:
     """/me: for each (days, numbers) — store.user_numbers over those days —
-    the cards that came, by section and by niche, and how many times
-    «Отписал» was pressed. A line each, the counts first: read at a glance.
+    the cards that came and how many times «Отписал» was pressed, the week
+    and the month by section, niche and place; then what the user's filters
+    kept from them over the last KEPT_DAYS (`kept`, match.why_not's reasons
+    counted; `settings` names the thresholds). A line each, read at a glance.
     HTML."""
-    lines = ["📊 <b>Твоя лента</b>"]
+    lines = [ME_HEAD]
     if paused:
-        lines.append("⏸ Сейчас на паузе — заказы и вакансии не приходят. Включить: /resume")
-    if not any(numbers.get("cards") for _, numbers in spans):
-        lines += ["", "Карточек пока не было: они приходят, как только появляется "
-                      "заказ или вакансия под твои настройки. Поменять их — /settings."]
-        return "\n".join(lines)
-    for days, numbers in spans:
-        lines += ["", *_span(days, numbers)]
+        lines.append(ME_PAUSED)
+    if any(numbers.get("cards") for _, numbers in spans):
+        lines += numbers_lines(spans)
+    else:
+        lines += ["", ME_EMPTY]
+    if held := kept_lines(kept or {}, settings or users.Settings()):
+        lines += ["", *held, "Смягчить фильтры — в настройках."]
     return "\n".join(lines)
 
 
+def numbers_lines(spans: list[tuple[int, dict[str, int]]]) -> list[str]:
+    """A user's own numbers, a block a range, a blank line before each. A
+    wider range that says no more than the one before it — the month of
+    someone who came this week — is left out."""
+    lines: list[str] = []
+    last: dict[str, int] | None = None
+    for days, numbers in spans:
+        if numbers == last:
+            continue
+        lines += ["", *_span(days, numbers)]
+        last = None if days == ME_TODAY else numbers
+    return lines
+
+
+def _span_title(days: int) -> str:
+    if days == ME_TODAY:
+        return "Сегодня"
+    if days == ME_ALL:
+        return "За всё время"
+    return f"За {days} {plural(days, 'день', 'дня', 'дней')}"
+
+
+def _marked(cards: int, pitched: int) -> str:
+    """«📨 «Отписал»: 5 (21%)»: the marks, and their share of the cards when
+    there is one to speak of. A mark counts on the day of the tap, so a
+    range can hold more marks than cards; no share is said of that."""
+    share = f" ({round(100 * pitched / cards)}%)" if 0 < pitched <= cards else ""
+    return f"📨 «Отписал»: {pitched}{share}"
+
+
 def _span(days: int, numbers: dict[str, int]) -> list[str]:
-    """One range of a user's own numbers: the cards and the marks, then the
-    cards by section and by niche, when there were any."""
+    """One range of a user's own numbers: the cards and the marks, and for a
+    week or a month the cards by section — each with its own marks — by niche
+    and by where they came from, when there were any."""
     cards, pitched = numbers.get("cards", 0), numbers.get("pitched", 0)
-    lines = [f"<b>За {days} {plural(days, 'день', 'дня', 'дней')}:</b> "
+    lines = [f"<b>{_span_title(days)}:</b> "
              f"{cards} {plural(cards, 'карточка', 'карточки', 'карточек')}"
-             f" · 📨 «Отписал»: {pitched}"]
-    if not cards:
+             f" · {_marked(cards, pitched)}"]
+    if not cards or days not in ME_DAYS:
         return lines
     sections = [f"{icon} {name} {numbers[f'cards:{key}']}"
+                + (f" (📨 {marks})" if (marks := numbers.get(f"pitched:{key}")) else "")
                 for key, (icon, name, _) in SECTIONS.items() if numbers.get(f"cards:{key}")]
     lines.append(" · ".join(sections))
     found = [f"{n.icon} {n.label} {numbers[f'cards:niche:{n.key}']}"
              for n in catalog.CATALOG if numbers.get(f"cards:niche:{n.key}")]
     if found:
         lines.append(" · ".join(found))
+    places = [f"{icon} {name} {numbers[f'cards:src:{key}']}"
+              for key, (icon, name) in PLACES.items() if numbers.get(f"cards:src:{key}")]
+    if places:
+        lines.append(" · ".join(places))
     return lines
+
+
+def kept_lines(kept: dict[str, int], s: users.Settings) -> list[str]:
+    """What the user's own filters kept from them (`kept`: {reason: posts},
+    match.FILTERS), a line a filter under how many in all — nothing when
+    they kept nothing. The country and its currency are one line, as they
+    are one choice."""
+    budget = budget_button(s.min_budget_usd).removeprefix("от ")
+    salary = salary_button(s.min_salary_usd).removeprefix("от ")
+    rows = [
+        (kept.get("budget", 0), f"💰 бюджет ниже {budget}"),
+        (kept.get("no_budget", 0), "💰 бюджет не указан"),
+        (kept.get("salary", 0), f"💵 зарплата ниже {salary}"),
+        (kept.get("no_salary", 0), "💵 зарплата не указана"),
+        (kept.get("format", 0), "🏠 формат работы"),
+        (kept.get("country", 0) + kept.get("currency", 0), "🌍 страна или валюта"),
+    ]
+    total = sum(n for n, _ in rows)
+    if not total:
+        return []
+    week = f"{KEPT_DAYS} {plural(KEPT_DAYS, 'день', 'дня', 'дней')}"
+    return [f"🔎 <b>За {week} фильтры скрыли {total} "
+            f"{plural(total, 'объявление', 'объявления', 'объявлений')}:</b>",
+            *(f"{label} — {n}" for n, label in rows if n)]
 
 
 # --- the owner's view --------------------------------------------------------
@@ -515,10 +607,10 @@ def users_html(counts: dict[str, int], today: dict[str, int],
 
 
 def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
-              admin: bool = False) -> str:
+              kept: dict[str, int] | None = None, admin: bool = False) -> str:
     """/user: who they are, where they stand, their plan, since when and
-    when last, their settings, and their own numbers over `spans` — what /me
-    shows them."""
+    when last, their settings, and their own numbers over `spans` and what
+    their filters kept from them (`kept`) — what /me shows them."""
     marks = (["👑 админ"] if admin else []) + (["🗂 из старой ленты"] if user.legacy else [])
     lines = [
         f"👤 <b>{who(user)}</b> · <code>{user.id}</code>",
@@ -528,8 +620,9 @@ def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
         "", "<b>Настройки</b>" + ("" if user.set_up else " (настройка не закончена)"),
         user_summary(user),
     ]
-    for days, numbers in spans:
-        lines += ["", *_span(days, numbers)]
+    lines += numbers_lines(spans)
+    if held := kept_lines(kept or {}, user.settings):
+        lines += ["", *held]
     return "\n".join(lines)
 
 

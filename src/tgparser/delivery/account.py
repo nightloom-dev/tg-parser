@@ -7,7 +7,8 @@ the greeting, sections, niches, the sub-niches of each chosen niche, the
 budget (only with orders on), the salary and the work format (only with
 vacancies on), the countries and currencies to leave out, and a summary with
 «Готово». /settings opens a menu of the same screens, each part
-changed on its own. Every screen is drawn by `render` from what the store
+changed on its own; /me is one more screen, the user's own numbers, a tap
+from the menu and back. Every screen is drawn by `render` from what the store
 holds, so a screen always shows the current choice.
 
 **Buttons.** Callback data is `u:<mode>:<verb>:<args>` — `w` for the setup
@@ -26,7 +27,10 @@ cards is the matching's business, in telegram._destinations.
 Every word on these screens is in texts.py.
 """
 
+import json
 import logging
+import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -41,7 +45,7 @@ from aiogram.types import (
     Message,
 )
 
-from ..core import config, facts, store, users
+from ..core import config, facts, match, store, users
 from ..core import niches as catalog
 from ..core.config import cfg
 from . import texts
@@ -65,7 +69,7 @@ WIZARD, EDIT = "w", "e"
 # Where each screen stands in the walk: going forward past a step that is not
 # answered yet is refused, going back never is. "sub" is every sub-niche screen.
 _RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "sal": 5, "fmt": 6, "mkt": 7,
-         "sum": 8, "menu": 8, "done": 9}
+         "sum": 8, "menu": 8, "me": 8, "done": 9}
 # The filters' screens, in the walk's order: each is there only for the
 # sections it is about, and on a plan that has the filters.
 _FILTERS = ("bud", "sal", "fmt", "mkt")
@@ -204,6 +208,31 @@ def _summary(user: users.User) -> str:
     return texts.user_summary(user)
 
 
+def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dict[str, int]]:
+    """What /me shows a user, and /user an admin: their own numbers over each
+    of texts.ME_SPANS, and what their filters kept from them over the last
+    texts.KEPT_DAYS — {reason: posts} of match.FILTERS.
+
+    The second is counted when asked, off the orders still kept, and never
+    written down: every post held against every user's filters as it comes
+    would be a row per user per post, to answer a question a user asks now
+    and then. A post that fits their sections and niches and fails a filter
+    of theirs counts once, under the first it fails; one that goes to nobody
+    whatever the settings (match.deliverable) under none."""
+    today = store.day()
+    spans = [(days, store.user_numbers(user.id, store.day(1 - days) if days else "", today))
+             for days in texts.ME_SPANS]
+    kept: Counter[str] = Counter()
+    for row in store.orders_since(time.time() - texts.KEPT_DAYS * 86400):
+        payload = json.loads(row["payload"])
+        if not match.deliverable(payload):
+            continue
+        why = match.why_not(user.settings, payload, user.allows)
+        if why in match.FILTERS:
+            kept[why] += 1
+    return spans, dict(kept)
+
+
 def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboardMarkup]:
     """One screen as it stands for this user: its text and its buttons."""
     s, allow = user.settings, user.allows
@@ -277,10 +306,17 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
                       texts.STATUS_PAUSED if user.paused else texts.STATUS_ON)
             text = f"{texts.MENU_HEAD}\n{status}\n\n{_summary(user)}\n\n{texts.MENU_ASK}"
             on = user.paused or user.stopped
-            rows.append([_button(texts.RESUME if on else texts.PAUSE, EDIT, "pause", int(not on))])
+            switch = texts.RESUME if on else texts.PAUSE
+            rows += _grid([(texts.STATS, _button(texts.STATS, EDIT, "go", "me")),
+                           (switch, _button(switch, EDIT, "pause", int(not on)))])
         else:
             text = f"{texts.CHANGE_HEAD}\n\n{_summary(user)}"
             rows.append([_button(texts.BACK, WIZARD, "go", "sum")])
+        return text, InlineKeyboardMarkup(inline_keyboard=rows)
+    elif screen == "me":
+        spans, kept = own_numbers(user)
+        text = texts.me_html(spans, kept, s, paused=user.paused or user.stopped)
+        rows = [[_button(texts.SETTINGS, EDIT, "go", "menu")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "done":
         text = texts.DONE_TEXT
@@ -320,9 +356,12 @@ def go(user: users.User, mode: str, target: str) -> tuple[str, str, str]:
     s = user.settings
     if user.set_up and target in _WIZARD_ONLY:
         target = "menu"
+    if target == "me" and not user.set_up:
+        # Their own numbers, before there is a feed to count: the setup.
+        target = home(user)
     if target in _WIZARD_ONLY:
         mode = WIZARD
-    elif target == "menu":
+    elif target in ("menu", "me"):
         mode = EDIT
     if target.startswith("sub.") and target[4:] not in [n.key for n in s.chosen()]:
         target = "nic"
@@ -538,8 +577,10 @@ async def cmd_settings(m: Message) -> None:
 
 @router.message(Command("me"))
 async def cmd_me(m: Message) -> None:
-    """The user's own numbers: the cards that came in the last week and month,
-    by section and niche, and how many times they pressed «Отписал»."""
+    """The user's own numbers: the cards that came today, in the last week and
+    month and in all, by section, niche and place, how many times they pressed
+    «Отписал», and what their filters kept from them — a screen like the
+    settings', with the menu a tap away."""
     if not _private(m):
         await m.answer(texts.DM_ONLY)
         return
@@ -547,10 +588,7 @@ async def cmd_me(m: Message) -> None:
     if user is None or not user.set_up:
         await m.answer(texts.NOT_SET_UP)
         return
-    today = store.day()
-    spans = [(days, store.user_numbers(user.id, store.day(1 - days), today))
-             for days in texts.ME_DAYS]
-    await m.answer(texts.me_html(spans, paused=user.paused or user.stopped))
+    await _send_screen(m, user, EDIT, "me")
 
 
 @router.message(Command("pause"))

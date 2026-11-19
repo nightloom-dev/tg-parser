@@ -6,7 +6,7 @@
 |---|---|---|---|
 | `/start` | DM | anyone | a new user: the greeting and the setup; one who has set up: their settings and the menu, and the feed back on if `/stop` had stopped it («С возвращением! Лента снова включена.», or only «С возвращением!» when a pause from before `/stop` still holds) |
 | `/settings` | DM | anyone | the menu: sections, niches and sub-niches, budget, salary, work format, countries — each changed on its own — and pause or resume; before setup, the setup |
-| `/me` | DM | anyone | their own numbers for the last 7 and 30 days: the cards that came, by section and by niche, and how many times they pressed «Отписал»; and that the feed is paused, if it is |
+| `/me` | DM | anyone | their own numbers: the cards that came and the «Отписал» pressed today, in the last 7 and 30 days — by section, niche and where they came from — and in all; what their own filters kept from them this week; that the feed is paused, if it is; «⚙️ Настройки» under it (see [stats.md](stats.md)) |
 | `/pause`, `/resume` | DM | anyone | no cards for now, settings kept / cards again (`/resume` undoes `/stop` too) |
 | `/stop` | DM | anyone | no cards at all, settings kept — the menu says «больше ничего не присылать (настройки сохранятся)», so it is not taken for `/pause`; `/start` or `/resume` brings them back |
 | `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (`SUPPORT_CONTACT`, only when set), that it is free; plus the admin part if you are one |
@@ -23,7 +23,7 @@
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
 | `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the users and their cards, the totals, then one report per platform; with a name, that platform alone (see [stats.md](stats.md)) |
 | `/users` | anywhere | admin | how many users there are, joined today and this week, were active this week, got set up; how many get cards, are paused, stopped, unreachable or banned; what the ones who get cards chose; the ten newest (see [The owner's view](#the-owners-view)) |
-| `/user <id\|@username>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and their cards and «Отписал» for the last 7 and 30 days |
+| `/user <id\|@username>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back |
 | `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
 | `/plan <id\|@username> [plan]` | anywhere | admin | a user's plan, shown or set; `free` is the only one, anything else is refused with the list |
 | `/broadcast <text>` | anywhere | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
@@ -93,8 +93,8 @@ the summary. «Дальше» past a question with nothing chosen is answered «
 
 **`/settings`** shows the user's settings and a menu: «🗂 Разделы», «🧩 Ниши»,
 «💰 Бюджет» (with orders on), «💵 Зарплата» and «🏠 Формат работы» (with
-vacancies on), «🌍 Страны», and «⏸ Пауза» or «▶️ Включить
-ленту». A part opens the same screen as the setup, without the step number,
+vacancies on), «🌍 Страны», «📊 Статистика» — `/me`'s screen, in place — and
+«⏸ Пауза» or «▶️ Включить ленту». A part opens the same screen as the setup, without the step number,
 and «Готово» — plain, since «✅» there marks what is chosen — leads back to
 the menu: the only button under a part of one
 screen (sections, budget, salary, format, countries), where «Назад» would lead to the same
@@ -283,8 +283,10 @@ joined and where they stand.
 (two who held one username in turn: the one active last): their name and id,
 state, plan, admin or carried over from the old feed, when they joined and
 were last active, their settings as their own summary shows them, and the
-numbers `/me` shows them — cards by section and niche and «Отписал» for the
-last 7 and 30 days.
+numbers `/me` shows them — cards by section, niche and place and «Отписал»
+for today, the last 7 and 30 days and in all — with what their filters kept
+from them this week: the first thing to look at when someone says nothing
+comes.
 
 **`/ban` and `/unban`** call `store.ban`. A ban also drops whatever was
 queued for them at once (`delivery:skipped`), so the queue `/status` shows is

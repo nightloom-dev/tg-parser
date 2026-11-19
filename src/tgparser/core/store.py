@@ -132,15 +132,15 @@ CREATE TABLE IF NOT EXISTS marks (
 ) WITHOUT ROWID;
 
 -- Each user's own numbers, per day: the cards they got and the ones they
--- marked «Отписал», by section and niche (match.counted), and whether they
--- used the bot that day at all. Never pruned, unlike the orders and
+-- marked «Отписал», by section, niche and where the post came from
+-- (match.counted), and whether they used the bot that day at all. Never pruned, unlike the orders and
 -- deliveries they count — /me reads a month of them, and the owner's view the
 -- whole history. See bump_user() and seen_user().
 CREATE TABLE IF NOT EXISTS user_days (
     user_id INTEGER NOT NULL,
     day     TEXT NOT NULL,       -- 'YYYY-MM-DD' in RECAP_TZ
     kind    TEXT NOT NULL,       -- cards | cards:<section> | cards:niche:<niche>
-                                 -- | pitched | pitched:<section> | pitched:niche:<niche>
+                                 -- | cards:src:<place> | pitched, the same four ways
                                  -- | used (n is 1: a message or a tap that day)
     n       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, day, kind)

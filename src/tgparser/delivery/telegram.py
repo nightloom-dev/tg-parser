@@ -304,7 +304,7 @@ def _where(payload: dict) -> str:
     source = str(payload.get("source") or "")
     platform = source.partition(":")[0]
     title = source_titles().get(source)
-    if source == LINKEDIN or source.startswith(LINKEDIN + ":"):
+    if _place(payload) == texts.LINKEDIN:
         title = "LinkedIn"
     elif title:
         # A feed's title names its platform for the reports, where feeds of
@@ -316,6 +316,15 @@ def _where(payload: dict) -> str:
     where = f"{PLATFORM_ICONS.get(platform, '🔗')} {' · '.join(parts)}" if parts else ""
     at = _moment(payload.get("posted_at"))
     return " · ".join(p for p in (where, f"🕐 {at}" if at else "") if p)
+
+
+def _place(payload: dict) -> str:
+    """Where a post came from, as a user's own numbers file it (texts.PLACES):
+    its platform — or LinkedIn, whose alerts come by mail and are no forum's."""
+    source = str(payload.get("source") or "")
+    if source == LINKEDIN or source.startswith(LINKEDIN + ":"):
+        return texts.LINKEDIN
+    return source.partition(":")[0]
 
 
 def _moment(at: object) -> str:
@@ -1368,7 +1377,8 @@ async def _send_row(row: sqlite3.Row) -> None:
         return
     message_id = await _post(chat_id, text, markup)
     store.record_delivery(order_id, chat_id, 0, message_id,
-                          match.counted(reader.settings, payload, "cards"), outbox_id=row["id"])
+                          match.counted(reader.settings, payload, "cards", _place(payload)),
+                          outbox_id=row["id"])
 
 
 async def _lost(row: sqlite3.Row, why: str) -> None:
@@ -1605,7 +1615,8 @@ async def cb_pitch(q: CallbackQuery) -> None:
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user.id
     reader = store.user(who)
     payload = json.loads(row["payload"])
-    kinds = match.counted(reader.settings if reader else users.Settings(), payload, "pitched")
+    kinds = match.counted(reader.settings if reader else users.Settings(), payload, "pitched",
+                          _place(payload))
     changed = store.mark(order_id, who, wanted, kinds)
     if changed:
         answer = texts.PITCH_ON if wanted else texts.PITCH_OFF
@@ -2706,10 +2717,8 @@ async def cmd_user(m: Message, command: CommandObject) -> None:
         return
     if (user := await _named(m, command, "user")) is None:
         return
-    today = store.day()
-    spans = [(days, store.user_numbers(user.id, store.day(1 - days), today))
-             for days in texts.ME_DAYS]
-    await m.answer(texts.user_html(user, spans, admin=user.id in ADMINS))
+    spans, kept = account.own_numbers(user)
+    await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS))
 
 
 @dp.message(Command("ban"))

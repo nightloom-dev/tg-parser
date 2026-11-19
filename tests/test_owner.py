@@ -266,9 +266,11 @@ def test_user_shows_one_user_s_settings_plan_and_numbers():
         assert boris[settings + 1:settings + 4] == [
             "📝 Только заказы", f"{LABEL['dev']}: все направления",
             "💰 Бюджет любой, в том числе не указанный"]
-        week = boris.index("<b>За 7 дней:</b> 2 карточки · 📨 «Отписал»: 1")
-        assert boris[week + 1:week + 3] == ["📝 Заказы 2", f"{LABEL['dev']} 2"]
-        assert "<b>За 30 дней:</b> 9 карточек · 📨 «Отписал»: 1" in boris
+        assert "<b>Сегодня:</b> 0 карточек · 📨 «Отписал»: 0" in boris
+        week = boris.index("<b>За 7 дней:</b> 2 карточки · 📨 «Отписал»: 1 (50%)")
+        assert boris[week + 1:week + 3] == ["📝 Заказы 2 (📨 1)", f"{LABEL['dev']} 2"]
+        assert "<b>За 30 дней:</b> 9 карточек · 📨 «Отписал»: 1 (11%)" in boris
+        assert not any("За всё время" in line for line in boris), "no more than the month said"
 
         vera = ask("9103")
         assert "⏸ на паузе" in vera and "💼 Только вакансии" in vera
