@@ -10,6 +10,7 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+import dataclasses
 import json
 import pathlib
 import re
@@ -229,7 +230,8 @@ def test_a_filter_opened_from_the_summary_comes_back_to_it():
         phone = Phone(6102)
         phone.press("u:w:go:sum")
         assert texts.SUMMARY_HEAD in phone.text()
-        assert phone.labels() == [texts.DONE, texts.PARTS["bud"], texts.PARTS["mkt"], texts.BACK]
+        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in ("bud", "mkt", "src")),
+                                  texts.BACK]
         phone.tap(texts.PARTS["bud"])
         phone.tap("$50")
         assert phone.labels()[-1] == texts.PART_TO_SUMMARY and texts.BACK not in phone.labels(), \
@@ -271,7 +273,8 @@ def test_only_vacancies_have_no_budget():
             "the summary has no budget line"
         assert "💵 Зарплата любая, в том числе не указанная" in phone.text()
         assert "🏠 Формат работы: любой" in phone.text()
-        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in ("sal", "fmt", "mkt")),
+        assert phone.labels() == [texts.DONE,
+                                  *(texts.PARTS[k] for k in ("sal", "fmt", "mkt", "src")),
                                   texts.BACK]
         phone.tap(texts.DONE)
         phone.send("/settings")
@@ -295,7 +298,8 @@ def test_only_orders_have_no_salary_and_no_format():
         phone.tap(texts.NEXT)
         assert texts.SUMMARY_HEAD in phone.text()
         assert "💵" not in phone.text() and "Формат" not in phone.text()
-        assert phone.labels() == [texts.DONE, texts.PARTS["bud"], texts.PARTS["mkt"], texts.BACK]
+        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in ("bud", "mkt", "src")),
+                                  texts.BACK]
         phone.tap(texts.DONE)
         phone.send("/settings")
         assert phone.labels()[:4] == [texts.PARTS[k] for k in ("sec", "nic", "bud", "mkt")]
@@ -398,6 +402,27 @@ def test_every_part_of_settings_changes_only_that_part():
 
         same_but(after("mkt", "🇰🇿 Казахстан (₸)", "🚫 Украина (₴)", texts.PART_DONE),
                  exclude_countries=["KZ"], exclude_currencies=["KZT"])
+        same_but(after("src", "👽 Reddit", "🟦 LinkedIn", "🚫 LinkedIn", texts.PART_DONE),
+                 exclude_countries=["KZ"], exclude_currencies=["KZT"],
+                 exclude_places=["reddit"])
+        assert "📡 Исключённые источники: Reddit" in phone.text(), "the menu's summary says so"
+        assert phone.toasts[-4:-1] == [texts.place_toast("reddit", True),
+                                       texts.place_toast(texts.LINKEDIN, True),
+                                       texts.place_toast(texts.LINKEDIN, False)]
+        assert "больше не присылаю" in phone.toasts[-4], "a tick that takes away says so"
+        # Two places read: the one still wanted stays.
+        with patched(account, "places", lambda: ["telegram", "reddit"]):
+            phone.send("/settings")
+            phone.tap(texts.PARTS["src"])
+            assert phone.labels()[:2] == ["💬 Telegram", "🚫 Reddit"], \
+                "only the places this host reads"
+            assert phone.tap("💬 Telegram") == texts.LAST_PLACE
+            assert store.user(6110).settings.exclude_places == ["reddit"]
+            phone.tap(texts.PART_DONE)
+        # One place read: nothing to choose, so no part for it.
+        with patched(account, "places", lambda: ["telegram"]):
+            phone.send("/settings")
+            assert texts.PARTS["src"] not in phone.labels() and "📡" not in phone.text()
         assert store.user(6110).gets_cards, "and nothing of it stopped the cards"
 
 
@@ -696,6 +721,39 @@ def test_cards_go_to_set_up_active_users_only():
     forget_users(6156)
 
 
+def test_a_place_left_out_sends_nothing_from_it():
+    """Where a card came from, as a user leaves it out: the platform, and
+    LinkedIn apart from the forums though both come by mail. Only the places
+    this host reads are offered, and a place left out while more were read
+    keeps nothing back once it is the only one: no screen is left to see
+    that on."""
+    picky, anyone = 6157, 6158
+    with nobody(picky, anyone):
+        set_up(picky, dataclasses.replace(everything(), exclude_places=["reddit", texts.LINKEDIN]))
+        set_up(anyone)
+
+        def who(source: str) -> list[int]:
+            return [c for c in bot._destinations(dict(MATCHED, source=source))
+                    if c in (picky, anyone)]
+
+        assert who("reddit:forhire") == [anyone]
+        assert who("mail:li:alerts") == [anyone], "LinkedIn's alerts are LinkedIn's"
+        assert who("mail:n8n") == [picky, anyone], "and the forums' mail is the forums'"
+        assert who("hn:whoishiring") == who("telegram:-100555") == [picky, anyone]
+
+        assert bot._places(["telegram", "mail"]) == ["telegram", texts.LINKEDIN, "mail"], \
+            "the mailbox brings both LinkedIn and the forums"
+        assert bot._places(["reddit", "hn", "boards"]) == ["reddit", "hn", "boards"]
+        assert bot._places([]) == list(texts.PLACES), "before main() wires the names in"
+        with patched(bot, "source_names", lambda: ["telegram", "reddit"]):
+            assert account.places() == ["telegram", "reddit"]
+            assert who("reddit:forhire") == [anyone]
+        with patched(bot, "source_names", lambda: ["reddit"]):
+            assert who("reddit:forhire") == [picky, anyone], \
+                "one place read: nothing to choose, and nothing left out"
+            assert account.own_numbers(store.user(picky))[1].get("place", 0) == 0
+
+
 def test_a_user_who_blocked_the_bot_is_marked_unreachable_and_counted():
     """Telegram refusing a DM marks its user unreachable, counted for the
     owner's numbers rather than alerted one by one; their next message makes
@@ -743,7 +801,8 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
 
         for junk in ("u:w:sec:bogus:1", "u:w:bud:77", "u:w:sub:dev:uiux:1", "u:x:go:sec",
                      "u:w:sec:order:2", "u:w", "u:w:go:nowhere", "u:w:mkt:US:1",
-                     "u:w:sal:77", "u:w:nos:2", "u:w:fmt:shift:1", "u:w:fmt:remote:2"):
+                     "u:w:sal:77", "u:w:nos:2", "u:w:fmt:shift:1", "u:w:fmt:remote:2",
+                     "u:w:src:myspace:1", "u:w:src:reddit:2", "u:w:src:reddit"):
             assert phone.press(junk) == texts.STALE, junk
             assert texts.SUMMARY_HEAD in phone.text(), "the screen the user would be on"
         assert store.user(6160).settings == users.Settings(
@@ -935,6 +994,12 @@ def test_settings_are_stored_in_the_payload_s_own_keys_and_codes():
     users.set_format(s, "remote", True)
     users.set_format(s, "office", True)
     assert s.exclude_formats == ["hybrid"]
+    users.set_place(s, "reddit", True)
+    users.set_place(s, "hn", True)
+    users.set_place(s, "reddit", True)
+    assert s.exclude_places == ["hn", "reddit"], "each once"
+    users.set_place(s, "hn", False)
+    assert s.exclude_places == ["reddit"]
     assert s.missing() is None
 
     for m in users.MARKETS:
@@ -960,6 +1025,9 @@ def test_settings_are_stored_in_the_payload_s_own_keys_and_codes():
     old = users.Settings.from_json('{"sections": ["vacancy"], "niches": {"dev": "*"}}')
     assert (old.min_salary_usd, old.show_no_salary, old.exclude_formats) == (0, True, []), \
         "settings saved before the vacancies' filters leave nothing out"
+    assert old.exclude_places == [], "nor those saved before the places"
+    assert users.Settings.from_json('{"exclude_places": "reddit"}').exclude_places == [] and \
+        users.Settings.from_json('{"exclude_places": ["hn", 5]}').exclude_places == ["hn"]
     assert junk.missing() == "niches", "a niche the catalog no longer has is no niche"
     assert users.Settings.from_json("not json") == users.Settings()
 
@@ -1158,7 +1226,7 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
     mine = users.Settings(sections=["order", "vacancy"], niches={"dev": users.ALL},
                           min_budget_usd=300, show_no_budget=False, min_salary_usd=2000,
                           exclude_formats=["office"], exclude_countries=["RU"],
-                          exclude_currencies=["RUB"])
+                          exclude_currencies=["RUB"], exclude_places=["reddit"])
     order = dict(MATCHED, budget_usd=500, currency="USD")
     job = dict(MATCHED, tier="v", section="vacancy", budget_usd=3000, work_format="remote")
     posts = [
@@ -1173,19 +1241,21 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         dict(job, budget_usd=None),                        # theirs: shown without a salary
         dict(order, niches={"design": []}, budget_usd=5),  # not their niche: nobody's filter
         dict(order, tier="b", budget_usd=5),               # doubtful: goes to nobody anyway
+        dict(order, budget_usd=5, source="reddit:forhire"),  # place, before the budget
     ]
     rows = [{"id": n, "payload": json.dumps(p)} for n, p in enumerate(posts)]
     with nobody(reader), patched(store, "orders_since", lambda at: rows):
         set_up(reader, mine)
         user = store.user(reader)
         _, kept = account.own_numbers(user)
-        assert kept == {"budget": 2, "no_budget": 1, "country": 1, "currency": 1,
+        assert kept == {"place": 1, "budget": 2, "no_budget": 1, "country": 1, "currency": 1,
                         "salary": 1, "format": 1, texts.FITS: 2, match.NICHE: 1}, kept
         phone = Phone(reader)
         (answer,) = phone.send("/me")
         lines = answer.split("\n")
-        head = lines.index("🔎 <b>За 7 дней фильтры скрыли 7 карточек:</b>")
+        head = lines.index("🔎 <b>За 7 дней фильтры скрыли 8 карточек:</b>")
         assert lines[head + 1:] == [
+            "📡 источник: Reddit — 1",
             "💰 бюджет ниже $300 — 2", "💰 бюджет не указан — 1",
             "💵 зарплата ниже $2 000 в месяц — 1",
             "🏠 формат работы: офис — 1", "🌍 страна или её валюта: Россия — 2",

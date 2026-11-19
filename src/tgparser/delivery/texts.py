@@ -80,7 +80,7 @@ NO_SALARY_SHOW = "Без зарплаты — присылать"
 NO_SALARY_HIDE = "Без зарплаты — не присылать"
 # The parts of /settings, each changed on its own, in the menu's order.
 PARTS = {"sec": "🗂 Разделы", "nic": "🧩 Ниши", "bud": "💰 Бюджет", "sal": "💵 Зарплата",
-         "fmt": "🏠 Формат работы", "mkt": "🌍 Страны"}
+         "fmt": "🏠 Формат работы", "mkt": "🌍 Страны", "src": "📡 Источники"}
 
 
 def section_button(key: str, chosen: bool) -> str:
@@ -130,6 +130,12 @@ def market_button(m: users.Market, left_out: bool) -> str:
     return f"{LEFT_OUT if left_out else m.flag} {market_name(m)}"
 
 
+def place_button(place: str, left_out: bool) -> str:
+    """«👽 Reddit», and «🚫 Reddit» once left out: as a country's."""
+    icon, name = PLACES[place]
+    return f"{LEFT_OUT if left_out else icon} {name}"
+
+
 def market_name(m: users.Market) -> str:
     """«Россия (₽)»: a country and its currency, one choice, written one way
     on its button, in the summary and in /me."""
@@ -171,6 +177,7 @@ TITLES = {
     "sal": "От какой зарплаты в месяц?",
     "fmt": "Какой формат работы?",
     "mkt": "Какие страны исключить?",
+    "src": "Какие источники исключить?",
 }
 
 
@@ -210,6 +217,11 @@ FORMATS_BODY = (f"Отметь нужные — или оставь «{ALL_FORMA
 # Either of the two leaves a post out (match.why_not), so «или».
 MARKETS_BODY = ("Отметь страну — и я не буду присылать заказы и вакансии, если они "
                 "оттуда или оплата в её валюте.")
+
+# As the countries': a tick leaves a place out, and the last one stays
+# (LAST_PLACE), since none at all would be no feed.
+PLACES_BODY = ("Отметь источник — и я не буду присылать оттуда заказы и вакансии. "
+               "Хотя бы один должен остаться.")
 
 SUMMARY_HEAD = "<b>Почти готово! Проверь:</b>"
 # Over the filters on the summary: answered already, each by its default, and
@@ -306,28 +318,38 @@ def _markets_line(s: users.Settings) -> str:
     return f"🌍 Исключённые страны: {', '.join(out) if out else 'нет'}"
 
 
+def _places_line(s: users.Settings) -> str:
+    out = [name for key, (_, name) in PLACES.items() if key in s.exclude_places]
+    return f"📡 Исключённые источники: {', '.join(out) if out else 'нет'}"
+
+
 def _chosen_lines(s: users.Settings) -> list[str]:
     """What a user asked for: their sections and every niche, a line each."""
     return [_sections_line(s), *_niche_lines(s)]
 
 
 def _filter_lines_of(s: users.Settings, budget: bool, vacancy: bool,
-                     markets: bool) -> list[str]:
+                     markets: bool, places: bool = True) -> list[str]:
     """How it is narrowed: the budget (when orders are on and the plan has
-    it), the salary and the work format (when vacancies are) and the
-    countries left out."""
+    it), the salary and the work format (when vacancies are), the countries
+    left out, and the places left out (with the countries, when the host
+    reads more than one place: account.places)."""
     lines = [_budget_line(s)] if budget else []
     if vacancy:
         lines += [_salary_line(s), _formats_line(s)]
     if markets:
         lines.append(_markets_line(s))
+        if places:
+            lines.append(_places_line(s))
     return lines
 
 
-def summary(s: users.Settings, budget: bool, vacancy: bool, markets: bool) -> str:
+def summary(s: users.Settings, budget: bool, vacancy: bool, markets: bool,
+            places: bool = True) -> str:
     """The user's settings, a line each: sections, every niche, then the
     filters there are for them."""
-    return "\n".join([*_chosen_lines(s), *_filter_lines_of(s, budget, vacancy, markets)])
+    return "\n".join([*_chosen_lines(s),
+                      *_filter_lines_of(s, budget, vacancy, markets, places)])
 
 
 def _applies(user: users.User) -> tuple[bool, bool, bool]:
@@ -338,18 +360,19 @@ def _applies(user: users.User) -> tuple[bool, bool, bool]:
     return filters and "order" in sections, filters and "vacancy" in sections, filters
 
 
-def user_summary(user: users.User) -> str:
-    """A user's settings as their own menu shows them."""
-    return summary(user.settings, *_applies(user))
+def user_summary(user: users.User, places: bool = True) -> str:
+    """A user's settings as their own menu shows them; `places`, whether
+    the places are among them (account: when there is more than one)."""
+    return summary(user.settings, *_applies(user), places)
 
 
-def summary_screen(user: users.User) -> str:
+def summary_screen(user: users.User, places: bool = True) -> str:
     """The setup's last screen: what was chosen, then the filters — set
     apart and said to be optional, since nobody was asked about them — and
     what «Готово» brings."""
     s = user.settings
     lines = [SUMMARY_HEAD, "", *_chosen_lines(s)]
-    if held := _filter_lines_of(s, *_applies(user)):
+    if held := _filter_lines_of(s, *_applies(user), places):
         lines += ["", SUMMARY_FILTERS, *held]
     return "\n".join([*lines, "", SUMMARY_ASK])
 
@@ -363,6 +386,7 @@ NEED_NICHE = "Выбери хотя бы одну нишу"
 LAST_SECTION = "Нужен хотя бы один раздел — сначала включи другой"
 LAST_NICHE = "Нужна хотя бы одна ниша — сначала выбери другую"
 NICHE_GONE = "Эта ниша уже не выбрана"
+LAST_PLACE = "Нужен хотя бы один источник — сначала верни другой"
 TOO_MANY_NICHES = "Больше ниш не выбрать"
 PAUSED_TOAST = "Лента на паузе"
 RESUMED_TOAST = "Лента снова включена"
@@ -394,6 +418,14 @@ def market_toast(m: users.Market, left_out: bool) -> str:
     if left_out:
         return f"{LEFT_OUT} {m.label} и {m.sign} — больше не присылаю"
     return f"{m.flag} {m.label} и {m.sign} — снова присылаю"
+
+
+def place_toast(place: str, left_out: bool) -> str:
+    """A place ticked or unticked: a tick takes away, as on the countries'."""
+    icon, name = PLACES[place]
+    if left_out:
+        return f"{LEFT_OUT} {name} — больше не присылаю"
+    return f"{icon} {name} — снова присылаю"
 
 
 # --- answers to the commands -------------------------------------------------
@@ -705,11 +737,14 @@ def kept_lines(kept: dict[str, int], s: users.Settings) -> list[str]:
     match.FILTERS), a line a filter under how many in all — nothing when
     they kept nothing. Each line opens with the icon of the part of
     /settings that changes it and names what is set there; the country and
-    its currency are one line, as they are one choice."""
+    its currency are one line, as they are one choice. The places left out
+    come first, as the matching asks them first."""
     out_formats = ", ".join(format_name(f)[1] for f in facts.WORK_FORMATS
                             if f in s.exclude_formats)
     out_markets = ", ".join(m.label for m in users.MARKETS if s.leaves_out(m))
+    out_places = ", ".join(name for key, (_, name) in PLACES.items() if key in s.exclude_places)
     rows = [
+        (kept.get("place", 0), "📡 источник" + (f": {out_places}" if out_places else "")),
         (kept.get("budget", 0), f"💰 бюджет ниже {money(s.min_budget_usd)}"),
         (kept.get("no_budget", 0), "💰 бюджет не указан"),
         (kept.get("salary", 0), f"💵 зарплата ниже {money(s.min_salary_usd)} в месяц"),
@@ -822,6 +857,9 @@ def _filter_lines(filters: dict[str, dict]) -> list[str]:
     if out := filters.get("markets"):
         lines.append(f"{LEFT_OUT} Исключили: " + " · ".join(
             f"{m.label} {out[m.country]}" for m in users.MARKETS if out.get(m.country)))
+    if out := filters.get("places"):
+        lines.append("📡 Исключили источники: " + " · ".join(
+            f"{name} {out[key]}" for key, (_, name) in PLACES.items() if out.get(key)))
     return lines
 
 

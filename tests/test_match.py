@@ -139,9 +139,11 @@ def test_why_not_names_the_first_filter_a_post_fails():
         (_settings(exclude_currencies=["EUR"]), _post(), "currency"),
         # The budget before the country: one reason a post, the first.
         (_settings(min_budget_usd=1000, exclude_countries=["DE"]), _post(), "budget"),
+        # Where it came from before what it pays.
+        (_settings(exclude_places=["reddit"], min_budget_usd=1000), _post(), "place"),
     ]
     for settings, payload, expected in cases:
-        assert match.why_not(settings, payload) == expected, (settings, payload)
+        assert match.why_not(settings, payload, place="reddit") == expected, (settings, payload)
         assert expected in (None, match.SECTION, match.NICHE) or expected in match.FILTERS
 
 
@@ -188,6 +190,23 @@ def test_a_plan_without_filters_is_not_held_to_them():
     one = users.Allows(niches=1)
     assert not match.fits(_settings(niches={"dev": users.ALL, "design": users.ALL}),
                           _post(niches={"design": []}), one), "past the plan's number of niches"
+
+
+def test_a_place_left_out_keeps_its_posts_from_the_user():
+    """A user who left out a place gets nothing from it, and everything else
+    as before. The place is the bot's to name: a post given none — a caller
+    that knows no platform — is left out by none of them."""
+    no_reddit = _settings(exclude_places=["reddit"])
+    user = users.User(id=1, settings=no_reddit, set_up=True)
+    other = users.User(id=2, settings=_settings(), set_up=True)
+    assert match.why_not(no_reddit, _post(), place="reddit") == "place"
+    assert not match.wants(user, _post(), "reddit") and match.wants(user, _post(), "hn")
+    assert match.wants(user, _post()), "no place named, none left out"
+    assert match.recipients([user, other], _post(), "reddit") == [other]
+    assert match.recipients([user, other], _vacancy(), "telegram") == [user, other], \
+        "a vacancy the same way as an order"
+    assert match.fits(no_reddit, _post(), users.Allows(filters=False), "reddit"), \
+        "a plan without filters is not held to it either"
 
 
 def test_what_a_card_counts_as_for_its_user():

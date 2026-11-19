@@ -27,6 +27,12 @@ holds is the payload's own, so the two compare directly:
                       ([] is every format)
   exclude_countries   [ISO 3166-1 alpha-2, ...], compared with `country`
   exclude_currencies  [ISO 4217, ...], compared with `currency`
+  exclude_places      [place, ...] — where a post came from, as the bot names
+                      it (telegram._place: "telegram", "reddit", "hn",
+                      "boards", "linkedin", "mail"); compared with the place
+                      the caller gives the matching, since nothing here
+                      names a platform. Never every place the bot reads:
+                      its screen refuses the last one
 
 The choices the screens offer — the budgets, the salaries, the countries and
 currencies to leave out — are here too, each list in one place: a new threshold or a new
@@ -100,6 +106,7 @@ class Settings:
     exclude_formats: list[str] = field(default_factory=list)
     exclude_countries: list[str] = field(default_factory=list)
     exclude_currencies: list[str] = field(default_factory=list)
+    exclude_places: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
@@ -135,6 +142,7 @@ class Settings:
         out.exclude_formats = formats if len(formats) < len(facts.WORK_FORMATS) else []
         out.exclude_countries = _strings(raw.get("exclude_countries"))
         out.exclude_currencies = _strings(raw.get("exclude_currencies"))
+        out.exclude_places = _strings(raw.get("exclude_places"))
         return out
 
     def missing(self) -> str | None:
@@ -240,6 +248,13 @@ def set_market(s: Settings, m: Market, leave_out: bool) -> None:
         currencies - {x.currency for x in MARKETS})
 
 
+def set_place(s: Settings, place: str, leave_out: bool) -> None:
+    """A place a post may come from left out, or taken back. Sorted: the
+    screens list the places in their own order, whatever this one is."""
+    places = set(s.exclude_places)
+    s.exclude_places = sorted(places | {place} if leave_out else places - {place})
+
+
 # --- plans -------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -250,8 +265,8 @@ class Allows:
     sections: tuple[str, ...] = facts.SECTIONS
     # How many niches at once; None is no limit.
     niches: int | None = None
-    # The budget, the salary, the work format and the country and currency
-    # filters.
+    # The budget, the salary, the work format, the country and currency and
+    # the places' filters.
     filters: bool = True
 
 

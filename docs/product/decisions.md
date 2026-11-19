@@ -832,3 +832,29 @@ transcript again, as a user and as the owner. What that changed:
   dispatcher with Telegram faked: widths are counted in characters, a
   private chat's link was not tapped, and the rich messages were not
   rendered. A pass on iOS, Android and Desktop needs a staging bot's token.
+
+## Switching sources off: the team's and each user's
+
+- **An admin switches a whole platform off from the bot** (`/off reddit`,
+  `/on reddit`), kept in the database, not in `SOURCES`. — Stopping a
+  platform that misbehaves used to take an edit of the environment and a
+  deploy; a switch kept in memory would be undone by the next restart. The
+  run is cancelled, not crashed: nothing is counted or alerted, and
+  `/status` says it above everything else, so a platform switched off and
+  forgotten does not pass for a quiet week.
+- **Each user leaves out the places they do not want cards from**
+  (`exclude_places`): Telegram, Reddit, Hacker News, the job boards,
+  LinkedIn, the forums. — The same six the user's own numbers already file
+  cards under (`cards:src:<place>`), so what `/me` counts by place is what
+  can be left out. LinkedIn is apart from the forums though both come by
+  mail: a user who wants no vacancies from LinkedIn may still want the
+  forums' orders. Stored as what is left out, like the countries, so a
+  platform added later reaches everyone.
+- **The last place cannot be left out**, as the last section or niche
+  cannot: no place at all is the feed turned off, which its own switch says.
+- **Only the places this host reads are offered, and with one there is no
+  screen and no filter.** — A button for a platform not read changes
+  nothing; and a place left out while more were read must not, after
+  `SOURCES` shrinks to it, keep every card from a user who has no screen
+  left to see why. A platform switched off with `/off` is still offered:
+  it is meant to come back.

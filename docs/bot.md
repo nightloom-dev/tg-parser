@@ -68,6 +68,7 @@ functions; `delivery/account.py` the screens and the commands; and
 | `show_no_salary` | whether a vacancy with no dollar salary is wanted | `budget_usd` is `null` |
 | `exclude_formats` | `remote`, `office`, `hybrid` — the formats left out, never all three | `work_format`, vacancies only |
 | `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT) | `country`, `currency` |
+| `exclude_places` | keys of `texts.PLACES` — `telegram`, `reddit`, `hn`, `boards`, `linkedin`, `mail` (the forums) — the places left out, never every one this host reads | where the post came from, as the bot names it (`telegram._place`): its platform, and LinkedIn apart from the forums' mail |
 
 A choice is offered from one list in `core/users.py` — the budgets, the
 salaries, the countries — the work formats from `facts.WORK_FORMATS`, and the
@@ -91,7 +92,7 @@ $300, только если указан» — and «✅ Готово»
 first, a button per filter under it, «← Назад» last. The shortest way from
 `/start` to the first cards is seven taps. Nothing is sent before «Готово».
 
-**The filters** are four screens, opened from the summary («← К проверке»
+**The filters** are five screens, opened from the summary («← К проверке»
 leads back to it) or, after setup, from the menu:
 
 * **the budget** (with orders on): the lowest of `users.BUDGETS`, three
@@ -108,7 +109,17 @@ leads back to it) or, after setup, from the menu:
   either way, and the screen says so;
 * **the countries and currencies** to leave out, none by default; a tap is
   answered by name («🚫 Россия и ₽ — больше не присылаю»), since it is the
-  one screen where a tap takes something away.
+  one screen where a tap takes something away;
+* **the sources** («📡 Источники») to leave out, none by default, the same
+  way («🚫 Reddit — больше не присылаю», «👽 Reddit — снова присылаю»): only
+  the places this host reads (`telegram._places`, from `SOURCES`; the
+  mailbox brings both LinkedIn and the forums), and the last one left is
+  answered «Нужен хотя бы один источник — сначала верни другой». With one
+  place read there is nothing to choose: no screen, no line in the summary,
+  and the matching is given no place (`account.place_filtered`), so a place
+  left out while more were read cannot, once it is the only one, keep every
+  card from a user with no screen left to see why. A platform switched off
+  with `/off` is still read here, and still offered.
 
 A user who leaves the setup and comes back — `/start`, `/settings`, any text
 — gets the summary under «Продолжим: твой выбор сохранён» once the three
@@ -119,7 +130,8 @@ questions are answered, and the greeting before that.
 приходит»), the user's settings a line a part, each opening with the icon of
 the button that changes it, and a menu: «🗂 Разделы», «🧩 Ниши», «💰 Бюджет»
 (with orders on), «💵 Зарплата» and «🏠 Формат работы» (with vacancies on),
-«🌍 Страны», then «📊 Статистика» — `/me`'s screen, in place — and last, a
+«🌍 Страны», «📡 Источники» (when this host reads more than one place),
+then «📊 Статистика» — `/me`'s screen, in place — and last, a
 row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
 when the feed is paused or stopped. A part opens the same screen as the
 setup, without the step number, and «Готово» — plain, since «✅» there marks
@@ -335,8 +347,8 @@ and how many **came to the bot themselves**, wrote or tapped (`used`): a
 card arriving is the bot's doing, not the user's. Then how the users whose
 feed is on spread over the sections and the niches, from their settings, and
 how they set their filters — how many chose each budget and each salary and
-how many hide what names none, the work formats and the countries left out,
-only the lines that have a number; then the ten newest, with name and
+how many hide what names none, the work formats, the countries and the
+sources left out, only the lines that have a number; then the ten newest, with name and
 @username, the `/user_<id>` that opens them, when they joined and where they
 stand — in the words and under the icons their own menu uses («🟢 лента
 включена», «⏸ на паузе»,

@@ -407,12 +407,23 @@ def _link_name(link: str) -> str:
 
 
 def _place(payload: dict) -> str:
-    """Where a post came from, as a user's own numbers file it (texts.PLACES):
-    its platform — or LinkedIn, whose alerts come by mail and are no forum's."""
+    """Where a post came from, as a user's own numbers file it and their
+    settings leave it out (texts.PLACES): its platform — or LinkedIn, whose
+    alerts come by mail and are no forum's."""
     source = str(payload.get("source") or "")
     if source == LINKEDIN or source.startswith(LINKEDIN + ":"):
         return texts.LINKEDIN
     return source.partition(":")[0]
+
+
+def _places(names: list[str]) -> list[str]:
+    """The places a user may leave out (account.places): those of the
+    platforms in `names` — this host's SOURCES — in texts.PLACES' order;
+    LinkedIn's alerts are the mailbox's. With no names, as before main()
+    wires them in, every place."""
+    if not names:
+        return list(texts.PLACES)
+    return [p for p in texts.PLACES if (MAIL if p == texts.LINKEDIN else p) in names]
 
 
 def _moment(at: object) -> str:
@@ -806,6 +817,8 @@ PLATFORM_ICONS = {"telegram": "💬", "reddit": "👽", "hn": "🟧", "boards": 
 # The LinkedIn alerts' feeds, `mail:li` and `mail:li:<alert id>`
 # (sources/mail/linkedin.SOURCE): a card names them LinkedIn, see _where.
 LINKEDIN = "mail:li"
+# The platform LinkedIn's alerts come through.
+MAIL = LINKEDIN.partition(":")[0]
 # What a platform's feed titles start with, when they name it: dropped on a
 # card, after the platform's own name (_where).
 TITLE_PREFIXES = {"hn": "HN · "}
@@ -1473,7 +1486,8 @@ def _destinations(payload: dict) -> list[int]:
     every user who gets cards at all (store.active_users: set up, and not
     paused, stopped, banned or unreachable) whose settings the post matches
     (core/match.py). The one place that decides who a card is for."""
-    return [user.id for user in match.recipients(store.active_users(), payload)]
+    place = account.place_filtered(payload)
+    return [user.id for user in match.recipients(store.active_users(), payload, place)]
 
 
 async def _send(
@@ -1658,9 +1672,9 @@ async def _send_row(row: sqlite3.Row) -> None:
         return
     payload = json.loads(order["payload"])
     # Queued under the settings they had then; narrowed since — a niche or a
-    # section dropped, the budget raised, a country left out — it is no
-    # longer theirs, however long it waited.
-    if not match.wants(reader, payload):
+    # section dropped, the budget raised, a country or a place left out — it
+    # is no longer theirs, however long it waited.
+    if not match.wants(reader, payload, account.place_filtered(payload)):
         raise outbox.Skip("no longer matches their settings")
     text, markup = _card(order_id, order, chat_id)
     if cfg.dry_run:
@@ -1787,7 +1801,8 @@ async def _sample(user: users.User) -> None:
         payload = json.loads(row["payload"])
         if not match.deliverable(payload):
             continue
-        reason = match.why_not(user.settings, payload, user.allows)
+        reason = match.why_not(user.settings, payload, user.allows,
+                               account.place_filtered(payload))
         if reason in match.FILTERS:
             hidden += 1
         elif reason is None and not store.owed(row["id"], user.id):
@@ -1812,6 +1827,8 @@ async def _sample(user: users.User) -> None:
 
 account.after_setup = _sample
 account.support_contact = support_contact
+account.place_of = _place
+account.places = lambda: _places(source_names())
 
 
 # The day the admins were last told cards have nowhere to go. In memory: a
@@ -3108,10 +3125,11 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
     """How many of `people` chose each section, and each niche; and how they
     set each filter — the budget and «без бюджета» of those with orders on,
     the salary, «без зарплаты» and the formats left out of those with
-    vacancies on, the countries left out of everyone."""
+    vacancies on, the countries and the places left out of everyone."""
     sections: Counter = Counter()
     chosen: Counter = Counter()
-    filters = {key: Counter() for key in ("budget", "salary", "formats", "markets", "hide")}
+    filters = {key: Counter()
+               for key in ("budget", "salary", "formats", "markets", "places", "hide")}
     for user in people:
         s = user.settings
         sections.update(s.sections)
@@ -3126,6 +3144,7 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
             filters["hide"]["salary"] += not s.show_no_salary
             filters["formats"].update(s.exclude_formats)
         filters["markets"].update(m.country for m in users.MARKETS if s.leaves_out(m))
+        filters["places"].update(s.exclude_places)
     return sections, chosen, filters
 
 

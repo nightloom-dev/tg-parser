@@ -477,7 +477,8 @@ def test_users_lists_the_quiet_and_the_ones_who_answer_most():
         _user(9109, 2, name="Игорь", set_up=True,
               settings=users.Settings(sections=["vacancy"], niches={"dev": users.ALL},
                                       min_salary_usd=2000, show_no_salary=False,
-                                      exclude_formats=["office", "hybrid"]))
+                                      exclude_formats=["office", "hybrid"],
+                                      exclude_places=["reddit", "hn"]))
         _days(9108, 20, cards=4, cards_order=4)
         assert [u.id for u in store.quiet_users(week, today)] == [9108], \
             "on all week and empty; the newcomer has not had a week yet"
@@ -507,10 +508,11 @@ def test_users_lists_the_quiet_and_the_ones_who_answer_most():
         # And how the four who get cards set their filters.
         lines = ask("").split("\n")
         at = lines.index("💰 Бюджет: любой 2 · от $1 000 1 · скрывают «без бюджета» 1")
-        assert lines[at + 1:at + 4] == [
+        assert lines[at + 1:at + 5] == [
             "💵 Зарплата: любая 1 · от $2 000 1 · скрывают «без зарплаты» 1",
             "🏠 Не берут формат: офис 1 · гибрид 1",
-            "🚫 Исключили: Россия 1"], lines
+            "🚫 Исключили: Россия 1",
+            "📡 Исключили источники: Reddit 1 · Hacker News 1"], lines
         # The product block of the week says the quiet one, and where to look.
         product = bot._plain(bot.render_product("Итоги", bot.product_numbers(week, today, {})))
         assert "без карточек 7 дн.: 1" in product and "/users тихие" in product
