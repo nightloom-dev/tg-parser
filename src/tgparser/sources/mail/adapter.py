@@ -42,6 +42,7 @@ import imaplib
 import logging
 import os
 import re
+import threading
 import time
 from collections import Counter
 from datetime import UTC
@@ -483,10 +484,14 @@ def _post(msg: EmailMessage, forum: Forum, subject: str, sender: str, topic_id: 
 # --- IMAP --------------------------------------------------------------------
 # imaplib is blocking and not thread-safe, so every call below runs inside
 # asyncio.to_thread and poll_loop is the only caller — one cycle at a time,
-# never two threads in the same connection.
+# never two threads in the same connection. A cancelled cycle — /off, the
+# process stopping — leaves its thread running to the end of its request, so
+# _IMAP is held for the whole of one, and the cycle after /on waits for it.
 
 _conn: imaplib.IMAP4_SSL | None = None
 _validity = 0
+# Reentrant: _fetch_new closes a connection that went away while it holds it.
+_IMAP = threading.RLock()
 
 
 def _connect() -> imaplib.IMAP4_SSL:
@@ -516,13 +521,14 @@ def _connect() -> imaplib.IMAP4_SSL:
 def _close() -> None:
     """Drop the connection. Never CLOSE — that is the command that expunges."""
     global _conn
-    conn, _conn = _conn, None
-    if conn is None:
-        return
-    try:
-        conn.logout()
-    except (OSError, imaplib.IMAP4.error):
-        pass
+    with _IMAP:
+        conn, _conn = _conn, None
+        if conn is None:
+            return
+        try:
+            conn.logout()
+        except (OSError, imaplib.IMAP4.error):
+            pass
 
 
 def _ensure() -> imaplib.IMAP4_SSL:
@@ -575,6 +581,11 @@ def _fetch(conn: imaplib.IMAP4_SSL, uid: int) -> bytes | None:
 
 def _fetch_new(known_validity: int, last_uid: int) -> tuple[int, int, list[tuple[int, bytes]]]:
     """Blocking half of one cycle: (uidvalidity, baseline uid, letters)."""
+    with _IMAP:
+        return _read_new(known_validity, last_uid)
+
+
+def _read_new(known_validity: int, last_uid: int) -> tuple[int, int, list[tuple[int, bytes]]]:
     conn = _ensure()
     if last_uid < 0 or _validity != known_validity:
         # First run, or the mailbox was rebuilt and uids restarted from 1.
@@ -900,6 +911,11 @@ class MailSource:
                 raise SystemExit(f"missing required env var: {name}")
         if POLL < 15:
             raise SystemExit(f"MAIL_POLL {POLL} is too eager for one mailbox")
+
+    def reads(self) -> list[str]:
+        # The forums always; LinkedIn's alerts only while they are read, so
+        # nobody is offered a place to keep that brings nothing.
+        return [NAME, *([linkedin.SOURCE] if LINKEDIN else [])]
 
     def titles(self) -> dict[str, str]:
         # The alerts whatever MAIL_LINKEDIN says now: their days in /stats

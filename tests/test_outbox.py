@@ -478,23 +478,26 @@ def test_a_card_owed_to_somebody_who_paused_is_skipped():
 
 def test_a_card_owed_to_somebody_who_narrowed_their_settings_is_skipped():
     """Queued while the post matched their settings; by its turn they take
-    vacancies only, or no order that names no budget: it is no longer
-    theirs, and is skipped and counted, as for one who paused."""
-    reader, other = 720_410, 720_411
+    vacancies only, or no order that names no budget, or nothing from
+    Telegram: it is no longer theirs, and is skipped and counted, as for one
+    who paused."""
+    reader, other, third = 720_410, 720_411, 720_412
     order_id, payload = _order("сузил настройки")
     before = _today().get("delivery:skipped", 0)
-    with card_readers(reader, other):
+    with card_readers(reader, other, third):
         try:
             asyncio.run(bot.deliver(order_id, dict(payload), ["l"]))
-            assert store.reach(order_id)["queued"] == 2
+            assert store.reach(order_id)["queued"] == 3
             store.save_settings(reader, dataclasses.replace(everything(), sections=["vacancy"]))
             store.save_settings(other, dataclasses.replace(everything(), show_no_budget=False))
-            assert [c for c, _, _ in flush() if c in (reader, other)] == [], \
-                "neither gets a card their settings no longer ask for"
-            assert _today().get("delivery:skipped", 0) == before + 2
+            store.save_settings(third, dataclasses.replace(everything(),
+                                                           exclude_places=["telegram"]))
+            assert [c for c, _, _ in flush() if c in (reader, other, third)] == [], \
+                "none gets a card their settings no longer ask for"
+            assert _today().get("delivery:skipped", 0) == before + 3
             assert store.reach(order_id) == {"sent": 0, "queued": 0, "lost": 0}
         finally:
-            _clean(reader, other)
+            _clean(reader, other, third)
 
 
 def test_dry_run_queues_and_sends_nothing():

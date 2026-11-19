@@ -132,8 +132,9 @@ everyone's together, for the product block below.
   for;
 * **what their filters kept from them** over the last 7 days
   (`texts.KEPT_DAYS`): of the posts in their sections and niches, how many
-  each filter of their own turned away — the budget, «бюджет не указан», the
-  salary, «зарплата не указана», the work format, the country or currency —
+  each filter of their own turned away — the source left out, the budget,
+  «бюджет не указан», the salary, «зарплата не указана», the work format, the
+  country or currency —
   each post once, under the first it fails (`match.why_not`), each line
   opening with the icon of the part of `/settings` that changes it and
   naming what is set there («💰 бюджет ниже $300»). It is counted

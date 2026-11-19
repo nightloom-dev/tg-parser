@@ -11,6 +11,11 @@ the same keys and codes, so the comparison is direct:
               user takes the whole niche ("*"), or the post names no
               sub-niche of it (`[]`: it could not be told), or the two share
               a sub-niche. A post with no niche at all (`{}`) reaches nobody
+  place       some place the post came from — its own, or a repost's folded
+              into it — is not in `exclude_places`. The places are the
+              caller's to give (telegram._places_of): nothing here names a
+              platform, and LinkedIn's alerts come by mail but are no
+              forum's. A post given no place is left out by none
   budget      orders only: `budget_usd` at least the user's `min_budget_usd`,
               as stored — a rate is already a month of it; with no dollar
               figure, the user's `show_no_budget` decides
@@ -24,8 +29,8 @@ the same keys and codes, so the comparison is direct:
   currency    `currency` not in `exclude_currencies`; a post that names
               neither is left out by neither
 
-The budget, the salary, the format and the country filters apply only when
-the user's plan has them (`users.allows`). `why_not` names the first of these
+The place, the budget, the salary, the format and the country filters apply
+only when the user's plan has them (`users.allows`). `why_not` names the first of these
 a post fails, in the order above, for the user's own numbers (/me says what
 their filters kept from them); `fits` is that there is none. Whether anything
 is sent to the user at all — set up, not paused, stopped, banned or
@@ -36,6 +41,8 @@ Some posts go to nobody whoever the users are (`deliverable`): a doubtful one
 no niche of the catalog. They are stored and counted, and /last shows them to
 the admins.
 """
+
+from collections.abc import Collection
 
 from . import facts, users
 
@@ -78,15 +85,17 @@ def _dollars(payload: dict) -> int | float | None:
 # What keeps a post from a user, as `why_not` names it: the first filter it
 # fails. The ones a user set themselves and can loosen are FILTERS.
 SECTION, NICHE = "section", "niche"
-FILTERS = ("budget", "no_budget", "salary", "no_salary", "format", "country", "currency")
+FILTERS = ("place", "budget", "no_budget", "salary", "no_salary", "format", "country",
+           "currency")
 
 
 def why_not(settings: users.Settings, payload: dict,
-            allows: users.Allows | None = None) -> str | None:
+            allows: users.Allows | None = None, places: Collection[str] = ()) -> str | None:
     """The first filter of `settings` the post fails — SECTION, NICHE or one
     of FILTERS — on a plan that allows `allows` (the default plan's when
-    None); None when it is one of those they ask for. Pure: the user's state
-    and the post's tier are `wants`' and `deliverable`'s."""
+    None), for a post that came from `places`; None when it is one of those
+    they ask for. Pure: the user's state and the post's tier are `wants`' and
+    `deliverable`'s."""
     allows = allows or users.allows(None)
     section = facts.section(payload)
     if section not in settings.sections or section not in allows.sections:
@@ -99,6 +108,8 @@ def why_not(settings: users.Settings, payload: dict,
         return NICHE
     if not allows.filters:
         return None
+    if places and set(places) <= set(settings.exclude_places):
+        return "place"
     usd = _dollars(payload)
     if section == "order":
         if usd is None and not settings.show_no_budget:
@@ -119,21 +130,16 @@ def why_not(settings: users.Settings, payload: dict,
     return None
 
 
-def fits(settings: users.Settings, payload: dict, allows: users.Allows | None = None) -> bool:
-    """Whether a post is one of those `settings` ask for."""
-    return why_not(settings, payload, allows) is None
+def fits(settings: users.Settings, payload: dict, allows: users.Allows | None = None,
+         places: Collection[str] = ()) -> bool:
+    """Whether a post from `places` is one of those `settings` ask for."""
+    return why_not(settings, payload, allows, places) is None
 
 
-def wants(user: users.User, payload: dict) -> bool:
-    """Whether this post's card goes to this user."""
-    return user.gets_cards and deliverable(payload) and fits(user.settings, payload, user.allows)
-
-
-def recipients(people: list[users.User], payload: dict) -> list[users.User]:
-    """Of `people`, those the post goes to, in the order given."""
-    if not deliverable(payload):
-        return []
-    return [u for u in people if wants(u, payload)]
+def wants(user: users.User, payload: dict, places: Collection[str] = ()) -> bool:
+    """Whether the card of this post, from `places`, goes to this user."""
+    return (user.gets_cards and deliverable(payload)
+            and fits(user.settings, payload, user.allows, places))
 
 
 def counted(settings: users.Settings, payload: dict, what: str, place: str = "") -> list[str]:

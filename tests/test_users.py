@@ -10,7 +10,9 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+import dataclasses
 import json
+import logging
 import pathlib
 import re
 import sqlite3
@@ -18,7 +20,7 @@ import tempfile
 
 from aiogram.exceptions import TelegramForbiddenError
 
-from src.tgparser.core import facts, match, store, users
+from src.tgparser.core import facts, match, registry, store, users
 from src.tgparser.core import niches as catalog
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, texts
@@ -229,7 +231,8 @@ def test_a_filter_opened_from_the_summary_comes_back_to_it():
         phone = Phone(6102)
         phone.press("u:w:go:sum")
         assert texts.SUMMARY_HEAD in phone.text()
-        assert phone.labels() == [texts.DONE, texts.PARTS["bud"], texts.PARTS["mkt"], texts.BACK]
+        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in ("bud", "mkt", "src")),
+                                  texts.BACK]
         phone.tap(texts.PARTS["bud"])
         phone.tap("$50")
         assert phone.labels()[-1] == texts.PART_TO_SUMMARY and texts.BACK not in phone.labels(), \
@@ -271,7 +274,8 @@ def test_only_vacancies_have_no_budget():
             "the summary has no budget line"
         assert "💵 Зарплата любая, в том числе не указанная" in phone.text()
         assert "🏠 Формат работы: любой" in phone.text()
-        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in ("sal", "fmt", "mkt")),
+        assert phone.labels() == [texts.DONE,
+                                  *(texts.PARTS[k] for k in ("sal", "fmt", "mkt", "src")),
                                   texts.BACK]
         phone.tap(texts.DONE)
         phone.send("/settings")
@@ -295,7 +299,8 @@ def test_only_orders_have_no_salary_and_no_format():
         phone.tap(texts.NEXT)
         assert texts.SUMMARY_HEAD in phone.text()
         assert "💵" not in phone.text() and "Формат" not in phone.text()
-        assert phone.labels() == [texts.DONE, texts.PARTS["bud"], texts.PARTS["mkt"], texts.BACK]
+        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in ("bud", "mkt", "src")),
+                                  texts.BACK]
         phone.tap(texts.DONE)
         phone.send("/settings")
         assert phone.labels()[:4] == [texts.PARTS[k] for k in ("sec", "nic", "bud", "mkt")]
@@ -398,6 +403,27 @@ def test_every_part_of_settings_changes_only_that_part():
 
         same_but(after("mkt", "🇰🇿 Казахстан (₸)", "🚫 Украина (₴)", texts.PART_DONE),
                  exclude_countries=["KZ"], exclude_currencies=["KZT"])
+        same_but(after("src", "👽 Reddit", "🟦 LinkedIn", "🚫 LinkedIn", texts.PART_DONE),
+                 exclude_countries=["KZ"], exclude_currencies=["KZT"],
+                 exclude_places=["reddit"])
+        assert "📡 Исключённые источники: Reddit" in phone.text(), "the menu's summary says so"
+        assert phone.toasts[-4:-1] == [texts.place_toast("reddit", True),
+                                       texts.place_toast(texts.LINKEDIN, True),
+                                       texts.place_toast(texts.LINKEDIN, False)]
+        assert "больше не присылаю" in phone.toasts[-4], "a tick that takes away says so"
+        # Two places read: the one still wanted stays.
+        with patched(account, "places", lambda: ["telegram", "reddit"]):
+            phone.send("/settings")
+            phone.tap(texts.PARTS["src"])
+            assert phone.labels()[:2] == ["💬 Telegram", "🚫 Reddit"], \
+                "only the places this host reads"
+            assert phone.tap("💬 Telegram") == texts.LAST_PLACE
+            assert store.user(6110).settings.exclude_places == ["reddit"]
+            phone.tap(texts.PART_DONE)
+        # One place read: nothing to choose, so no part for it.
+        with patched(account, "places", lambda: ["telegram"]):
+            phone.send("/settings")
+            assert texts.PARTS["src"] not in phone.labels() and "📡" not in phone.text()
         assert store.user(6110).gets_cards, "and nothing of it stopped the cards"
 
 
@@ -696,6 +722,139 @@ def test_cards_go_to_set_up_active_users_only():
     forget_users(6156)
 
 
+def test_a_place_left_out_sends_nothing_from_it():
+    """Where a card came from, as a user leaves it out: the platform, and
+    LinkedIn apart from the forums though both come by mail. Only the places
+    this host reads are offered, and a choice made while more were read
+    keeps nothing back once SOURCES has shrunk to what the user left out —
+    to one place, with no screen left to see it on, or to several."""
+    picky, anyone = 6157, 6158
+    with nobody(picky, anyone):
+        set_up(picky, dataclasses.replace(everything(), exclude_places=["reddit", texts.LINKEDIN]))
+        set_up(anyone)
+
+        def who(source: str) -> list[int]:
+            return [c for c in bot._destinations(dict(MATCHED, source=source))
+                    if c in (picky, anyone)]
+
+        assert who("reddit:forhire") == [anyone]
+        assert who("mail:li:alerts") == who("mail:li") == [anyone], \
+            "LinkedIn's alerts are LinkedIn's"
+        assert who("mail:n8n") == [picky, anyone], "and the forums' mail is the forums'"
+        assert who("hn:whoishiring") == who("telegram:-100555") == [picky, anyone]
+
+        assert bot._places(["telegram", "mail", "mail:li"]) == [
+            "telegram", texts.LINKEDIN, "mail"], "the mailbox brings both"
+        assert bot._places(["telegram", "mail"]) == ["telegram", "mail"], \
+            "and LinkedIn only while it reads the alerts (MAIL_LINKEDIN)"
+        assert bot._places(["reddit", "hn", "boards"]) == ["reddit", "hn", "boards"]
+        assert bot._places([]) == list(texts.PLACES), "before main() wires the names in"
+        with patched(bot, "source_reads", lambda: ["telegram", "reddit"]):
+            assert account.places() == ["telegram", "reddit"]
+            assert who("reddit:forhire") == [anyone]
+        with patched(bot, "source_reads", lambda: ["reddit"]):
+            assert who("reddit:forhire") == [picky, anyone], \
+                "one place read: nothing to choose, and nothing left out"
+            assert account.own_numbers(store.user(picky))[1].get("place", 0) == 0
+        with patched(bot, "source_reads", lambda: ["reddit", "mail", "mail:li"]):
+            assert account.places() == ["reddit", texts.LINKEDIN, "mail"]
+            assert who("reddit:forhire") == [anyone], "the forums still theirs"
+        with patched(bot, "source_reads", lambda: ["reddit", "mail:li"]):
+            assert who("reddit:forhire") == who("mail:li") == [picky, anyone], \
+                "every place read left out is no feed at all: none is"
+
+    # The reads of each source: its name, or what it says it reads.
+    class Plain:
+        name = "plain"
+
+    class Mailbox:
+        name = "box"
+
+        def reads(self):
+            return ["box", "box:li"]
+
+    class Broken:
+        name = "broken"
+
+        def reads(self):
+            raise RuntimeError("no")
+
+    quiet = logging.getLogger("src.tgparser.core.registry")
+    level = quiet.level
+    quiet.setLevel(logging.CRITICAL)
+    try:
+        assert registry.reads([Plain(), Mailbox(), Broken()]) == [
+            "plain", "box", "box:li", "broken"]
+    finally:
+        quiet.setLevel(level)
+    from src.tgparser.sources.mail import adapter as mailbox
+    with patched(mailbox, "LINKEDIN", False):
+        assert mailbox.MailSource().reads() == ["mail"]
+    with patched(mailbox, "LINKEDIN", True):
+        assert mailbox.MailSource().reads() == ["mail", "mail:li"]
+
+
+def test_a_repost_from_a_place_kept_reaches_who_left_out_the_first():
+    """A repost is folded into its order and its card is not sent again;
+    but one from a place none of the order's copies came from reaches the
+    users who left those out and keep this one — once, whatever the reposts
+    after it — and passes the check when its turn in the outbox comes."""
+    picky, anyone = 6163, 6164
+    with nobody(picky, anyone), patched(cfg, "dry_run", False):
+        set_up(picky, dataclasses.replace(everything(), exclude_places=["mail"]))
+        set_up(anyone)
+        payload = dict(MATCHED, title="Бот для n8n", source="mail:n8n")
+        order_id = store.insert_order("repost from a place kept", payload,
+                                      ["https://community.n8n.io/t/1"])
+
+        def sent() -> list[int]:
+            return [chat for chat, _, _ in flush() if chat in (picky, anyone)]
+
+        asyncio.run(bot.deliver(order_id, payload, ["https://community.n8n.io/t/1"]))
+        assert sent() == [anyone]
+        # A repost from the same place: nobody new.
+        store.append_link(order_id, "https://community.n8n.io/t/2", "mail:n8n-questions")
+        asyncio.run(bot.reposted(order_id, "mail:n8n-questions"))
+        assert sent() == []
+        # From Reddit, which they keep: theirs now, and only theirs.
+        store.append_link(order_id, "https://reddit.com/r/n8n/1", "reddit:n8n")
+        asyncio.run(bot.reposted(order_id, "reddit:n8n"))
+        assert sent() == [picky]
+        asyncio.run(bot.reposted(order_id, "reddit:n8n"))
+        store.append_link(order_id, "https://reddit.com/r/forhire/2", "reddit:forhire")
+        asyncio.run(bot.reposted(order_id, "reddit:forhire"))
+        assert sent() == [], "told again, or reposted again there: nobody twice"
+        asyncio.run(bot.reposted(order_id + 10_000, "reddit:n8n"))  # an order gone
+
+
+def test_the_places_screen_takes_only_what_this_host_reads():
+    """A button to leave out a place this host does not read — from a
+    screen drawn when it did, or made up — is a stale button, and nothing is
+    saved: left out now, it would take effect, unseen, the day it is read
+    again. Putting one back is harmless and is done. What the owner sees of
+    a user's places is what applies: nothing where there is no choice."""
+    with nobody(6165):
+        set_up(6165, dataclasses.replace(everything(), exclude_places=["hn"]))
+        phone = Phone(6165)
+        with patched(account, "places", lambda: ["telegram", "reddit"]):
+            assert phone.press("u:e:src:hn:1") == texts.STALE
+            assert phone.press("u:e:src:boards:1") == texts.STALE
+            assert store.user(6165).settings.exclude_places == ["hn"]
+            assert phone.press("u:e:src:hn:0") == texts.place_toast("hn", False)
+            assert store.user(6165).settings.exclude_places == []
+            store.save_settings(6165, dataclasses.replace(everything(), exclude_places=["reddit"]))
+            user = store.user(6165)
+            spans, kept = account.own_numbers(user)
+            assert "📡 Исключённые источники: Reddit" in texts.user_html(
+                user, spans, kept, places=account.places_apply())
+            assert bot._spread([user])[2]["places"] == {"reddit": 1}
+        with patched(account, "places", lambda: ["reddit"]):
+            user = store.user(6165)
+            spans, kept = account.own_numbers(user)
+            assert "📡" not in texts.user_html(user, spans, kept, places=account.places_apply())
+            assert not bot._spread([user])[2]["places"]
+
+
 def test_a_user_who_blocked_the_bot_is_marked_unreachable_and_counted():
     """Telegram refusing a DM marks its user unreachable, counted for the
     owner's numbers rather than alerted one by one; their next message makes
@@ -743,7 +902,8 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
 
         for junk in ("u:w:sec:bogus:1", "u:w:bud:77", "u:w:sub:dev:uiux:1", "u:x:go:sec",
                      "u:w:sec:order:2", "u:w", "u:w:go:nowhere", "u:w:mkt:US:1",
-                     "u:w:sal:77", "u:w:nos:2", "u:w:fmt:shift:1", "u:w:fmt:remote:2"):
+                     "u:w:sal:77", "u:w:nos:2", "u:w:fmt:shift:1", "u:w:fmt:remote:2",
+                     "u:w:src:myspace:1", "u:w:src:reddit:2", "u:w:src:reddit"):
             assert phone.press(junk) == texts.STALE, junk
             assert texts.SUMMARY_HEAD in phone.text(), "the screen the user would be on"
         assert store.user(6160).settings == users.Settings(
@@ -935,6 +1095,12 @@ def test_settings_are_stored_in_the_payload_s_own_keys_and_codes():
     users.set_format(s, "remote", True)
     users.set_format(s, "office", True)
     assert s.exclude_formats == ["hybrid"]
+    users.set_place(s, "reddit", True)
+    users.set_place(s, "hn", True)
+    users.set_place(s, "reddit", True)
+    assert s.exclude_places == ["hn", "reddit"], "each once"
+    users.set_place(s, "hn", False)
+    assert s.exclude_places == ["reddit"]
     assert s.missing() is None
 
     for m in users.MARKETS:
@@ -960,6 +1126,9 @@ def test_settings_are_stored_in_the_payload_s_own_keys_and_codes():
     old = users.Settings.from_json('{"sections": ["vacancy"], "niches": {"dev": "*"}}')
     assert (old.min_salary_usd, old.show_no_salary, old.exclude_formats) == (0, True, []), \
         "settings saved before the vacancies' filters leave nothing out"
+    assert old.exclude_places == [], "nor those saved before the places"
+    assert users.Settings.from_json('{"exclude_places": "reddit"}').exclude_places == [] and \
+        users.Settings.from_json('{"exclude_places": ["hn", 5]}').exclude_places == ["hn"]
     assert junk.missing() == "niches", "a niche the catalog no longer has is no niche"
     assert users.Settings.from_json("not json") == users.Settings()
 
@@ -1158,7 +1327,7 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
     mine = users.Settings(sections=["order", "vacancy"], niches={"dev": users.ALL},
                           min_budget_usd=300, show_no_budget=False, min_salary_usd=2000,
                           exclude_formats=["office"], exclude_countries=["RU"],
-                          exclude_currencies=["RUB"])
+                          exclude_currencies=["RUB"], exclude_places=["reddit"])
     order = dict(MATCHED, budget_usd=500, currency="USD")
     job = dict(MATCHED, tier="v", section="vacancy", budget_usd=3000, work_format="remote")
     posts = [
@@ -1173,19 +1342,21 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         dict(job, budget_usd=None),                        # theirs: shown without a salary
         dict(order, niches={"design": []}, budget_usd=5),  # not their niche: nobody's filter
         dict(order, tier="b", budget_usd=5),               # doubtful: goes to nobody anyway
+        dict(order, budget_usd=5, source="reddit:forhire"),  # place, before the budget
     ]
     rows = [{"id": n, "payload": json.dumps(p)} for n, p in enumerate(posts)]
     with nobody(reader), patched(store, "orders_since", lambda at: rows):
         set_up(reader, mine)
         user = store.user(reader)
         _, kept = account.own_numbers(user)
-        assert kept == {"budget": 2, "no_budget": 1, "country": 1, "currency": 1,
+        assert kept == {"place": 1, "budget": 2, "no_budget": 1, "country": 1, "currency": 1,
                         "salary": 1, "format": 1, texts.FITS: 2, match.NICHE: 1}, kept
         phone = Phone(reader)
         (answer,) = phone.send("/me")
         lines = answer.split("\n")
-        head = lines.index("🔎 <b>За 7 дней фильтры скрыли 7 карточек:</b>")
+        head = lines.index("🔎 <b>За 7 дней фильтры скрыли 8 карточек:</b>")
         assert lines[head + 1:] == [
+            "📡 источник: Reddit — 1",
             "💰 бюджет ниже $300 — 2", "💰 бюджет не указан — 1",
             "💵 зарплата ниже $2 000 в месяц — 1",
             "🏠 формат работы: офис — 1", "🌍 страна или её валюта: Россия — 2",

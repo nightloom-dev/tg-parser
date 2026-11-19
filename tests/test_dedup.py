@@ -124,9 +124,51 @@ def test_same_client_gets_a_lower_bar():
 
 
 def test_append_link():
-    oid = store.insert_order("unique fingerprint alpha", ORDER, ["https://t.me/a/1"])
+    oid = store.insert_order("unique fingerprint alpha", dict(ORDER, source="telegram:-1"),
+                             ["https://t.me/a/1"])
     assert store.append_link(oid, "https://t.me/b/2") == ["https://t.me/a/1", "https://t.me/b/2"]
     assert store.append_link(oid, "https://t.me/b/2") is None, "same link must not be added twice"
+    # Where a repost came from goes on the order, each once, and never the
+    # order's own source: the bot matches on every place it came from.
+    store.append_link(oid, "https://t.me/a/3", "telegram:-1")
+    store.append_link(oid, "https://reddit.com/r/x/4", "reddit:x")
+    store.append_link(oid, "https://reddit.com/r/x/5", "reddit:x")
+    payload = json.loads(store.get_order(oid)["payload"])
+    assert payload == dict(ORDER, source="telegram:-1", also_from=["reddit:x"]), payload
+
+
+def test_a_repost_is_told_to_the_bot_with_where_it_came_from():
+    """Folded by the hash pass or by the fuzzy one, a repost's link and
+    source go on the order, and the bot is told (notify.reposted): a user who
+    left out where the order came from may keep where the repost did."""
+    text = "Нужен телеграм-бот для записи в барбершоп, оплата 300$, срок неделя."
+    fields = {"role": "Бот записи в барбершоп", "stack": ["aiogram"],
+              "description": gibberish(9202, 16), "client": "@barber"}
+    norm, client = dedup.normalize(fields), dedup.client_key("@barber")
+    oid = store.insert_order(norm, dict(fields, **MATCHED, source="mail:n8n"),
+                             ["https://community.n8n.io/t/9"], dedup.fingerprint(text), client)
+    told: list[tuple[int, str]] = []
+
+    async def fake_reposted(order_id, source):
+        told.append((order_id, source))
+
+    async def fake_parse(context, candidate, about="", title_only=False):
+        return dict(fields, **MATCHED, reject=None, is_order=True)
+
+    saved = llm.parse, notify.reposted
+    llm.parse, notify.reposted = fake_parse, fake_reposted
+    try:
+        asyncio.run(pipeline._handle(post("reddit:n8n", "barber1", text,
+                                          "https://reddit.com/r/n8n/barber1", "@barber")))
+        asyncio.run(pipeline._handle(post("telegram:-1009", "barber2", "UP! " + text + " Пишите.",
+                                          "https://t.me/c/9/2", "@barber")))
+    finally:
+        llm.parse, notify.reposted = saved
+        store.conn().execute("UPDATE orders SET text_hash = NULL, norm = 'x' WHERE id = ?", (oid,))
+        store.conn().commit()
+    assert told == [(oid, "reddit:n8n"), (oid, "telegram:-1009")], told
+    assert json.loads(store.get_order(oid)["payload"])["also_from"] == [
+        "reddit:n8n", "telegram:-1009"]
 
 
 def test_claim_is_atomic():

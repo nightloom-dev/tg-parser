@@ -157,6 +157,13 @@ recent_letters: Callable[[int], list[str]] = lambda _: []
 # {source name: lines about the platform itself}, printed under its line in
 # /status. Escaped HTML, written by the sources.
 source_vitals: Callable[[], dict[str, list[str]]] = dict
+# The names under SOURCES this host reads, in that order: what /off and /on
+# can switch.
+source_names: Callable[[], list[str]] = list
+# What those sources read now, as the start of the Post.source they stamp
+# (registry.reads): a platform's name, and "mail:li" beside "mail" while the
+# mailbox reads LinkedIn's alerts. The places a user may leave out (_places).
+source_reads: Callable[[], list[str]] = list
 
 
 def is_admin(m: Message) -> bool:
@@ -404,12 +411,34 @@ def _link_name(link: str) -> str:
 
 
 def _place(payload: dict) -> str:
-    """Where a post came from, as a user's own numbers file it (texts.PLACES):
-    its platform — or LinkedIn, whose alerts come by mail and are no forum's."""
+    """Where a post came from, as a user's own numbers file it and their
+    settings leave it out (texts.PLACES): its platform — or LinkedIn, whose
+    alerts come by mail and are no forum's."""
     source = str(payload.get("source") or "")
     if source == LINKEDIN or source.startswith(LINKEDIN + ":"):
         return texts.LINKEDIN
     return source.partition(":")[0]
+
+
+def _places(reads: list[str]) -> list[str]:
+    """The places a user may leave out (account.places): those of what this
+    host reads (`reads`, registry.reads), in texts.PLACES' order — LinkedIn
+    only while the mailbox reads its alerts. With nothing given, as before
+    main() wires it in, every place."""
+    if not reads:
+        return list(texts.PLACES)
+    read = {_place({"source": prefix}) for prefix in reads}
+    return [p for p in texts.PLACES if p in read]
+
+
+def _places_of(payload: dict) -> list[str]:
+    """Every place an order came from: its own, then those of the reposts
+    folded into it since (`also_from`, store.append_link), each once. A user
+    who left out one of them still gets it from another."""
+    also = payload.get("also_from")
+    sources = [payload.get("source"), *(also if isinstance(also, list) else [])]
+    found = [_place({"source": source}) for source in sources]
+    return list(dict.fromkeys(p for p in found if p))
 
 
 def _moment(at: object) -> str:
@@ -1470,7 +1499,11 @@ def _destinations(payload: dict) -> list[int]:
     every user who gets cards at all (store.active_users: set up, and not
     paused, stopped, banned or unreachable) whose settings the post matches
     (core/match.py). The one place that decides who a card is for."""
-    return [user.id for user in match.recipients(store.active_users(), payload)]
+    if not match.deliverable(payload):
+        return []
+    came_from = _places_of(payload)
+    return [user.id for user in store.active_users()
+            if match.wants(user, payload, account.places_for(user, came_from))]
 
 
 async def _send(
@@ -1601,6 +1634,39 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
                  "" if match.niches_of(payload) else ": it has no niche")
 
 
+async def reposted(order_id: int, source: str) -> None:
+    """A repost folded into an order (notify.reposted), from `source`. The
+    card is not sent again to anyone who has it or is owed it; but from a
+    place none of the order's other copies came from, it reaches the users
+    who left those places out and keep this one, and theirs it is now —
+    queued like any card, and checked again when its turn comes."""
+    row = store.get_order(order_id)
+    place = _place({"source": source})
+    if row is None or not place:
+        return
+    payload = json.loads(row["payload"])
+    came_from = _places_of(payload)
+    also = payload.get("also_from")
+    others = _places_of(dict(payload, also_from=[s for s in also if s != source]
+                             if isinstance(also, list) else []))
+    if place in others or place not in came_from:
+        return
+    people = [user.id for user in store.active_users()
+              if match.wants(user, payload, account.places_for(user, came_from))
+              and not match.wants(user, payload, account.places_for(user, others))]
+    if not people:
+        return
+    if cfg.dry_run:
+        log.info("[dry-run] would send order %s to %d user(s) its repost from %s reaches",
+                 order_id, len(people), source)
+        return
+    queued = store.outbox_add(people, batch=f"order:{order_id}", order_id=order_id)
+    _poke()
+    if queued:
+        log.info("order %s: its repost from %s queued for %d user(s) who left out where it"
+                 " came from before", order_id, source, queued)
+
+
 # The sender of the outbox, while outbox_loop runs it.
 sender: outbox.Sender | None = None
 
@@ -1655,9 +1721,9 @@ async def _send_row(row: sqlite3.Row) -> None:
         return
     payload = json.loads(order["payload"])
     # Queued under the settings they had then; narrowed since — a niche or a
-    # section dropped, the budget raised, a country left out — it is no
-    # longer theirs, however long it waited.
-    if not match.wants(reader, payload):
+    # section dropped, the budget raised, a country or a place left out — it
+    # is no longer theirs, however long it waited.
+    if not match.wants(reader, payload, account.places_for(reader, _places_of(payload))):
         raise outbox.Skip("no longer matches their settings")
     text, markup = _card(order_id, order, chat_id)
     if cfg.dry_run:
@@ -1784,7 +1850,8 @@ async def _sample(user: users.User) -> None:
         payload = json.loads(row["payload"])
         if not match.deliverable(payload):
             continue
-        reason = match.why_not(user.settings, payload, user.allows)
+        reason = match.why_not(user.settings, payload, user.allows,
+                               account.places_for(user, _places_of(payload)))
         if reason in match.FILTERS:
             hidden += 1
         elif reason is None and not store.owed(row["id"], user.id):
@@ -1809,6 +1876,8 @@ async def _sample(user: users.User) -> None:
 
 account.after_setup = _sample
 account.support_contact = support_contact
+account.places_of = _places_of
+account.places = lambda: _places(source_reads())
 
 
 # The day the admins were last told cards have nowhere to go. In memory: a
@@ -2062,6 +2131,8 @@ ADMIN_COMMANDS = (
     ("last", "[n] — перерисовать последние заказы"),
     ("add", "@chat | r/sub … — добавить источники, можно списком"),
     ("remove", "@chat | id | r/sub — убрать источник"),
+    ("off", "telegram | reddit | hn | boards | mail — перестать читать платформу, без деплоя"),
+    ("on", "telegram | reddit | hn | boards | mail — снова читать выключенную"),
     ("block", "ключ | id | @юзернейм … — заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя — разблокировать автора"),
@@ -2283,6 +2354,85 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
     await m.answer(await drop_source(command.args.strip()))
 
 
+@dp.message(Command("off"))
+async def cmd_off(m: Message, command: CommandObject) -> None:
+    await _switch(m, command, on=False)
+
+
+@dp.message(Command("on"))
+async def cmd_on(m: Message, command: CommandObject) -> None:
+    await _switch(m, command, on=True)
+
+
+def _platform_label(name: str) -> str:
+    """«👽 Reddit»: a platform as /list heads it."""
+    icon, title = PLATFORM_ICONS.get(name), PLATFORM_NAMES.get(name, name)
+    return html.escape(f"{icon} {title}" if icon else title)
+
+
+async def _switch(m: Message, command: CommandObject, on: bool) -> None:
+    """/off and /on: stop reading a whole platform, or read it again, with no
+    deploy and nothing else touched.
+
+    The switch is the registry's: kept in the database, so a restart or a
+    deploy leaves it as it was, and the source's supervisor stops or starts it
+    at once. Its feeds, cursors and numbers stay as they are; what was read
+    before /off still goes through the pipeline, and /on reads on from the
+    cursors, as after a restart.
+    """
+    if not await _admin_only(m):
+        return
+    names, off = source_names(), store.sources_off()
+    wanted = (command.args or "").strip().lower()
+    if not wanted:
+        await m.answer(_switches(names, off))
+        return
+    if wanted not in names:
+        if wanted in PLATFORM_NAMES:
+            # Loaded or not is SOURCES in .env, and that takes a deploy.
+            answer = (f"Источник {wanted} на этом сервере не подключён — его включают в "
+                      "SOURCES в .env и деплоем, а не командой.")
+        else:
+            answer = f"Нет источника «{html.escape(wanted)}»."
+        await m.answer(f"{answer} Есть: {', '.join(names) or '—'}.")
+        return
+    label, who = _platform_label(wanted), m.from_user
+    if not registry.switch(wanted, on, who.id, who.full_name[:64]):
+        if on:
+            await m.answer(f"Источник {label} и так включён. Как он — /status.")
+        else:
+            await m.answer(f"Источник {label} уже выключен: {_switched_by(off[wanted])}. "
+                           f"Включить: /on {wanted}")
+        return
+    if on:
+        await m.answer(
+            f"▶️ Источник {label} включён и дочитывает пропущенное, как после перезапуска, — "
+            "насколько платформа отдаёт старое. Как идёт — /status.")
+        return
+    answer = (f"⏸ Источник {label} выключен: оттуда ничего не читается до /on {wanted}. "
+              "Что уже прочитано, дойдёт до карточек; выключение переживёт перезапуск и деплой.")
+    if all(name in off or name == wanted for name in names):
+        answer += "\n⚠️ Включённых источников не осталось — бот сейчас ничего не читает."
+    await m.answer(answer)
+
+
+def _switches(names: list[str], off: dict[str, dict]) -> str:
+    """/off or /on with nothing after it: every source this host reads, on or
+    off, and how to switch it."""
+    if not names:
+        return "Источников нет: ни один не подключён в SOURCES."
+    lines = ["<b>Источники</b>"]
+    for name in names:
+        if name in off:
+            lines.append(f"⏸ {_platform_label(name)} — выключен {_switched_by(off[name])} · "
+                         f"<code>/on {name}</code>")
+        else:
+            lines.append(f"🟢 {_platform_label(name)} — читается · <code>/off {name}</code>")
+    lines += ["", ("Выключенный источник не читается, пока его не включат; это переживает "
+                   "перезапуск и деплой. Тап по команде копирует её.")]
+    return "\n".join(lines)
+
+
 # `/stats 7 дни` instead of a flag: the bot is answered from a phone, and a
 # word is easier to type than a dash.
 STATS_BY_DAY = {"дни", "дням", "по дням", "days"}
@@ -2358,6 +2508,13 @@ def _ago(at: float) -> str:
     return f"{registry.span(time.time() - at)} назад"
 
 
+def _switched_by(entry: dict) -> str:
+    """When and by whom a source was switched off — «19.11 14:02, Анна» —
+    escaped, out of store.sources_off()."""
+    who = entry.get("by_name") or (str(entry["by"]) if entry.get("by") else "")
+    return ", ".join(part for part in (_moment(entry.get("at")), html.escape(who)) if part)
+
+
 def _uptime(started: float) -> str:
     seconds = int(max(0, time.time() - started))
     hours, minutes = divmod(seconds // 60, 60)
@@ -2403,6 +2560,16 @@ def status_lines() -> list[str]:
     # today" from the outside.
     if cfg.dry_run:
         out.append("<p><mark>🧪 DRY_RUN: карточки не отправляются</mark></p>")
+    # And a source switched off with /off: forgotten, it is one quiet feed
+    # for ever, which nothing else on this screen would call wrong.
+    off = store.sources_off()
+    dark = [n for n in dict.fromkeys([*source_names(), *sorted(registry.health)]) if n in off]
+    if len(dark) == 1:
+        out.append(f"<p><mark>⏸ Выключен источник {e(dark[0])}: не читается до /on "
+                   f"{e(dark[0])}</mark></p>")
+    elif dark:
+        out.append(f"<p><mark>⏸ Выключены источники {e(', '.join(dark))}: не читаются "
+                   "до /on</mark></p>")
     out += [
         _missing_keys(),
         f"<p>⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {store.pending_count()}</p>",
@@ -2410,6 +2577,13 @@ def status_lines() -> list[str]:
     ]
     vitals = source_vitals()
     for name, state in sorted(registry.health.items()):
+        if name in off:
+            # Its error and its own lines are about reading, which it is not
+            # doing: a listing "read up to two days ago" is what /off means.
+            out.append(f"<p>⏸ <b>{e(name)}</b> · выключен {_switched_by(off[name])}</p>")
+            out.append(_ul([f"успешный опрос {_ago(state['last_ok'])}",
+                            f"включить: /on {e(name)}"]))
+            continue
         # Judged on what the source itself reported, not on a guessed timeout:
         # nothing here knows that reddit polls every five minutes and the
         # mailbox every minute, and a threshold that does not would call a
@@ -2965,7 +3139,7 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
             f"Нет платформы «{html.escape(wanted)}». Есть: {', '.join(described) or '—'}."
         )
         return
-    messages = []
+    messages, off = [], store.sources_off()
     for name, lines in described.items():
         if wanted and name != wanted:
             continue
@@ -2973,7 +3147,9 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
         # a header or a footnote of its own.
         count = sum(_platform(key) == name for key in titles)
         heading = (f"{PLATFORM_ICONS.get(name, '')}"
-                   f" {html.escape(PLATFORM_NAMES.get(name, name))} ({count})")
+                   f" {html.escape(PLATFORM_NAMES.get(name, name))} ({count})"
+                   # Its feeds are listed all the same: /off keeps them.
+                   + (" · ⏸ выключен" if name in off else ""))
         parts = _list_parts(lines)
         for n, part in enumerate(parts, 1):
             # The legend once, under the last part: it is about the whole list.
@@ -2998,10 +3174,11 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
     """How many of `people` chose each section, and each niche; and how they
     set each filter — the budget and «без бюджета» of those with orders on,
     the salary, «без зарплаты» and the formats left out of those with
-    vacancies on, the countries left out of everyone."""
+    vacancies on, the countries and the places left out of everyone."""
     sections: Counter = Counter()
     chosen: Counter = Counter()
-    filters = {key: Counter() for key in ("budget", "salary", "formats", "markets", "hide")}
+    filters = {key: Counter()
+               for key in ("budget", "salary", "formats", "markets", "places", "hide")}
     for user in people:
         s = user.settings
         sections.update(s.sections)
@@ -3016,6 +3193,8 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
             filters["hide"]["salary"] += not s.show_no_salary
             filters["formats"].update(s.exclude_formats)
         filters["markets"].update(m.country for m in users.MARKETS if s.leaves_out(m))
+        if account.places_apply():
+            filters["places"].update(s.exclude_places)
     return sections, chosen, filters
 
 
@@ -3071,7 +3250,8 @@ async def cmd_user(m: Message, command: CommandObject) -> None:
     if (user := await _named(m, command, "user")) is None:
         return
     spans, kept = account.own_numbers(user)
-    await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS))
+    await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS,
+                                   places=account.places_apply()))
 
 
 @dp.message(Command(re.compile(r"user_(\d+)")))

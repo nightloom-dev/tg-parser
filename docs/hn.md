@@ -60,7 +60,10 @@ once the whole answer has been handed over, so a poll that dies halfway is read
 again from where it started. A thread no read has covered yet —
 a new month's, or any of them after a restart — is read back to `HN_MAX_AGE`
 once, and never further: switching the source on mid-month does not replay the
-month as orders. Only top-level comments become posts; replies and anything HN
+month as orders. A reader stopped longer than that — `/off`, or down — reads
+back to `HN_MAX_AGE` too, and the stretch before it is counted (`gap`, shown
+in `/status`), logged and alerted, once: nobody is to take it for a quiet
+week. Only top-level comments become posts; replies and anything HN
 took down (`[flagged]`, `[dead]`, `[deleted]`) are skipped. A search answers
 with 1000 hits at most and will not page past them, so a bigger answer is read
 by moving the upper bound of `created_at_i` down to the oldest hit and asking

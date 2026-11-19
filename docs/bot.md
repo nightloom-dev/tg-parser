@@ -17,6 +17,7 @@
 | `/last [n]` | anywhere | admin | redraw the newest order cards, the doubtful ones and those with no niche included, each marked with how many users got it, are still owed it or lost it |
 | `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
+| `/off <telegram\|reddit\|hn\|boards\|mail>`, `/on …` | anywhere | admin | stop reading a whole platform with no deploy / read it again; without a name, every platform this host reads, on or off, with the command that switches it. Kept in the database, so a restart or a deploy leaves it as it was; see [Switching a platform off](#switching-a-platform-off) |
 | `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
 | `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
@@ -67,6 +68,7 @@ functions; `delivery/account.py` the screens and the commands; and
 | `show_no_salary` | whether a vacancy with no dollar salary is wanted | `budget_usd` is `null` |
 | `exclude_formats` | `remote`, `office`, `hybrid` — the formats left out, never all three | `work_format`, vacancies only |
 | `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT) | `country`, `currency` |
+| `exclude_places` | keys of `texts.PLACES` — `telegram`, `reddit`, `hn`, `boards`, `linkedin`, `mail` (the forums) — the places left out, never every one this host reads | every place the post came from, its own and its reposts', as the bot names them (`telegram._places_of`): its platform, and LinkedIn apart from the forums' mail |
 
 A choice is offered from one list in `core/users.py` — the budgets, the
 salaries, the countries — the work formats from `facts.WORK_FORMATS`, and the
@@ -90,7 +92,7 @@ $300, только если указан» — and «✅ Готово»
 first, a button per filter under it, «← Назад» last. The shortest way from
 `/start` to the first cards is seven taps. Nothing is sent before «Готово».
 
-**The filters** are four screens, opened from the summary («← К проверке»
+**The filters** are five screens, opened from the summary («← К проверке»
 leads back to it) or, after setup, from the menu:
 
 * **the budget** (with orders on): the lowest of `users.BUDGETS`, three
@@ -107,7 +109,24 @@ leads back to it) or, after setup, from the menu:
   either way, and the screen says so;
 * **the countries and currencies** to leave out, none by default; a tap is
   answered by name («🚫 Россия и ₽ — больше не присылаю»), since it is the
-  one screen where a tap takes something away.
+  one screen where a tap takes something away;
+* **the sources** («📡 Источники») to leave out, none by default, the same
+  way («🚫 Reddit — больше не присылаю», «👽 Reddit — снова присылаю»): only
+  the places this host reads (`telegram._places`, from what each source
+  says it reads, `registry.reads`: the mailbox brings the forums, and
+  LinkedIn too unless `MAIL_LINKEDIN=0`), and the last one left is answered
+  «Нужен хотя бы один источник — сначала верни другой». A button to leave
+  out a place not read — from a screen drawn when it was — is answered as
+  a stale one and saves nothing; putting one back always works. With one
+  place read there is nothing to choose: no screen, no line in the summary
+  or in the owner's `/user` and `/users`. And a user who keeps none of the
+  places read — `SOURCES` shrank to what they left out, to one place or to
+  several — is held to no place at all (`account.places_for`), so a choice
+  made when more were read cannot quietly end their feed. A platform
+  switched off with `/off` is still read here, and still offered. A post
+  reposted elsewhere comes from every place its copies did: a user who
+  left out the first and keeps the repost's gets the card when the repost
+  is folded in (`telegram.reposted`).
 
 A user who leaves the setup and comes back — `/start`, `/settings`, any text
 — gets the summary under «Продолжим: твой выбор сохранён» once the three
@@ -118,7 +137,8 @@ questions are answered, and the greeting before that.
 приходит»), the user's settings a line a part, each opening with the icon of
 the button that changes it, and a menu: «🗂 Разделы», «🧩 Ниши», «💰 Бюджет»
 (with orders on), «💵 Зарплата» and «🏠 Формат работы» (with vacancies on),
-«🌍 Страны», then «📊 Статистика» — `/me`'s screen, in place — and last, a
+«🌍 Страны», «📡 Источники» (when this host reads more than one place),
+then «📊 Статистика» — `/me`'s screen, in place — and last, a
 row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
 when the feed is paused or stopped. A part opens the same screen as the
 setup, without the step number, and «Готово» — plain, since «✅» there marks
@@ -334,8 +354,8 @@ and how many **came to the bot themselves**, wrote or tapped (`used`): a
 card arriving is the bot's doing, not the user's. Then how the users whose
 feed is on spread over the sections and the niches, from their settings, and
 how they set their filters — how many chose each budget and each salary and
-how many hide what names none, the work formats and the countries left out,
-only the lines that have a number; then the ten newest, with name and
+how many hide what names none, the work formats, the countries and the
+sources left out, only the lines that have a number; then the ten newest, with name and
 @username, the `/user_<id>` that opens them, when they joined and where they
 stand — in the words and under the icons their own menu uses («🟢 лента
 включена», «⏸ на паузе»,
@@ -406,10 +426,13 @@ going out. Under `DRY_RUN` nothing is queued and the text is logged.
 (`sendRichMessage` with rich HTML): headings, lists whose lines keep their
 indent when they wrap on a phone, a collapsed block for what changes once a
 month. On top, highlighted, `DRY_RUN` and any secret that is not set — the two
-settings that look exactly like a quiet day. Then:
+settings that look exactly like a quiet day — and every source switched off
+with `/off`, which, forgotten, is one quiet feed for ever. Then:
 
 * one line per source — 🟢 running, 🔴 crashed and not back yet, 🟡 never
-  reported a cycle — with how long ago its last successful cycle was and,
+  reported a cycle, ⏸ switched off with `/off` (when and by whom, how long
+  ago it last read, and `/on`, in place of everything below, which is about
+  reading) — with how long ago its last successful cycle was and,
   under it, how many times it has been restarted and how long it has been up
   since (only once it has been: before that it is the process's uptime), and
   the last error. Then, what the source says about itself: Reddit how many
@@ -464,6 +487,38 @@ request every time used to look long-lived, and was never alerted about.
 
 The state is in memory: "restarts since this process started" is the number an
 operator wants, and it means nothing across a restart of the service anyway.
+
+### Switching a platform off
+
+`SOURCES` in `.env` decides which platforms a host *can* read, and changing it
+is a deploy. `/off reddit` stops reading one now, and `/on reddit` reads it
+again — for a platform that floods the feed, one whose site is down for a
+day, or one whose credentials are being replaced. The switch is the
+`sources_off` table (`store.switch_source`), so a restart or a deploy leaves
+it as it was left; a second `/off` keeps who switched it off first, and when.
+Only a platform this host reads can be switched: one missing from `SOURCES`
+is answered that it is `.env`'s, not the command's.
+
+`registry.switch` writes it down and wakes the source's supervisor, which
+cancels the source's `run` at once — the way the process stopping does, so
+the source closes what it opened (Telegram disconnects its client, or the
+live chats' updates would keep coming) and its cursors stay where the sink
+had the posts. That is not a crash: nothing is counted under restarts and
+nobody is alerted. While it is off nothing starts it, and a source switched
+off before a restart is not started by it. `/on` starts it again from its
+cursors, as after a restart: it reads what was posted meanwhile as far as
+the platform gives it — Telegram from each chat's cursor (a live chat in
+full before its updates are taken), the mailbox from its uid, Reddit, HN and
+the boards within their `*_MAX_AGE`; Reddit and HN count and alert what is
+past it, as after an outage. A switch during a crash's backoff ends the wait
+at once.
+
+Everything else stays: the feeds in `/list` (headed «⏸ выключен»), their
+numbers in `/stats`, and what was read before `/off`, which still goes
+through the pipeline to its cards. `/add` to a platform that is off adds and
+says so under its answer; Telegram's needs the reader connected to check the
+chat, so it says that it cannot while Telegram is off, rather than trying
+again for minutes.
 
 `/logs [service] [n]` reads a ring buffer of the last 300 records, installed by
 `logs.setup()` next to stdout. Logger names are already per service, so the

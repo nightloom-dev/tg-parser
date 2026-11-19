@@ -285,6 +285,17 @@ def _first_run(w: _Walk) -> Phone:
           f"снова удалённо и гибрид, «{texts.PART_TO_SUMMARY}», затем «{texts.PARTS['mkt']}»")
     russia = users.market("RU")
     w.tap(a, texts.market_button(russia, False), "Страны: исключена одна")
+    a.tap(texts.PART_TO_SUMMARY)
+    w.tap(a, texts.PARTS["src"], "Источники: никто не исключён",
+          f"«{texts.PART_TO_SUMMARY}», затем «{texts.PARTS['src']}»")
+    w.tap(a, texts.place_button("reddit", False), "Источники: исключён один")
+    # Every place but Telegram left out, then Telegram: it stays, and says why.
+    for place in list(texts.PLACES)[2:]:
+        a.tap(texts.place_button(place, False))
+    w.tap(a, texts.place_button("telegram", False), "Источники: последний исключить нельзя",
+          "исключил все, кроме Telegram, затем тап по нему")
+    for place in list(texts.PLACES)[2:]:
+        a.tap(texts.place_button(place, True))
     w.tap(a, texts.PART_TO_SUMMARY, "Сводка: все фильтры заданы")
     w.tap(a, texts.BACK, "Сводка → «Назад»")
     a.tap(texts.NEXT)
@@ -358,7 +369,7 @@ def _settings(w: _Walk, a: Phone) -> None:
     w.tap(a, texts.TO_SUBS, "Ниши → направления", f"вернул нишу, затем «{texts.TO_SUBS}»")
     w.tap(a, texts.NEXT, "Последний экран части")
     a.tap(texts.PART_DONE)
-    for key in ("bud", "sal", "fmt", "mkt"):
+    for key in ("bud", "sal", "fmt", "mkt", "src"):
         w.tap(a, texts.PARTS[key], f"Часть: {texts.PARTS[key]}")
         toast = a.tap(texts.PART_DONE)
     w.screen(a, "Меню после частей", f"«{texts.PART_DONE}»", toast)
@@ -495,6 +506,15 @@ def _owner(w: _Walk) -> None:
         # The first message is the one about the users; /stats goes on to the
         # feeds, which are not this walk's.
         w.add(command, f"админ пишет «{command}»", OWNER, (admin.replies[before:] + rich)[0])
+    # A platform switched off and on again from the bot, with no deploy.
+    with patched(bot, "source_names", lambda: ["telegram", "reddit"]):
+        for command, handler, said in (("/off", bot.cmd_off, ""),
+                                       ("/off reddit", bot.cmd_off, "reddit"),
+                                       ("/on", bot.cmd_on, ""),
+                                       ("/on reddit", bot.cmd_on, "reddit")):
+            before = len(admin.replies)
+            asyncio.run(handler(admin, args(said)))
+            w.add(command, f"админ пишет «{command}»", OWNER, admin.replies[before])
 
 
 _shots: list[Shot] | None = None
@@ -648,7 +668,7 @@ def test_the_setup_is_three_questions_and_seven_taps():
     steps = [(shot, *map(int, found)) for shot in _users_own()
              for found in re.findall(r"Шаг (\d+) из (\d+)", shot.text)]
     assert {total for _, _, total in steps} == {3} and {n for _, n, _ in steps} == {1, 2, 3}
-    filters = [texts.TITLES[key] for key in ("bud", "sal", "fmt", "mkt")]
+    filters = [texts.TITLES[key] for key in ("bud", "sal", "fmt", "mkt", "src")]
     for shot in _users_own():
         if any(title in shot.text for title in filters):
             assert "Шаг" not in shot.text, shot.name
@@ -656,7 +676,8 @@ def test_the_setup_is_three_questions_and_seven_taps():
                 (shot.name, "a filter is left by one button, back to where it was opened")
         if shot.text.startswith(texts.SUMMARY_HEAD) or texts.SUMMARY_HEAD in shot.text:
             assert shot.labels[0] == texts.DONE and shot.labels[-1] == texts.BACK, shot.name
-            assert set(shot.labels[1:-1]) <= {texts.PARTS[k] for k in ("bud", "sal", "fmt", "mkt")}
+            assert set(shot.labels[1:-1]) <= {texts.PARTS[k]
+                                              for k in ("bud", "sal", "fmt", "mkt", "src")}
             assert shot.state == IN_SETUP, "the summary is the setup's: the menu takes its place"
 
 

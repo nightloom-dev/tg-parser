@@ -6,7 +6,8 @@ invitation the old feed's subscribers get.
 the greeting, sections, niches, the sub-niches of each chosen niche, and a
 summary with «Готово». The filters — the budget (only with orders on), the
 salary and the work format (only with vacancies on), the countries and
-currencies to leave out — are no steps of it: each is answered by its
+currencies to leave out, the places a post may come from to leave out — are
+no steps of it: each is answered by its
 default, and the summary offers them as buttons, so the walk is three
 questions long. /settings opens a menu of the same screens, each part
 changed on its own; /me is one more screen, the user's own numbers, a tap
@@ -71,13 +72,13 @@ WIZARD, EDIT = "w", "e"
 # Where each screen stands in the walk: going forward past a step that is not
 # answered yet is refused, going back never is. "sub" is every sub-niche screen.
 _RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "sal": 5, "fmt": 6, "mkt": 7,
-         "sum": 8, "menu": 8, "me": 8, "done": 9}
+         "src": 7, "sum": 8, "menu": 8, "me": 8, "done": 9}
 # The filters' screens, in the menu's order: each is there only for the
 # sections it is about, and on a plan that has the filters. Never a step of
 # the setup: opened from its summary or from /settings, always as a part.
-_FILTERS = ("bud", "sal", "fmt", "mkt")
+_FILTERS = ("bud", "sal", "fmt", "mkt", "src")
 # The verbs that change a filter (`apply`).
-_FILTER_VERBS = ("bud", "nob", "sal", "nos", "fmt", "mkt")
+_FILTER_VERBS = ("bud", "nob", "sal", "nos", "fmt", "mkt", "src")
 # The step of the setup each of its screens is, for the owner's funnel
 # (users.STEPS, by index).
 STEP_OF = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "sum": 4, "done": users.DONE_STEP}
@@ -104,6 +105,20 @@ def _nobody() -> str:
 # Whom a user writes to (telegram.support_contact, SUPPORT_CONTACT): said to
 # a banned user, who can reach /help no more than anything else.
 support_contact: Callable[[], str] = _nobody
+
+
+def _every_place() -> list[str]:
+    return list(texts.PLACES)
+
+
+# The places a user may leave out, in texts.PLACES' order: those of the
+# platforms this host reads (telegram._places). A place it does not read
+# would be a button that changes nothing.
+places: Callable[[], list[str]] = _every_place
+# Every place a post came from, its own and its reposts' (telegram._places_of),
+# which the matching is given: naming a platform is the bot's, and nothing in
+# core does it.
+places_of: Callable[[dict], list[str]] = lambda payload: []
 
 
 # --- drawing a screen --------------------------------------------------------
@@ -170,6 +185,9 @@ def _steps(user: users.User) -> list[str]:
         steps += ["sal", "fmt"]
     if user.allows.filters:
         steps.append("mkt")
+        # One place or none is nothing to choose between: never all of them.
+        if places_apply():
+            steps.append("src")
     return steps
 
 
@@ -260,7 +278,24 @@ def setup_button(user: users.User | None) -> InlineKeyboardMarkup:
 
 
 def _summary(user: users.User) -> str:
-    return texts.user_summary(user)
+    return texts.user_summary(user, places_apply())
+
+
+def places_apply() -> bool:
+    """Whether the places are a choice here: more than one is read."""
+    return len(places()) > 1
+
+
+def places_for(user: users.User, came_from: list[str]) -> list[str]:
+    """The places the matching is given for a post that came from
+    `came_from`, for this user: those, while the user keeps a place this
+    host reads, and none once they keep none. The screen never lets the last
+    place go, but SOURCES can shrink under a choice made when more were read
+    — to one place, with no screen left to see it on, or to only those the
+    user left out — and that must not quietly end their feed."""
+    if not set(places()) - set(user.settings.exclude_places):
+        return []
+    return came_from
 
 
 def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dict[str, int]]:
@@ -285,7 +320,9 @@ def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dic
         payload = json.loads(row["payload"])
         if not match.deliverable(payload):
             continue
-        kept[match.why_not(user.settings, payload, user.allows) or texts.FITS] += 1
+        reason = match.why_not(user.settings, payload, user.allows,
+                               places_for(user, places_of(payload)))
+        kept[reason or texts.FITS] += 1
     return spans, dict(kept)
 
 
@@ -347,11 +384,17 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         rows = _grid([(texts.market_button(m, False), _button(
             texts.market_button(m, s.leaves_out(m)), mode, "mkt", m.country,
             int(not s.leaves_out(m)))) for m in users.MARKETS])
+    elif screen == "src":
+        # As the countries: everything comes until a place is left out.
+        text = _heading(user, mode, screen, texts.TITLES["src"]) + "\n\n" + texts.PLACES_BODY
+        rows = _grid([(texts.place_button(p, False), _button(
+            texts.place_button(p, p in s.exclude_places), mode, "src", p,
+            int(p not in s.exclude_places))) for p in places()])
     elif screen == "sum":
         # The setup's last screen and the filters' hub: «Готово» first, then
         # each filter as a button — answered already by its default, and
         # changed here or later in /settings.
-        text = texts.summary_screen(user)
+        text = texts.summary_screen(user, places_apply())
         rows = [[_button(texts.DONE, WIZARD, "go", "done", style=ButtonStyle.SUCCESS)]]
         rows += _grid([(texts.PARTS[k], _button(texts.PARTS[k], EDIT, "go", k))
                        for k in _filters(user)])
@@ -538,6 +581,21 @@ def apply(user: users.User, data: str) -> tuple[str, str, str]:
         users.set_format(s, args[0], _on(args[1]))
         store.save_settings(user.id, s)
         return _landed(user, mode, "fmt")
+    if verb == "src" and len(args) == 2 and allow.filters and args[0] in texts.PLACES:
+        place, out = args[0], _on(args[1])
+        if out and place not in places():
+            # A button of a screen drawn when this host read it, or one made
+            # up: left out now, it would take effect, unseen, the day it is
+            # read again. Putting a place back is harmless either way.
+            raise _Stale(place)
+        # Every place left out is no feed at all, which the feed's switch
+        # says and this screen must not: the last one stays.
+        last = out and not set(places()) - set(s.exclude_places) - {place}
+        if not last:
+            users.set_place(s, place, out)
+            store.save_settings(user.id, s)
+        mode, screen, _ = _landed(user, mode, "src")
+        return mode, screen, texts.LAST_PLACE if last else texts.place_toast(place, out)
     if verb == "mkt" and len(args) == 2 and allow.filters and (m := users.market(args[0])):
         out = _on(args[1])
         users.set_market(s, m, out)
