@@ -44,6 +44,15 @@ backoff from 5s to 5 min. An expired Telegram session or a Reddit outage takes
 down that adapter and nothing else — before, any unhandled exception killed the
 process and `Restart=always` was the retry loop.
 
+The supervisor also follows the source's switch: `/off <name>` in the bot
+cancels its `run` and keeps it stopped, through restarts, until `/on <name>`
+([Switching a platform off](bot.md#switching-a-platform-off)). So `run` is
+cancelled in two cases, `/off` and the process stopping, and both must leave
+the source able to start again in the same process: close what it opened —
+the Telegram reader disconnects its client, the mailbox's IMAP thread holds
+its lock until its request is done — and move no cursor past a post the sink
+does not have.
+
 ## Reading modes (Telegram)
 
 | Variable | Default | Meaning |

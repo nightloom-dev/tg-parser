@@ -217,6 +217,17 @@ CREATE TABLE IF NOT EXISTS blocked (
     order_id INTEGER             -- the card it was blocked from; NULL from /block
 );
 
+-- Sources an admin switched off with /off: not read until /on. Keyed by the
+-- name under SOURCES. Here rather than in .env, so that switching one off
+-- takes no deploy, and a restart or a deploy never switches it back on behind
+-- the admin's back. See registry.switch and registry.supervise.
+CREATE TABLE IF NOT EXISTS sources_off (
+    name     TEXT PRIMARY KEY,
+    by       INTEGER,            -- who switched it off: a Telegram user id
+    by_name  TEXT,
+    at       INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- Per-source, per-day counters. Long format (one row per metric) so a new
 -- metric never needs an ALTER TABLE. Deliberately outside prune_seen: a few
 -- rows a day is nothing, and the whole point is comparing sources over time.
@@ -1319,6 +1330,36 @@ def blocked(author: str | None) -> dict | None:
 def list_blocked() -> list[sqlite3.Row]:
     """Every block, newest first."""
     return _db.execute("SELECT * FROM blocked ORDER BY at DESC, author").fetchall()
+
+
+# --- sources switched off ----------------------------------------------------
+
+def switch_source(name: str, off: dict | None) -> bool:
+    """Switch the source `name` off — `off` is {by, by_name, at} — or, with
+    None, back on. True when it changed; False when it already was as asked,
+    and a second /off does not take the first one's place: who switched it
+    off, and when, stays whoever did it first."""
+    if off is None:
+        cur = _db.execute("DELETE FROM sources_off WHERE name = ?", (name,))
+    else:
+        cur = _db.execute(
+            "INSERT OR IGNORE INTO sources_off (name, by, by_name, at) VALUES (?,?,?,?)",
+            (name, off.get("by"), off.get("by_name"), off.get("at") or now()),
+        )
+    _db.commit()
+    return cur.rowcount > 0
+
+
+def source_off(name: str) -> dict | None:
+    """Who switched `name` off and when, or None while it is on."""
+    row = _db.execute("SELECT * FROM sources_off WHERE name = ?", (name,)).fetchone()
+    return dict(row) if row else None
+
+
+def sources_off() -> dict[str, dict]:
+    """{name: who switched it off and when}, for every source that is off."""
+    return {row["name"]: dict(row)
+            for row in _db.execute("SELECT * FROM sources_off ORDER BY name")}
 
 
 def authors_seen(names: Iterable[str], ids: Iterable[str]) -> list[dict]:

@@ -6,11 +6,12 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import contextlib
 import logging
+import sqlite3
 
-from src.tgparser.core import notify, registry
+from src.tgparser.core import notify, registry, store
 from src.tgparser.sources.reddit import adapter as reddit
 from src.tgparser.sources.telegram import adapter as reader
-from tests.helpers import subreddits
+from tests.helpers import patched, subreddits
 
 
 def test_registry_builds_a_platform_named_only_in_the_configuration():
@@ -106,7 +107,9 @@ def test_supervise_shouts_when_a_source_will_not_stay_up():
     async def go():
         task = asyncio.create_task(registry.supervise(Broken(), None))
         for _ in range(2000):
-            if Broken.runs >= 4:
+            # The supervisor's count, not the run's: a run is a task of its
+            # own (so /off can cancel it), and is counted a step after it fails.
+            if registry.health.get("broken", {}).get("restarts", 0) >= 4:
                 break
             await asyncio.sleep(0)
         task.cancel()
@@ -190,3 +193,121 @@ def test_a_source_that_never_gets_a_clean_cycle_is_alerted_however_long_it_waits
     assert len(sent) == 1 and "patient" in sent[0], sent
     assert not any("flaky" in text for text in sent), \
         "a source that keeps getting clean cycles in is only unlucky, not down"
+
+
+def test_a_source_switched_off_stops_at_once_and_waits_for_on():
+    """/off stops a platform with no deploy: its run is cancelled — not a
+    crash, not a restart, nobody alerted — and /on starts it again. The
+    switch is in the database, so a source switched off before a restart
+    is not started by it."""
+    events = []
+
+    class Steady:
+        name = "steady"
+
+        async def run(self, sink):
+            events.append("run")
+            try:
+                while True:
+                    await asyncio.sleep(0.002)
+            finally:
+                # What a source opened is closed when it is stopped.
+                events.append("closed")
+
+    sent = []
+
+    async def catch(text):
+        sent.append(text)
+
+    async def until(what, ticks=500):
+        for _ in range(ticks):
+            if what():
+                return
+            await asyncio.sleep(0.002)
+        raise AssertionError(f"never came: {events}")
+
+    async def go():
+        task = asyncio.create_task(registry.supervise(Steady(), None))
+        await until(lambda: events == ["run"])
+        assert registry.switch("steady", on=False, by=7, by_name="Анна")
+        assert not registry.switch("steady", on=False, by=8), "a second /off changes nothing"
+        await until(lambda: events == ["run", "closed"])
+        await asyncio.sleep(0.02)
+        assert events == ["run", "closed"], "and nothing starts it while it is off"
+        assert registry.switch("steady", on=True, by=7)
+        await until(lambda: events == ["run", "closed", "run"])
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert events[-1] == "closed", "a stop of the process closes it the same way"
+
+    async def cold():
+        task = asyncio.create_task(registry.supervise(Steady(), None))
+        await asyncio.sleep(0.02)
+        assert events == [], "switched off before the start: not started at all"
+        registry.switch("steady", on=True)
+        await until(lambda: events == ["run"])
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    saved_alert, saved_health = notify.alert, dict(registry.health)
+    notify.alert = catch
+    try:
+        asyncio.run(go())
+        state = dict(registry.health["steady"])
+        store.switch_source("steady", {"by": 7, "at": store.now()})
+        assert store.source_off("steady")["by"] == 7, "the first /off is who switched it off"
+        events.clear()
+        asyncio.run(cold())
+    finally:
+        notify.alert = saved_alert
+        registry.health.clear()
+        registry.health.update(saved_health)
+        store.switch_source("steady", None)
+    assert state["restarts"] == 0 and state["fails"] == 0 and not state["error"], \
+        "/off is not a crash: /status counts none and nobody is alerted"
+    assert sent == []
+    assert registry.is_on("steady")
+
+    # The switch cannot take the supervisor down: a read of it that fails
+    # counts as on, which is what every source was before there was one.
+    def broken(name):
+        raise sqlite3.OperationalError("database is locked")
+
+    quiet = logging.getLogger("src.tgparser.core.registry")
+    level = quiet.level
+    quiet.setLevel(logging.CRITICAL)
+    try:
+        with patched(store, "source_off", broken):
+            assert registry.is_on("steady")
+    finally:
+        quiet.setLevel(level)
+
+
+def test_add_to_a_switched_off_source_says_it_is_off():
+    """A subreddit added while Reddit is off is added, and read only after
+    /on: said under the answer, where it would otherwise be missed."""
+
+    class Subs:
+        name = "subs"
+
+        def owns(self, ref):
+            return ref.startswith("s/")
+
+        async def add(self, ref):
+            return f"Добавлен {ref}."
+
+        async def drop(self, ref):
+            return f"Удалён {ref}."
+
+    sources = [Subs()]
+    assert asyncio.run(registry.manage(sources, "add", "s/one")) == "Добавлен s/one."
+    registry.switch("subs", on=False, by=7)
+    try:
+        added = asyncio.run(registry.manage(sources, "add", "s/two"))
+        removed = asyncio.run(registry.manage(sources, "drop", "s/two"))
+    finally:
+        registry.switch("subs", on=True)
+    assert added.startswith("Добавлен s/two.") and "/on subs" in added, added
+    assert removed == "Удалён s/two.", "a removal needs no reminder"

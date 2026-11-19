@@ -30,6 +30,8 @@ def _wire(sources: list[registry.Source]) -> None:
     delivery.describe_sources = lambda: registry.describe(sources)
     delivery.sources_legend = lambda: registry.legend(sources)
     delivery.source_vitals = lambda: registry.vitals(sources)
+    # Which sources /off and /on can switch: the ones this host reads.
+    delivery.source_names = lambda: [s.name for s in sources]
 
     # /mail belongs to whichever source keeps a journal of what it read. Only
     # the mailbox does — the others hand everything to the pipeline, which has

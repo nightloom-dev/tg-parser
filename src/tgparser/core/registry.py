@@ -4,6 +4,10 @@ A platform is a package under `tgparser/sources/<name>/` with an `adapter`
 module exposing `build()`. Nothing in the core names one: the list comes from
 SOURCES in the environment and is resolved by import, so adding a platform is a
 new package plus a word in the configuration.
+
+Which of those are read right now is a switch of its own: /off stops one
+without a deploy and /on reads it again (switch). The switch is kept in the
+database, and supervise() follows it.
 """
 
 import asyncio
@@ -14,7 +18,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Protocol, Self
 
-from . import notify
+from . import notify, store
 from .models import Post
 
 log = logging.getLogger(__name__)
@@ -183,7 +187,12 @@ async def manage(sources: list[Source], action: str, ref: str) -> str:
             f"Не понимаю, чей это источник: «{html.escape(ref)}». "
             "Форматы — в /add без аргументов."
         )
-    return await getattr(source, action)(ref)
+    reply = await getattr(source, action)(ref)
+    if action == "add" and not isinstance(reply, Later) and not is_on(source.name):
+        # A subreddit added to a Reddit that is switched off is added, and
+        # read only once Reddit is on again: said where it would be missed.
+        reply += f"\n⏸ Источник {source.name} выключен — включить: /on {source.name}"
+    return reply
 
 
 def span(seconds: float) -> str:
@@ -280,20 +289,120 @@ async def _alert_crash(name: str, state: dict) -> None:
         log.exception("could not alert about source %s", name)
 
 
+# --- switched off from the bot -----------------------------------------------
+
+# One per supervised source, set by switch() so that its supervisor stops or
+# starts it at once rather than at its next look. Made by supervise() itself:
+# an Event belongs to the event loop it is first waited in.
+_switched: dict[str, asyncio.Event] = {}
+
+
+def is_on(name: str) -> bool:
+    """Whether the source `name` is to be read: not switched off with /off.
+
+    A read of the switch that fails counts as on — what every source was
+    before there was a switch — rather than raising into the supervisor, which
+    must never raise: a supervisor that dies ends the whole process.
+    """
+    try:
+        return store.source_off(name) is None
+    except Exception:
+        log.exception("could not read whether source %s is switched off", name)
+        return True
+
+
+def switch(name: str, on: bool, by: int | None = None, by_name: str | None = None) -> bool:
+    """Switch a source on or off: /on and /off. True when it changed.
+
+    Written down first, so that a restart or a deploy keeps it as it was left;
+    then the source's supervisor is woken to stop or start it now.
+    """
+    off = None if on else {"by": by, "by_name": by_name, "at": store.now()}
+    changed = store.switch_source(name, off)
+    if changed:
+        log.info("source %s switched %s by %s", name, "on" if on else "off", by)
+        if (event := _switched.get(name)) is not None:
+            event.set()
+    return changed
+
+
+async def _while_off(name: str, switched: asyncio.Event) -> None:
+    """Wait for /on. Cleared before each look, and nothing awaits between the
+    two, so a switch made in between cannot be missed."""
+    log.info("source %s is switched off: not read until /on %s", name, name)
+    while True:
+        switched.clear()
+        if is_on(name):
+            break
+        await switched.wait()
+    log.info("source %s switched on: reading from where it stopped", name)
+
+
+async def _run_while_on(source: Source, sink: Sink, switched: asyncio.Event) -> bool:
+    """source.run(sink) until it returns or raises — what it raises comes out
+    of here — or until the source is switched off, which cancels it: then True.
+
+    A task of its own rather than a plain await, so that /off can cancel the
+    reading without cancelling the supervisor. Cancelled, a source stops the
+    way it does when the process stops: it closes what it opened, and its
+    cursors stay where the sink had the posts, so /on reads on from there.
+    """
+    run = asyncio.ensure_future(source.run(sink))
+    try:
+        while True:
+            switched.clear()
+            if not is_on(source.name):
+                return True
+            woken = asyncio.ensure_future(switched.wait())
+            try:
+                await asyncio.wait((run, woken), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                woken.cancel()
+            if run.done():
+                run.result()
+                return False
+    finally:
+        # Here on /off, and on the supervisor's own cancellation when the
+        # process stops — which must not leave a reader running on its own.
+        if not run.done():
+            run.cancel()
+            # wait() rather than await: it leaves the run's own cancellation
+            # where it is, and raises only if this task is cancelled meanwhile.
+            await asyncio.wait((run,))
+            if not run.cancelled() and run.exception() is not None:
+                log.error("source %s failed while stopping", source.name,
+                          exc_info=run.exception())
+        elif not run.cancelled():
+            # A run that crashed just as the process was told to stop: read,
+            # so that asyncio does not report it as never retrieved.
+            run.exception()
+
+
 async def supervise(source: Source, sink: Sink) -> None:
     """Run one source forever, surviving anything it throws.
 
     This is what makes the sources independent: an expired Telegram session or
     a Reddit outage takes down its own adapter and nothing else. Before this
     the whole process died and systemd was the retry loop.
+
+    It also follows the source's switch: a source switched off with /off is
+    stopped and waits for /on, which is neither a crash nor a restart.
     """
     delay = RESTART_MIN
     state = _state(source.name)
+    switched = _switched[source.name] = asyncio.Event()
     while True:
+        if not is_on(source.name):
+            await _while_off(source.name, switched)
+            # Back on: a clean slate. The crashes from before it was switched
+            # off are not this run's to back off from or to alert about.
+            delay = RESTART_MIN
+            state.update(fails=0, error=None, alerted_at=None)
         started = asyncio.get_running_loop().time()
         state["started_at"] = time.time()
         try:
-            await source.run(sink)
+            if await _run_while_on(source, sink, switched):
+                continue
             log.warning("source %s stopped on its own", source.name)
             state["error"] = "остановился сам"
         except asyncio.CancelledError:

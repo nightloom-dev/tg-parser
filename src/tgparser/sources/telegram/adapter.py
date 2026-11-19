@@ -44,6 +44,10 @@ SWEEP_INTERVAL = int(os.environ.get("SWEEP_INTERVAL", "180"))
 # Mass-joining in a short window is the classic spam signature. Sources that
 # are publicly readable never count against this — they are not joined.
 MAX_JOINS_PER_DAY = int(os.environ.get("MAX_JOINS_PER_DAY", "3"))
+# Seconds a stop — /off, or the process stopping — waits for the client to
+# disconnect. Not a setting: under the unit's TimeoutStopSec, and a clean
+# disconnect takes well under one.
+DISCONNECT_TIMEOUT = 10.0
 
 
 def source_key(tg_id: int) -> str:
@@ -171,22 +175,43 @@ class TelegramSource:
     async def run(self, sink: Sink) -> None:
         self._sink = sink
         client = self.client
-        await client.start()
-        me = await client.get_me()
-        rows = tg_store.list_sources()
-        live = sum(1 for row in rows if row["mode"] == "live")
-        log.info(
-            "signed in as %s · %d chat(s): %d live, %d polled every %ss, sweep every %ss",
-            me.username or me.id, len(rows), live, len(rows) - live,
-            POLL_INTERVAL, SWEEP_INTERVAL,
-        )
-        # A TaskGroup rather than gather: when one of the three fails the other
-        # two are cancelled with it, so the supervisor restarts a clean slate
-        # instead of leaving a poll loop running against a dead connection.
-        async with asyncio.TaskGroup() as group:
-            group.create_task(self._until_disconnected())
-            group.create_task(self._poll_loop())
-            group.create_task(self._sweep_loop())
+        try:
+            await client.start()
+            me = await client.get_me()
+            rows = tg_store.list_sources()
+            live = sum(1 for row in rows if row["mode"] == "live")
+            log.info(
+                "signed in as %s · %d chat(s): %d live, %d polled every %ss, sweep every %ss",
+                me.username or me.id, len(rows), live, len(rows) - live,
+                POLL_INTERVAL, SWEEP_INTERVAL,
+            )
+            # A TaskGroup rather than gather: when one of the three fails the
+            # other two are cancelled with it, so the supervisor restarts a
+            # clean slate instead of leaving a poll loop running against a dead
+            # connection.
+            async with asyncio.TaskGroup() as group:
+                group.create_task(self._until_disconnected())
+                group.create_task(self._poll_loop())
+                group.create_task(self._sweep_loop())
+        except asyncio.CancelledError:
+            # Cancelled is switched off with /off, or the process stopping.
+            # Left connected, the client would go on taking the live chats'
+            # updates into the sink of a reader that is off; disconnected, the
+            # next run's start() connects it again, and the sweep reads what
+            # was posted meanwhile from each chat's cursor.
+            await self._disconnect()
+            raise
+
+    async def _disconnect(self) -> None:
+        """Close the connection on the way out, without holding the way out up."""
+        if self._client is None or not self._client.is_connected():
+            return
+        try:
+            await asyncio.wait_for(self._client.disconnect(), DISCONNECT_TIMEOUT)
+        except Exception:
+            # Whatever it is, the stop goes on: the connection is dropped with
+            # the process, or reopened by the next start().
+            log.warning("could not disconnect cleanly", exc_info=True)
 
     async def _until_disconnected(self) -> None:
         """Hold the connection, and make a clean disconnect an error.
@@ -435,6 +460,10 @@ class TelegramSource:
         the admin gets no answer at all.
         """
         if self._client is None or not self._client.is_connected():
+            if not registry.is_on(NAME):
+                # Not "try in a minute": the reader stays down until /on, and
+                # /add asking again for minutes would only say so later.
+                return "Аккаунт-читатель не подключён: Telegram выключен, и проверить чат нечем."
             return registry.Later(
                 "Аккаунт-читатель сейчас не подключён — идёт запуск или "
                 "переподключение. Попробуй через минуту."

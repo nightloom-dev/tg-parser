@@ -585,3 +585,58 @@ def test_status_prints_what_each_platform_says_about_itself():
         bot.source_vitals = saved_vitals
     assert registry.vitals([object(), reddit.RedditSource()]).keys() == {"reddit"}, \
         "vitals() is optional"
+
+
+def test_off_and_on_switch_a_platform_from_the_bot():
+    """/off stops reading a platform with no deploy and /on reads it again.
+    /status says it is off before anything else, so a source switched off
+    and forgotten does not pass for a quiet week."""
+    saved_names, saved_health = bot.source_names, dict(registry.health)
+    bot.source_names = lambda: ["telegram", "reddit"]
+    registry.health.clear()
+    admin, stranger = Msg(user_id=7), Msg(user_id=5)
+    try:
+        registry.beat("telegram")
+        registry.beat("reddit")
+        asyncio.run(bot.cmd_off(stranger, args("reddit")))
+        assert "только для админов" in stranger.replies[0] and registry.is_on("reddit")
+
+        asyncio.run(bot.cmd_off(admin, args("")))
+        listing = admin.replies[-1]
+        assert "/off reddit" in listing and "/off telegram" in listing, listing
+
+        asyncio.run(bot.cmd_off(admin, args("Reddit")))
+        assert admin.replies[-1].startswith("⏸ Источник 👽 Reddit выключен"), admin.replies[-1]
+        assert "/on reddit" in admin.replies[-1] and "деплой" in admin.replies[-1]
+        assert not registry.is_on("reddit") and store.source_off("reddit")["by_name"] == "User 7"
+
+        asyncio.run(bot.cmd_off(admin, args("reddit")))
+        assert "уже выключен" in admin.replies[-1] and "User 7" in admin.replies[-1]
+        asyncio.run(bot.cmd_on(admin, args("")))
+        assert "⏸ 👽 Reddit — выключен" in admin.replies[-1] and "/on reddit" in admin.replies[-1]
+
+        whole = "".join(bot.status_lines())
+        assert balanced(whole)
+        assert 0 <= whole.find("<mark>⏸ Выключен источник reddit") < whole.find("<h4>"), \
+            "said above everything, like DRY_RUN"
+        assert "⏸ <b>reddit</b> · выключен" in whole and "🟢 <b>telegram</b>" in whole
+
+        asyncio.run(bot.cmd_off(admin, args("telegram")))
+        assert "не осталось" in admin.replies[-1], "nothing left to read is said once, there"
+        asyncio.run(bot.cmd_on(admin, args("telegram")))
+        assert admin.replies[-1].startswith("▶️ Источник 💬 Telegram включён")
+        asyncio.run(bot.cmd_on(admin, args("telegram")))
+        assert "и так включён" in admin.replies[-1]
+
+        asyncio.run(bot.cmd_off(admin, args("hn")))
+        assert "не подключён" in admin.replies[-1] and "SOURCES" in admin.replies[-1], \
+            "a platform this host does not read is .env's, not the command's"
+        asyncio.run(bot.cmd_off(admin, args("vk")))
+        assert "Нет источника «vk»" in admin.replies[-1] and "telegram, reddit" in admin.replies[-1]
+        assert all(registry.is_on(name) for name in ("hn", "vk", "telegram"))
+    finally:
+        store.switch_source("reddit", None)
+        store.switch_source("telegram", None)
+        bot.source_names = saved_names
+        registry.health.clear()
+        registry.health.update(saved_health)

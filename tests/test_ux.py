@@ -495,6 +495,15 @@ def _owner(w: _Walk) -> None:
         # The first message is the one about the users; /stats goes on to the
         # feeds, which are not this walk's.
         w.add(command, f"админ пишет «{command}»", OWNER, (admin.replies[before:] + rich)[0])
+    # A platform switched off and on again from the bot, with no deploy.
+    with patched(bot, "source_names", lambda: ["telegram", "reddit"]):
+        for command, handler, said in (("/off", bot.cmd_off, ""),
+                                       ("/off reddit", bot.cmd_off, "reddit"),
+                                       ("/on", bot.cmd_on, ""),
+                                       ("/on reddit", bot.cmd_on, "reddit")):
+            before = len(admin.replies)
+            asyncio.run(handler(admin, args(said)))
+            w.add(command, f"админ пишет «{command}»", OWNER, admin.replies[before])
 
 
 _shots: list[Shot] | None = None

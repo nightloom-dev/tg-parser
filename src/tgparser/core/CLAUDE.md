@@ -44,13 +44,15 @@ The platform-neutral middle: everything between a source handing over a
   payload contract the matching reads.
 - `config.py` — settings, providers and model chains, fail-fast validation.
 - `store.py` — SQLite: claims, `pending`, orders, deliveries, the outbox and
-  the broadcasts it sends, marks, blocks, users and their own numbers, stats
+  the broadcasts it sends, marks, blocks, the sources switched off, users
+  and their own numbers, stats
   (the setup funnel, the cohorts and the speed of the feed with them), the
   journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
 - `llm.py` — stages 1 and 2 and their prompts; the fallback along each chain. Nothing
   is asked of a model about an order after stage 2.
 - `dedup.py` — text hash, stemmed word overlap, fuzzy match.
-- `registry.py` — the `Source` protocol, loading by name, the supervisor and `beat`.
+- `registry.py` — the `Source` protocol, loading by name, the supervisor and `beat`,
+  and the switch `/off` and `/on` turn (`switch`, `is_on`).
 - `notify.py` — `deliver` and `alert`, the hooks to the bot.
 - `logs.py` — the log line rules and the ring buffer `/logs` reads.

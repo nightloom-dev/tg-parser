@@ -98,7 +98,9 @@ set -a && . ./.env && set +a && uv run python -m src.tgparser
 
 `SOURCES` decides what is read — `telegram` alone by default. Each source
 validates its own environment at startup, so a deployment that reads only
-Reddit never has to invent a `TG_SESSION`. Always required: `BOT_TOKEN`,
+Reddit never has to invent a `TG_SESSION`. An admin stops reading one of them
+from the bot with `/off <name>` and resumes it with `/on <name>`, with no
+deploy ([docs/bot.md](docs/bot.md#switching-a-platform-off)). Always required: `BOT_TOKEN`,
 `ADMIN_IDS` and a key for every provider the model chains name.
 `.env.example` is the full list of settings, each with a comment; the
 [docs](#docs-index) cover the ones whose behaviour needs more than a line.

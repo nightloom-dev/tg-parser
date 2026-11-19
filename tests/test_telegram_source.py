@@ -4,12 +4,14 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+import contextlib
+import types
 from datetime import UTC, datetime
 
 from src.tgparser.core import registry, store
 from src.tgparser.sources.telegram import adapter as reader
 from src.tgparser.sources.telegram import store as tg_store
-from tests.helpers import tg
+from tests.helpers import patched, tg
 
 
 def test_join_throttle():
@@ -128,3 +130,60 @@ def test_a_run_of_messages_with_nothing_to_read_does_not_stall_a_chat():
         "SELECT COUNT(*) n, MAX(updated) - MIN(at) span FROM journal WHERE source = ?",
         (reader.source_key(tg_id),)).fetchone()
     assert skipped["n"] == 75, "each picture journalled, the join notices not"
+
+
+def test_a_reader_stopped_by_off_disconnects():
+    """/off cancels the reader's run. Left connected, the client would go on
+    taking the live chats' updates into the sink of a reader that is off; and
+    /add, which needs it connected, says so once instead of asking again."""
+
+    class Client:
+        def __init__(self):
+            self.connected = False
+
+        async def start(self):
+            self.connected = True
+
+        def is_connected(self):
+            return self.connected
+
+        async def get_me(self):
+            return types.SimpleNamespace(username="reader", id=1)
+
+        async def run_until_disconnected(self):
+            while self.connected:
+                await asyncio.sleep(0.001)
+
+        async def disconnect(self):
+            self.connected = False
+
+    source = reader.TelegramSource()
+    client = source._client = Client()
+
+    async def go():
+        task = asyncio.create_task(source.run(None))
+        for _ in range(200):
+            if client.connected:
+                break
+            await asyncio.sleep(0.001)
+        assert client.connected
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    saved = dict(registry.health)
+    try:
+        with patched(tg_store, "list_sources", list):
+            asyncio.run(go())
+    finally:
+        registry.health.clear()
+        registry.health.update(saved)
+    assert not client.connected, "a stopped reader leaves no connection behind"
+
+    registry.switch(reader.NAME, on=False, by=7)
+    try:
+        answer = asyncio.run(source.add("@some_channel"))
+    finally:
+        registry.switch(reader.NAME, on=True)
+    assert "выключен" in answer, answer
+    assert not isinstance(answer, registry.Later), "off until /on: nothing to ask again"

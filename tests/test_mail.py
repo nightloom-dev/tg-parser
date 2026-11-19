@@ -760,3 +760,31 @@ def test_mail_counts_its_cycles_strangers_and_replies():
     assert vitals[0] == "⚠️ неудачных циклов: 1", "a failure first, a line of its own"
     assert "последнее письмо" in vitals[1] and "от форума до разбора" in vitals[1], vitals
     assert "циклов" in vitals[2], vitals
+
+
+def test_mail_cycle_after_a_stop_waits_for_the_one_still_in_its_thread():
+    """/off cancels the mailbox's cycle, but not the thread its IMAP request
+    runs in. imaplib is not thread-safe: the cycle that /on starts must not
+    talk on the same connection until that thread is done with it."""
+    inside, most = [0], [0]
+
+    def slow(known, last_uid):
+        inside[0] += 1
+        most[0] = max(most[0], inside[0])
+        time.sleep(0.05)
+        inside[0] -= 1
+        return known, last_uid, []
+
+    async def go():
+        stopped = asyncio.create_task(asyncio.to_thread(mail._fetch_new, 1, 10))
+        await asyncio.sleep(0.01)
+        stopped.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stopped
+        # The thread of the cancelled one is still in its request here.
+        await asyncio.gather(asyncio.to_thread(mail._fetch_new, 1, 10),
+                             asyncio.to_thread(mail._close))
+
+    with patched(mail, "_read_new", slow):
+        asyncio.run(go())
+    assert most[0] == 1, "two threads were on the connection at once"

@@ -157,6 +157,9 @@ recent_letters: Callable[[int], list[str]] = lambda _: []
 # {source name: lines about the platform itself}, printed under its line in
 # /status. Escaped HTML, written by the sources.
 source_vitals: Callable[[], dict[str, list[str]]] = dict
+# The names under SOURCES this host reads, in that order: what /off and /on
+# can switch.
+source_names: Callable[[], list[str]] = list
 
 
 def is_admin(m: Message) -> bool:
@@ -2062,6 +2065,8 @@ ADMIN_COMMANDS = (
     ("last", "[n] — перерисовать последние заказы"),
     ("add", "@chat | r/sub … — добавить источники, можно списком"),
     ("remove", "@chat | id | r/sub — убрать источник"),
+    ("off", "telegram | reddit | hn | boards | mail — перестать читать платформу, без деплоя"),
+    ("on", "telegram | reddit | hn | boards | mail — снова читать выключенную"),
     ("block", "ключ | id | @юзернейм … — заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя — разблокировать автора"),
@@ -2283,6 +2288,85 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
     await m.answer(await drop_source(command.args.strip()))
 
 
+@dp.message(Command("off"))
+async def cmd_off(m: Message, command: CommandObject) -> None:
+    await _switch(m, command, on=False)
+
+
+@dp.message(Command("on"))
+async def cmd_on(m: Message, command: CommandObject) -> None:
+    await _switch(m, command, on=True)
+
+
+def _platform_label(name: str) -> str:
+    """«👽 Reddit»: a platform as /list heads it."""
+    icon, title = PLATFORM_ICONS.get(name), PLATFORM_NAMES.get(name, name)
+    return html.escape(f"{icon} {title}" if icon else title)
+
+
+async def _switch(m: Message, command: CommandObject, on: bool) -> None:
+    """/off and /on: stop reading a whole platform, or read it again, with no
+    deploy and nothing else touched.
+
+    The switch is the registry's: kept in the database, so a restart or a
+    deploy leaves it as it was, and the source's supervisor stops or starts it
+    at once. Its feeds, cursors and numbers stay as they are; what was read
+    before /off still goes through the pipeline, and /on reads on from the
+    cursors, as after a restart.
+    """
+    if not await _admin_only(m):
+        return
+    names, off = source_names(), store.sources_off()
+    wanted = (command.args or "").strip().lower()
+    if not wanted:
+        await m.answer(_switches(names, off))
+        return
+    if wanted not in names:
+        if wanted in PLATFORM_NAMES:
+            # Loaded or not is SOURCES in .env, and that takes a deploy.
+            answer = (f"Источник {wanted} на этом сервере не подключён — его включают в "
+                      "SOURCES в .env и деплоем, а не командой.")
+        else:
+            answer = f"Нет источника «{html.escape(wanted)}»."
+        await m.answer(f"{answer} Есть: {', '.join(names) or '—'}.")
+        return
+    label, who = _platform_label(wanted), m.from_user
+    if not registry.switch(wanted, on, who.id, who.full_name[:64]):
+        if on:
+            await m.answer(f"Источник {label} и так включён. Как он — /status.")
+        else:
+            await m.answer(f"Источник {label} уже выключен: {_switched_by(off[wanted])}. "
+                           f"Включить: /on {wanted}")
+        return
+    if on:
+        await m.answer(
+            f"▶️ Источник {label} включён и дочитывает пропущенное, как после перезапуска, — "
+            "насколько платформа отдаёт старое. Как идёт — /status.")
+        return
+    answer = (f"⏸ Источник {label} выключен: оттуда ничего не читается до /on {wanted}. "
+              "Что уже прочитано, дойдёт до карточек; выключение переживёт перезапуск и деплой.")
+    if all(name in off or name == wanted for name in names):
+        answer += "\n⚠️ Включённых источников не осталось — бот сейчас ничего не читает."
+    await m.answer(answer)
+
+
+def _switches(names: list[str], off: dict[str, dict]) -> str:
+    """/off or /on with nothing after it: every source this host reads, on or
+    off, and how to switch it."""
+    if not names:
+        return "Источников нет: ни один не подключён в SOURCES."
+    lines = ["<b>Источники</b>"]
+    for name in names:
+        if name in off:
+            lines.append(f"⏸ {_platform_label(name)} — выключен {_switched_by(off[name])} · "
+                         f"<code>/on {name}</code>")
+        else:
+            lines.append(f"🟢 {_platform_label(name)} — читается · <code>/off {name}</code>")
+    lines += ["", ("Выключенный источник не читается, пока его не включат; это переживает "
+                   "перезапуск и деплой. Тап по команде копирует её.")]
+    return "\n".join(lines)
+
+
 # `/stats 7 дни` instead of a flag: the bot is answered from a phone, and a
 # word is easier to type than a dash.
 STATS_BY_DAY = {"дни", "дням", "по дням", "days"}
@@ -2358,6 +2442,13 @@ def _ago(at: float) -> str:
     return f"{registry.span(time.time() - at)} назад"
 
 
+def _switched_by(entry: dict) -> str:
+    """When and by whom a source was switched off — «19.11 14:02, Анна» —
+    escaped, out of store.sources_off()."""
+    who = entry.get("by_name") or (str(entry["by"]) if entry.get("by") else "")
+    return ", ".join(part for part in (_moment(entry.get("at")), html.escape(who)) if part)
+
+
 def _uptime(started: float) -> str:
     seconds = int(max(0, time.time() - started))
     hours, minutes = divmod(seconds // 60, 60)
@@ -2403,6 +2494,16 @@ def status_lines() -> list[str]:
     # today" from the outside.
     if cfg.dry_run:
         out.append("<p><mark>🧪 DRY_RUN: карточки не отправляются</mark></p>")
+    # And a source switched off with /off: forgotten, it is one quiet feed
+    # for ever, which nothing else on this screen would call wrong.
+    off = store.sources_off()
+    dark = [n for n in dict.fromkeys([*source_names(), *sorted(registry.health)]) if n in off]
+    if len(dark) == 1:
+        out.append(f"<p><mark>⏸ Выключен источник {e(dark[0])}: не читается до /on "
+                   f"{e(dark[0])}</mark></p>")
+    elif dark:
+        out.append(f"<p><mark>⏸ Выключены источники {e(', '.join(dark))}: не читаются "
+                   "до /on</mark></p>")
     out += [
         _missing_keys(),
         f"<p>⚙️ Процесс: {_uptime(registry.STARTED)} · очередь {store.pending_count()}</p>",
@@ -2410,6 +2511,13 @@ def status_lines() -> list[str]:
     ]
     vitals = source_vitals()
     for name, state in sorted(registry.health.items()):
+        if name in off:
+            # Its error and its own lines are about reading, which it is not
+            # doing: a listing "read up to two days ago" is what /off means.
+            out.append(f"<p>⏸ <b>{e(name)}</b> · выключен {_switched_by(off[name])}</p>")
+            out.append(_ul([f"успешный опрос {_ago(state['last_ok'])}",
+                            f"включить: /on {e(name)}"]))
+            continue
         # Judged on what the source itself reported, not on a guessed timeout:
         # nothing here knows that reddit polls every five minutes and the
         # mailbox every minute, and a threshold that does not would call a
@@ -2965,7 +3073,7 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
             f"Нет платформы «{html.escape(wanted)}». Есть: {', '.join(described) or '—'}."
         )
         return
-    messages = []
+    messages, off = [], store.sources_off()
     for name, lines in described.items():
         if wanted and name != wanted:
             continue
@@ -2973,7 +3081,9 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
         # a header or a footnote of its own.
         count = sum(_platform(key) == name for key in titles)
         heading = (f"{PLATFORM_ICONS.get(name, '')}"
-                   f" {html.escape(PLATFORM_NAMES.get(name, name))} ({count})")
+                   f" {html.escape(PLATFORM_NAMES.get(name, name))} ({count})"
+                   # Its feeds are listed all the same: /off keeps them.
+                   + (" · ⏸ выключен" if name in off else ""))
         parts = _list_parts(lines)
         for n, part in enumerate(parts, 1):
             # The legend once, under the last part: it is about the whole list.
