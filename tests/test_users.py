@@ -36,7 +36,6 @@ from tests.helpers import (
     set_up,
 )
 
-
 # The answers for orders that name no budget and for vacancies that name no
 # salary: one of each pair is marked whatever the threshold.
 ANSWERS = (texts.NO_BUDGET_SHOW, texts.NO_BUDGET_HIDE, texts.NO_SALARY_SHOW, texts.NO_SALARY_HIDE)
