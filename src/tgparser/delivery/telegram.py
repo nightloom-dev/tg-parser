@@ -774,6 +774,15 @@ PLATFORM_COLUMNS = {
         ("Отписали", "pitched"),
         ("Дубли", "dupes"),
     ),
+    "boards": (
+        ("Доска", None),
+        ("Прочитано", "seen"),
+        ("Прошло фильтр", "passed"),
+        ("Заказы", "orders"),
+        ("Спорные", "maybe"),
+        ("Отписали", "pitched"),
+        ("Дубли", "dupes"),
+    ),
     "mail": (
         ("Форум или алерт", None),
         ("Писем", "letters"),
@@ -786,10 +795,11 @@ PLATFORM_COLUMNS = {
     ),
 }
 PLATFORM_NAMES = {
-    "telegram": "Telegram", "reddit": "Reddit", "hn": "Hacker News", "mail": "Почта",
+    "telegram": "Telegram", "reddit": "Reddit", "hn": "Hacker News", "boards": "Доски вакансий",
+    "mail": "Почта",
 }
 # On the heading of a platform's /list: once, rather than on each of its lines.
-PLATFORM_ICONS = {"telegram": "💬", "reddit": "👽", "hn": "🟧", "mail": "📬"}
+PLATFORM_ICONS = {"telegram": "💬", "reddit": "👽", "hn": "🟧", "boards": "📋", "mail": "📬"}
 # The LinkedIn alerts' feeds, `mail:li` and `mail:li:<alert id>`
 # (sources/mail/linkedin.SOURCE): a card names them LinkedIn, see _where.
 LINKEDIN = "mail:li"
@@ -827,6 +837,18 @@ OPS_LABELS = {
         ("fresh", "новых"),
         ("no_thread", "тред за месяц не найден"),
     ),
+    "boards": (
+        ("poll", "опросов"),
+        ("poll_fail", "неудачных"),
+        ("unchanged", "лента не менялась"),
+        ("fetched", "вакансий в лентах"),
+        ("fresh", "новых"),
+        ("old", "висели до первого чтения"),
+        ("lost", "пришли слишком старыми, потеряны"),
+        ("gap", "разрывов ленты, вакансии потеряны"),
+        ("unreadable", "записей не разобрать"),
+        ("quiet", "доска затихла"),
+    ),
     "mail": (
         ("cycle", "циклов"),
         ("cycle_fail", "неудачных"),
@@ -839,7 +861,7 @@ ERROR_LABELS = {
     "429": "429", "5xx": "5xx", "busy": "перегружен", "antibot": "анти-бот",
     "timeout": "таймаут", "net": "сеть", "notfeed": "не лента", "redirect": "редирект",
     "fatal": "отказ", "error": "прочее", "imap": "IMAP", "other": "не почтовые",
-    "notjson": "не JSON",
+    "notjson": "не JSON", "parse": "не разобрать",
 }
 # How far back orders themselves survive (store.prune_seen), which is not how
 # far back the counters go. Anything derived from `orders` — the top stack —
@@ -2032,8 +2054,8 @@ dp.include_routers(account.router, _leftovers)
 PUBLIC_COMMANDS = texts.COMMANDS
 ADMIN_COMMANDS = (
     ("status", "живы ли источники и модели"),
-    ("list", "[telegram | reddit | hn | mail] — источники и подписки"),
-    ("stats", "[дней | telegram | reddit | hn | mail | ключ | дни | когорты] — что разобрано"),
+    ("list", "[telegram | reddit | hn | boards | mail] — источники и подписки"),
+    ("stats", "[дней | telegram | reddit | hn | boards | mail | ключ | дни | когорты] — что разобрано"),
     ("llm", "[дней] — модели: кто отвечает, кто на паузе, сколько ушло в резерв"),
     ("logs", "[сервис] — последние строки лога"),
     ("mail", "[n] — последние письма с форумов"),

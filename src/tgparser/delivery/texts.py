@@ -592,6 +592,7 @@ PLACES = {
     "telegram": ("💬", "Telegram"),
     "reddit": ("👽", "Reddit"),
     "hn": ("🟧", "Hacker News"),
+    "boards": ("📋", "Доски вакансий"),
     LINKEDIN: ("🟦", "LinkedIn"),
     "mail": ("📬", "Форумы"),
 }

@@ -57,6 +57,11 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `hn` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries included |
 | `hn` | `fetched`, `fresh` | comments received, replies included, and new posts queued |
 | `hn` | `no_thread` | a thread in `HN_THREADS` with no story this month by the 5th; alerted once a month |
+| `boards` | `poll`, `poll_fail` | reads of a board, and the ones that failed |
+| `boards` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notfeed`, `antibot` (a Cloudflare check), `fatal`, `redirect` (a keyed read sent elsewhere: the key refused), `parse` (an answer with no entry that reads as a listing), `error` (a bug in reading) — retries included |
+| `boards` | `unchanged`, `fetched`, `fresh`, `old` | reads the board answered "not modified", listings received, new ones queued, and new ones too old to be news by design: up before the board was first read, or undated on its first read (`before_added`), or listed late under an older date (`listed_late`) |
+| `boards` | `lost`, `gap`, `unreadable` | the losses, each alerted: listings shown too late to be read (`too_old`), reads that found the board's whole answer new — what scrolled past in between was never read — and entries of an answer that read as no listing (no id, title or link) |
+| `boards` | `quiet` | a board with nothing new for longer than its `quiet`; alerted once per quiet spell |
 | `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
 | `mail` | `letters`, `foreign`, `li_off` | every letter handled, the ones from no watched forum, and LinkedIn alerts left unread by `MAIL_LINKEDIN=0` |
 
@@ -100,8 +105,9 @@ on a day they wrote to the bot or tapped a button. A card counts under the
 post's niches that are the user's own, or all of the post's when none are.
 The place is where the post came from, as a user would say it
 (`telegram._place`, named in `texts.PLACES`): `telegram`, `reddit`, `hn`,
-`linkedin` for a LinkedIn alert, `mail` for a forum's letters («Форумы») —
-counted since it was added, so older days have the cards and no places.
+`boards` for a job board, `linkedin` for a LinkedIn alert, `mail` for a
+forum's letters («Форумы») — counted since it was added, so older days have
+the cards and no places.
 `store.user_numbers` reads one user's, and `store.all_user_numbers`
 everyone's together, for the product block below.
 
@@ -225,7 +231,7 @@ in its own row. It used to be one table of 25 rows shared between platforms,
 which at twenty chats and fifty subreddits showed half of neither. Three other
 shapes answer the questions one table cannot:
 
-* `/stats telegram`, `/stats reddit`, `/stats hn`, `/stats mail` — that
+* `/stats telegram`, `/stats reddit`, `/stats hn`, `/stats boards`, `/stats mail` — that
   platform's message alone, in columns that fit it. Feeds whose orders somebody
   wrote to («Отписали») come first, then the ones with the most orders. A chat, a subreddit or an
   HN thread shows what the filter let through; a forum shows letters, first

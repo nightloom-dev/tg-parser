@@ -59,8 +59,8 @@ one file to copy off the box.
   lost      the bot had it and never judged it: given up after a week in the
             queue, a queue row that would not load, a journal row left at
             queued with nothing queued, or a post the reader came to too late
-            to read (`too_old`, written by the Atom-feed reader). As bad as
-            missed
+            to read (`too_old`, written by the Atom-feed reader and the job
+            boards). As bad as missed
   dup       mail only: a topic or a role the mailbox ledger had already
   unread    posted after the bot last read the feed — above a chat's cursor,
             a letter past the mailbox's, a post past its subreddit's cursor

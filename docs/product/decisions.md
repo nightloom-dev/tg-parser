@@ -546,6 +546,53 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   line sells the reader nothing, and the opening is what a freelancer looking
   for work would want.
 
+## Taken while adding the job boards
+
+The owner asked on 2026-11-18 for five boards to be read, RSS allowed:
+Remote OK, Hashtag Web3, web3.career, CryptoJobsList and Remotive. How they are
+read was decided here; see [boards.md](../boards.md).
+
+- **Every board is on by default, web3.career with them, read once its API
+  key is set** (`WEB3CAREER_TOKEN`). — It has no feed without the key: both its
+  JSON and its RSS take one, free from web3.career/web3-jobs-api. A key missing
+  skips that board and says so in `/list` and `/status`; it does not stop the
+  bot from starting, which would take every other source down with it.
+- **Remotive is read through its RSS feed, four times a day at most.** — Its
+  feed's and API's terms invite sharing with a link back and the board named,
+  which the card does; its general terms forbid reposting listings to
+  "messaging groups", scraping or "automated means" without written
+  permission, and commercial use, and the API's call "displaying our jobs in
+  order to collect signups" a breach — the bot asks for `/start`. Read on the
+  reading that the published feed and its terms are that permission, as the
+  owner's "the first five, RSS freely"; it is the owner's call to make again
+  before the bot charges for anything, and dropping `remotive` from `BOARDS`
+  undoes it.
+- **A board's first read hands over its last three days; an undated listing
+  then, and an older one, is skipped** (`before_added`). — A dated listing is
+  new or not by its date, like a subreddit post; CryptoJobsList dates none,
+  and its feed of 100 could be a month deep. A listing older than that on a
+  later read is `before_added` too when it went up before the first read — the
+  board dropped a newer one and it moved up — and `too_old`, a loss, counted
+  and alerted, when it went up since.
+- **A board's last read, its failures and their alerts are written down.** —
+  Every push to `main` is a restart: in memory, Remotive would be read once
+  more by each deploy, and a refused key alerted again by each.
+- **A board that turns over whole between two reads is alerted as a gap.** —
+  Hashtag Web3's hundred listings are a day and a bit; an outage longer than
+  that loses what scrolled past, and nobody can ask the board for it.
+- **A listing's author is its employer**, so «Блок» blocks a company on every
+  board (`boards:<company>`). — The boards have no posters of their own; the
+  spam a block is for is an agency flooding them.
+- **A listing with no description is a title-only post** and becomes a short
+  vacancy card with the link, as a LinkedIn alert's role does. — Hashtag Web3
+  gives only the fields for one listing in twenty.
+- **Remote OK's closing paragraph is cut from every listing.** — Its tag is
+  the reader's IP address in base64: this server's address, on every card.
+- **No pre-filter by the board's category before the models.** — Stage 1 is
+  cheap and reads the role in the first line; a board's categories («Web3 /
+  Crypto», «1510 Global Business Services») say little a filter could trust.
+  If the boards' share of stage-1 calls hurts, this is the lever.
+
 ## After the product: metrics, vacancy filters and the UX pass
 
 Asked for by the owner on 2026-11-19 as one plan — statistics for everyone
@@ -591,7 +638,7 @@ approved as written; what the plan left open was decided as it recommended.
   own marks. — The vision's "share of cards marked" was the owner's number
   only; it is the one a freelancer judges their week by.
 - **Cards are counted by where they came from** (`cards:src:<place>`):
-  Telegram, Reddit, Hacker News, LinkedIn, «Форумы». The bot names the place
+  Telegram, Reddit, Hacker News, the job boards, LinkedIn, «Форумы». The bot names the place
   (`telegram._place`) and `match.counted` only files it, since nothing in
   `core/` names a source. Counted from the day it shipped; nothing is
   back-filled, because `deliveries` is pruned with the orders.

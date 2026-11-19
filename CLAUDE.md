@@ -28,6 +28,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `sources/telegram/`, `scripts/login.py` | [sources.md](docs/sources.md#reading-modes-telegram) |
 | `sources/reddit/` | [reddit.md](docs/reddit.md) |
 | `sources/hn/`, `scripts/hnprobe.py` | [hn.md](docs/hn.md) |
+| `sources/boards/`, `scripts/boardprobe.py` | [boards.md](docs/boards.md) |
 | `sources/mail/`, `scripts/mailprobe.py` | [mail.md](docs/mail.md) |
 | `scripts/llmprobe.py` | [llm.md](docs/llm.md) |
 | `scripts/deploy.sh`, `deploy/`, `.github/workflows/` | [operations.md](docs/operations.md#deployment) |
