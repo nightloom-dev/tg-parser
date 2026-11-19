@@ -8,6 +8,9 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import contextlib
 import json
+import sqlite3
+import tempfile
+import time
 from collections import defaultdict
 from itertools import pairwise
 
@@ -22,7 +25,7 @@ from aiogram.types import MessageEntity
 from src.tgparser.core import niches as catalog
 from src.tgparser.core import store, users
 from src.tgparser.core.config import cfg
-from src.tgparser.delivery import outbox, texts
+from src.tgparser.delivery import account, outbox, texts
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
     MATCHED,
@@ -36,6 +39,7 @@ from tests.helpers import (
     forget_users,
     gibberish,
     nobody,
+    other_database,
     patched,
     set_up,
 )
@@ -143,10 +147,13 @@ def test_users_counts_every_user_of_a_fixture():
     # Анна and Борис get cards: both chose orders, Анна vacancies too; both
     # development, Анна every niche.
     spread = lines.index("<b>Что выбрали</b> те, кто получает карточки:")
-    assert lines[spread + 1:spread + 3] == [
+    assert lines[spread + 1:spread + 5] == [
         "📝 Заказы 2 · 💼 Вакансии 1",
         f"{LABEL['dev']} 2 · {LABEL['design']} 1 · {LABEL['video']} 1",
+        "💰 Бюджет: любой 2",
+        "💵 Зарплата: любая 1",
     ], lines
+    assert lines[-1] == "Ещё: /users тихие · /users топ"
     latest = lines.index("<b>Последние 7</b>")
     assert [line.split(" · ")[1] for line in lines[latest + 1:latest + 8]] == [
         f"<code>{i}</code>" for i in (9105, 9101, 9102, 9106, 9103, 9104, 9107)
@@ -187,7 +194,20 @@ def test_the_product_block_of_stats_counts_the_fixture():
                                      (2, store.GLOBAL, "user:stopped", 1),
                                      (3, store.GLOBAL, "user:unreachable", 1),
                                      (0, store.GLOBAL, "user:resumed", 1),
-                                     (9, store.GLOBAL, "user:paused", 5)):
+                                     (9, store.GLOBAL, "user:paused", 5),
+                                     # How long the week's cards took: four
+                                     # from Telegram, two of them inside a
+                                     # minute and one past six hours; two of
+                                     # Reddit's within the hour. And what the
+                                     # users typed.
+                                     (1, store.GLOBAL, "lag:telegram:1m", 2),
+                                     (1, store.GLOBAL, "lag:telegram:15m", 1),
+                                     (2, store.GLOBAL, "lag:telegram:late", 1),
+                                     (2, store.GLOBAL, "lag:reddit:1h", 2),
+                                     (9, store.GLOBAL, "lag:reddit:late", 40),
+                                     (1, store.GLOBAL, "cmd:start", 4),
+                                     (2, store.GLOBAL, "cmd:me", 2),
+                                     (9, store.GLOBAL, "cmd:me", 30)):
             store.conn().execute("INSERT INTO stats VALUES (?,?,?,?)",
                                  (store.day(-ago), source, kind, n))
         store.conn().commit()
@@ -202,6 +222,10 @@ def test_the_product_block_of_stats_counts_the_fixture():
         NOW,
         ("За период: ⏸ поставили на паузу 2 · ⏹ остановили бота 1 · 📵 заблокировали бота 1"
          " · ▶️ включили снова 1"),
+        # Four came, three have set up: the one who has not saw the sections
+        # and no further, and nobody dropped out between the steps after.
+        "Настройка новых: /start 4 → разделы 3 → готово 3 (75 %)",
+        "Команды: /start 4 · /me 2",
         "Карточки · Получено · Отписал · Доля",
         "Всего · 6 · 1 · 17 %",
         "📝 Заказы · 4 · 1 · 25 %",
@@ -209,25 +233,35 @@ def test_the_product_block_of_stats_counts_the_fixture():
         f"{LABEL['dev']} · 4 · 1 · 25 %",
         f"{LABEL['design']} · 1 · 0 · 0 %",
         f"{LABEL['video']} · 1 · 0 · 0 %",
+        # Анна got 3, Борис 2, Егор 1. Nobody's feed was on all week and empty.
+        "На пользователя: медиана 2, максимум 3 · тихих 0",
+        "Скорость · Карточек · ≤5 мин · ≤1 ч · ≤6 ч",
+        "Все · 6 · 33 % · 83 % · 83 %",
+        "💬 Telegram · 4 · 50 % · 75 % · 75 %",
+        "👽 Reddit · 2 · 0 % · 100 % · 100 %",
         "⚠️ Не доставлено: карточек 1 · других сообщений 1",
         ("Пропущено: 3 — получатель с тех пор на паузе, остановил бота, забанен или "
          "заблокировал его"),
         ("Активные — получили карточку или пользовались ботом. «Отписал» — сколько раз нажали"
          " за эти дни, доля — от карточек за эти же дни. Карточка считается в нишах получателя,"
-         " так что по нишам сумма бывает больше."),
+         " так что по нишам сумма бывает больше. Скорость — от публикации поста до карточки"
+         " у получателя. Удержание по неделям — /stats когорты."),
     ], week
     # Today alone: Анна and Дина came, Анна got three cards and used the bot.
-    assert today.split("\n")[1:8] == [
+    assert today.split("\n")[1:9] == [
         "Пользователи: всего 7 · новых 2 (настроили 1) · активных 1 · получали карточки 1",
         NOW,
         ("За период: ⏸ поставили на паузу 0 · ⏹ остановили бота 0 · 📵 заблокировали бота 0"
          " · ▶️ включили снова 1"),
+        "Настройка новых: /start 2 → разделы 1 → готово 1 (50 %)",
         "Карточки · Получено · Отписал · Доля",
         "Всего · 3 · 0 · 0 %",
         "📝 Заказы · 2 · 0 · 0 %",
         "💼 Вакансии · 1 · 0 · 0 %",
     ], today
+    assert "На пользователя: медиана 3, максимум 3 · тихих 0" in today
     assert "Не доставлено" not in today and "Пропущено" not in today
+    assert "Скорость" not in today and "Команды" not in today, "nothing counted, nothing said"
     assert sent[1].startswith("Статистика за сегодня"), "the totals come after it, as before"
 
 
@@ -238,6 +272,253 @@ def test_a_period_with_no_cards_says_so():
     text = bot._plain(bot.render_product("Итоги", product))
     assert "Карточек за период не было." in text and "Доля" not in text
     assert "новых 0 ·" in text and "настроили" not in text
+    assert "Настройка новых" not in text and "На пользователя" not in text
+
+
+def test_the_setup_funnel_counts_how_far_each_new_user_got():
+    """Every setup screen a new user sees is the furthest step they reached;
+    the funnel counts the period's new users at each, and one who has set up
+    counts as through them all, whenever they did."""
+    def steps() -> list[int]:
+        return store.setup_funnel(store.day(), store.day())
+
+    with alone(), nobody(9201, 9202, 9203, 9204):
+        assert steps() == [0] * len(users.STEPS)
+        assert len(texts.SETUP_STEPS) == len(users.STEPS) and users.DONE_STEP == 6
+        assert set(account.STEP_OF.values()) == set(range(len(users.STEPS)))
+
+        only_start = Phone(9201)
+        only_start.send("/start")
+        assert steps() == [1, 0, 0, 0, 0, 0, 0]
+
+        niches = Phone(9202)
+        niches.send("/start")
+        niches.tap(texts.START)
+        niches.tap("📝 Заказы")
+        niches.tap(texts.NEXT)
+        assert store.user(9202).reached == 2 and steps() == [2, 1, 1, 0, 0, 0, 0]
+        niches.tap(texts.BACK)
+        assert store.user(9202).reached == 2, "going back takes nothing back"
+
+        done = Phone(9203)
+        done.send("/start")
+        done.tap(texts.START)
+        done.tap("💼 Вакансии")
+        done.tap(texts.NEXT)
+        done.tap("🎨 Дизайн")
+        for at in (3, 4, 4, 4, 5):   # the sub-niches, three filters, the summary
+            done.tap(texts.NEXT)
+            assert store.user(9203).reached == at
+        done.tap(texts.DONE)
+        assert store.user(9203).reached == users.DONE_STEP
+        assert steps() == [3, 2, 2, 1, 1, 1, 1]
+        # A part of the settings opened after setup is no step of it.
+        done.send("/settings")
+        done.tap(texts.PARTS["sec"])
+        assert store.user(9203).reached == users.DONE_STEP
+
+        # Set up before the steps were kept: through every one of them.
+        _user(9204, 0, name="Давний", settings=everything(), set_up=True)
+        assert store.user(9204).reached == 0 and steps() == [4, 3, 3, 2, 2, 2, 2]
+        assert bot._funnel(steps()) == "/start 4 → разделы 3 → направления 2 → готово 2 (50 %)", \
+            "a step nobody dropped out before is left out"
+        assert bot._funnel([5, 5, 5, 5, 5, 5, 5]) == "/start 5 → готово 5 (100 %)"
+
+        # /user says where someone who has not finished stopped.
+        m = Msg(user_id=ADMIN)
+        asyncio.run(bot.cmd_user(m, args("9202")))
+        assert "Настройку бросил(а) на шаге «ниши»" in m.replies[0]
+        for user_id in (9201, 9203):
+            m = Msg(user_id=ADMIN)
+            asyncio.run(bot.cmd_user(m, args(str(user_id))))
+            assert "бросил" not in m.replies[0], user_id
+
+
+def test_a_database_from_before_the_funnel_gains_the_step():
+    """`users.reached` is added to a table that has none, every row at 0."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/old.db"
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE users (user_id INTEGER PRIMARY KEY, name TEXT, username TEXT,"
+                    " joined INTEGER NOT NULL, active INTEGER NOT NULL,"
+                    " settings TEXT NOT NULL DEFAULT '{}', set_up INTEGER NOT NULL DEFAULT 0,"
+                    " paused INTEGER NOT NULL DEFAULT 0, stopped INTEGER NOT NULL DEFAULT 0,"
+                    " banned INTEGER NOT NULL DEFAULT 0, reachable INTEGER NOT NULL DEFAULT 1,"
+                    " plan TEXT NOT NULL DEFAULT 'free', legacy INTEGER NOT NULL DEFAULT 0,"
+                    " invited INTEGER)")
+        old.execute("INSERT INTO users (user_id, joined, active, set_up) VALUES (1, ?, ?, 1)",
+                    (int(time.time()), int(time.time())))
+        old.commit()
+        old.close()
+        with other_database(path):
+            assert store.user(1).reached == 0 and store.user(1).set_up
+            assert store.setup_funnel(store.day(), store.day())[-1] == 1
+            store.setup_step(1, 3)
+            store.setup_step(1, 2)
+            assert store.user(1).reached == 3, "the furthest, never back"
+
+
+def test_a_delivered_card_counts_how_long_it_took():
+    """From the post's own time to the reader's chat, by the place it came
+    from; the first cards after setup, a day old on purpose, are not counted,
+    nor is a post that names no time."""
+    today = store.day()
+
+    def lag() -> dict:
+        return store.lag_stats(today, today)
+
+    for seconds, bucket in ((0, "1m"), (60, "1m"), (61, "5m"), (900, "15m"), (3599, "1h"),
+                            (6 * 3600, "6h"), (6 * 3600 + 1, "late"), (10 ** 6, "late")):
+        assert store.lag_kind("hn", seconds) == f"lag:hn:{bucket}", seconds
+    reader = 9210
+    with alone(), nobody(reader), patched(cfg, "dry_run", False):
+        set_up(reader)
+        now = time.time()
+        for n, (source, posted) in enumerate((
+                ("telegram:-1009210", now - 20), ("reddit:forhire", now - 1200),
+                ("mail:li:7", now - 86400), ("mail:n8n", None),
+                ("hn:1", now * 1000))):   # milliseconds: no time to count by
+            payload = dict(MATCHED, title=f"Заказ {n}", source=source, posted_at=posted)
+            order_id = store.insert_order(f"lag fixture {n} {gibberish(n)}", payload, ["l"])
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+        assert len([c for c, _, _ in flush() if c == reader]) == 5
+        assert lag() == {"telegram": {"1m": 1}, "reddit": {"1h": 1}, "linkedin": {"late": 1}}, lag()
+        assert store.user_numbers(reader, today, today)["cards"] == 5, "cards all the same"
+
+        # The same posts as the first cards of someone who has just set up.
+        store.conn().execute("DELETE FROM deliveries WHERE chat_id = ?", (reader,))
+        store.conn().commit()
+        before = lag()
+        asyncio.run(bot._sample(store.user(reader)))
+        assert [c for c, _, _ in flush() if c == reader], "they were sent"
+        assert lag() == before, "and are no measure of the feed's speed"
+
+
+def test_the_users_own_commands_are_counted_as_they_are_sent():
+    today = store.day()
+    with alone(), nobody(9220):
+        phone = Phone(9220)
+        phone.send("/start")
+        phone.send("/me")
+        phone.send("/ME")
+        phone.send("/help now")
+        phone.send("/nonsense")
+        phone.send("просто текст")
+        phone.send("/users")           # an admin's command, from a user: not theirs to count
+        group = Phone(9220, chat_type="group")
+        group.send("/help")
+        assert store.command_stats(today, today) == {"start": 1, "me": 2, "help": 1}
+        store.ban(9220)
+        phone.send("/me")
+        assert store.command_stats(today, today)["me"] == 2, "a banned user's is turned away"
+
+
+def test_users_lists_the_quiet_and_the_ones_who_answer_most():
+    def ask(what: str) -> str:
+        m = Msg(user_id=ADMIN)
+        asyncio.run(bot.cmd_users(m, args(what)))
+        (text,) = m.replies
+        return text
+
+    with alone():
+        assert "Тихих нет" in ask("тихие") and "никому не приходило" in ask("топ")
+        _fixture()
+        week, today = store.day(-6), store.day()
+        # Two more whose feed is on: one here a month with nothing all week,
+        # one with nothing who came the day before yesterday.
+        _user(9108, 30, name="Зоя", username="zoya", set_up=True,
+              settings=users.Settings(sections=["order"], niches={"video": ["shorts"]},
+                                      min_budget_usd=1000, show_no_budget=False,
+                                      exclude_countries=["RU"], exclude_currencies=["RUB"]))
+        _user(9109, 2, name="Игорь", set_up=True,
+              settings=users.Settings(sections=["vacancy"], niches={"dev": users.ALL},
+                                      min_salary_usd=2000, show_no_salary=False,
+                                      exclude_formats=["office", "hybrid"]))
+        _days(9108, 20, cards=4, cards_order=4)
+        assert [u.id for u in store.quiet_users(week, today)] == [9108], \
+            "on all week and empty; the newcomer has not had a week yet"
+        assert [u.id for u in store.quiet_users(store.day(-1), today)] == [9108, 9102, 9109], \
+            "over two days: Борис's cards were before them, and Игорь was here by then"
+        quiet = ask("тихие").split("\n")
+        assert quiet[0] == "🔇 <b>Тихие — 1</b>" and "/user" in quiet[1]
+        assert quiet[3].startswith("• Зоя @zoya · <code>9108</code> · с ")
+
+        assert store.card_spread(week, today) == [1, 2, 3]
+        assert store.flooded(week, today, 3) == 1 and store.flooded(week, today, 4) == 0
+        assert [(u.id, cards, marks) for u, cards, marks in store.top_users(week, today, 10)] == [
+            (9102, 2, 1), (9101, 3, 0), (9106, 1, 0)]
+        top = ask("топ").split("\n")
+        assert top[0] == "🏆 <b>Кто больше откликался за 7 дней</b>"
+        assert top[2:] == ["1. Борис @boris · <code>9102</code> · 📨 1 · 2 карточки",
+                           "2. Анна @anna · <code>9101</code> · 📨 0 · 3 карточки",
+                           "3. Егор · <code>9106</code> · 📨 0 · 1 карточка"]
+        assert ask("что-то") == texts.USERS_USAGE
+
+        # And how the four who get cards set their filters.
+        lines = ask("").split("\n")
+        at = lines.index("💰 Бюджет: любой 2 · от $1 000 1 · скрывают «без бюджета» 1")
+        assert lines[at + 1:at + 4] == [
+            "💵 Зарплата: любая 1 · от $2 000 1 · скрывают «без зарплаты» 1",
+            "🏠 Не берут формат: офис 1 · гибрид 1",
+            "🚫 Исключили: Россия 1"], lines
+        # The product block of the week says the quiet one, and where to look.
+        product = bot._plain(bot.render_product("Итоги", bot.product_numbers(week, today, {})))
+        assert "тихих 1" in product and "/users тихие" in product
+        day = bot._plain(bot.render_product("Итоги", bot.product_numbers(today, today, {})))
+        assert "тихих 1" in day, "a day's report still looks a week back for a quiet feed"
+        assert bot._quiet_days(today, today) == (week, today)
+        assert bot._quiet_days(store.day(-29), today) == (store.day(-29), today)
+
+
+def test_cohorts_follow_each_week_s_users_into_the_weeks_after():
+    def week(rows: list[dict], back: int) -> dict:
+        return rows[len(rows) - 1 - back]
+
+    with alone():
+        # This week: one came and set up. Two weeks ago: three came, two set
+        # up; one was active on their days 7–13, one stopped since. Six weeks
+        # ago: two came, both set up, one still active a month in.
+        _user(9301, 1, name="А", set_up=True, settings=everything())
+        _user(9302, 15, name="Б", set_up=True, settings=everything())
+        _user(9303, 16, name="В", set_up=True, settings=everything(), stopped=True)
+        _user(9304, 17, name="Г")
+        _days(9302, 15 - 8, cards=2)          # their day 8
+        _days(9303, 16 - 3, used=1)           # their day 3: not the second week
+        _user(9305, 44, name="Д", set_up=True, settings=everything())
+        _user(9306, 45, name="Е", set_up=True, settings=everything(), paused=True)
+        _days(9305, 44 - 9, used=1)
+        _days(9305, 44 - 30, cards=1)
+        _days(9306, 45 - 10, cards=1)
+        rows = store.cohorts(bot.COHORT_WEEKS)
+        assert len(rows) == bot.COHORT_WEEKS and rows[-1]["last"] == store.day()
+        assert rows[-1]["first"] == store.day(-6) and rows[-2]["last"] == store.day(-7)
+        now = week(rows, 0)
+        assert (now["joined"], now["set_up"], now["now"]) == (1, 1, 1)
+        assert now["week2"] is None and now["week5"] is None, "those days have not come"
+        two = week(rows, 2)
+        assert (two["joined"], two["set_up"], two["now"], two["week2"], two["week5"]) == \
+            (3, 2, 1, 1, None), two
+        six = week(rows, 6)
+        assert (six["joined"], six["set_up"], six["now"], six["week2"], six["week5"]) == \
+            (2, 2, 1, 2, 1), six
+
+        sent = []
+
+        async def rich(chat_id, thread_id, blocks):
+            sent.append(bot._plain(blocks))
+
+        with patched(bot, "_send_rich", rich):
+            asyncio.run(bot.cmd_stats(Msg(user_id=ADMIN), args("когорты")))
+        (text,) = sent
+        lines = text.split("\n")
+        assert lines[0] == "Удержание по неделям прихода"
+        assert lines[1] == "Пришли · Всего · Настроили · 2-я нед. · 5-я нед. · Сейчас"
+        assert len(lines) == 2 + 3 + 1, "a row a week somebody came in, and the footnote"
+        assert lines[2].endswith("· 2 · 2 (100 %) · 2 (100 %) · 1 (50 %) · 1 (50 %)"), lines[2]
+        assert lines[3].endswith("· 3 · 2 (67 %) · 1 (33 %) · — · 1 (33 %)"), lines[3]
+        assert lines[4].endswith("· 1 · 1 (100 %) · — · — · 1 (100 %)"), lines[4]
+    with alone():
+        assert "никто не пришёл" in bot._plain(bot.render_cohorts(store.cohorts(4)))
 
 
 # --- /user ---------------------------------------------------------------------

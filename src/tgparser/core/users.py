@@ -270,6 +270,18 @@ def allows(plan: str | None) -> Allows:
     return found
 
 
+# --- the setup, as the owner's funnel counts it -------------------------------
+
+# How far into the setup a user got, by the index kept in `users.reached`:
+# pressed /start, then saw the sections, the niches, the sub-niches, a filter
+# (the budget, the salary, the format or the countries — whichever their
+# sections and plan ask), the summary, and pressed «Готово». The indexes are
+# stored, so a step is added at the end or not at all; the screens that count
+# as each are the bot's to say (account.STEP_OF).
+STEPS = ("start", "sections", "niches", "subs", "filters", "summary", "done")
+DONE_STEP = len(STEPS) - 1
+
+
 # --- the record --------------------------------------------------------------
 
 @dataclass
@@ -286,6 +298,8 @@ class User:
     settings: Settings = field(default_factory=Settings)
     # Finished setup with «Готово» at least once. Until then nothing is sent.
     set_up: bool = False
+    # The furthest step of the setup they saw, an index of STEPS.
+    reached: int = 0
     paused: bool = False
     # /stop: nothing is sent and the settings are kept; /start or /resume
     # undoes it.

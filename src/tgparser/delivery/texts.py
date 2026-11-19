@@ -542,8 +542,16 @@ USER_MOVES = (
     ("user:unreachable", "📵 заблокировали бота"),
     ("user:resumed", "▶️ включили снова"),
 )
-# How many of the newest users /users lists.
+# The steps of the setup, as the owner's funnel names them (users.STEPS, in
+# its order).
+SETUP_STEPS = ("/start", "разделы", "ниши", "направления", "фильтры", "сводка", "готово")
+# How many of the newest users /users lists, and how many /users топ.
 LATEST_USERS = 10
+TOP_USERS = 10
+# How many quiet users /users тихие names before it says how many more.
+QUIET_USERS = 30
+USERS_USAGE = ("Так: /users — все пользователи; /users тихие — у кого лента включена, "
+               "а карточек нет; /users топ — кто больше всех откликался за неделю.")
 # The days /users calls "this week", today included, as /me's first range.
 WEEK = ME_DAYS[0]
 
@@ -571,13 +579,46 @@ def state(user: users.User) -> str:
     return " · ".join(found) or "✅ получает карточки"
 
 
+def stopped_at(user: users.User) -> str:
+    """Where in the setup someone who has not finished it stopped, for /user:
+    the furthest step they saw. Nothing for one who has, or who only pressed
+    /start — or came before the steps were counted."""
+    if user.set_up or not 0 < user.reached < len(SETUP_STEPS):
+        return ""
+    return f"Настройку бросил(а) на шаге «{SETUP_STEPS[user.reached]}»"
+
+
+def _filter_lines(filters: dict[str, dict]) -> list[str]:
+    """How the users who get cards set their filters, a line a filter: how
+    many chose each threshold, how many hide what names no pay, the formats
+    and the countries left out. Only the lines that have a number."""
+    lines = []
+    for key, icon, name, button, unnamed in (
+            ("budget", "💰", "Бюджет", budget_button, "без бюджета"),
+            ("salary", "💵", "Зарплата", salary_button, "без зарплаты")):
+        chosen = filters.get(key) or {}
+        parts = [f"{button(amount).lower()} {chosen[amount]}" for amount in sorted(chosen)]
+        if hidden := (filters.get("hide") or {}).get(key):
+            parts.append(f"скрывают «{unnamed}» {hidden}")
+        if parts:
+            lines.append(f"{icon} {name}: " + " · ".join(parts))
+    if out := filters.get("formats"):
+        lines.append("🏠 Не берут формат: " + " · ".join(
+            f"{format_name(f)[1]} {out[f]}" for f in facts.WORK_FORMATS if out.get(f)))
+    if out := filters.get("markets"):
+        lines.append(f"{LEFT_OUT} Исключили: " + " · ".join(
+            f"{m.label} {out[m.country]}" for m in users.MARKETS if out.get(m.country)))
+    return lines
+
+
 def users_html(counts: dict[str, int], today: dict[str, int],
                sections: dict[str, int], niches: dict[str, int],
-               latest: list[users.User]) -> str:
+               latest: list[users.User], filters: dict[str, dict] | None = None) -> str:
     """/users: how many there are, came and used the bot (`counts`, the
     week's store.user_counts; `today`, today's), in which state; what the
-    users who get cards chose (`sections`, `niches`: how many chose each);
-    the newest of them."""
+    users who get cards chose (`sections`, `niches`: how many chose each) and
+    how they set their filters (`filters`, telegram._spread); the newest of
+    them."""
     c = counts
     lines = [
         "👥 <b>Пользователи</b>", "",
@@ -596,13 +637,43 @@ def users_html(counts: dict[str, int], today: dict[str, int],
                                 for key, (icon, name, _) in SECTIONS.items()))
         lines.append(" · ".join(f"{n.icon} {n.label} {niches.get(n.key, 0)}"
                                 for n in catalog.CATALOG))
+        lines += _filter_lines(filters or {})
     else:
         lines.append("никто пока не получает.")
     lines += ["", f"<b>Последние {len(latest)}</b>" if latest else "<b>Пока никого</b>"]
     lines += [f"• {who(u)} · <code>{u.id}</code> · {_when(u.joined)} · {state(u)}"
               for u in latest]
     if latest:
-        lines += ["", "Подробно о ком-то — /user id или @username"]
+        lines += ["", "Подробно о ком-то — /user id или @username",
+                  "Ещё: /users тихие · /users топ"]
+    return "\n".join(lines)
+
+
+def quiet_html(people: list[users.User]) -> str:
+    """/users тихие: whose feed has been on all week and sent nothing."""
+    days = f"{WEEK} {plural(WEEK, 'день', 'дня', 'дней')}"
+    if not people:
+        return f"🔇 <b>Тихих нет</b>: у всех, кто получает карточки, за {days} была хотя бы одна."
+    lines = [f"🔇 <b>Тихие — {len(people)}</b>",
+             f"Лента включена, а за {days} не пришло ни одной карточки: настройки у́же, "
+             "чем то, что публикуют. Что их фильтры скрыли — в /user.", ""]
+    lines += [f"• {who(u)} · <code>{u.id}</code> · с {_when(u.joined)}"
+              for u in people[:QUIET_USERS]]
+    if len(people) > QUIET_USERS:
+        lines.append(f"…и ещё {len(people) - QUIET_USERS}")
+    return "\n".join(lines)
+
+
+def top_html(rows: list[tuple[users.User, int, int]]) -> str:
+    """/users топ: who pressed «Отписал» most this week, and the cards each
+    was sent."""
+    days = f"{WEEK} {plural(WEEK, 'день', 'дня', 'дней')}"
+    if not rows:
+        return f"🏆 За {days} карточек никому не приходило."
+    lines = [f"🏆 <b>Кто больше откликался за {days}</b>", ""]
+    lines += [f"{i}. {who(u)} · <code>{u.id}</code> · 📨 {marks} · "
+              f"{cards} {plural(cards, 'карточка', 'карточки', 'карточек')}"
+              for i, (u, cards, marks) in enumerate(rows, 1)]
     return "\n".join(lines)
 
 
@@ -620,6 +691,8 @@ def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
         "", "<b>Настройки</b>" + ("" if user.set_up else " (настройка не закончена)"),
         user_summary(user),
     ]
+    if stopped := stopped_at(user):
+        lines.insert(2, stopped)
     lines += numbers_lines(spans)
     if held := kept_lines(kept or {}, user.settings):
         lines += ["", *held]

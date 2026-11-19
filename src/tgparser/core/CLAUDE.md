@@ -31,8 +31,9 @@ The platform-neutral middle: everything between a source handing over a
   the lines stage 2's prompt lists, and `clean`, which keeps only catalog keys
   of an answer. A niche is added there and nowhere else.
 - `users.py` — a user's record and settings, in the payload's own keys and
-  codes; the budgets, salaries and countries the screens offer; `allows(plan)`, the one
-  place that decides what a plan allows. The settings contract the matching
+  codes; the budgets, salaries and countries the screens offer; the steps of
+  the setup the funnel counts (`STEPS`); `allows(plan)`, the one place that
+  decides what a plan allows. The settings contract the matching
   reads is its docstring.
 - `match.py` — who a post goes to: each user's settings held against its
   facts, with no model asked; the posts that go to nobody whatever the
@@ -43,8 +44,9 @@ The platform-neutral middle: everything between a source handing over a
   payload contract the matching reads.
 - `config.py` — settings, providers and model chains, fail-fast validation.
 - `store.py` — SQLite: claims, `pending`, orders, deliveries, the outbox and
-  the broadcasts it sends, marks, blocks, users and their own numbers, stats,
-  the journal.
+  the broadcasts it sends, marks, blocks, users and their own numbers, stats
+  (the setup funnel, the cohorts and the speed of the feed with them), the
+  journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
 - `llm.py` — stages 1 and 2 and their prompts; the fallback along each chain. Nothing
   is asked of a model about an order after stage 2.

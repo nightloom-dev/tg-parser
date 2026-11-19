@@ -73,6 +73,13 @@ _RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "sal": 5, "fmt": 6, "m
 # The filters' screens, in the walk's order: each is there only for the
 # sections it is about, and on a plan that has the filters.
 _FILTERS = ("bud", "sal", "fmt", "mkt")
+# The step of the setup each of its screens is, for the owner's funnel
+# (users.STEPS, by index): the filters are one step, since which of them a
+# user is asked depends on their sections.
+STEP_OF = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, **dict.fromkeys(_FILTERS, 4), "sum": 5,
+           "done": users.DONE_STEP}
+# The commands counted as they are sent (`cmd:<name>`): the users' own.
+_COUNTED = frozenset(name for name, _ in texts.COMMANDS)
 # The screens of the setup walk alone, and the one of /settings alone.
 _WIZARD_ONLY = ("hi", "sum", "done")
 
@@ -513,6 +520,8 @@ async def on_tap(q: CallbackQuery) -> None:
         mode, screen, _ = go(user, EDIT if user.set_up else WIZARD, home(user))
         toast = texts.STALE
     await answer_tap(q, toast)
+    if mode == WIZARD and (step := STEP_OF.get(screen.partition(".")[0])):
+        store.setup_step(who.id, step)
     user = store.user(who.id) or user
     await _show(q, *render(user, mode, screen))
     if screen == "done":
@@ -666,6 +675,10 @@ class Gate(BaseMiddleware):
             return await handler(event, data)
         user = store.seen_user(who.id, who.full_name, who.username)
         if user is None or not user.banned or who.id in ADMINS:
+            if isinstance(event, Message) and event.chat.type == ChatType.PRIVATE:
+                name = (event.text or "").partition(" ")[0].partition("@")[0]
+                if name.startswith("/") and name[1:].lower() in _COUNTED:
+                    store.count_command(name[1:].lower())
             return await handler(event, data)
         if isinstance(event, CallbackQuery):
             await answer_tap(event, texts.BANNED)

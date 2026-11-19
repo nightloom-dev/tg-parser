@@ -76,6 +76,22 @@ The outbox is counted there too, read by `store.delivery_stats` and shown in
 `delivery:skipped` every one it dropped unsent because its reader no longer
 gets it — blocked the bot, paused, stopped, banned — or its order is gone.
 
+So is **how long a card took**, from its post's own time (`posted_at`) to the
+reader's chat: `lag:<place>:<bucket>`, one per card delivered, on the day it
+was, written in the transaction that records the delivery
+(`store.record_delivery`, `telegram._lag`). The place is the one a user's
+numbers file a card under (`telegram`, `reddit`, `hn`, `linkedin`, `mail`);
+the bucket is the first it fits of `1m`, `5m`, `15m`, `1h`, `6h` and `late`
+(`store.LAG_BUCKETS`). One card to five hundred readers is five hundred
+counts: the number is what readers lived through, queue included. The first
+cards after setup are not counted — they are a day old on purpose — nor is a
+post whose time is missing or not a time. `store.lag_stats` reads them.
+
+And **the users' own commands as they are sent**, `cmd:<name>`
+(`store.count_command`, in `account.Gate`): `/start`, `/settings`, `/me`,
+`/pause`, `/resume`, `/help`, `/stop`, in a DM, from anyone not banned. An
+admin's command, a mistyped one and free text are not counted.
+
 Each user's own numbers are kept apart, in `user_days` (user, day, kind),
 never pruned: `cards`, `cards:<section>`, `cards:niche:<niche>` and
 `cards:src:<place>` for every card delivered to them, `pitched` the same four
@@ -139,12 +155,39 @@ message is the **product block**, the users and their cards over the period:
 * over the period: how many times users paused, stopped or blocked the bot,
   and turned the feed back on (`user:*` above) — the churn the states now
   cannot show; always shown, zeros included;
+* **the setup funnel** of those who joined in the period, when anyone did:
+  «/start 40 → разделы 35 → ниши 30 → готово 22 (55 %)» — how many got at
+  least as far as each step (`store.setup_funnel`). The steps are
+  `users.STEPS`: /start, the sections, the niches, the sub-niches, a filter
+  (whichever of the budget, the salary, the format and the countries a user
+  is asked), the summary, «Готово». `users.reached` keeps the furthest one a
+  user saw, written as each setup screen is drawn (`account.STEP_OF`,
+  `store.setup_step`); going back takes nothing back, and a part of
+  `/settings` opened after setup is no step. A step nobody dropped out
+  before repeats the number before it and is left out, all but the last. One
+  who has set up counts as through every step whatever `reached` says: it is
+  kept only since the funnel was, so users from before it read «/start N →
+  готово M» and nothing between;
+* the users' commands sent over the period (`cmd:*` above), when any were;
 * a table of the cards delivered and the «Отписал» pressed over the period,
   and the share marked, in all, then by section and by niche (only the rows
   that have a number). A card counts under each of the reader's niches it is
   in, so the niche rows can add up to more than the total. The marks are
   counted on the day of the tap, the cards on the day of delivery: the share
   is of the period's own numbers;
+* **how the cards were shared out**: the median and the most one user was
+  sent over the period, among those sent any (`store.card_spread`); the
+  **quiet** — users whose feed is on now, was on before the window began and
+  brought no card in it (`store.quiet_users`), over the period or the last
+  seven days when it is shorter, so a day's recap does not call a slow day
+  quiet; and how many were sent `FLOOD_PER_DAY` (50) cards or more on one
+  day, when anyone was. `/users тихие` names the quiet;
+* **the speed of the feed**, when a card was counted: a table of the share of
+  cards that took no more than 5 minutes, an hour and six hours from post to
+  reader (`lag:*` above), every place together and each on its own. Reddit
+  is read out of an archive and LinkedIn out of a digest letter, so their
+  rows are slower by what they are, and a row getting slower than itself is
+  the thing to watch;
 * ⚠️ what was not delivered: the cards given up on (`undelivered` of the
   feeds) and any other message given up on (`delivery:lost`, less those);
   and what was dropped because its reader paused, stopped, was banned or
@@ -172,7 +215,14 @@ shapes answer the questions one table cannot:
   The argument matches a source key or a readable name, so `/stats reddit:` —
   with the colon — gives every subreddit its own card;
 * `/stats 7 дни` — one row per day across all feeds. A weekly sum hides the day
-  a source died, because the days it was alive cover for it.
+  a source died, because the days it was alive cover for it;
+* `/stats когорты` (or `удержание`) — the users by the week they joined, the
+  last eight (`store.cohorts`, `COHORT_WEEKS`), whatever number of days is
+  asked: how many came and set up, how many were **active a week and a month
+  later** — got a card or used the bot on their own days 8–14 and 29–35 —
+  and how many get cards today, each with its share of those who came. A
+  week is seven days and the newest ends today; «—» stands where those days
+  have not all passed for everyone of the week.
 
 A platform's table stops at 300 rows — every subreddit Reddit's cap allows —
 and says how many it left out past that; the plain-text fallback, when the rich

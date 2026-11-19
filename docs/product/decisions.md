@@ -599,3 +599,39 @@ approved as written; what the plan left open was decided as it recommended.
   thousand; a counter per filter per user per post would end that for a
   number looked at now and then. The price is that it reaches back only as
   far as the orders are kept, which is the week it speaks of.
+- **The setup funnel keeps one number a user, the furthest step they saw**
+  (`users.reached`, an index of `users.STEPS`), not a counter a step a day.
+  — "Of those who came this week, how many got to the niches" is a question
+  about users, and a counter cannot say which of its taps were the same
+  person going back and forth. The filters are one step: which of them a
+  user is asked depends on their sections, and four steps some never see
+  would read as four drops.
+- **Users from before the funnel read «/start N → готово M»**: one who has
+  set up counts as through every step, and one who has not as having pressed
+  /start only. — Nothing was written down of where they stopped.
+- **The speed of the feed is counted per card delivered, by place, in
+  buckets** (`lag:<place>:<bucket>`), from the post's own time. — "Сразу, как
+  появляются" is the greeting's promise and nothing measured it. Per card,
+  not per order, so the queue behind a post that matches five hundred is in
+  the number; in buckets, because a daily counter can be summed over any
+  period and a percentile cannot; by place, because Reddit's archive and
+  LinkedIn's digest are slower by nature and would hide Telegram slowing
+  down.
+- **A quiet feed is one that is on, was on before the window began, and
+  brought nothing in it**, the window never shorter than seven days. — A
+  user who came yesterday has not had a week, and a day without a card is a
+  slow day. No message is sent to a quiet user: the owner sees who they are
+  (`/users тихие`) and what their filters kept back (`/user`), and decides.
+- **Fifty cards a day is "flooded"** (`FLOOD_PER_DAY`), counted and shown
+  only when someone was, with nothing held back at it. — A number to look at
+  before any digest or daily cap is designed; picked by eye, to be moved once
+  production says what a day looks like.
+- **Retention is by the week of joining, and "still there" is a card or a
+  tap on days 8–14 and 29–35**, beside who gets cards now. — The flags say
+  who has not left; the second week and the fifth say who came back, which a
+  user who muted the chat and never paused would otherwise pass for.
+- **Only the users' own commands are counted** (`cmd:<name>`). — Whether
+  anyone opens `/me` or `/help` is the question; the admins' commands are a
+  handful of people, and free text is not a command.
+- **Global numbers stay with the admins.** A user sees their own in `/me`
+  and nothing of anyone else's.

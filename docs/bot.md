@@ -21,8 +21,8 @@
 | `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
-| `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the users and their cards, the totals, then one report per platform; with a name, that platform alone (see [stats.md](stats.md)) |
-| `/users` | anywhere | admin | how many users there are, joined today and this week, were active this week, got set up; how many get cards, are paused, stopped, unreachable or banned; what the ones who get cards chose; the ten newest (see [The owner's view](#the-owners-view)) |
+| `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни\|когорты]` | anywhere | admin | the users and their cards — the setup funnel, the speed of the feed and the quiet feeds with them — the totals, then one report per platform; with a name, that platform alone; `когорты`, the users by the week they joined (see [stats.md](stats.md)) |
+| `/users [тихие\|топ]` | anywhere | admin | how many users there are, joined today and this week, were active this week, got set up; how many get cards, are paused, stopped, unreachable or banned; what the ones who get cards chose and how they set their filters; the ten newest. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week (see [The owner's view](#the-owners-view)) |
 | `/user <id\|@username>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back |
 | `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
 | `/plan <id\|@username> [plan]` | anywhere | admin | a user's plan, shown or set; `free` is the only one, anything else is refused with the list |
@@ -47,7 +47,8 @@ and counted and reaches no one, and the admins are told so once a day.
 A user is whoever pressed `/start` in a DM. The `users` table keeps for each
 their Telegram id (which is also their DM's chat id), name and username as
 Telegram last showed them, when they joined and were last active, their
-settings, their plan, and the flags below. `core/users.py` has the record
+settings, their plan, the furthest step of the setup they saw (`reached`,
+for the funnel in [stats.md](stats.md)), and the flags below. `core/users.py` has the record
 (`User`) and the settings (`Settings`); `core/store.py` the table and its
 functions; `delivery/account.py` the screens and the commands; and
 `delivery/texts.py` every word a user reads, in one place.
@@ -276,14 +277,25 @@ two). Over time: how many joined today and in the last 7 days (and of those,
 how many have set up), and how many were **active** in the last 7 days — got
 a card or used the bot on one of them (`user_days`, `cards` or `used`). Then
 how the users who get cards spread over the sections and the niches, from
-their settings; then the ten newest, with name and @username, id, when they
-joined and where they stand.
+their settings, and how they set their filters — how many chose each budget
+and each salary and how many hide what names none, the work formats and the
+countries left out, only the lines that have a number; then the ten newest,
+with name and @username, id, when they joined and where they stand.
+
+**`/users тихие`** lists the users whose feed is on, was on a week ago and
+brought no card in the seven days since (`store.quiet_users`), the longest
+here first, thirty at most and a count of the rest: settings narrower than
+what is posted. `/user` on one of them shows what their filters kept back.
+**`/users топ`** lists the ten who pressed «Отписал» most this week, with
+the cards each was sent (`store.top_users`). Anything else after `/users`
+gets the usage.
 
 **`/user <id|@username>`** — one user, found by id or by username in any case
 (two who held one username in turn: the one active last): their name and id,
-state, plan, admin or carried over from the old feed, when they joined and
-were last active, their settings as their own summary shows them, and the
-numbers `/me` shows them — cards by section, niche and place and «Отписал»
+state — and, for one who has not finished the setup, the step they left it
+at («Настройку бросил(а) на шаге «ниши»», `users.reached`) — plan, admin or
+carried over from the old feed, when they joined and were last active, their
+settings as their own summary shows them, and the numbers `/me` shows them — cards by section, niche and place and «Отписал»
 for today, the last 7 and 30 days and in all — with what their filters kept
 from them this week: the first thing to look at when someone says nothing
 comes.

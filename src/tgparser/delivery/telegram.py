@@ -37,6 +37,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
+from statistics import median
 from typing import NamedTuple
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -872,10 +873,70 @@ def product_numbers(first_day: str, last_day: str, data: dict[str, dict[str, int
     return {
         "users": store.user_counts(first_day, last_day),
         "moves": store.user_stats(first_day, last_day),
+        "funnel": store.setup_funnel(first_day, last_day),
         "cards": store.all_user_numbers(first_day, last_day),
+        "spread": store.card_spread(first_day, last_day),
+        "flooded": store.flooded(first_day, last_day, FLOOD_PER_DAY),
+        "quiet": len(store.quiet_users(*_quiet_days(first_day, last_day))),
+        "lag": store.lag_stats(first_day, last_day),
+        "commands": store.command_stats(first_day, last_day),
         "delivery": store.delivery_stats(first_day, last_day),
         "undelivered": sum(counters.get("undelivered", 0) for counters in data.values()),
     }
+
+
+# Cards to one user in one day from which the feed is counted as too much to
+# read: a number to watch, not a limit — nothing is held back at it.
+FLOOD_PER_DAY = 50
+# The least days a feed has to stay empty to be called quiet: a day without a
+# card is a slow day, a week without one is settings nothing posted fits.
+QUIET_DAYS = 7
+
+
+def _quiet_days(first_day: str, last_day: str) -> tuple[str, str]:
+    """The days a quiet feed is looked for over: the report's own, or the
+    last QUIET_DAYS of them when it covers fewer."""
+    week = (datetime.strptime(last_day, "%Y-%m-%d")
+            - timedelta(days=QUIET_DAYS - 1)).strftime("%Y-%m-%d")
+    return min(first_day, week), last_day
+
+
+def _funnel(reached: list[int]) -> str:
+    """«/start 40 → разделы 35 → ниши 30 → готово 22 (55 %)»: of those who
+    joined, how many got as far as each step of the setup. A step nobody
+    dropped out before is left out — it says the number before it again —
+    but the last, which is the point."""
+    names = texts.SETUP_STEPS
+    parts = [f"{names[0]} {reached[0]}"]
+    for i in range(1, len(reached)):
+        if reached[i] != reached[i - 1] or i == len(reached) - 1:
+            parts.append(f"{names[i]} {reached[i]}")
+    return " → ".join(parts) + f" ({_share(reached[-1], reached[0])})"
+
+
+# The speeds the product block says a place's cards by: within five minutes,
+# an hour, six — each the share that took no longer (store.LAG_BUCKETS).
+LAG_COLUMNS = (("≤5 мин", ("1m", "5m")), ("≤1 ч", ("1m", "5m", "15m", "1h")),
+               ("≤6 ч", ("1m", "5m", "15m", "1h", "6h")))
+
+
+def _lag_table(lag: dict[str, dict[str, int]]) -> InputRichBlockTable:
+    """How long the cards took from post to reader: every place together,
+    then each on its own, the ones the bot names first."""
+    total: Counter = Counter()
+    for buckets in lag.values():
+        total.update(buckets)
+    known = [(f"{icon} {name}", lag[key]) for key, (icon, name) in texts.PLACES.items()
+             if key in lag]
+    other = [(key or "—", lag[key]) for key in sorted(lag) if key not in texts.PLACES]
+    cells = [[_cell(name, first=i == 0, header=True)
+              for i, name in enumerate(("Скорость", "Карточек", *(c for c, _ in LAG_COLUMNS)))]]
+    for name, buckets in [("Все", dict(total)), *known, *other]:
+        cards = sum(buckets.values())
+        cells.append([_cell(name, first=True), _cell(str(cards)), *(
+            _cell(_share(sum(buckets.get(b, 0) for b in upto), cards))
+            for _, upto in LAG_COLUMNS)])
+    return InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True)
 
 
 def _share(part: int, whole: int) -> str:
@@ -903,6 +964,14 @@ def render_product(header: str, product: dict) -> list:
     blocks.append(InputRichBlockParagraph(text=[
         RichTextBold(text="За период: "),
         " · ".join(f"{label} {moves.get(key, 0)}" for key, label in texts.USER_MOVES)]))
+    if u["new"] and (reached := product.get("funnel")):
+        blocks.append(InputRichBlockParagraph(text=[
+            RichTextBold(text="Настройка новых: "), _funnel(reached)]))
+    if commands := product.get("commands"):
+        names = [name for name, _ in PUBLIC_COMMANDS]
+        blocks.append(InputRichBlockParagraph(text=[
+            RichTextBold(text="Команды: "),
+            " · ".join(f"/{name} {commands[name]}" for name in names if commands.get(name))]))
 
     rows = [("Всего", "")] + [
         (f"{icon} {name}", f":{key}") for key, (icon, name, _) in texts.SECTIONS.items()
@@ -919,6 +988,18 @@ def render_product(header: str, product: dict) -> list:
         blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
     else:
         blocks.append(InputRichBlockParagraph(text="Карточек за период не было."))
+    each = []
+    if spread := product.get("spread"):
+        each.append(f"медиана {round(median(spread))}, максимум {max(spread)}")
+    if u["gets_cards"] and "quiet" in product:
+        each.append(f"тихих {product['quiet']}")
+    if product.get("flooded"):
+        each.append(f"от {FLOOD_PER_DAY} в день получали {product['flooded']}")
+    if each:
+        blocks.append(InputRichBlockParagraph(text=[
+            RichTextBold(text="На пользователя: "), " · ".join(each)]))
+    if lag := product.get("lag"):
+        blocks.append(_lag_table(lag))
 
     lost, skipped = product["delivery"].get("delivery:lost", 0), \
         product["delivery"].get("delivery:skipped", 0)
@@ -939,7 +1020,48 @@ def render_product(header: str, product: dict) -> list:
         text="Активные — получили карточку или пользовались ботом. «Отписал» — сколько раз "
         "нажали за эти дни, доля — от карточек за эти же дни. Карточка считается в нишах "
         "получателя, так что по нишам сумма бывает больше."
+        + (f" Тихие — лента включена не меньше {QUIET_DAYS} дн., и ни одной карточки: "
+           "/users тихие." if product.get("quiet") else "")
+        + (" Скорость — от публикации поста до карточки у получателя."
+           if product.get("lag") else "")
+        + " Удержание по неделям — /stats когорты."
     ))
+    return blocks
+
+
+# How many weeks of joining /stats когорты goes back.
+COHORT_WEEKS = 8
+
+
+def render_cohorts(rows: list[dict]) -> list:
+    """/stats когорты: the users by the week they joined — how many came, set
+    up, were still there a week and a month later, and get cards now."""
+    blocks: list = [InputRichBlockSectionHeading(text="Удержание по неделям прихода", size=2)]
+    if not any(row["joined"] for row in rows):
+        blocks.append(InputRichBlockParagraph(
+            text=f"За {len(rows)} нед. никто не пришёл."))
+        return blocks
+
+    def kept(row: dict, key: str) -> str:
+        return "—" if row[key] is None else f"{row[key]} ({_share(row[key], row['joined'])})"
+
+    cells = [[_cell(name, first=i == 0, header=True) for i, name in enumerate(
+        ("Пришли", "Всего", "Настроили", "2-я нед.", "5-я нед.", "Сейчас"))]]
+    for row in rows:
+        if not row["joined"]:
+            continue
+        cells.append([
+            _cell(f"{_day(row['first'])}–{_day(row['last'])}", first=True),
+            _cell(str(row["joined"])),
+            _cell(f"{row['set_up']} ({_share(row['set_up'], row['joined'])})"),
+            _cell(kept(row, "week2")), _cell(kept(row, "week5")),
+            _cell(f"{row['now']} ({_share(row['now'], row['joined'])})")])
+    blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
+    blocks.append(InputRichBlockFooter(
+        text="Неделя — семь дней, последняя кончается сегодня. «2-я нед.» и «5-я нед.» — "
+        "кто получил карточку или пользовался ботом на 8–14-й и 29–35-й день после своего "
+        "/start; «—» — эти дни ещё не прошли. «Сейчас» — кто получает карточки сегодня. "
+        "Доли — от пришедших."))
     return blocks
 
 
@@ -1378,7 +1500,19 @@ async def _send_row(row: sqlite3.Row) -> None:
     message_id = await _post(chat_id, text, markup)
     store.record_delivery(order_id, chat_id, 0, message_id,
                           match.counted(reader.settings, payload, "cards", _place(payload)),
-                          outbox_id=row["id"])
+                          outbox_id=row["id"], also=_lag(row, payload))
+
+
+def _lag(row: sqlite3.Row, payload: dict) -> list[str]:
+    """What a card just sent counts as for the speed of the feed: how long
+    it took from its post to this reader (store.lag_kind), under the place it
+    came from. Nothing for the first cards after setup, which are a day old
+    on purpose, or for a post that says no time a card could be late by."""
+    posted = payload.get("posted_at")
+    if str(row["batch"] or "").startswith("sample:") or isinstance(posted, bool) \
+            or not isinstance(posted, int | float) or not 0 < posted < time.time() + 86400:
+        return []
+    return [store.lag_kind(_place(payload), max(0.0, time.time() - posted))]
 
 
 async def _lost(row: sqlite3.Row, why: str) -> None:
@@ -1739,7 +1873,7 @@ PUBLIC_COMMANDS = texts.COMMANDS
 ADMIN_COMMANDS = (
     ("status", "живы ли источники и модели"),
     ("list", "[telegram | reddit | hn | mail] — источники и подписки"),
-    ("stats", "[дней | telegram | reddit | hn | mail | ключ | дни] — что разобрано"),
+    ("stats", "[дней | telegram | reddit | hn | mail | ключ | дни | когорты] — что разобрано"),
     ("llm", "[дней] — модели: кто отвечает, кто на паузе, сколько ушло в резерв"),
     ("logs", "[сервис] — последние строки лога"),
     ("mail", "[n] — последние письма с форумов"),
@@ -1749,7 +1883,7 @@ ADMIN_COMMANDS = (
     ("block", "ключ | id | @юзернейм … — заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя — разблокировать автора"),
-    ("users", "пользователи: сколько, новые, активные, кто что выбрал"),
+    ("users", "[тихие | топ] — пользователи: сколько, новые, активные, кто что выбрал"),
     ("user", "id | @username — настройки, план и карточки пользователя"),
     ("ban", "id | @username — закрыть пользователю доступ к боту"),
     ("unban", "id | @username — вернуть доступ"),
@@ -1970,6 +2104,7 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
 # `/stats 7 дни` instead of a flag: the bot is answered from a phone, and a
 # word is easier to type than a dash.
 STATS_BY_DAY = {"дни", "дням", "по дням", "days"}
+STATS_COHORTS = {"когорты", "когортам", "удержание", "cohorts"}
 
 
 @dp.message(Command("stats"))
@@ -1994,6 +2129,10 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
 
     if low in STATS_BY_DAY:
         reports = [render_days(f"Статистика по дням {period}", store.stats_by_day(first, last), note)]
+    elif low in STATS_COHORTS:
+        # By the week of joining, whatever the days asked for: a cohort is
+        # read against the weeks after it, not a period.
+        reports = [render_cohorts(store.cohorts(COHORT_WEEKS))]
     elif low in set(cfg.sources) | {_platform(source) for source in data}:
         # A platform by name. `reddit:` with the colon still matches every
         # subreddit's key below, which is the per-feed view it used to be.
@@ -2673,27 +2812,59 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
 
 # --- the owner's view: the users, a ban, a plan, a broadcast -------------------
 
-def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter]:
-    """How many of `people` chose each section, and each niche."""
+def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, Counter]]:
+    """How many of `people` chose each section, and each niche; and how they
+    set each filter — the budget and «без бюджета» of those with orders on,
+    the salary, «без зарплаты» and the formats left out of those with
+    vacancies on, the countries left out of everyone."""
     sections: Counter = Counter()
     chosen: Counter = Counter()
+    filters = {key: Counter() for key in ("budget", "salary", "formats", "markets", "hide")}
     for user in people:
-        sections.update(user.settings.sections)
-        chosen.update(n.key for n in user.settings.chosen())
-    return sections, chosen
+        s = user.settings
+        sections.update(s.sections)
+        chosen.update(n.key for n in s.chosen())
+        if not user.allows.filters:
+            continue
+        if "order" in s.sections:
+            filters["budget"][s.min_budget_usd] += 1
+            filters["hide"]["budget"] += not s.show_no_budget
+        if "vacancy" in s.sections:
+            filters["salary"][s.min_salary_usd] += 1
+            filters["hide"]["salary"] += not s.show_no_salary
+            filters["formats"].update(s.exclude_formats)
+        filters["markets"].update(m.country for m in users.MARKETS if s.leaves_out(m))
+    return sections, chosen, filters
+
+
+# What /users takes after it, by the list it gives.
+USERS_QUIET = {"тихие", "тихих", "quiet"}
+USERS_TOP = {"топ", "top"}
 
 
 @dp.message(Command("users"))
-async def cmd_users(m: Message) -> None:
+async def cmd_users(m: Message, command: CommandObject | None = None) -> None:
     """How many users there are, came and used the bot this week, in which
-    state; what the ones who get cards chose; the newest of them."""
+    state; what the ones who get cards chose and how they set their filters;
+    the newest of them. `/users тихие`: whose feed has been on and empty all
+    week. `/users топ`: who wrote to the most clients this week."""
     if not await _admin_only(m):
         return
-    today = store.day()
-    sections, chosen = _spread(store.active_users())
+    today, week = store.day(), store.day(1 - texts.WEEK)
+    what = ((command.args if command else "") or "").strip().lower()
+    if what in USERS_QUIET:
+        await m.answer(texts.quiet_html(store.quiet_users(week, today)))
+        return
+    if what in USERS_TOP:
+        await m.answer(texts.top_html(store.top_users(week, today, texts.TOP_USERS)))
+        return
+    if what:
+        await m.answer(texts.USERS_USAGE)
+        return
+    sections, chosen, filters = _spread(store.active_users())
     await m.answer(texts.users_html(
-        store.user_counts(store.day(1 - texts.WEEK), today), store.user_counts(today, today),
-        sections, chosen, store.latest_users(texts.LATEST_USERS)))
+        store.user_counts(week, today), store.user_counts(today, today),
+        sections, chosen, store.latest_users(texts.LATEST_USERS), filters))
 
 
 async def _named(m: Message, command: CommandObject, name: str) -> users.User | None:

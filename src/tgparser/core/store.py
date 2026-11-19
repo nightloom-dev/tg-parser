@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS users (
     active    INTEGER NOT NULL,      -- the last command or tap
     settings  TEXT NOT NULL DEFAULT '{}',  -- json: users.Settings
     set_up    INTEGER NOT NULL DEFAULT 0,  -- finished setup; nothing is sent before
+    reached   INTEGER NOT NULL DEFAULT 0,  -- the furthest setup step seen (users.STEPS)
     paused    INTEGER NOT NULL DEFAULT 0,
     stopped   INTEGER NOT NULL DEFAULT 0,
     banned    INTEGER NOT NULL DEFAULT 0,
@@ -437,6 +438,7 @@ def connect() -> sqlite3.Connection:
         ("journal", "score", "TEXT"),
         ("journal", "reply", "TEXT"),
         ("journal", "card", "TEXT"),
+        ("users", "reached", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -686,7 +688,7 @@ def _user(row: sqlite3.Row) -> users.User:
         id=row["user_id"], name=row["name"], username=row["username"],
         joined=row["joined"], active=row["active"],
         settings=users.Settings.from_json(row["settings"]),
-        set_up=bool(row["set_up"]), paused=bool(row["paused"]),
+        set_up=bool(row["set_up"]), reached=row["reached"], paused=bool(row["paused"]),
         stopped=bool(row["stopped"]), banned=bool(row["banned"]),
         reachable=bool(row["reachable"]), plan=row["plan"],
         legacy=bool(row["legacy"]), invited=row["invited"],
@@ -733,6 +735,14 @@ def join(user_id: int, name: str | None = None, username: str | None = None) -> 
 def save_settings(user_id: int, settings: users.Settings) -> None:
     _db.execute("UPDATE users SET settings = ? WHERE user_id = ?",
                 (settings.to_json(), user_id))
+    _db.commit()
+
+
+def setup_step(user_id: int, step: int) -> None:
+    """The user saw this step of the setup (an index of users.STEPS): kept
+    when it is further than any before it, for the owner's funnel."""
+    _db.execute("UPDATE users SET reached = ? WHERE user_id = ? AND reached < ?",
+                (step, user_id, step))
     _db.commit()
 
 
@@ -859,6 +869,101 @@ def user_counts(first_day: str, last_day: str) -> dict[str, int]:
     return {key: int(n) for key, n in dict(row).items()} | {"active": active, "got_cards": got}
 
 
+def setup_funnel(first_day: str, last_day: str) -> list[int]:
+    """Of the users who joined over an inclusive range of days, how many got
+    at least as far as each step of users.STEPS: the first is all of them,
+    the last those who finished. One who has set up counts as through every
+    step, whatever `reached` says — it is kept only since the funnel was."""
+    start, end = day_span(first_day, last_day)
+    done = users.DONE_STEP
+    row = _db.execute(
+        "SELECT " + ", ".join(
+            f"TOTAL(MAX(reached, set_up * {done}) >= {i})" for i in range(done + 1))
+        + " FROM users WHERE joined >= ? AND joined < ?", (start, end)).fetchone()
+    return [int(n) for n in row]
+
+
+def card_spread(first_day: str, last_day: str) -> list[int]:
+    """How many cards each user who got any was sent over an inclusive range
+    of days, the fewest first: how evenly the feed is shared out."""
+    return [int(r[0]) for r in _db.execute(
+        "SELECT SUM(n) total FROM user_days WHERE day BETWEEN ? AND ? AND kind = 'cards'"
+        " GROUP BY user_id HAVING total > 0 ORDER BY total", (first_day, last_day))]
+
+
+def flooded(first_day: str, last_day: str, per_day: int) -> int:
+    """How many users were sent `per_day` cards or more on one day of an
+    inclusive range."""
+    return _db.execute(
+        "SELECT COUNT(DISTINCT user_id) FROM user_days WHERE day BETWEEN ? AND ?"
+        " AND kind = 'cards' AND n >= ?", (first_day, last_day, per_day)).fetchone()[0]
+
+
+def quiet_users(first_day: str, last_day: str) -> list[users.User]:
+    """The users who get cards now, were there before `first_day` began and
+    were sent none over the inclusive range: a feed that is on and silent,
+    which is settings too narrow for what is posted. The longest here first."""
+    start, _ = day_span(first_day, last_day)
+    return [_user(r) for r in _db.execute(
+        "SELECT * FROM users WHERE set_up = 1 AND reachable = 1 AND paused = 0"
+        " AND stopped = 0 AND banned = 0 AND joined < ? AND user_id NOT IN"
+        " (SELECT user_id FROM user_days WHERE day BETWEEN ? AND ? AND kind = 'cards' AND n > 0)"
+        " ORDER BY joined, user_id", (start, first_day, last_day))]
+
+
+def top_users(first_day: str, last_day: str, limit: int) -> list[tuple[users.User, int, int]]:
+    """(user, cards, marks) of those who pressed «Отписал» or were sent a
+    card over an inclusive range, the most marks first, then the most
+    cards."""
+    rows = _db.execute(
+        "SELECT user_id, TOTAL(CASE WHEN kind = 'cards' THEN n END) cards,"
+        " TOTAL(CASE WHEN kind = 'pitched' THEN n END) marks FROM user_days"
+        " WHERE day BETWEEN ? AND ? AND kind IN ('cards', 'pitched')"
+        " AND user_id IN (SELECT user_id FROM users)"
+        " GROUP BY user_id HAVING cards > 0 OR marks > 0"
+        " ORDER BY marks DESC, cards DESC, user_id LIMIT ?", (first_day, last_day, limit))
+    return [(found, int(r["cards"]), int(r["marks"]))
+            for r in rows.fetchall() if (found := user(r["user_id"]))]
+
+
+def cohorts(weeks: int) -> list[dict]:
+    """The users by the week they joined, the last `weeks` of them, oldest
+    first — a week is seven days ending today, so the newest is still filling.
+    For each: `first` and `last`, its days; `joined`; `set_up`; `now`, who get
+    cards today; and `week2` and `week5`, who were active — got a card or used
+    the bot (user_days) — on days 7–13 and 28–34 after their own first day,
+    None while those days are not all behind us."""
+    today = day()
+    out = []
+    for back in range(weeks - 1, -1, -1):
+        first, last = day(-(back * 7 + 6)), day(-back * 7)
+        start, end = day_span(first, last)
+        people = _db.execute(
+            "SELECT user_id, joined, set_up, reachable, paused, stopped, banned FROM users"
+            " WHERE joined >= ? AND joined < ?", (start, end)).fetchall()
+        row = {"first": first, "last": last, "joined": len(people),
+               "set_up": sum(r["set_up"] for r in people),
+               "now": sum(1 for r in people if r["set_up"] and r["reachable"]
+                          and not (r["paused"] or r["stopped"] or r["banned"]))}
+        for key, since in (("week2", 7), ("week5", 28)):
+            # The youngest of the week has to have lived those days through.
+            if day_at(end - 1 + (since + 6) * 86400) >= today:
+                row[key] = None
+                continue
+            kept = 0
+            for r in people:
+                born = datetime.fromtimestamp(r["joined"], config.tz())
+                days = [(born + timedelta(days=n)).strftime("%Y-%m-%d")
+                        for n in (since, since + 6)]
+                kept += _db.execute(
+                    "SELECT 1 FROM user_days WHERE user_id = ? AND day BETWEEN ? AND ?"
+                    " AND kind IN ('cards', 'used') AND n > 0 LIMIT 1",
+                    (r["user_id"], *days)).fetchone() is not None
+            row[key] = kept
+        out.append(row)
+    return out
+
+
 # Subscribers of the old feed who have not set up and were never asked to.
 _OWED_INVITE = ("legacy = 1 AND set_up = 0 AND invited IS NULL"
                 " AND stopped = 0 AND banned = 0 AND reachable = 1")
@@ -901,6 +1006,48 @@ def user_stats(first_day: str, last_day: str) -> dict[str, int]:
         (first_day, last_day, GLOBAL),
     )
     return {row["kind"]: int(row["n"]) for row in rows}
+
+
+def _family(prefix: str, first_day: str, last_day: str) -> dict[str, int]:
+    """{kind without `prefix`: n} of the GLOBAL counters that start with it,
+    over an inclusive range."""
+    rows = _db.execute(
+        "SELECT kind, SUM(n) n FROM stats WHERE day BETWEEN ? AND ? AND source = ?"
+        " AND kind LIKE ? GROUP BY kind", (first_day, last_day, GLOBAL, prefix + "%"))
+    return {row["kind"][len(prefix):]: int(row["n"]) for row in rows}
+
+
+# How long a card took from its post to its reader, as record_delivery files
+# it: the first bucket it fits, in seconds, by the name it is counted under
+# (`lag:<place>:<bucket>`); LAG_LATE is anything longer.
+LAG_BUCKETS = ((60, "1m"), (300, "5m"), (900, "15m"), (3600, "1h"), (6 * 3600, "6h"))
+LAG_LATE = "late"
+
+
+def lag_kind(place: str, seconds: float) -> str:
+    """The counter a card that took `seconds` from post to reader goes under."""
+    bucket = next((name for limit, name in LAG_BUCKETS if seconds <= limit), LAG_LATE)
+    return f"lag:{place}:{bucket}"
+
+
+def lag_stats(first_day: str, last_day: str) -> dict[str, dict[str, int]]:
+    """{place: {bucket: cards}} over an inclusive range: how long the cards
+    delivered on those days took from their post to their reader."""
+    out: dict[str, dict[str, int]] = {}
+    for kind, n in _family("lag:", first_day, last_day).items():
+        place, _, bucket = kind.rpartition(":")
+        out.setdefault(place, {})[bucket] = n
+    return out
+
+
+def count_command(name: str) -> None:
+    """A command a user sent, counted for the day under GLOBAL as `cmd:<name>`."""
+    bump(GLOBAL, f"cmd:{name}")
+
+
+def command_stats(first_day: str, last_day: str) -> dict[str, int]:
+    """{command: times sent} over an inclusive range."""
+    return _family("cmd:", first_day, last_day)
 
 
 def delivery_stats(first_day: str, last_day: str) -> dict[str, int]:
@@ -1201,17 +1348,21 @@ def authors_seen(names: Iterable[str], ids: Iterable[str]) -> list[dict]:
 
 
 def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int,
-                    kinds: Iterable[str] = (), outbox_id: int | None = None) -> None:
+                    kinds: Iterable[str] = (), outbox_id: int | None = None,
+                    also: Iterable[str] = ()) -> None:
     """A card that reached a chat, and — for a user's DM — what it counts as
     in their own numbers (match.counted), in one transaction with taking it
     off the outbox (`outbox_id`), so it is neither sent twice nor counted
-    twice."""
+    twice. `also` are counters of everyone's it adds to for the day (GLOBAL):
+    how long it took (lag_kind)."""
     with _db:
         _db.execute(
             "INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)",
             (order_id, chat_id, thread_id, message_id),
         )
         _bump_user(chat_id, kinds)
+        for kind in also:
+            _count(GLOBAL, kind)
         if outbox_id is not None:
             _db.execute("DELETE FROM outbox WHERE id = ?", (outbox_id,))
 
