@@ -389,7 +389,8 @@ def test_a_vacancy_in_russia_or_belarus_is_no_longer_marked():
         llm._json_call = saved
     assert data["tier"] == "v", data
     head = bot.render(data, []).split("\n")[:2]
-    assert head == ["<b>Python-разработчик</b>", "💼 Вакансия · 💵 200 000 ₽ (≈ $2 200)"], head
+    assert head == ["<b>Python-разработчик</b>",
+                    "💼 Вакансия · 💵 200 000 ₽ (≈ $2 200/мес)"], head
     old = dict(ORDER, title="Python-разработчик", tier="v", reject="vacancy", market="РФ")
     assert "РФ" not in bot.render(old, []), "an older order's marker is not drawn"
     assert not hasattr(llm, "PRIVATE_MARKETS")
@@ -476,7 +477,9 @@ def test_a_vacancy_card_says_where_and_how():
     lines = _drawn(vacancy, ["https://reddit.com/x"], "We are hiring").split("\n")
     assert lines[:4] == [
         "<b>Python-разработчик</b>",
-        "💼 Вакансия · 💵 5000 € (≈ $5 400)",
+        # A vacancy's dollars are a month of it, and the card says so: it is
+        # the number the salary filter compared.
+        "💼 Вакансия · 💵 5000 € (≈ $5 400/мес)",
         f"🏛 Acme &lt;GmbH&gt; · {texts.WORK_FORMATS['hybrid']} · 📍 Берлин",
         "💻 Разработка: Бэкенд",
     ], lines

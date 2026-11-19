@@ -194,7 +194,7 @@ SUBS_BODY = ("Какие направления? Отметь нужные — �
 # (facts.PER_MONTH), which no user would guess from «$20/час» on a card that
 # came past «от $300»: said here, with the sum.
 BUDGET_BODY = ("Выбери минимум — заказы дешевле не пришлю. Всё пересчитываю в доллары, "
-               "а почасовую ставку — в месяц работы: $20/час = $3 200.\n\n"
+               "а почасовую ставку считаю как месяц работы (160 ч): $20/час = $3 200.\n\n"
                "А если бюджет не указан — присылать?")
 
 # A LinkedIn listing is a title, a company and a place, so whoever hides
@@ -281,7 +281,7 @@ def _budget_line(s: users.Settings) -> str:
                 else "💰 Бюджет любой, но только если указан")
     amount = money(s.min_budget_usd)
     return (f"💰 Бюджет от {amount} или не указан" if s.show_no_budget
-            else f"💰 Бюджет от {amount}")
+            else f"💰 Бюджет от {amount}, только если указан")
 
 
 def _salary_line(s: users.Settings) -> str:
@@ -290,7 +290,7 @@ def _salary_line(s: users.Settings) -> str:
                 else "💵 Зарплата любая, но только если указана")
     amount = money(s.min_salary_usd)
     return (f"💵 Зарплата от {amount} в месяц или не указана" if s.show_no_salary
-            else f"💵 Зарплата от {amount} в месяц")
+            else f"💵 Зарплата от {amount} в месяц, только если указана")
 
 
 def _formats_line(s: users.Settings) -> str:
@@ -382,6 +382,13 @@ def section_toast(key: str, on: bool, moved: list[str]) -> str:
     return f"{name} выключены — в настройках больше нет: {parts}"
 
 
+def niche_off_toast(niche: catalog.Niche) -> str:
+    """A niche taken off while narrowed to some of its sub-niches: they go
+    with it, and a niche put back starts whole — said, since the screen
+    shows only a mark gone."""
+    return f"{niche.icon} {niche.label}: ниша выключена, выбор направлений сброшен"
+
+
 def market_toast(m: users.Market, left_out: bool) -> str:
     """A country ticked or unticked: the one screen where a tick takes away."""
     if left_out:
@@ -393,12 +400,15 @@ def market_toast(m: users.Market, left_out: bool) -> str:
 
 # A pause holds the cards and nothing else; a stop holds everything, the
 # bot's own news with them (store.broadcast_send). Each answer says its half.
-PAUSED = ("⏸ <b>Лента на паузе</b>: карточки не приходят, настройки сохранены. Редкие "
-          "новости бота приходить будут — чтобы не приходило ничего, есть /stop.\n"
+PAUSED = ("⏸ <b>Лента на паузе</b>: карточки не приходят, настройки сохранены. То, что "
+          "найдётся за время паузы, потом не придёт.\n"
+          "Редкие новости бота по-прежнему будут приходить; чтобы не приходило совсем "
+          "ничего — /stop.\n"
           "Включить — /resume.")
 ALREADY_PAUSED = "Лента уже на паузе. Включить — /resume."
 PAUSE_WHEN_STOPPED = "⏹ Лента уже остановлена — ничего не приходит. Включить — /resume."
-RESUMED = "▶️ <b>Лента снова включена</b> — присылаю заказы и вакансии под твои настройки."
+RESUMED = ("▶️ <b>Лента снова включена</b> — присылаю новые заказы и вакансии под твои "
+           "настройки.")
 ALREADY_ON = "Лента уже включена. Поменять настройки — /settings."
 # /resume, not /start: /start brings back a pause set before the stop
 # (decisions.md), and whoever reads this wants the cards.
@@ -411,8 +421,8 @@ ALREADY_STOPPED_NEW = "Я уже ничего не присылаю. Настр�
 NOT_SET_UP = "Лента ещё не настроена — это займёт минуту: жми кнопку ниже или /start."
 WELCOME_BACK = "👋 <b>С возвращением! Лента снова включена.</b>"
 # Back with /start, but paused from before /stop: said, with the way out.
-WELCOME_BACK_PAUSED = ("👋 <b>С возвращением! Лента пока на паузе</b> — включи её кнопкой "
-                       f"«{RESUME}» ниже.")
+WELCOME_BACK_PAUSED = ("👋 <b>С возвращением! Лента пока на паузе</b>: пауза была ещё до "
+                       f"/stop. Включить — кнопка «{RESUME}» ниже.")
 DM_ONLY = "Это работает в личке — напиши мне туда /start. /help — что я умею."
 OLD_TEXT_LINK = ("Эта ссылка больше не работает: текст поста я отдельно больше "
                  f"не присылаю. Открой пост кнопкой «{POST_BUTTON}» на карточке.")
@@ -436,10 +446,14 @@ _UNKNOWN_OFF = {
 }
 
 
+_UNKNOWN_ON = f"{STATUS_ON} — новое пришлю, как только найду."
+
+
 def unknown(state: str = ON, command: bool = False) -> str:
+    """The feed's state first, whatever it is: «а где заказы?» is what
+    people write, and it is the answer; then that nobody reads this."""
     lead = _UNKNOWN_COMMAND if command else _UNKNOWN_TEXT
-    off = _UNKNOWN_OFF.get(state)
-    return f"{off}\n\n{lead}\n{_UNKNOWN_WHERE}" if off else f"{lead}\n{_UNKNOWN_WHERE}"
+    return f"{_UNKNOWN_OFF.get(state, _UNKNOWN_ON)}\n\n{lead}\n{_UNKNOWN_WHERE}"
 
 
 def invitation() -> str:
@@ -449,9 +463,9 @@ def invitation() -> str:
         "👋 <b>Я обновился!</b>\n\n"
         "Старая общая лента выключена — теперь у каждого своя: только заказы "
         f"и вакансии под твои ниши ({_niche_list()}), с фильтрами по бюджету, "
-        "зарплате и странам.\n\n"
+        "зарплате, формату работы и странам.\n\n"
         "Пока ты её не настроишь, ничего приходить не будет. "
-        "Это минута и бесплатно."
+        "Настройка займёт минуту, и это бесплатно."
     )
 
 
@@ -552,7 +566,7 @@ def sample_none(hidden: int) -> str:
                 "скрыли твои фильтры — их можно смягчить в /settings. Новое пришлю, "
                 "как только найду.")
     return (f"{lead} Это нормально: новое пришлю, как только найду. Хочешь больше — "
-            "добавь направлений в /settings.")
+            "добавь ниши или направления в /settings.")
 
 
 # --- /me ---------------------------------------------------------------------
@@ -767,7 +781,7 @@ def state(user: users.User) -> str:
         (not user.set_up, "⏳ лента не настроена")) if on]
     # The words the user's own menu says it in: a feed that is on may still
     # have brought nothing, which «получает карточки» would deny.
-    return " · ".join(found) or "✅ лента включена"
+    return " · ".join(found) or "🟢 лента включена"
 
 
 def user_link(user: users.User) -> str:
@@ -828,7 +842,7 @@ def users_html(counts: dict[str, int], today: dict[str, int],
          f"{c['new']} (настроили {c['new_set_up']})"),
         (f"За {WEEK} {plural(WEEK, 'день', 'дня', 'дней')}: карточка пришла {c['got_cards']} · "
          f"сами заходили {c['used']} (писали или нажимали кнопку)"),
-        f"✅ Лента включена: {c['gets_cards']}",
+        f"🟢 Лента включена: {c['gets_cards']}",
         " · ".join(f"{label} {c[key]}" for key, label in USER_STATES),
         "", "<b>Что выбрали</b> те, у кого лента включена:",
     ]
@@ -895,8 +909,9 @@ def reach_line(kept: dict[str, int]) -> str:
     read when someone says nothing comes and no filter is to blame."""
     filtered = sum(n for key, n in kept.items() if key not in (FITS, "section", "niche"))
     week = f"{KEPT_DAYS} {plural(KEPT_DAYS, 'день', 'дня', 'дней')}"
-    return (f"Из постов за {week}: подошло бы {kept.get(FITS, 0)} · не их раздел или "
-            f"ниша {kept.get('section', 0) + kept.get('niche', 0)} · отсеяли фильтры {filtered}")
+    return (f"Посты за {week} против нынешних настроек: подошло бы {kept.get(FITS, 0)} · "
+            f"не их раздел или ниша {kept.get('section', 0) + kept.get('niche', 0)} · "
+            f"отсеяли фильтры {filtered}")
 
 
 def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
@@ -910,8 +925,7 @@ def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
         state(user),
         f"План: <b>{html.escape(user.plan)}</b>" + (" · " + " · ".join(marks) if marks else ""),
         f"С нами с {_when(user.joined, year=True)} · последний раз {_when(user.active)}",
-        "", "<b>Настройки</b>" + ("" if user.set_up else " (настройка не закончена)"),
-        user_summary(user),
+        "", "<b>Настройки</b>", user_summary(user),
     ]
     if stopped := stopped_at(user):
         lines.insert(2, stopped)
@@ -1056,8 +1070,8 @@ COMMANDS = (
     ("me", "статистика: карточки и отклики"),
     ("pause", "пауза: карточки не приходят"),
     ("resume", "снова включить ленту"),
-    ("help", "что я умею"),
     ("stop", "не присылать ничего, даже новости бота"),
+    ("help", "что я умею"),
 )
 # Telegram cuts a description in its menu about here.
 COMMAND_CHARS = 40
@@ -1090,8 +1104,9 @@ def help_html(commands: list[str], contact: str = "") -> str:
              "видна только тебе, повторное нажатие её снимает"),
         ])
         + "<h4>Команды</h4>" + _ul(commands)
-        + "<p>Пауза придерживает только карточки. /stop — это совсем: не придут "
-        "и новости бота, пока не вернёшься.</p>"
+        + "<p>Пауза останавливает только карточки: то, что найдётся за это время, "
+        "потом не придёт. /stop — это совсем: не придут и новости бота, пока не "
+        "вернёшься.</p>"
         + (support(contact) if contact else "")
         + "<p>Это бесплатно.</p>"
     )

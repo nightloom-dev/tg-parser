@@ -496,9 +496,12 @@ def apply(user: users.User, data: str) -> tuple[str, str, str]:
             return mode, "nic", texts.LAST_NICHE
         if on and key not in chosen and allow.niches is not None and len(chosen) >= allow.niches:
             return mode, "nic", texts.TOO_MANY_NICHES
+        # Its sub-niches go with a niche taken off: said when there were any
+        # to lose, since a niche put back starts whole.
+        lost = not on and key in chosen and s.subs(key) != users.ALL
         users.set_niche(s, key, on)
         store.save_settings(user.id, s)
-        return mode, "nic", ""
+        return mode, "nic", texts.niche_off_toast(catalog.NICHES[key]) if lost else ""
     if verb == "sub" and len(args) == 3 and args[0] in catalog.NICHES:
         niche, sub, on = catalog.NICHES[args[0]], args[1], _on(args[2])
         if sub != users.ALL and sub not in {x.key for x in niche.subs}:

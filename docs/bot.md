@@ -7,7 +7,7 @@
 | `/start` | DM | anyone | a new user: the greeting and the setup; one who left the setup with its questions answered: the summary, to finish from; one who has set up: their settings and the menu, and the feed back on if `/stop` had stopped it («С возвращением! Лента снова включена.», or «С возвращением! Лента пока на паузе» and the button that turns it on, when a pause from before `/stop` still holds) |
 | `/settings` | DM | anyone | the menu: whether the feed is on, the settings in words, and sections, niches and sub-niches, budget, salary, work format, countries — each changed on its own — the user's numbers and pause or resume; before setup, the setup |
 | `/me` | DM | anyone | their own numbers: the cards that came and their own «Отписал» («📨 Отклики») today, in the last 7 and 30 days and in all, a line a range; the last week by section, niche and where they came from; what their own filters kept from them this week; and before any of it that the feed is paused or stopped, if it is, with the button that turns it on; «⚙️ Настройки» under it (see [stats.md](stats.md)) |
-| `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming / cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already |
+| `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already |
 | `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place |
 | `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (`SUPPORT_CONTACT`, only when set), that it is free; plus the admin part if you are one |
 | `/status` | anywhere | admin | are the sources and the models alive, what is the queue, what is configured |
@@ -32,7 +32,8 @@
 
 The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the users'
-commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`), a group sees
+commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
+`/pause` and `/resume` and `/help` last), a group sees
 `/help`, and each id in `ADMIN_IDS` gets the users' commands and theirs in
 their own chat — so the admin commands are never advertised to a group.
 An admin who has never written to the bot has no chat to scope to; they get no
@@ -83,7 +84,9 @@ chosen niche, a screen each under the third step, a niche starting whole
 last one off makes it whole again). «Дальше» past a question with nothing
 chosen is answered «Выбери хотя бы один раздел» (or niche) and stays put.
 Then the **summary**: what was chosen, then the filters as they stand — each
-answered by its default, so nobody is asked about them — and «✅ Готово»
+answered by its default, so nobody is asked about them; a threshold says
+what it does to a post that names no money, «от $300 или не указан» or «от
+$300, только если указан» — and «✅ Готово»
 first, a button per filter under it, «← Назад» last. The shortest way from
 `/start` to the first cards is seven taps. Nothing is sent before «Готово».
 
@@ -122,7 +125,10 @@ setup, without the step number, and «Готово» — plain, since «✅» th
 what is chosen — leads back to the menu: the only button under a part of one
 screen, where «Назад» would lead to the same place; the niches have
 «Направления →» beside it, and each sub-niche screen «Назад» and «Дальше».
-Every tap is saved at once. A set-up user cannot tap away their last section
+Every tap is saved at once. A niche taken off while narrowed to some of its
+sub-niches loses that choice — put back, it starts whole — and the tap says
+so («ниша выключена, выбор направлений сброшен», `texts.niche_off_toast`).
+A set-up user cannot tap away their last section
 or niche — «Нужен хотя бы один раздел — сначала включи другой» — so what they
 are matched on is always whole; turning a section on or off says which
 filters came to the menu or left it with it.
@@ -132,7 +138,10 @@ text a set-up user gets «⚙️ Настройки» (`account.shortcuts`), wit
 Включить ленту» above it when the feed is off; one who has not set up gets
 «🚀 Настроить ленту». When the feed is off, the answer says so first — the
 menu, `/me` and the answer to free text alike — in the same words everywhere
-(`texts.status`, `texts.feed_state`), and a stop wins over a pause.
+(`texts.status`, `texts.feed_state`), and a stop wins over a pause. The
+answer to free text opens with the state when the feed is on too («🟢 Лента
+включена — новое пришлю, как только найду»): what people write there is
+«а где заказы?», and that line is the answer.
 
 **Buttons survive a restart.** Callback data is `u:<w|e>:<verb>:<args>` — `w`
 the setup, `e` a part opened from the menu — at most about 31 bytes against
@@ -152,7 +161,7 @@ command takes — free text, a sticker, a mistyped command (`account.unknown`, o
 the last router, after every command): before setup it gets the greeting or
 the summary, as `/settings` would; after, «Я понимаю только кнопки и команды
 из меню» (or «Такой команды у меня нет») and where `/settings`, `/me` and
-`/help` are, under the feed's state when it is off. In a
+`/help` are, under the feed's state, on or off. In a
 group nothing is answered but a command, with «Это работает в личке».
 
 **States.** A user gets cards when they have finished setup and are not
@@ -161,7 +170,8 @@ paused, stopped, banned or unreachable (`User.gets_cards`,
 
 * `set_up` — «Готово» was pressed once. Until then nothing is sent.
 * `paused` — `/pause` or the menu's button; `/resume` or the button undoes
-  it. Cards wait; a broadcast still comes.
+  it. No cards, and none of what is found meanwhile comes afterwards —
+  `/pause`'s answer and `/help` say so; a broadcast still comes.
 * `stopped` — `/stop`; the settings stay and nothing comes, a broadcast
   included. `/resume` and «▶️ Включить ленту» undo it and a pause with it;
   `/start` undoes it and shows the menu, still paused if it was, and says
@@ -327,7 +337,8 @@ how they set their filters — how many chose each budget and each salary and
 how many hide what names none, the work formats and the countries left out,
 only the lines that have a number; then the ten newest, with name and
 @username, the `/user_<id>` that opens them, when they joined and where they
-stand — in the words their own menu uses («✅ лента включена», «⏸ на паузе»,
+stand — in the words and under the icons their own menu uses («🟢 лента
+включена», «⏸ на паузе»,
 «⏹ лента остановлена», «⏳ лента не настроена», «📵 бот заблокирован», «🚫 в
 бане»).
 
@@ -351,7 +362,8 @@ joined and were last active, their settings as their own summary shows
 them, and the numbers `/me` shows them — cards and «Отписал» for today, the
 last 7 and 30 days and in all, the week by section, niche and place. Under
 them, how the last 7 days' posts stand against their settings as they are
-now (`texts.reach_line`): how many would have reached them, how many are
+now («Посты за 7 дней против нынешних настроек», `texts.reach_line`): how many
+would have reached them, how many are
 not their section or niche, how many their filters turned away — with the
 filters' own lines, as `/me` has them. It is the first thing to look at
 when someone says nothing comes. A user with no feed yet has no numbers.

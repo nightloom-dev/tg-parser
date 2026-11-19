@@ -273,7 +273,8 @@ def _pay(payload: dict) -> str:
     """The budget or salary as written, under the section's icon, and what
     the filters read it as when that is not what is written: the dollars of
     another currency — «50 000 ₽ (≈ $550)» — and the month of a rate —
-    «$20/час (≈ $3 200/мес)». Empty for a vacancy that names no salary: its
+    «$20/час (≈ $3 200/мес)» — or of a vacancy's salary in another currency,
+    whose dollars are always a month. Empty for a vacancy that names no salary: its
     card has nothing to say of it, where an order's says the budget is not
     named."""
     section = facts.section(payload)
@@ -284,7 +285,8 @@ def _pay(payload: dict) -> str:
     usd, per = payload.get("budget_usd"), payload.get("budget_per")
     if not isinstance(usd, int | float) or isinstance(usd, bool) or usd <= 0:
         return line
-    if per in _RATES:
+    if per in _RATES or (section == "vacancy" and payload.get("currency") not in (None, "USD")):
+        # A vacancy's dollars are a month of it whatever the unit written.
         line += f" ({texts.per_month(round(usd))})"
     elif payload.get("currency") not in (None, "USD"):
         line += f" (≈ {texts.money(round(usd))})"
@@ -362,6 +364,8 @@ def _zone() -> str:
 
 # A link into a chat with no public name: it opens only for its members.
 _PRIVATE = "https://t.me/c/"
+# How much of such a chat's title names its link among a post's other copies.
+LINK_CHARS = 24
 
 
 def _web(link: str) -> bool:
@@ -379,11 +383,16 @@ def _open_link(links: list[str]) -> str:
 
 def _link_name(link: str) -> str:
     """A copy of the post, named by where it is: «@chat», «r/forhire», «HN»,
-    «закрытый чат», or the site."""
+    the site — and a chat with no public name by its title when it is one
+    the bot reads, so a member knows it for theirs, or «закрытый чат»."""
     host, _, path = link.partition("://")[2].partition("/")
     host = host.removeprefix("www.").lower()
     first = path.split("/")
     if link.startswith(_PRIVATE):
+        title = source_titles().get(f"telegram:-100{first[1]}") if len(first) > 1 else None
+        if title:
+            title = title.removeprefix(TITLE_PREFIXES.get("telegram", ""))
+            return title if len(title) <= LINK_CHARS else title[:LINK_CHARS - 1].rstrip() + "…"
         return texts.PRIVATE_CHAT
     if host == "t.me" and first[0]:
         return "@" + first[0]
@@ -1116,8 +1125,12 @@ def render_product(header: str, product: dict) -> list:
         each.append(f"без карточек {QUIET_DAYS} дн.: {product['quiet']}")
     if each:
         blocks.append(InputRichBlockParagraph(text=[
-            RichTextBold(text=f"Карточек на получавшего ({len(spread)} чел.): " if spread
-                         else "Лента: "), " · ".join(each)]))
+            # The few are listed, one number a person, and said to be.
+            RichTextBold(text=(
+                f"Карточек у каждого из получавших ({len(spread)} чел.): "
+                if spread and len(spread) < SPREAD_LISTED
+                else f"Карточек на получавшего ({len(spread)} чел.): " if spread
+                else "Лента: ")), " · ".join(each)]))
     if lag := product.get("lag"):
         blocks.append(_lag_table(lag))
     if commands := product.get("commands"):
@@ -1143,8 +1156,8 @@ def render_product(header: str, product: dict) -> list:
         ]))
     blocks.append(InputRichBlockFooter(
         text="«Сами заходили» — писали боту или нажимали кнопку. Доля — отметки «Отписал» за "
-        f"эти дни к карточкам за эти же дни, от {MIN_BASE} карточек. По нишам сумма больше "
-        "итога: карточка идёт в каждую нишу получателя."
+        f"эти дни к карточкам за эти же дни, от {MIN_BASE} карточек. По нишам сумма может "
+        "быть больше итога: карточка идёт в каждую нишу получателя."
         + (f" Без карточек {QUIET_DAYS} дн. — с нами дольше недели, лента сейчас включена: "
            "/users тихие." if product.get("quiet") else "")
         + (" Скорость — от публикации поста до карточки, без первых карточек после "

@@ -745,11 +745,40 @@ above says so; what was left to the owner is at the end.
   a full stop.
 - **The button is still «Отписал»**, and its count in `/me` is «Отклики».
 
+**The second reading**
+
+After the fixes a reviewer who had seen none of the audits read the whole
+transcript again, as a user and as the owner. What that changed:
+
+- **A threshold says what it does to a post with no money in it**, on the
+  summary too: «от $300, только если указан» beside «от $300 или не
+  указан». — The bare «от $300» read as the looser of the two.
+- **Taking off a niche narrowed to some sub-niches says the choice is
+  gone.** — Put back, the niche starts whole, and the screen shows only a
+  mark missing.
+- **`/pause` says that what is found meanwhile does not come afterwards.**
+  — «На паузе» reads as a queue held back; it is not one, and `/resume`
+  now promises «новые» cards for the same reason.
+- **Free text is answered with the feed's state first, on or off.** — «А
+  где заказы?» is what people write to a bot that is silent.
+- **A vacancy's salary in another currency says «/мес» with its dollars**,
+  as a rate does: it is a month the salary filter compared.
+- **A closed chat the bot reads is named by its title** among a post's
+  other copies, not «закрытый чат» three times over.
+- **The owner's reports mark a feed that is on with 🟢, as the user's menu
+  does**, and call the per-reader numbers «у каждого из получавших» when
+  they are a list of people rather than a median.
+- **`/stop` stands beside `/pause` and `/resume` in the command menu**, and
+  `/help` is last.
+
 **Left to the owner**
 
-- The copy editor would rename «Отписал» — it reads as slang and as
-  masculine. It is the product's word since the team's feed, in every doc
-  and in the owner's reports, so it was not changed in a pass about screens.
+- **«Отписал» should be renamed, and two readers said so independently**:
+  the copy editor (slang, masculine) and the second reader (it is one
+  letter from «отписался», "unsubscribed", on a button under a card). It
+  is the product's word since the team's feed, in every doc and in the
+  owner's reports, so a pass about screens did not change it; «Откликнулся»
+  would match «Отклики», which `/me` already calls its count.
 - `MIN_BASE`, `FLOOD_PER_DAY`, the salary thresholds and the title's 70
   characters were all picked without production data.
 - **Nothing here was seen on a phone.** The walk is the bot's real

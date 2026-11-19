@@ -96,6 +96,7 @@ def _state(user_id: int) -> str:
 
 # The feeds the walk's posts came from, as the cards name them.
 FEEDS = {"reddit:forhire": "r/forhire", "telegram:-100555": "Фриланс | Заказы",
+         "telegram:-100777": "Разработка: заказы и вакансии для своих",
          "hn:hiring": "HN · Who is hiring?", "mail:li": "LinkedIn · Remote"}
 
 ORDER = dict(
@@ -454,7 +455,7 @@ def _own_numbers(w: _Walk, g: Phone) -> None:
                  "cards:niche:dev": n // 2, "cards:niche:design": n - n // 2,
                  "cards:src:telegram": n // 2, "cards:src:reddit": n // 4,
                  "cards:src:linkedin": n - n // 2 - n // 4, "pitched": n // 6,
-                 "pitched:order": n // 6}
+                 "pitched:order": n // 6, "pitched:niche:dev": n // 6}
         store.conn().executemany(
             "INSERT INTO user_days (user_id, day, kind, n) VALUES (?,?,?,?)",
             [(GALINA, store.day(-ago), kind, k) for kind, k in kinds.items()])

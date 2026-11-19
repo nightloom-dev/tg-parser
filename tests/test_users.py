@@ -145,7 +145,9 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
             and texts.PART_DONE not in phone.labels(), \
             "one way out, and not a «Готово» that reads as the setup's"
         phone.tap(texts.PART_TO_SUMMARY)
-        assert texts.SUMMARY_HEAD in phone.text() and "💰 Бюджет от $300\n" in phone.text()
+        assert texts.SUMMARY_HEAD in phone.text() and \
+            "💰 Бюджет от $300, только если указан\n" in phone.text(), \
+            "what becomes of an order that names none is said either way"
 
         phone.tap(texts.PARTS["sal"])
         assert texts.part("От какой зарплаты в месяц?") in phone.text()
@@ -190,7 +192,8 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         phone.tap(texts.PART_TO_SUMMARY)
 
         summary = phone.text()
-        for line in ("💰 Бюджет от $300\n", "💵 Зарплата от $2 000 в месяц или не указана\n",
+        for line in ("💰 Бюджет от $300, только если указан\n",
+                     "💵 Зарплата от $2 000 в месяц или не указана\n",
                      "🏠 Формат работы: удалённо, гибрид\n",
                      "🌍 Исключённые страны: Россия (₽)"):
             assert line in summary, (line, summary)
@@ -376,7 +379,8 @@ def test_every_part_of_settings_changes_only_that_part():
 
         same_but(after("sal", "$3 000", texts.NO_SALARY_HIDE, texts.PART_DONE),
                  min_salary_usd=3000, show_no_salary=False)
-        assert "💵 Зарплата от $3 000 в месяц\n" in phone.text(), "the menu's summary says so"
+        assert "💵 Зарплата от $3 000 в месяц, только если указана\n" in phone.text(), \
+            "the menu's summary says so"
         phone.send("/settings")
         phone.tap(texts.PARTS["sal"])
         phone.tap("$1 000")
@@ -644,7 +648,7 @@ def test_the_old_subscribers_are_carried_over_and_invited_once():
                 "never 6144, who came before it was queued, nor 6142, who set up before it went"
             assert not store.user(6143).reachable, "and who blocked the bot is marked so"
             text, markup = sent[0][1], sent[0][2]
-            assert "Я обновился" in text and "минута" in text
+            assert "Я обновился" in text and "минуту" in text and "формату работы" in text
             assert "ничего приходить не будет" in text, "what happens if they do nothing"
             (button,) = markup.inline_keyboard[0]
             assert button.text == texts.START and button.callback_data == "u:w:go:sec"
@@ -984,7 +988,8 @@ def test_the_user_record_keeps_who_they_are():
 
 def test_users_see_their_commands_and_admins_theirs_too():
     names = [name for name, _ in bot.PUBLIC_COMMANDS]
-    assert names == ["start", "settings", "me", "pause", "resume", "help", "stop"]
+    assert names == ["start", "settings", "me", "pause", "resume", "stop", "help"], \
+        "the three that turn the feed off and on together, /help last"
     assert not set(names) & {n for n, _ in bot.ADMIN_COMMANDS}
 
     published = {}
@@ -1030,7 +1035,9 @@ def test_help_says_what_the_bot_does_in_russian():
     assert "отклик отправлен" in texts.PITCH_ON and "отклик отправлен" in text
     assert "отклики" in dict(bot.PUBLIC_COMMANDS)["me"]
     # What tells a pause from a stop, and a menu Telegram does not cut short.
-    assert "Пауза придерживает только карточки" in text and "/stop" in text
+    assert "Пауза останавливает только карточки" in text and "/stop" in text
+    assert "потом не придёт" in text and "потом не придёт" in texts.PAUSED, \
+        "and what is found while paused is not sent after: said where the pause is"
     assert all(len(about) <= texts.COMMAND_CHARS for _, about in texts.COMMANDS)
 
 

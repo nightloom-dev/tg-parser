@@ -191,12 +191,14 @@ between them:
 
 1. the title in bold, cut at a word with «…» past 70 characters
    (`TITLE_CHARS`); under it the line a reader decides on, the section and
-   the pay («📝 Заказ · 💰 $500», «💼 Вакансия · 💵 5000 € (≈ $5 400)»). The
+   the pay («📝 Заказ · 💰 $500», «💼 Вакансия · 💵 5000 € (≈ $5 400/мес)»). The
    pay is as written, under the icon of the filter that reads it — 💰 a
    budget, 💵 a salary — with what the filters compared when that is not
    what is written: the dollars of another currency («💰 50 000 ₽ (≈ $550)»)
    and the month of a rate («💰 $20/час (≈ $3 200/мес)»), so a $20 order
-   that passed a $1 000 threshold explains itself. An order with no budget
+   that passed a $1 000 threshold explains itself. A vacancy's dollars are
+   always a month of it and say so, whatever the unit written. An order
+   with no budget
    says «💰 Бюджет не указан»; a vacancy that names no salary says nothing
    of it. Then, for a vacancy, its company, format and place («🏛 Northwind
    Labs · 🔀 гибрид · 📍 Алматы» — 🏠 remote, 🏢 office, 🔀 hybrid); then the
@@ -211,7 +213,9 @@ between them:
    offset, «UTC+5»). A card whose button leads into a chat with no public
    name says so under that line («🔒 Чат закрытый: пост откроется, только
    если ты в нём состоишь»). Then the post's other copies, each a link named
-   by where it leads — «@chat», «r/forhire», «HN», «закрытый чат» — three at
+   by where it leads — «@chat», «r/forhire», «HN», and a chat with no public
+   name by its title when it is one the bot reads (cut at `LINK_CHARS`, 24),
+   so a member knows it for theirs, or «закрытый чат» — three at
    most (`texts.REPOSTS_SHOWN`) and a count of the rest («🔁 Ещё в 5 местах:
    @chat · r/forhire · HN +2»). A LinkedIn alert's card says «🟦 LinkedIn»
    and no feed: the feed is the owner's saved search, whose place can

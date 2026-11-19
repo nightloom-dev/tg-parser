@@ -142,7 +142,7 @@ def test_users_counts_every_user_of_a_fixture():
         "Всего <b>7</b>: настроили ленту 6, не настроили 1",
         "Новых: сегодня 2, за 7 дней 4 (настроили 3)",
         "За 7 дней: карточка пришла 3 · сами заходили 2 (писали или нажимали кнопку)",
-        "✅ Лента включена: 2",
+        "🟢 Лента включена: 2",
         "⏸ на паузе 1 · ⏹ остановили 1 · 📵 заблокировали бота 1 · 🚫 забанены 1",
     ], lines
     # Анна and Борис get cards: both chose orders, Анна vacancies too; both
@@ -162,7 +162,7 @@ def test_users_counts_every_user_of_a_fixture():
     assert lines[latest + 1].startswith("• Дина &lt;b&gt; · ") and \
         lines[latest + 1].endswith("⏳ лента не настроена"), "a name is escaped"
     assert lines[latest + 2].startswith("• Анна @anna · ") and \
-        lines[latest + 2].endswith("✅ лента включена"), \
+        lines[latest + 2].endswith("🟢 лента включена"), \
         "the words the user's own menu says it in: a feed that is on may have brought nothing"
     assert lines[latest + 4].endswith("📵 бот заблокирован")
     assert lines[latest + 5].endswith("⏸ на паузе") and lines[latest + 7].endswith("🚫 в бане")
@@ -181,7 +181,7 @@ NOW = ("Сейчас: лента включена у 2 · ⏸ на паузе 1 
        " · 🚫 забанены 1")
 # Under the product block: what its words mean, and where the rest is.
 FOOT = ("«Сами заходили» — писали боту или нажимали кнопку. Доля — отметки «Отписал» за эти дни"
-        " к карточкам за эти же дни, от 20 карточек. По нишам сумма больше итога: карточка идёт"
+        " к карточкам за эти же дни, от 20 карточек. По нишам сумма может быть больше итога: карточка идёт"
         " в каждую нишу получателя.")
 
 
@@ -250,7 +250,8 @@ def test_the_product_block_of_stats_counts_the_fixture():
         f"{LABEL['video']} · 1 · 0 · —",
         # Анна got 3, Борис 2, Егор 1: three people are listed, not averaged.
         # Nobody's feed was on all week and empty.
-        "Карточек на получавшего (3 чел.): 1 · 2 · 3 · от 50 в день: 0 · без карточек 7 дн.: 0",
+        ("Карточек у каждого из получавших (3 чел.): 1 · 2 · 3 · от 50 в день: 0 · "
+         "без карточек 7 дн.: 0"),
         "Скорость · Карточек · ≤5 мин · ≤1 ч · ≤6 ч",
         "Все · 6 · 2 · 5 · 5",
         "💬 Telegram · 4 · 2 · 3 · 3",
@@ -273,7 +274,8 @@ def test_the_product_block_of_stats_counts_the_fixture():
         "Всего · 3 · 0 · —",
         "📝 Заказы · 2 · 0 · —",
     ], today
-    assert "Карточек на получавшего (1 чел.): 3 · от 50 в день: 0 · без карточек 7 дн.: 0" in today
+    assert ("Карточек у каждого из получавших (1 чел.): 3 · от 50 в день: 0 · "
+            "без карточек 7 дн.: 0") in today
     assert "Не доставлено" not in today and "Пропущено" not in today
     assert "Скорость ·" not in today and "Команды" not in today, "nothing counted, nothing said"
     assert sent[1].startswith("Статистика за сегодня"), "the totals come after it, as before"
@@ -301,7 +303,8 @@ def test_a_period_with_no_cards_says_so():
     text = bot._plain(bot.render_product("Итоги", dict(product_of(""), cards={})))
     assert "Карточек за период не было." in text and "Доставлено" not in text
     assert "новых 0" in text and "настроили" not in text
-    assert "Настройка новых" not in text and "Карточек на получавшего" not in text
+    assert "Настройка новых" not in text and "Карточек" not in text.replace(
+        "Карточек за период не было.", "")
 
 
 def test_the_setup_funnel_counts_how_far_each_new_user_got():
@@ -610,7 +613,7 @@ def test_user_shows_one_user_s_settings_plan_and_numbers():
         assert ask("9102").split("\n") == boris, "by id or by username, in any case"
         assert boris[:4] == [
             "👤 <b>Борис @boris</b> · <code>9102</code>",
-            "✅ лента включена",
+            "🟢 лента включена",
             "План: <b>free</b>",
             (f"С нами с {texts._when(store.user(9102).joined, year=True)} · последний раз "
              f"{texts._when(store.user(9102).active)}"),
@@ -628,14 +631,15 @@ def test_user_shows_one_user_s_settings_plan_and_numbers():
         assert boris[week + 1:week + 3] == ["📝 Заказы 2 (📨 1)", f"Ниши: {LABEL['dev']} 2"]
         # Why nothing comes, when no filter is to blame: how the last days'
         # posts stand against their settings as they are now.
-        assert boris[-1].startswith("Из постов за 7 дней: подошло бы ") and \
+        assert boris[-1].startswith("Посты за 7 дней против нынешних настроек: подошло бы ") and \
             "не их раздел или ниша" in boris[-1] and "отсеяли фильтры" in boris[-1]
 
         vera = ask("9103")
         assert "⏸ на паузе" in vera and "💼 Только вакансии" in vera
         dina = ask("9105")
-        assert "Дина &lt;b&gt;" in dina and "(настройка не закончена)" in dina
-        assert "Карточек пришло" not in dina and "Из постов" not in dina, \
+        assert "Дина &lt;b&gt;" in dina and "⏳ лента не настроена" in dina and \
+            "не закончена" not in dina, "said once, by the state"
+        assert "Карточек пришло" not in dina and "Посты за" not in dina, \
             "no feed yet: nothing came, and nothing was kept from it"
         egor = ask("9106")
         assert "📵 бот заблокирован" in egor

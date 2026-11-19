@@ -89,7 +89,7 @@ post whose time is missing or not a time. `store.lag_stats` reads them.
 
 And **the users' own commands as they are sent**, `cmd:<name>`
 (`store.count_command`, in `account.Gate`): `/start`, `/settings`, `/me`,
-`/pause`, `/resume`, `/help`, `/stop`, in a DM, from anyone not banned. An
+`/pause`, `/resume`, `/stop`, `/help`, in a DM, from anyone not banned. An
 admin's command, a mistyped one and free text are not counted.
 
 Each user's own numbers are kept apart, in `user_days` (user, day, kind),
@@ -189,12 +189,14 @@ larger than its whole; under that the block gives the count, or «—»
 * a table of the cards delivered and the «Отписал» pressed over the period,
   and the share marked, in all, then by section and by niche (only the rows
   that have a number). A card counts under each of the reader's niches it is
-  in, so the niche rows can add up to more than the total. The marks are
+  in, so the niche rows can add up to more than the total, and the
+  footnote says «может быть больше», since they need not. The marks are
   counted on the day of the tap, the cards on the day of delivery: the share
   is of the period's own numbers, and «—» under `MIN_BASE` cards;
-* **how the cards were shared out** («Карточек на получавшего»): what each
-  user who was sent any got, listed when they are fewer than five and the
-  median and the most otherwise (`store.card_spread`); how many were sent
+* **how the cards were shared out**: what each user who was sent any got,
+  listed when they are fewer than five («Карточек у каждого из получавших
+  (3 чел.): 12 · 5 · 1») and the median and the most otherwise («Карточек
+  на получавшего») (`store.card_spread`, `SPREAD_LISTED`); how many were sent
   `FLOOD_PER_DAY` (50) cards or more on one day; and **«без карточек 7
   дн.»** — users whose feed is on now, was on a week ago and brought no
   card in the last seven days (`store.quiet_users`, `telegram._quiet_days`).
