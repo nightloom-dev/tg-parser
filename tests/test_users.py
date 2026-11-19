@@ -37,29 +37,39 @@ from tests.helpers import (
 )
 
 
+# The answers for orders that name no budget and for vacancies that name no
+# salary: one of each pair is marked whatever the threshold.
+ANSWERS = (texts.NO_BUDGET_SHOW, texts.NO_BUDGET_HIDE, texts.NO_SALARY_SHOW, texts.NO_SALARY_HIDE)
+
+
 def chosen(phone: Phone) -> list[str]:
     """The labels marked chosen on the current screen — the choices, not the
     answer for orders without a budget or vacancies without a salary, one of
     which is marked either way."""
-    answers = {texts.checked(label, True) for label in (texts.NO_BUDGET_SHOW, texts.NO_BUDGET_HIDE)}
+    answers = {texts.checked(label, True) for label in ANSWERS}
     return [label for label in phone.labels()
             if label.startswith(texts.CHOSEN) and label not in answers]
 
 
-def no_budget(phone: Phone) -> list[str]:
+def no_pay(phone: Phone) -> list[str]:
     """The two answers for orders without a budget — or vacancies without a
     salary — as the screen labels them."""
-    answers = (texts.NO_BUDGET_SHOW, texts.NO_BUDGET_HIDE)
     return [label for label in phone.labels()
-            if label.removeprefix(texts.CHOSEN + " ") in answers]
+            if label.removeprefix(texts.CHOSEN + " ") in ANSWERS]
+
+
+def marked(label: str) -> str:
+    return texts.checked(label, True)
 
 
 # --- the setup ---------------------------------------------------------------
 
+
 def test_a_new_user_goes_through_every_setup_screen_to_done():
     """From /start to «Готово», with «Назад» and «Все направления» on the way:
-    one message, edited in place, every tap answered, and what is stored is
-    exactly what was tapped."""
+    three questions, one message, edited in place, every tap answered, and
+    what is stored is exactly what was tapped. The filters are no steps of
+    it: each is answered by its default and is a button of the summary."""
     with nobody(6101):
         phone = Phone(6101)
         (greeting,) = phone.send("/start")
@@ -69,15 +79,16 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         screen = phone.last
 
         phone.tap(texts.START)
-        assert "Шаг 1 из 7" in phone.text() and texts.TITLES["sec"] in phone.text()
+        assert "Шаг 1 из 3" in phone.text() and texts.TITLES["sec"] in phone.text()
         assert phone.tap(texts.NEXT) == texts.NEED_SECTION, "no section, no step forward"
-        assert "Шаг 1 из 7" in phone.text(), "and the screen stays where it was"
+        assert "Шаг 1 из 3" in phone.text(), "and the screen stays where it was"
         phone.tap("📝 Заказы")
         phone.tap("💼 Вакансии")
         assert chosen(phone) == ["✅ Заказы", "✅ Вакансии"], "the current choice is marked"
+        assert "Шаг 1 из 3" in phone.text(), "and the count does not move under the finger"
         phone.tap(texts.NEXT)
 
-        assert "Шаг 2 из 7" in phone.text() and texts.BACK in phone.labels()
+        assert "Шаг 2 из 3" in phone.text() and texts.BACK in phone.labels()
         assert phone.tap(texts.NEXT) == texts.NEED_NICHE, "nor without a niche"
         phone.tap("💻 Разработка")
         phone.tap("🎨 Дизайн")
@@ -86,13 +97,13 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         assert chosen(phone) == ["✅ Разработка", "✅ Видео"]
         phone.tap(texts.NEXT)
 
-        assert "Шаг 3 из 7 · 💻 Разработка (1 из 2)" in phone.text()
+        assert "Шаг 3 из 3 · 💻 Разработка (1 из 2)" in phone.text()
         assert chosen(phone) == [f"{texts.CHOSEN} {texts.ALL_SUBS}"], "a niche starts whole"
         phone.tap("Фронтенд")
         phone.tap("Боты")
         assert chosen(phone) == ["✅ Фронтенд", "✅ Боты"], "narrowed, «все» no longer marked"
         phone.tap(texts.NEXT)
-        assert "🎬 Видео (2 из 2)" in phone.text()
+        assert "Шаг 3 из 3 · 🎬 Видео (2 из 2)" in phone.text()
         phone.tap(texts.BACK)
         assert "💻 Разработка (1 из 2)" in phone.text(), "«Назад» goes back a step"
         assert chosen(phone) == ["✅ Фронтенд", "✅ Боты"], "with what was chosen there"
@@ -103,69 +114,92 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         assert chosen(phone) == [f"{texts.CHOSEN} {texts.ALL_SUBS}"], "«Все» as a shortcut"
         phone.tap(texts.NEXT)
 
-        assert "Шаг 4 из 7" in phone.text() and "Заказы с меньшим бюджетом" in phone.text()
-        assert chosen(phone) == ["✅ Любой"], "any budget until told otherwise"
-        phone.tap("от $300")
-        assert "А заказы, где бюджет не указан?" in phone.text()
-        assert no_budget(phone) == ["✅ Показывать", "Не показывать"], \
-            "both answers, the one in force marked"
-        phone.tap(texts.NO_BUDGET_HIDE)
-        assert chosen(phone) == ["✅ от $300"]
-        assert no_budget(phone) == ["Показывать", "✅ Не показывать"]
-        assert phone.tap("✅ Не показывать") == "" and not store.user(6101).settings.show_no_budget, \
-            "the marked one again changes nothing"
-        phone.tap(texts.NEXT)
+        # The summary: what was chosen, and every filter at its default, a
+        # button each — nobody is walked through them.
+        summary = phone.text()
+        assert texts.SUMMARY_HEAD in summary and texts.SUMMARY_FILTERS in summary
+        for line in ("📝 Заказы и 💼 вакансии", "💻 Разработка: Фронтенд",
+                     "🎬 Видео: все направления", "💰 Бюджет любой, в том числе не указанный",
+                     "💵 Зарплата любая, в том числе не указанная", "🏠 Формат работы: любой",
+                     "🌍 Исключённые страны: нет"):
+            assert line in summary, (line, summary)
+        assert "Дизайн" not in summary
+        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in account._FILTERS),
+                                  texts.BACK], "«Готово» first, then the filters"
+        assert store.user(6101).set_up is False and not store.user(6101).gets_cards, \
+            "nothing is sent before «Готово»"
 
-        assert "Шаг 5 из 7 · От какой зарплаты?" in phone.text()
+        phone.tap(texts.PARTS["bud"])
+        assert texts.part(texts.TITLES["bud"]) in phone.text() and "Шаг" not in phone.text()
+        assert "$20/час = $3 200" in phone.text(), "a rate is held as a month of it, and said"
+        assert chosen(phone) == ["✅ Любой"], "any budget until told otherwise"
+        phone.tap("$300")
+        assert "А если бюджет не указан — присылать?" in phone.text()
+        assert no_pay(phone) == [marked(texts.NO_BUDGET_SHOW), texts.NO_BUDGET_HIDE], \
+            "both answers, the one in force marked, each naming what it is about"
+        phone.tap(texts.NO_BUDGET_HIDE)
+        assert chosen(phone) == ["✅ $300"]
+        assert no_pay(phone) == [texts.NO_BUDGET_SHOW, marked(texts.NO_BUDGET_HIDE)]
+        assert phone.tap(marked(texts.NO_BUDGET_HIDE)) == "" and \
+            not store.user(6101).settings.show_no_budget, "the marked one again changes nothing"
+        assert phone.labels()[-1] == texts.PART_TO_SUMMARY and texts.BACK not in phone.labels() \
+            and texts.PART_DONE not in phone.labels(), \
+            "one way out, and not a «Готово» that reads as the setup's"
+        phone.tap(texts.PART_TO_SUMMARY)
+        assert texts.SUMMARY_HEAD in phone.text() and "💰 Бюджет от $300\n" in phone.text()
+
+        phone.tap(texts.PARTS["sal"])
+        assert texts.part("От какой зарплаты в месяц?") in phone.text()
         assert "за месяц" in phone.text() and "LinkedIn" in phone.text(), \
             "what it is held against, and what hiding the unnamed ones costs"
         assert chosen(phone) == ["✅ Любая"], "any salary until told otherwise"
-        assert no_budget(phone) == ["✅ Показывать", "Не показывать"]
-        phone.tap("от $2 000")
-        phone.tap(texts.NO_BUDGET_HIDE)
-        assert chosen(phone) == ["✅ от $2 000"]
-        assert no_budget(phone) == ["Показывать", "✅ Не показывать"]
+        assert no_pay(phone) == [marked(texts.NO_SALARY_SHOW), texts.NO_SALARY_HIDE]
+        phone.tap("$2 000")
+        phone.tap(texts.NO_SALARY_HIDE)
+        assert chosen(phone) == ["✅ $2 000"]
+        assert no_pay(phone) == [texts.NO_SALARY_SHOW, marked(texts.NO_SALARY_HIDE)]
         assert store.user(6101).settings.min_budget_usd == 300, "the orders' budget is its own"
-        phone.tap(texts.NO_BUDGET_SHOW)
-        phone.tap(texts.NEXT)
+        phone.tap(texts.NO_SALARY_SHOW)
+        phone.tap(texts.PART_TO_SUMMARY)
 
-        assert "Шаг 6 из 7 · Какой формат работы?" in phone.text()
-        assert chosen(phone) == ["✅ Удалённо", "✅ Офис", "✅ Гибрид"], "every format at first"
-        phone.tap("✅ Офис")
-        phone.tap("✅ Гибрид")
-        assert phone.labels()[:3] == ["✅ Удалённо", "🏢 Офис", "🔀 Гибрид"]
-        assert phone.tap("✅ Удалённо") == texts.NEED_FORMAT, "the last format stays"
-        assert chosen(phone) == ["✅ Удалённо"]
+        # The work format, as a niche's sub-niches: every one until one is
+        # picked, and no tap here can leave none.
+        phone.tap(texts.PARTS["fmt"])
+        whole = [marked(texts.ALL_FORMATS)]
+        assert chosen(phone) == whole, "every format at first"
+        assert phone.labels()[1:4] == ["🏠 Удалённо", "🏢 Офис", "🔀 Гибрид"]
+        phone.tap("🏠 Удалённо")
+        assert chosen(phone) == ["✅ Удалённо"], "the first one picked narrows to it"
         phone.tap("🔀 Гибрид")
-        phone.tap(texts.BACK)
-        assert "Шаг 5 из 7" in phone.text() and chosen(phone) == ["✅ от $2 000"]
-        phone.tap(texts.NEXT)
-        phone.tap(texts.NEXT)
+        assert chosen(phone) == ["✅ Удалённо", "✅ Гибрид"]
+        phone.tap("🏢 Офис")
+        assert chosen(phone) == whole, "all three is every format"
+        phone.tap("🔀 Гибрид")
+        phone.tap("✅ Гибрид")
+        assert chosen(phone) == whole, "and so is none of them"
+        phone.tap("🏠 Удалённо")
+        phone.tap("🔀 Гибрид")
+        phone.tap(texts.PART_TO_SUMMARY)
 
-        assert "Шаг 7 из 7" in phone.text() and texts.MARKETS_NONE in phone.text()
-        assert "«Дальше →»" in texts.MARKETS_NONE and texts.NEXT in phone.labels(), \
-            "it names the button as the button reads"
-        phone.tap("🇷🇺 Россия, ₽")
-        phone.tap("🇧🇾 Беларусь, Br")
-        phone.tap("🚫 Беларусь, Br")
-        assert [x for x in phone.labels() if x.startswith(texts.LEFT_OUT)] == ["🚫 Россия, ₽"]
-        phone.tap(texts.NEXT)
+        phone.tap(texts.PARTS["mkt"])
+        ru, by = users.market("RU"), users.market("BY")
+        assert phone.tap("🇷🇺 Россия (₽)") == texts.market_toast(ru, True) and \
+            "не присылаю" in phone.toasts[-1], "a tick that takes away says so"
+        phone.tap("🇧🇾 Беларусь (Br)")
+        assert phone.tap("🚫 Беларусь (Br)") == texts.market_toast(by, False)
+        assert [x for x in phone.labels() if x.startswith(texts.LEFT_OUT)] == ["🚫 Россия (₽)"]
+        phone.tap(texts.PART_TO_SUMMARY)
 
         summary = phone.text()
-        for line in ("📝 Заказы и 💼 вакансии", "💻 Разработка: Фронтенд",
-                     "🎬 Видео: все направления", "💰 Бюджет от $300\n",
-                     "💵 Зарплата от $2 000 или не указана\n",
+        for line in ("💰 Бюджет от $300\n", "💵 Зарплата от $2 000 в месяц или не указана\n",
                      "🏠 Формат работы: удалённо, гибрид\n",
-                     "🚫 Не показывать: Россия (₽)"):
+                     "🌍 Исключённые страны: Россия (₽)"):
             assert line in summary, (line, summary)
-        assert "Дизайн" not in summary
-        assert {texts.DONE, texts.CHANGE, texts.BACK} <= set(phone.labels())
-        assert store.user(6101).set_up is False and not store.user(6101).gets_cards, \
-            "nothing is sent before «Готово»"
         phone.tap(texts.DONE)
 
         assert "Готово, лента включена" in phone.text() and "/settings" in phone.text()
         assert "/me — твоя статистика" in phone.text(), "and where their numbers are"
+        assert "Сейчас покажу" in phone.text(), "and that the last day's cards are coming"
         assert phone.edits and set(phone.edits) == {screen} and len(phone.sent) == 1, \
             "one message, edited in place all the way"
         user = store.user(6101)
@@ -177,93 +211,104 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
             exclude_countries=["RU"], exclude_currencies=["RUB"],
         ), user.settings
         assert user.name == "Анна" and user.username == "u6101" and user.joined
-        assert all(t in ("", texts.NEED_SECTION, texts.NEED_NICHE, texts.NEED_FORMAT)
-                   for t in phone.toasts)
+        said = {"", texts.NEED_SECTION, texts.NEED_NICHE, texts.market_toast(ru, True),
+                texts.market_toast(by, True), texts.market_toast(by, False)}
+        assert set(phone.toasts) <= said, phone.toasts
 
 
-def test_the_summary_s_change_button_edits_one_part_and_comes_back():
-    """«Изменить» on the summary opens the parts; a part changed there comes
-    back to the summary, which still waits for «Готово»."""
+
+def test_a_filter_opened_from_the_summary_comes_back_to_it():
+    """The summary offers each filter as a button; one changed there comes
+    back to the summary, which still waits for «Готово» — and a button of an
+    older setup, where a filter was a step, opens it the same way."""
     with nobody(6102):
         store.join(6102, "Борис")
         store.save_settings(6102, users.Settings(sections=["order"], niches={"design": users.ALL}))
         phone = Phone(6102)
         phone.press("u:w:go:sum")
         assert texts.SUMMARY_HEAD in phone.text()
-        phone.tap(texts.CHANGE)
-        assert texts.CHANGE_HEAD in phone.text() and texts.BACK in phone.labels()
-        assert phone.labels()[:4] == [texts.PARTS[k] for k in ("sec", "nic", "bud", "mkt")]
+        assert phone.labels() == [texts.DONE, texts.PARTS["bud"], texts.PARTS["mkt"], texts.BACK]
         phone.tap(texts.PARTS["bud"])
-        phone.tap("от $50")
-        assert phone.labels()[-1] == texts.PART_DONE and texts.BACK not in phone.labels(), \
-            "a part of one screen is left by «Готово», back to the summary"
-        phone.tap(texts.PART_DONE)
+        phone.tap("$50")
+        assert phone.labels()[-1] == texts.PART_TO_SUMMARY and texts.BACK not in phone.labels(), \
+            "a part of one screen has one way out, back to the summary"
+        phone.tap(texts.PART_TO_SUMMARY)
         assert texts.SUMMARY_HEAD in phone.text() and "Бюджет от $50" in phone.text()
+        phone.tap(texts.BACK)
+        assert "Шаг 3 из 3 · 🎨 Дизайн" in phone.text(), "«Назад» is the last question, not a filter"
+        phone.tap(texts.NEXT)
+        assert texts.SUMMARY_HEAD in phone.text()
+
+        phone.press("u:w:go:mkt")
+        assert texts.part(texts.TITLES["mkt"]) in phone.text() and "Шаг" not in phone.text()
+        assert phone.labels()[-1] == texts.PART_TO_SUMMARY
+        assert phone.press("u:w:bud:100") == "" and texts.part(texts.TITLES["bud"]) in phone.text()
+        assert phone.labels()[-1] == texts.PART_TO_SUMMARY, "an old step's tap is a part's"
+        phone.tap(texts.PART_TO_SUMMARY)
         phone.tap(texts.DONE)
-        assert store.user(6102).set_up and store.user(6102).settings.min_budget_usd == 50
+        assert store.user(6102).set_up and store.user(6102).settings.min_budget_usd == 100
 
 
-def test_only_vacancies_skip_the_budget():
-    """The budget is about orders: with vacancies alone it is not asked, and
-    the steps are counted without it."""
+
+def test_only_vacancies_have_no_budget():
+    """The budget is about orders: with vacancies alone the summary neither
+    says nor offers it, and the menu has no such part. The setup is three
+    questions whatever is chosen."""
     with nobody(6103):
         phone = Phone(6103)
         phone.send("/start")
         phone.tap(texts.START)
         phone.tap("💼 Вакансии")
-        assert "Шаг 1 из 6" in phone.text(), "counted as it will be walked"
+        assert "Шаг 1 из 3" in phone.text()
         phone.tap(texts.NEXT)
         phone.tap("🎨 Дизайн")
         phone.tap(texts.NEXT)
+        assert "Шаг 3 из 3 · 🎨 Дизайн" in phone.text()
         phone.tap(texts.NEXT)
-        assert "Шаг 4 из 6 · От какой зарплаты?" in phone.text()
-        phone.tap(texts.BACK)
-        assert "🎨 Дизайн" in phone.text(), "and «Назад» skips it too"
-        phone.tap(texts.NEXT)
-        phone.tap(texts.NEXT)
-        assert "Шаг 5 из 6 · Какой формат работы?" in phone.text()
-        phone.tap(texts.NEXT)
-        assert "Шаг 6 из 6 · Какие страны исключить?" in phone.text()
-        phone.tap(texts.NEXT)
-        assert "💰" not in phone.text(), "the summary has no budget line"
+        assert texts.SUMMARY_HEAD in phone.text() and "💰" not in phone.text(), \
+            "the summary has no budget line"
         assert "💵 Зарплата любая, в том числе не указанная" in phone.text()
         assert "🏠 Формат работы: любой" in phone.text()
+        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in ("sal", "fmt", "mkt")),
+                                  texts.BACK]
         phone.tap(texts.DONE)
         phone.send("/settings")
         assert texts.PARTS["bud"] not in phone.labels(), "nor has the menu a budget part"
         assert phone.labels()[:5] == [texts.PARTS[k] for k in ("sec", "nic", "sal", "fmt", "mkt")]
 
 
-def test_only_orders_skip_the_salary_and_the_format():
+
+def test_only_orders_have_no_salary_and_no_format():
     """The salary and the work format are about vacancies: with orders alone
-    neither is asked, shown in the summary or offered in the menu."""
+    neither is shown in the summary or offered in the menu — and a section
+    turned on or off later says which parts of the menu came and went."""
     with nobody(6104):
         phone = Phone(6104)
         phone.send("/start")
         phone.tap(texts.START)
         phone.tap("📝 Заказы")
-        assert "Шаг 1 из 5" in phone.text(), "counted as it will be walked"
         phone.tap(texts.NEXT)
         phone.tap("🎨 Дизайн")
         phone.tap(texts.NEXT)
         phone.tap(texts.NEXT)
-        assert "Шаг 4 из 5 · От какого бюджета?" in phone.text()
-        phone.tap(texts.NEXT)
-        assert "Шаг 5 из 5 · Какие страны исключить?" in phone.text()
-        phone.tap(texts.BACK)
-        assert texts.TITLES["bud"] in phone.text(), "and «Назад» skips them too"
-        phone.tap(texts.NEXT)
-        phone.tap(texts.NEXT)
+        assert texts.SUMMARY_HEAD in phone.text()
         assert "💵" not in phone.text() and "Формат" not in phone.text()
+        assert phone.labels() == [texts.DONE, texts.PARTS["bud"], texts.PARTS["mkt"], texts.BACK]
         phone.tap(texts.DONE)
         phone.send("/settings")
         assert phone.labels()[:4] == [texts.PARTS[k] for k in ("sec", "nic", "bud", "mkt")]
         # Vacancies turned on later: the parts appear, with nothing left out.
         phone.tap(texts.PARTS["sec"])
-        phone.tap("💼 Вакансии")
+        came = phone.tap("💼 Вакансии")
+        assert came == texts.section_toast("vacancy", True, ["sal", "fmt"])
+        assert texts.PARTS["sal"] in came and texts.PARTS["fmt"] in came and "теперь есть" in came
         phone.tap(texts.PART_DONE)
         assert {texts.PARTS["sal"], texts.PARTS["fmt"]} <= set(phone.labels())
         assert "💵 Зарплата любая, в том числе не указанная" in phone.text()
+        phone.tap(texts.PARTS["sec"])
+        went = phone.tap("✅ Заказы")
+        assert went == texts.section_toast("order", False, ["bud"]) and "больше нет" in went
+        assert texts.section_toast("order", True, []) == "", "nothing moved, nothing said"
 
 
 # --- /settings ---------------------------------------------------------------
@@ -294,56 +339,61 @@ def test_every_part_of_settings_changes_only_that_part():
             assert now == want, (now, want)
 
         same_but(after("sec", "✅ Вакансии", texts.PART_DONE), sections=["order"])
-        assert phone.toasts[-1] == ""
+        assert phone.toasts[-2:] == [texts.section_toast("vacancy", False, ["sal", "fmt"]), ""]
         phone.send("/settings")
         phone.tap(texts.PARTS["sec"])
-        assert phone.tap("✅ Заказы") == texts.NEED_SECTION, "the last section stays"
+        assert phone.tap("✅ Заказы") == texts.LAST_SECTION, "the last section stays"
         assert chosen(phone) == ["✅ Заказы"]
         phone.tap("💼 Вакансии")
         phone.tap(texts.PART_DONE)
 
-        same_but(after("nic", "🎨 Дизайн", texts.NEXT, texts.NEXT, "Презентации",
+        same_but(after("nic", "🎨 Дизайн", texts.TO_SUBS, texts.NEXT, "Презентации",
                        texts.NEXT, texts.PART_DONE),
                  niches={"dev": ["backend"], "design": ["presentations"], "video": users.ALL})
         phone.send("/settings")
         phone.tap(texts.PARTS["nic"])
         phone.tap("✅ Разработка")
         phone.tap("✅ Дизайн")
-        assert phone.tap("✅ Видео") == texts.NEED_NICHE, "the last niche stays"
+        assert phone.tap("✅ Видео") == texts.LAST_NICHE, "the last niche stays"
         phone.tap("💻 Разработка")
-        phone.tap(texts.NEXT)
+        assert phone.labels()[-2:] == [texts.PART_DONE, texts.TO_SUBS], \
+            "«Готово» on the first screen of the part too, and the way on named"
+        phone.tap(texts.TO_SUBS)
         phone.tap("Бэкенд")
+        assert phone.labels()[-3:] == [texts.BACK, texts.PART_DONE, texts.NEXT], \
+            "and on every screen after it: nobody walks the niches to get out"
         phone.tap(texts.NEXT)
+        assert phone.labels()[-2:] == [texts.BACK, texts.PART_DONE]
         phone.tap(texts.PART_DONE)
         same_but(store.user(6110).settings)
 
-        same_but(after("bud", "от $1 000", texts.NO_BUDGET_HIDE, texts.PART_DONE),
+        same_but(after("bud", "$1 000", texts.NO_BUDGET_HIDE, texts.PART_DONE),
                  min_budget_usd=1000, show_no_budget=False)
         phone.send("/settings")
         phone.tap(texts.PARTS["bud"])
-        phone.tap("от $100")
+        phone.tap("$100")
         phone.tap(texts.NO_BUDGET_SHOW)
         phone.tap(texts.PART_DONE)
 
-        same_but(after("sal", "от $3 000", texts.NO_BUDGET_HIDE, texts.PART_DONE),
+        same_but(after("sal", "$3 000", texts.NO_SALARY_HIDE, texts.PART_DONE),
                  min_salary_usd=3000, show_no_salary=False)
-        assert "💵 Зарплата от $3 000\n" in phone.text(), "the menu's summary says so"
+        assert "💵 Зарплата от $3 000 в месяц\n" in phone.text(), "the menu's summary says so"
         phone.send("/settings")
         phone.tap(texts.PARTS["sal"])
-        phone.tap("от $1 000")
-        phone.tap(texts.NO_BUDGET_SHOW)
+        phone.tap("$1 000")
+        phone.tap(texts.NO_SALARY_SHOW)
         phone.tap(texts.PART_DONE)
 
         same_but(after("fmt", "✅ Офис", "🔀 Гибрид", texts.PART_DONE), exclude_formats=["office"])
         assert "🏠 Формат работы: удалённо, гибрид" in phone.text()
         phone.send("/settings")
         phone.tap(texts.PARTS["fmt"])
-        phone.tap("🏢 Офис")
         phone.tap("✅ Гибрид")
+        phone.tap("🏢 Офис")
         assert phone.labels()[-1] == texts.PART_DONE and texts.BACK not in phone.labels()
         phone.tap(texts.PART_DONE)
 
-        same_but(after("mkt", "🇰🇿 Казахстан, ₸", "🚫 Украина, ₴", texts.PART_DONE),
+        same_but(after("mkt", "🇰🇿 Казахстан (₸)", "🚫 Украина (₴)", texts.PART_DONE),
                  exclude_countries=["KZ"], exclude_currencies=["KZT"])
         assert store.user(6110).gets_cards, "and nothing of it stopped the cards"
 
@@ -361,23 +411,31 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
 
         phone = Phone(6120)
         assert phone.send("/pause") == [texts.NOT_SET_UP], "nothing to pause before setup"
-        assert phone.send("/stop") == [texts.ALREADY_STOPPED]
+        assert phone.labels() == [texts.START], "and the way to set up is under it"
+        assert store.user(6120) is None, "a command alone makes nobody a user"
+        assert phone.send("/stop") == [texts.ALREADY_STOPPED_NEW]
         set_up(6120)
 
         assert phone.send("/pause") == [texts.PAUSED]
-        assert "заказы и вакансии не приходят" in texts.PAUSED, "what stops, in the user's words"
+        assert "карточки не приходят" in texts.PAUSED and "/stop" in texts.PAUSED, \
+            "what a pause holds, and what it does not"
+        assert phone.labels() == [texts.RESUME, texts.SETTINGS], "the way back is under it"
         restart()
         assert state() == (True, False, False) and store.active_users() == []
         assert phone.send("/pause") == [texts.ALREADY_PAUSED]
         assert phone.send("/resume") == [texts.RESUMED]
+        assert phone.labels() == [texts.SETTINGS]
         restart()
         assert state() == (False, False, True)
         assert phone.send("/resume") == [texts.ALREADY_ON]
 
         phone.send("/settings")
         menu = phone.last
+        assert texts.STATUS_ON in phone.text()
+        assert phone.labels()[-2:] == [texts.STATS, texts.PAUSE], "the switch is the last row"
         assert phone.tap(texts.PAUSE) == texts.PAUSED_TOAST
-        assert texts.STATUS_PAUSED in phone.text() and texts.RESUME in phone.labels()
+        assert texts.STATUS_PAUSED in phone.text() and "<b>" in texts.STATUS_PAUSED
+        assert phone.labels()[-2:] == [texts.STATS, texts.RESUME], "in the same place either way"
         restart()
         assert state() == (True, False, False)
         assert phone.tap(texts.RESUME, menu) == texts.RESUMED_TOAST, \
@@ -386,13 +444,21 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
 
         kept = store.user(6120).settings
         assert phone.send("/stop") == [texts.STOPPED]
-        assert "Хорошо" in texts.STOPPED and "/start" in texts.STOPPED
-        assert dict(texts.COMMANDS)["stop"] == "больше ничего не присылать (настройки сохранятся)", \
-            "the menu tells /stop from /pause"
+        assert "Хорошо" in texts.STOPPED and "/resume" in texts.STOPPED
+        assert "новост" in texts.STOPPED and "новост" in dict(texts.COMMANDS)["stop"], \
+            "the answer and the menu tell /stop from /pause"
+        assert phone.labels() == [texts.RESUME, texts.SETTINGS]
         restart()
         assert state() == (False, True, False) and store.user(6120).settings == kept, \
             "stopped, with the settings kept"
         assert phone.send("/stop") == [texts.ALREADY_STOPPED]
+        # A stop is the stronger of the two: nothing is paused under it, and
+        # every screen says «остановлена», never «на паузе».
+        assert phone.send("/pause") == [texts.PAUSE_WHEN_STOPPED]
+        assert phone.tap(texts.PAUSE, menu) == texts.STOPPED_TOAST
+        assert state() == (False, True, False), "neither set a pause"
+        assert texts.STATUS_STOPPED in phone.text(menu) and \
+            phone.labels(menu)[-1] == texts.RESUME
         assert phone.send("/resume") == [texts.RESUMED], "/resume undoes /stop too"
         phone.send("/stop")
 
@@ -412,6 +478,8 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
         assert texts.STATUS_PAUSED in back and texts.RESUME in phone.labels()
         assert back.startswith(texts.WELCOME_BACK_PAUSED) and "снова включена" not in back, \
             "and is not told the feed is on"
+        assert "на паузе" in texts.WELCOME_BACK_PAUSED and texts.RESUME in texts.WELCOME_BACK_PAUSED, \
+            "but that it is paused, and which button ends that"
         phone.send("/stop")
         assert phone.send("/resume") == [texts.RESUMED]
 
@@ -432,8 +500,9 @@ def test_user_commands_belong_in_a_dm():
         assert "Что я умею" in help_, "/help answers anywhere"
 
 
+
 def test_free_text_and_a_mistyped_command_get_told_where_things_are():
-    with nobody(6122, 6123):
+    with nobody(6122, 6123, 6124):
         # Not set up yet: the greeting and the setup it opens, as /start gives.
         newcomer = Phone(6122)
         greeting, _ = account.render(store.join(6122, "Анна"), account.WIZARD, "hi")
@@ -441,12 +510,41 @@ def test_free_text_and_a_mistyped_command_get_told_where_things_are():
             assert newcomer.send(said) == [greeting], said
             assert newcomer.labels() == [texts.START], said
 
-        # Set up: where the buttons and the commands are — and the commands
-        # themselves still answer as before, the catch-all being the last.
+        # Left the setup before «Готово»: whatever they write brings its
+        # summary, with what they chose — not the greeting again.
+        store.join(6124, "Вера")
+        store.save_settings(6124, users.Settings(sections=["order"], niches={"dev": users.ALL}))
+        returning = Phone(6124)
+        for said in ("привет", "/start", "/settings"):
+            (answer,) = returning.send(said)
+            assert answer.startswith(texts.RESUME_SETUP) and texts.SUMMARY_HEAD in answer, said
+            assert "💻 Разработка: все направления" in answer, said
+            assert returning.labels()[0] == texts.DONE, said
+        assert returning.send("/me") == [texts.NOT_SET_UP]
+        returning.tap(texts.START)
+        assert texts.SUMMARY_HEAD in returning.text(), "the button leads to where they stopped"
+
+        # Set up: where the buttons and the commands are, with the buttons —
+        # and the commands themselves still answer, the catch-all being last.
         set_up(6123)
         user = Phone(6123)
-        for said in ("привет", "/settigns", "как настроить бюджет?"):
-            assert user.send(said) == [texts.UNKNOWN], said
+        for said in ("привет", "как настроить бюджет?"):
+            assert user.send(said) == [texts.unknown()], said
+            assert user.labels() == [texts.SETTINGS, texts.STATS], "never a dead end"
+        assert user.send("/settigns") == [texts.unknown(command=True)]
+        assert "команды" in texts.unknown(command=True) and "/help" in texts.unknown()
+
+        # «Почему ничего не приходит?» is what a paused user writes: the
+        # state comes first, and the switch is the first button.
+        store.set_flag(6123, "paused", True)
+        (answer,) = user.send("почему ничего не приходит?")
+        assert answer.startswith(texts.STATUS_PAUSED) and user.labels()[0] == texts.RESUME
+        store.set_flag(6123, "stopped", True)
+        (answer,) = user.send("ау")
+        assert answer.startswith(texts.STATUS_STOPPED) and "на паузе" not in answer
+        assert user.tap(texts.RESUME) == texts.RESUMED_TOAST and store.user(6123).gets_cards
+        assert texts.STATUS_ON in user.text(), "the answer becomes the menu, the feed on"
+
         assert user.send("/pause") == [texts.PAUSED]
         assert "Что я умею" in user.send("/help")[0]
         menu, _ = account.render(store.user(6123), account.EDIT, "menu")
@@ -459,7 +557,7 @@ def test_free_text_and_a_mistyped_command_get_told_where_things_are():
 # --- the ban -----------------------------------------------------------------
 
 def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
-    with nobody(6130):
+    with nobody(6130), patched(account, "support_contact", lambda: ""):
         set_up(6130)
         phone = Phone(6130)
         phone.send("/settings")
@@ -468,10 +566,14 @@ def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
         assert 6130 not in [u.id for u in store.active_users()], "no cards"
         assert not store.user(6130).gets_cards
 
-        for command in ("/start", "/settings", "/pause", "/resume", "/stop", "/help",
-                        "/status"):
-            assert phone.send(command) == [texts.BANNED], command
-        assert phone.send("привет") == [], "and to anything else, nothing at all"
+        for said in ("/start", "/settings", "/pause", "/resume", "/stop", "/help",
+                     "/status", "привет"):
+            assert phone.send(said) == [texts.BANNED], said
+        with patched(account, "support_contact", lambda: "@help"):
+            assert phone.send("за что?") == ["Доступ к боту закрыт. Если это ошибка — "
+                                             "напиши @help."], "and whom to tell, if there is one"
+        assert Phone(6130, chat_type="supergroup").send("/help") == [], \
+            "nothing in a group: the refusal is theirs, not the chat's"
         edits = len(phone.edits)
         assert phone.tap(texts.PAUSE, menu) == texts.BANNED
         assert phone.press("pitch:1:1") == texts.BANNED, "a card's button too"
@@ -543,7 +645,8 @@ def test_the_old_subscribers_are_carried_over_and_invited_once():
                 "never 6144, who came before it was queued, nor 6142, who set up before it went"
             assert not store.user(6143).reachable, "and who blocked the bot is marked so"
             text, markup = sent[0][1], sent[0][2]
-            assert "Я обновился" in text and "Теперь я присылаю" in text and "минута" in text
+            assert "Я обновился" in text and "минута" in text
+            assert "ничего приходить не будет" in text, "what happens if they do nothing"
             (button,) = markup.inline_keyboard[0]
             assert button.text == texts.START and button.callback_data == "u:w:go:sec"
             assert account.invite_old_subscribers() == 0
@@ -556,7 +659,7 @@ def test_the_old_subscribers_are_carried_over_and_invited_once():
 
             phone = Phone(6141)
             phone.press("u:w:go:sec", message_id=999)
-            assert "Шаг 1 из 7" in phone.text(), "the invitation's button opens the setup"
+            assert "Шаг 1 из 3" in phone.text(), "the invitation's button opens the setup"
 
 
 # --- who gets cards ----------------------------------------------------------
@@ -654,17 +757,19 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
             store.user(6160).settings.sections == ["order", "vacancy"], \
             "a setup screen's toggle still does what it says, as a part of the settings"
 
-        # The budget, asked of someone with orders off: what comes after it.
+        # The budget, asked of someone with orders off: the summary it would
+        # have been opened from.
         store.join(6161, "Глеб")
         store.save_settings(6161, users.Settings(sections=["vacancy"], niches={"video": users.ALL}))
         other = Phone(6161)
-        other.press("u:w:go:bud")
-        assert texts.TITLES["sal"] in other.text()
-        # And the salary and the format of someone with vacancies off: the
-        # setup goes on past them, a part of the settings goes home, and a
-        # salary tapped on a screen drawn before is kept for when they are on.
+        assert other.press("u:w:go:bud") == texts.STALE, \
+            "said to be a button of a screen that is gone: the summary may read as it did"
+        assert texts.SUMMARY_HEAD in other.text()
+        # And the salary and the format of someone with vacancies off: home,
+        # the menu or the summary, and a salary tapped on a screen drawn
+        # before is kept for when they are on.
         phone.press("u:e:sec:vacancy:0")
-        phone.press("u:e:go:sal")
+        assert phone.press("u:e:go:sal") == texts.STALE
         assert texts.MENU_HEAD in phone.text()
         phone.press("u:e:go:fmt")
         assert texts.MENU_HEAD in phone.text()
@@ -674,9 +779,13 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
         store.save_settings(6162, users.Settings(sections=["order"], niches={"dev": users.ALL}))
         third = Phone(6162)
         third.press("u:w:go:sal")
-        assert texts.TITLES["mkt"] in third.text()
+        assert texts.SUMMARY_HEAD in third.text()
         third.press("u:w:go:fmt")
-        assert texts.TITLES["mkt"] in third.text()
+        assert texts.SUMMARY_HEAD in third.text()
+        # A filter asked for before the questions are answered: the question.
+        store.save_settings(6162, users.Settings(sections=["order"]))
+        assert third.press("u:e:go:mkt") == texts.NEED_NICHE and \
+            texts.TITLES["nic"] in third.text()
         forget_users(6162)
 
         # A screen Telegram will not edit any more comes as a new message; one
@@ -690,39 +799,51 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
         assert len(phone.sent) == sent + 1, "not modified is not a failure"
 
 
+
 def test_every_screen_fits_telegram_and_never_dead_ends():
-    """Every button's data within Telegram's 64 bytes, every screen after the
-    first with «Назад» — but a part of the settings of one screen, which has
-    «Готово» back to where it was opened — every screen with a way on."""
+    """Every button's data within Telegram's 64 bytes, every label within
+    the share of a phone's width its row gives it, every screen with a way
+    on and a way back: «Назад» in the setup, and in a part of the settings
+    its «Готово» — back to where the part was opened — on every screen."""
     user = users.User(id=1, settings=users.Settings(
         sections=list(facts.SECTIONS),
-        niches={n.key: [s.key for s in n.subs] for n in catalog.CATALOG}))
-    walk = ["hi", "sec", "nic", *(f"sub.{n.key}" for n in catalog.CATALOG), "bud", "sal", "fmt",
-            "mkt", "sum", "menu", "me"]
-    for set_up_ in (False, True):
+        niches={n.key: [s.key for s in n.subs] for n in catalog.CATALOG},
+        min_budget_usd=users.BUDGETS[-1], min_salary_usd=users.SALARIES[-1],
+        exclude_formats=["office"],
+        exclude_countries=[m.country for m in users.MARKETS],
+        exclude_currencies=[m.currency for m in users.MARKETS]))
+    questions = ["sec", "nic", *(f"sub.{n.key}" for n in catalog.CATALOG)]
+    filters = list(account._FILTERS)
+    # The screens `go` hands to `render`, by who asks: a filter is a part of
+    # the settings even before the setup is done.
+    shown = {
+        False: [(account.WIZARD, x) for x in ["hi", *questions, "sum", "done"]]
+               + [(account.EDIT, x) for x in filters],
+        True: [(account.EDIT, x) for x in [*questions, *filters, "menu", "me"]],
+    }
+    # The longest label that is not cut short in a row of this many buttons.
+    room = {1: 40, 2: account.WIDE, 3: 10}
+    for set_up_, screens in shown.items():
         user.set_up = set_up_
-        for mode in (account.WIZARD, account.EDIT):
-            for screen in walk + ["done"]:
-                if (screen in ("hi", "sum") and mode == account.EDIT) or \
-                        (screen in ("menu", "me") and mode == account.WIZARD):
-                    continue
-                text, markup = account.render(user, mode, screen)
-                buttons = [b for row in markup.inline_keyboard for b in row]
-                assert buttons, (mode, screen)
-                for b in buttons:
+        for mode, screen in screens:
+            text, markup = account.render(user, mode, screen)
+            buttons = [b for row in markup.inline_keyboard for b in row]
+            assert buttons, (mode, screen)
+            for row in markup.inline_keyboard:
+                for b in row:
                     assert len(b.callback_data.encode()) <= 64, b.callback_data
-                    assert len(b.text) <= 40, b.text
-                assert "tier" not in text and "payload" not in text
-                first = screen in ("hi", "done", "me") or (screen == "menu" and set_up_)
-                labels = [b.text for b in buttons]
-                if mode == account.EDIT and screen in ("sec", "bud", "sal", "fmt", "mkt"):
-                    # A part of one screen: «Готово» back home, nothing to go
-                    # «Назад» to that «Готово» does not already reach.
-                    assert markup.inline_keyboard[-1] == [account._button(
-                        texts.PART_DONE, account.EDIT, "go", account.home(user))], screen
-                    assert texts.BACK not in labels
-                    continue
-                assert first or texts.BACK in labels, (mode, screen)
+                    assert len(b.text) <= room[len(row)], (screen, [x.text for x in row])
+            assert "tier" not in text and "payload" not in text
+            labels = [b.text for b in buttons]
+            if mode == account.EDIT and screen not in ("menu", "me"):
+                done = texts.PART_DONE if set_up_ else texts.PART_TO_SUMMARY
+                assert account._button(done, account.EDIT, "go", account.home(user)) in \
+                    markup.inline_keyboard[-1], (screen, labels)
+                # A part of one screen: nothing to go «Назад» to that its
+                # «Готово» does not already reach.
+                assert (texts.BACK in labels) == screen.startswith("sub."), (screen, labels)
+            elif screen not in ("hi", "done", "menu", "me"):
+                assert texts.BACK in labels, (mode, screen)
 
 
 # --- plans -------------------------------------------------------------------
@@ -763,6 +884,8 @@ def test_one_place_decides_what_a_plan_allows():
         phone.tap(texts.NEXT)
         assert texts.SUMMARY_HEAD in phone.text() and "💰" not in phone.text()
         assert "💵" not in phone.text() and "Формат" not in phone.text()
+        assert texts.SUMMARY_FILTERS not in phone.text() and \
+            phone.labels() == [texts.DONE, texts.BACK], "no filters, none offered"
 
 
 # --- the record and the settings ---------------------------------------------
@@ -794,11 +917,21 @@ def test_settings_are_stored_in_the_payload_s_own_keys_and_codes():
     assert s.niches["dev"] == users.ALL, "turned on again, it keeps what it had"
     users.set_market(s, users.market("BY"), True)
     assert (s.exclude_countries, s.exclude_currencies) == (["BY"], ["BYN"])
-    assert users.set_format(s, "hybrid", False) and users.set_format(s, "remote", False)
-    assert s.exclude_formats == ["remote", "hybrid"], "the facts' order"
-    assert not users.set_format(s, "office", False) and s.exclude_formats == ["remote", "hybrid"], \
-        "the last format wanted stays"
-    assert users.set_format(s, "remote", True) and s.exclude_formats == ["hybrid"]
+    # A work format, as a sub-niche: the first one picked narrows to it, and
+    # all of them or none of them is every format again.
+    users.set_format(s, "hybrid", True)
+    assert s.exclude_formats == ["remote", "office"], "the facts' order"
+    users.set_format(s, "hybrid", False)
+    assert s.exclude_formats == [], "the last one taken off leaves every format, never none"
+    users.set_format(s, "office", True)
+    users.set_format(s, users.ALL, True)
+    assert s.exclude_formats == []
+    for wanted in facts.WORK_FORMATS:
+        users.set_format(s, wanted, True)
+    assert s.exclude_formats == [], "all of them picked is every format"
+    users.set_format(s, "remote", True)
+    users.set_format(s, "office", True)
+    assert s.exclude_formats == ["hybrid"]
     assert s.missing() is None
 
     for m in users.MARKETS:
@@ -888,22 +1021,26 @@ def test_help_says_what_the_bot_does_in_russian():
     for words in ("Telegram", "Reddit", "Hacker News", "LinkedIn", "форумы"):
         assert words in text and words in greeting, words
     assert "бирж" not in text and "бирж" not in greeting
-    assert "сразу" in greeting and "последние сутки" in greeting, \
-        "what comes, when, and what the setup ends with"
+    assert "как только нахожу" in greeting and "последние сутки" in greeting, \
+        "what comes, when — a feed is read every few minutes, so no «сразу» — " \
+        "and what the setup ends with"
 
     # «Отписал» is a mark for oneself, and every place that names it says so
     # in the same words: the answer to the tap, the menu, /help, /me.
     assert "только тебе" in texts.PITCH_ON and "только тебе" in text
-    assert "«Отписал»" in dict(bot.PUBLIC_COMMANDS)["me"]
-    assert "отклик клиенту отправлен" in text
+    assert "отклик отправлен" in texts.PITCH_ON and "отклик отправлен" in text
+    assert "отклики" in dict(bot.PUBLIC_COMMANDS)["me"]
+    # What tells a pause from a stop, and a menu Telegram does not cut short.
+    assert "Пауза придерживает только карточки" in text and "/stop" in text
+    assert all(len(about) <= texts.COMMAND_CHARS for _, about in texts.COMMANDS)
 
 
 # --- /me ---------------------------------------------------------------------
 
 def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
-    """The user's own numbers, as delivery and «Отписал» wrote them: today and
-    in all in a line each, the week and the month by section — with its
-    marks — niche and place; a range that adds nothing is left out."""
+    """The user's own numbers, as delivery and «Отписал» wrote them: a line
+    a range — one that adds nothing left out — then the week by section,
+    with its marks, niche and place."""
     reader = 6190
     feed = "telegram:-1006190"
     label = {n.key: f"{n.icon} {n.label}" for n in catalog.CATALOG}
@@ -919,6 +1056,7 @@ def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
 
     try:
         assert texts.NOT_SET_UP in me(), "nothing to count before setup"
+        assert phone.labels() == [texts.START]
         with card_readers(reader), patched(cfg, "dry_run", False), \
                 patched(store, "orders_since", lambda at: []):
             assert texts.ME_EMPTY in me() and phone.labels() == [texts.SETTINGS]
@@ -935,13 +1073,17 @@ def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
             # A user of today: the week says what today cannot, and the month
             # and «всё время» would only say the week again.
             lines = me().split("\n")
-            assert lines[0] == texts.ME_HEAD
-            assert lines[2] == "<b>Сегодня:</b> 3 карточки · 📨 «Отписал»: 1 (33%)"
-            week = lines.index("<b>За 7 дней:</b> 3 карточки · 📨 «Отписал»: 1 (33%)")
-            assert lines[week + 1:] == [
+            assert lines[0] == texts.ME_HEAD and "статистика" in texts.ME_HEAD.lower()
+            assert lines[1:5] == ["", "<b>Карточек пришло</b>",
+                                  "Сегодня: <b>3</b> · 📨 Отклики: 1",
+                                  "За 7 дней: <b>3</b> · 📨 Отклики: 1"], \
+                "a line a range, and no share of three cards"
+            assert lines[5:] == [
+                "", "<b>Что пришло за 7 дней</b>",
                 "📝 Заказы 2 (📨 1) · 💼 Вакансии 1",
-                f"{label['dev']} 2 · {label['design']} 2",
-                "💬 Telegram 2 · 📬 LinkedIn 1",
+                f"Ниши: {label['dev']} 2 · {label['design']} 2",
+                texts.ME_OVERLAP,
+                "Откуда: 💬 Telegram 2 · 🟦 LinkedIn 1",
             ], lines
 
             # Older days, written as delivery would have: one 10 days ago, in
@@ -953,22 +1095,39 @@ def test_me_counts_a_user_s_cards_and_marks_over_a_week_and_a_month():
                      for kind in ("cards", "cards:order", "cards:niche:video")])
             store.conn().commit()
             lines = me().split("\n")
-            month = lines.index("<b>За 30 дней:</b> 8 карточек · 📨 «Отписал»: 1 (12%)")
-            assert lines[month + 1:month + 4] == [
-                "📝 Заказы 7 (📨 1) · 💼 Вакансии 1",
-                f"{label['dev']} 2 · {label['design']} 2 · {label['video']} 5",
-                "💬 Telegram 2 · 📬 LinkedIn 1",
-            ], lines
-            assert lines[-1] == "<b>За всё время:</b> 108 карточек · 📨 «Отписал»: 1 (1%)", \
-                "everything since /start, in a line"
+            assert lines[2:7] == ["<b>Карточек пришло</b>",
+                                  "Сегодня: <b>3</b> · 📨 Отклики: 1",
+                                  "За 7 дней: <b>3</b> · 📨 Отклики: 1",
+                                  "За 30 дней: <b>8</b> · 📨 Отклики: 1",
+                                  "За всё время: <b>108</b> · 📨 Отклики: 1 (1%)"], lines
+            assert lines[8:10] == ["<b>Что пришло за 7 дней</b>",
+                                   "📝 Заказы 2 (📨 1) · 💼 Вакансии 1"], \
+                "one range broken down, the week"
             assert len("\n".join(lines)) < 700
+            # A week with nothing in it: the month is the one broken down.
+            month = {"cards": 5, "cards:order": 5, "cards:niche:video": 5}
+            quiet = texts.numbers_lines([(1, {}), (7, {}), (30, month), (0, month)])
+            assert quiet[-3:] == ["<b>Что пришло за 30 дней</b>", "📝 Заказы 5",
+                                  f"Ниши: {label['video']} 5"] and texts.ME_OVERLAP not in quiet
 
             store.mark(orders[1], reader, False)
-            assert "«Отписал»: 0" in me() and "📨 1" not in me(), "a mark taken back is taken off"
-            # A mark of today on a card of another week: no share to speak of.
-            assert texts._marked(0, 1) == "📨 «Отписал»: 1" and "%" not in texts._marked(5, 0)
+            assert "Отклики" not in me() and "📨 1" not in me(), "a mark taken back is taken off"
+            assert me().endswith(texts.ME_NO_MARKS) and texts.PITCH_BUTTON in texts.ME_NO_MARKS, \
+                "and whoever has none is told what the button is for"
+            # A share is said from ME_SHARE_FROM cards on, and never of more
+            # marks than cards: a mark of today on a card of another week.
+            assert texts._marked(0, 1) == " · 📨 Отклики: 1" and texts._marked(5, 0) == ""
+            assert "%" not in texts._marked(texts.ME_SHARE_FROM - 1, 5)
+            assert texts._marked(texts.ME_SHARE_FROM, 5).endswith("(25%)")
+            assert "%" not in texts._marked(texts.ME_SHARE_FROM, 21)
             store.set_flag(reader, "paused", True)
-            assert "/resume" in me(), "and a paused feed says how to resume it"
+            assert texts.ME_OFF[texts.PAUSED_STATE] in me() and "/resume" in me(), \
+                "a paused feed says so, and how to resume it"
+            assert phone.labels() == [texts.RESUME, texts.SETTINGS], "by a button too"
+            store.set_flag(reader, "stopped", True)
+            assert texts.ME_OFF[texts.STOPPED_STATE] in me() and "на паузе" not in me(), \
+                "and a stopped one is stopped, whatever it was before"
+            store.set_flag(reader, "stopped", False)
 
             # The numbers are a screen of the settings: a tap to the menu and back,
             # in place.
@@ -1015,16 +1174,18 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         user = store.user(reader)
         _, kept = account.own_numbers(user)
         assert kept == {"budget": 2, "no_budget": 1, "country": 1, "currency": 1,
-                        "salary": 1, "format": 1}, kept
+                        "salary": 1, "format": 1, texts.FITS: 2, match.NICHE: 1}, kept
         phone = Phone(reader)
         (answer,) = phone.send("/me")
         lines = answer.split("\n")
-        head = lines.index("🔎 <b>За 7 дней фильтры скрыли 7 объявлений:</b>")
+        head = lines.index("🔎 <b>За 7 дней фильтры скрыли 7 карточек:</b>")
         assert lines[head + 1:] == [
-            "💰 бюджет ниже $300 — 2", "💰 бюджет не указан — 1", "💵 зарплата ниже $2 000 — 1",
-            "🏠 формат работы — 1", "🌍 страна или валюта — 2",
-            "Смягчить фильтры — в настройках.",
+            "💰 бюджет ниже $300 — 2", "💰 бюджет не указан — 1",
+            "💵 зарплата ниже $2 000 в месяц — 1",
+            "🏠 формат работы: офис — 1", "🌍 страна или её валюта: Россия — 2",
+            texts.KEPT_ASK,
         ], lines
+        assert texts.SETTINGS in texts.KEPT_ASK, "each line names what is set, and where"
         assert texts.ME_EMPTY in answer, "no card yet, and why is right under it"
         assert phone.labels() == [texts.SETTINGS], "and the settings are a tap away"
 
@@ -1035,7 +1196,7 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         store.save_settings(reader, mine)
         with patched(users, "PLANS", dict(users.PLANS, lite=users.Allows(filters=False))):
             store.set_plan(reader, "lite")
-            assert account.own_numbers(store.user(reader))[1] == {}
+            assert not set(account.own_numbers(store.user(reader))[1]) & set(match.FILTERS)
 
     # Asked for how far back the orders are kept, and no further.
     asked = []

@@ -37,7 +37,7 @@ NOTE = (
     "Снято с настоящего диспетчера на тестовой базе (`tests/test_ux.py`). Текст — как его "
     "отдаёт бот: разметка Telegram (`<b>`, `<i>`, `<blockquote expandable>` — свёрнутая "
     "цитата). Кнопки — по рядам, как на телефоне; `↗` открывает ссылку. «Ответ на тап» — "
-    "короткая всплывающая строка поверх чата."
+    "короткая всплывающая строка поверх чата или окно, которое закрывают кнопкой «OK»."
 )
 
 
@@ -50,7 +50,9 @@ def written(shots: list) -> str:
             out += ["", f"## {part}"]
         out += ["", f"### {n}. {shot.name}", "", f"*Как попал:* {shot.how} · *{shot.kind}*"]
         if shot.toast is not None:
-            out.append(f"*Ответ на тап:* «{shot.toast}»" if shot.toast else "*Ответ на тап:* пусто")
+            kind = "окно с «OK»" if shot.alert else "всплывающая строка"
+            out.append(f"*Ответ на тап ({kind}):* «{shot.toast}»" if shot.toast
+                       else "*Ответ на тап:* пусто")
         if shot.text:
             lines = shot.text.count("\n") + 1
             out += [f"*{len(shot.text)} знаков, {lines} строк*", "", "```", shot.text, "```"]

@@ -24,6 +24,7 @@ holds is the payload's own, so the two compare directly:
   exclude_formats     [work format, ...] — facts.WORK_FORMATS: "remote",
                       "office", "hybrid" — compared with the payload's
                       `work_format`, vacancies only; never all of them
+                      ([] is every format)
   exclude_countries   [ISO 3166-1 alpha-2, ...], compared with `country`
   exclude_currencies  [ISO 4217, ...], compared with `currency`
 
@@ -206,15 +207,22 @@ def set_sub(s: Settings, niche: str, sub: str, on: bool) -> None:
     s.niches[niche] = [k for k in order if k in chosen] or ALL
 
 
-def set_format(s: Settings, work_format: str, wanted: bool) -> bool:
-    """A work format taken or left out. The last one wanted stays: none at
-    all is the vacancies turned off, a screen before. Whether it changed."""
-    out = set(s.exclude_formats)
-    out = out - {work_format} if wanted else out | {work_format}
-    if len(out) >= len(facts.WORK_FORMATS):
-        return False
-    s.exclude_formats = [f for f in facts.WORK_FORMATS if f in out]
-    return True
+def set_format(s: Settings, work_format: str, wanted: bool) -> None:
+    """A work format taken or left out, the way a sub-niche is (set_sub):
+    with every format wanted, taking one narrows the choice to it; ALL, or
+    the last one taken off, is every format again — none at all is the
+    vacancies turned off, a screen before, so no choice here sends nothing."""
+    every = list(facts.WORK_FORMATS)
+    if work_format == ALL:
+        s.exclude_formats = []
+        return
+    whole = not s.exclude_formats
+    wanted_now = set() if whole else set(every) - set(s.exclude_formats)
+    wanted_now = wanted_now | {work_format} if wanted else wanted_now - {work_format}
+    if not wanted_now or len(wanted_now) == len(every):
+        s.exclude_formats = []
+    else:
+        s.exclude_formats = [f for f in every if f not in wanted_now]
 
 
 def set_market(s: Settings, m: Market, leave_out: bool) -> None:
@@ -273,12 +281,12 @@ def allows(plan: str | None) -> Allows:
 # --- the setup, as the owner's funnel counts it -------------------------------
 
 # How far into the setup a user got, by the index kept in `users.reached`:
-# pressed /start, then saw the sections, the niches, the sub-niches, a filter
-# (the budget, the salary, the format or the countries — whichever their
-# sections and plan ask), the summary, and pressed «Готово». The indexes are
-# stored, so a step is added at the end or not at all; the screens that count
-# as each are the bot's to say (account.STEP_OF).
-STEPS = ("start", "sections", "niches", "subs", "filters", "summary", "done")
+# pressed /start, then saw the sections, the niches, the sub-niches, the
+# summary, and pressed «Готово». The filters are no step: they are offered
+# on the summary and answered by their defaults. The indexes are stored, so
+# a step is added at the end or not at all; the screens that count as each
+# are the bot's to say (account.STEP_OF).
+STEPS = ("start", "sections", "niches", "subs", "summary", "done")
 DONE_STEP = len(STEPS) - 1
 
 

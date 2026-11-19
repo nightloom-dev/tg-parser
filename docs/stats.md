@@ -108,19 +108,29 @@ everyone's together, for the product block below.
 **`/me`** (`account.own_numbers`, `texts.me_html`) shows a user theirs — and
 `/user` the same to an admin:
 
-* today and «За всё время» in a line each — the cards and the «Отписал»,
-  with the share marked when there is one to speak of (a mark counts on the
-  day of the tap, so a range can hold more marks than cards, and then no
-  share is said);
-* the last 7 and 30 days, today included, each with the cards by section —
-  and the marks of each, «📝 Заказы 18 (📨 4)» — by niche and by place;
-* a range that says no more than the one before it is left out: the month of
-  someone who came this week, «За всё время» of someone who came this month;
+* first, when the feed is off, that it is paused or stopped, with the button
+  that turns it on: someone who opens their numbers to see why nothing comes
+  reads the reason before the numbers;
+* «Карточек пришло», a line a range — today, the last 7 and 30 days, «За всё
+  время» — each with the cards and, when there are any, the user's own marks
+  («📨 Отклики: 5 (21%)»). The share is said only of `texts.ME_SHARE_FROM`
+  (20) cards or more, and never of more marks than cards — a mark counts on
+  the day of the tap, so a range can hold more of them. A range that says no
+  more than the one before it is left out: the month of someone who came
+  this week, «За всё время» of someone who came this month;
+* one range broken down — the week, or the month when the week had nothing:
+  the cards by section, each with its marks («📝 Заказы 18 (📨 4)»), by
+  niche, and by where they came from; a line saying that a card can be in
+  two niches when the niches add up to more than the cards;
+* to someone who got cards and never pressed «Отписал», what the button is
+  for;
 * **what their filters kept from them** over the last 7 days
   (`texts.KEPT_DAYS`): of the posts in their sections and niches, how many
   each filter of their own turned away — the budget, «бюджет не указан», the
   salary, «зарплата не указана», the work format, the country or currency —
-  each post once, under the first it fails (`match.why_not`). It is counted
+  each post once, under the first it fails (`match.why_not`), each line
+  opening with the icon of the part of `/settings` that changes it and
+  naming what is set there («💰 бюджет ниже $300»). It is counted
   when asked, off the orders still kept, and nowhere written down: a row per
   user per post would be the one cost in the product that grows with users
   times posts. So it reaches as far back as the orders do and no further, and
@@ -130,7 +140,8 @@ It is a screen of the settings (`u:e:go:me`): «⚙️ Настройки» unde
 the menu in place, and the menu's «📊 Статистика» brings it back.
 `store.user_counts` reads the `users` table and `user_days` together: who
 there is and in which state now, and over a range of days who joined, who
-was active (a card or `used`) and who got a card.
+was sent a card (`cards`), who came to the bot themselves (`used`) and who
+pressed «Отписал» (`pitched`).
 
 A broadcast is counted in its own row of `broadcasts` — queued, sent,
 skipped, given up on — not here; its messages given up on and dropped are
@@ -141,57 +152,68 @@ per model (`llm:<model>`, spelled as `MODEL_*` spells it), its tokens
 (`llm-tok:<model>`), and `llm-reserve`, the answers the last model of a chain
 gave. They are a request billed, not a post read — stage 1 answers for twenty
 posts at once — and the report shows them as one line, "Модели: nim:… 700
-(1.2M ток.) · openrouter:… 37 · резерв 37 из 737 (5 %)": whether the free
+(1.2M ток.) · openrouter:… 37 · резерв 37 из 737 (5%)": whether the free
 models are carrying the load is the question it answers.
 
 `/stats` reports today by default, `/stats 7` the last seven days. The first
-message is the **product block**, the users and their cards over the period:
+message is the **product block**, the users and their cards over the period.
+A percent is written «55%» everywhere, and is said only of a base that can
+carry one: at least `MIN_BASE` (20) people or cards, and never of a part
+larger than its whole; under that the block gives the count, or «—»
+(`telegram._share`, `_of`). With five users a share is one person's week.
 
-* users: how many there are; how many joined in the period and how many of
-  those have set up; how many were active — got a card or used the bot on
-  one of its days; how many got a card;
-* now: how many get cards, and how many are paused, stopped, unreachable or
+* users: how many there are, and how many joined in the period;
+* now: whose feed is on, and how many are paused, stopped, unreachable or
   banned (only the states someone is in);
-* over the period: how many times users paused, stopped or blocked the bot,
-  and turned the feed back on (`user:*` above) — the churn the states now
-  cannot show; always shown, zeros included;
-* **the setup funnel** of those who joined in the period, when anyone did:
-  «/start 40 → разделы 35 → ниши 30 → готово 22 (55 %)» — how many got at
-  least as far as each step (`store.setup_funnel`). The steps are
-  `users.STEPS`: /start, the sections, the niches, the sub-niches, a filter
-  (whichever of the budget, the salary, the format and the countries a user
-  is asked), the summary, «Готово». `users.reached` keeps the furthest one a
-  user saw, written as each setup screen is drawn (`account.STEP_OF`,
-  `store.setup_step`); going back takes nothing back, and a part of
-  `/settings` opened after setup is no step. A step nobody dropped out
-  before repeats the number before it and is left out, all but the last. One
-  who has set up counts as through every step whatever `reached` says: it is
-  kept only since the funnel was, so users from before it read «/start N →
-  готово M» and nothing between;
-* the users' commands sent over the period (`cmd:*` above), when any were;
+* over the period, **people**: how many were sent a card, how many came to
+  the bot themselves — wrote or tapped — and how many pressed «Отписал». The
+  three are never added into one "active" number: a card arriving is the
+  bot's doing;
+* over the period, **acts** («Уходы и возвраты, раз»): how many times users
+  paused, stopped or blocked the bot, and turned the feed back on (`user:*`
+  above) — the churn the states now cannot show; always shown, zeros
+  included;
+* **the setup** of those who joined in the period, when anyone did:
+  «Настройка новых: закончили 22 из 40 (55%) · остановились на шаге: /start
+  5 · разделы 5 · направления 3 · сводка 5» — how many finished, and for the
+  rest the furthest step each saw, so the stops and the finished add up to
+  the new (`store.setup_funnel`, `telegram._funnel`). The steps are
+  `users.STEPS`: /start, the sections, the niches, the sub-niches, the
+  summary, «Готово». A filter is no step: it is opened from the summary and
+  moves nobody on. `users.reached` keeps the furthest one a user saw, written
+  as each setup screen is drawn (`account.STEP_OF`, `store.setup_step`);
+  going back takes nothing back, and a part of `/settings` opened after
+  setup is no step. One who has set up counts as through every step whatever
+  `reached` says: it is kept only since the funnel was. The step a user
+  stopped at is the one `/user` names for them;
 * a table of the cards delivered and the «Отписал» pressed over the period,
   and the share marked, in all, then by section and by niche (only the rows
   that have a number). A card counts under each of the reader's niches it is
   in, so the niche rows can add up to more than the total. The marks are
   counted on the day of the tap, the cards on the day of delivery: the share
-  is of the period's own numbers;
-* **how the cards were shared out**: the median and the most one user was
-  sent over the period, among those sent any (`store.card_spread`); the
-  **quiet** — users whose feed is on now, was on before the window began and
-  brought no card in it (`store.quiet_users`), over the period or the last
-  seven days when it is shorter, so a day's recap does not call a slow day
-  quiet; and how many were sent `FLOOD_PER_DAY` (50) cards or more on one
-  day, when anyone was. `/users тихие` names the quiet;
-* **the speed of the feed**, when a card was counted: a table of the share of
-  cards that took no more than 5 minutes, an hour and six hours from post to
-  reader (`lag:*` above), every place together and each on its own. Reddit
-  is read out of an archive and LinkedIn out of a digest letter, so their
-  rows are slower by what they are, and a row getting slower than itself is
-  the thing to watch;
+  is of the period's own numbers, and «—» under `MIN_BASE` cards;
+* **how the cards were shared out** («Карточек на получавшего»): what each
+  user who was sent any got, listed when they are fewer than five and the
+  median and the most otherwise (`store.card_spread`); how many were sent
+  `FLOOD_PER_DAY` (50) cards or more on one day; and **«без карточек 7
+  дн.»** — users whose feed is on now, was on a week ago and brought no
+  card in the last seven days (`store.quiet_users`, `telegram._quiet_days`).
+  The window is always those seven days, whatever the period, so a day's
+  recap does not call a slow day quiet and the number is the list `/users
+  тихие` names;
+* **the speed of the feed**, when a card was counted: how many cards took no
+  more than 5 minutes, an hour and six hours from post to reader (`lag:*`
+  above), every place together and each on its own — as shares from
+  `MIN_BASE` cards, as counts under it. Reddit is read out of an archive and
+  LinkedIn out of a digest letter, so their rows are slower by what they
+  are, and a row getting slower than itself is the thing to watch;
+* the users' commands sent over the period (`cmd:*` above), when any were;
 * ⚠️ what was not delivered: the cards given up on (`undelivered` of the
   feeds) and any other message given up on (`delivery:lost`, less those);
   and what was dropped because its reader paused, stopped, was banned or
-  blocked the bot since (`delivery:skipped`) — each only when there is any.
+  blocked the bot since (`delivery:skipped`) — each only when there is any;
+* a footnote saying what the block's words mean — «сами заходили», the
+  share, why the niches add up to more — and where the cohorts are.
 
 The second is the totals: with more than one platform in the period, a row per
 platform — feeds, read, orders, doubtful, written to, duplicates — so the recap compares
@@ -218,11 +240,17 @@ shapes answer the questions one table cannot:
   a source died, because the days it was alive cover for it;
 * `/stats когорты` (or `удержание`) — the users by the week they joined, the
   last eight (`store.cohorts`, `COHORT_WEEKS`), whatever number of days is
-  asked: how many came and set up, how many were **active a week and a month
-  later** — got a card or used the bot on their own days 8–14 and 29–35 —
-  and how many get cards today, each with its share of those who came. A
-  week is seven days and the newest ends today; «—» stands where those days
-  have not all passed for everyone of the week.
+  asked. A week is a calendar one, Monday to Sunday, so a user stays in the
+  same row from one reading to the next; the newest is the week going on,
+  marked «(идёт)». For each: how many came and set up; how many **came back
+  a week and a month later** — wrote to the bot or tapped a button,
+  «Отписал» included, on their own days 8–14 and 29–35 (the day of `/start`
+  is the first); and whose feed is on today. A card arriving is no return:
+  the bot sends it whether anyone reads it. A tap on a card's link is not
+  seen by the bot at all, so the real retention lies between «заходили» and
+  «лента вкл.», and the footnote says so. Shares are of those who came, from
+  `MIN_BASE` people; «—» stands where those days have not all passed for
+  everyone of the week.
 
 A platform's table stops at 300 rows — every subreddit Reddit's cap allows —
 and says how many it left out past that; the plain-text fallback, when the rich

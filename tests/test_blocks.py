@@ -276,7 +276,7 @@ def test_a_card_offers_a_block_only_when_it_knows_whom():
             "nobody to block on an order that does not know its author"
 
     text = bot.render(dict(ORDER, author=author), [], admin=True, ban=ban)
-    assert "🚫 Автор в блоке: заблокировал(а) Admin &lt;A&gt; · 01.10 14:32" in text.split("\n"), \
+    assert "🚫 Автор в блоке: блок от Admin &lt;A&gt; · 01.10 14:32" in text.split("\n"), \
         "who blocked, escaped, on a line of its own"
     assert "в блоке" not in bot.render(dict(ORDER, author=author), [], admin=True), \
         "nothing without a block"
@@ -353,7 +353,7 @@ def test_block_button_blocks_the_author_and_marks_every_card():
         assert text.startswith("u/SpamBot в блоке") and "Разблокировать" in text and not alert
         assert len(text) <= 200, "within what Telegram takes in an answer"
         assert store.blocked(key)["by"] == 7 and store.blocked(key)["order_id"] == first
-        assert all("🚫 Автор в блоке: заблокировал(а) Ops7" in text for *_, text, _ in edits)
+        assert all("🚫 Автор в блоке: блок от Ops7" in text for *_, text, _ in edits)
         assert {row[-1].callback_data for *_, row in edits} == {f"ban:{first}:0", f"ban:{second}:0"}
         assert (4242, 178) not in {(c, m) for c, m, *_ in edits}
         assert all(row[0].callback_data.startswith("pitch:") for *_, row in edits), \
@@ -367,7 +367,8 @@ def test_block_button_blocks_the_author_and_marks_every_card():
         assert "только админы" in answers[-1][0]
 
         assert await feed_one(tap(7, lift)) == every
-        assert "разблокирован" in answers[-1][0] and store.blocked(key) is None
+        assert "Блок с" in answers[-1][0] and "снят" in answers[-1][0] and \
+            store.blocked(key) is None
         assert all("в блоке" not in text and row[-1].text == "🚫 Блок" for *_, text, row in edits)
         assert await feed_one(tap(7, lift)) == {(group, 177)}
         assert "уже не в блоке" in answers[-1][0], "a double tap lifts nothing"
@@ -419,7 +420,7 @@ def test_blocked_lists_every_block_and_unblock_lifts_one():
         for key in ("telegram:4243", "reddit:cmdspam", "hn:twin", "reddit:twin"):
             assert f"<code>{key}</code>" in text, key
         assert "A &amp; B" in text and "(4)" in text, "escaped, and counted"
-        assert text.count("Заблокировал(а) 7") == 1, "who blocked is said once per group"
+        assert text.count("Блок от 7") == 1, "who blocked is said once per group"
 
         def unblock(arg: str) -> str:
             m = Msg()
@@ -429,11 +430,11 @@ def test_blocked_lists_every_block_and_unblock_lifts_one():
         assert "Использование" in unblock("") and "&lt;" in unblock("")
         assert "не в блоке" in unblock("nobody")
         assert "несколько" in unblock("twin"), "a name two platforms share needs the key"
-        assert "Разблокирован" in unblock("hn:twin") and store.blocked("hn:twin") is None
-        assert "Разблокирован" in unblock("twin"), "and once it is one, the name does"
-        assert "Разблокирован" in unblock("CMDSPAM") and store.blocked("telegram:4243") is None, \
+        assert "Блок снят" in unblock("hn:twin") and store.blocked("hn:twin") is None
+        assert "Блок снят" in unblock("twin"), "and once it is one, the name does"
+        assert "Блок снят" in unblock("CMDSPAM") and store.blocked("telegram:4243") is None, \
             "by the name, with or without @, whatever its case"
-        assert "Разблокирован" in unblock("u/cmdspam") and store.blocked("reddit:cmdspam") is None
+        assert "Блок снят" in unblock("u/cmdspam") and store.blocked("reddit:cmdspam") is None
         assert store.list_blocked() == []
     finally:
         for key in ("telegram:4243", "reddit:cmdspam", "hn:twin", "reddit:twin"):
@@ -554,7 +555,7 @@ def test_block_command_finds_an_author_with_no_card():
         assert store.blocked("reddit:cmdtrainer")["name"] == "u/CmdTrainer"
         assert redrawn == [card], \
             "an admin's card of theirs still on disk says so, as the button's would"
-        assert "уже в блоке — заблокировал(а) Admin &amp; Co" in text
+        assert "уже в блоке — блок от Admin &amp; Co" in text
         assert balanced(text)
         text = block("@CmdFlooder telegram:55501")
         assert text.count("<code>telegram:55501</code>") == 1, "one author, one line"
@@ -564,10 +565,10 @@ def test_block_command_finds_an_author_with_no_card():
             asyncio.run(bot.cmd_unblock(m, args(arg)))
             return m.replies[0]
 
-        assert "Разблокирован" in unblock("CmdTrainer") \
+        assert "Блок снят" in unblock("CmdTrainer") \
             and store.blocked("reddit:cmdtrainer") is None, \
             "/unblock takes back by the id what /block blocked by it"
-        assert "Разблокирован" in unblock("@CmdFlooder") and store.blocked("telegram:55501") is None
+        assert "Блок снят" in unblock("@CmdFlooder") and store.blocked("telegram:55501") is None
 
         saved_days, cfg.journal_days = cfg.journal_days, 0
         try:

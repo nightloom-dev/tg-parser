@@ -266,7 +266,7 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
         "Globex", "GB", {"dev": ["automation"]}), role
     shown = bot.render(role, ["https://www.linkedin.com/jobs/view/4610000002/"])
     assert shown.startswith("<b>Разработчик в штат") and "\n💼 Вакансия" in shown, shown
-    assert texts.TITLE_ONLY_VACANCY in shown and guessed not in shown, shown
+    assert texts.TITLE_ONLY in shown and guessed not in shown, shown
     assert "<blockquote" not in shown, "the listing is not quoted: the card says all of it"
 
     card = json.loads(store.get_order(contract["order_id"])["payload"])
@@ -274,7 +274,7 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
     assert card["description"] == listings[2].text, \
         "what the card quotes is the listing, not the guess"
     shown = bot.render(card, ["https://www.linkedin.com/jobs/view/4610000003/"])
-    assert texts.TITLE_ONLY_ORDER in shown and guessed not in shown, shown
+    assert texts.TITLE_ONLY in shown and guessed not in shown, shown
     assert "<blockquote" not in shown, "the listing is not quoted: the card says all of it"
     assert shown.startswith("<b>n8n-разработчик на контракт</b>"), shown
     kept = json.loads(store.get_order(other["order_id"])["payload"])

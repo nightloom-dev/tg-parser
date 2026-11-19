@@ -284,9 +284,31 @@ database of its own: a new user's setup by the longest path and the shortest,
 the odd turns (a tap with nothing chosen, an old button, a command before
 setup), every part of `/settings`, the commands, a card of every kind and its
 buttons, `/me`, and what the owner reads about the users. Everything shown —
-a message, its buttons row by row, the answer to a tap — is one `Shot`, and
-the checks read the list, so a rule holds for a screen nobody wrote a check
-for. A new screen or command is added to the walk.
+a message, its buttons row by row and where the links lead, the answer to a
+tap and whether it was a window, whose chat it was and the state their feed
+was in — is one `Shot`, and the checks read the list, so a rule holds for a
+screen nobody wrote a check for. A new screen or command is added to the
+walk. The rules it holds every screen to:
+
+* a message is balanced HTML within Telegram's limit, a button's data within
+  64 bytes, and a label fits its row — 16 characters two to a row, 10 three
+  to a row (`ROOM`);
+* no answer in a DM is a dead end: a keyboard under each, the setup for
+  whoever has no feed, the settings and the feed's switch for whoever has;
+* the feed's state reads the same on every screen — said first when it is
+  off, a stop over a pause, and the switch pointing the other way;
+* the setup is «Шаг N из 3» whatever is chosen and seven taps at its
+  shortest; a filter is left by one button;
+* a tap that leaves the screen as it was says why; a toast is one line
+  without a full stop, a window a sentence;
+* a card reads the same way whatever the post: title, section and pay, one
+  line with the place and the time with its zone, the button opening the
+  copy anybody can, a closed chat said to be one, no link named by a number;
+* the words: what the bot never writes (`NEVER`), «$1 000» and «11%», a
+  refusal naming the command that helps — over the walk and over every
+  string of `texts.py`, so the words the walk does not reach are held too;
+* the owner's numbers add up: the setup's stops and the finished make the
+  new users, and a share is said only of `MIN_BASE`.
 
 ```bash
 uv run python scripts/screens.py -o screens.md   # the same walk, written out to read

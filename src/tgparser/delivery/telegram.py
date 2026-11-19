@@ -211,10 +211,9 @@ REJECT_LABELS = {
 # Past this many the stack line says how many more: the card is for deciding,
 # the whole list is in the text.
 STACK_SHOWN = 5
-# Links to the copies of a post a card numbers; past them, how many more. A
-# bot's burst of two hundred is a line no one reads, and pushes the post's
-# own words off the card.
-REPOSTS_SHOWN = 10
+# A card's title past this is cut at a word: it is the line a notification
+# shows, and three lines of bold push the pay off a phone's first screen.
+TITLE_CHARS = 70
 # The longest label two buttons sharing a row show uncut on a phone, each in
 # half its width.
 HALF_ROW = 16
@@ -233,13 +232,24 @@ NO_QUOTE = "в тексте не нашлось конкретной задач�
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
+def _written_title(payload: dict) -> str:
+    """The title stage 2 wrote — `role` is what it wrote before it named the
+    task — or nothing."""
+    return " ".join(str(payload.get("title") or payload.get("role") or "").split())
+
+
 def _title(payload: dict) -> str:
-    """What the order is. `role` is what stage 2 wrote before it named the task.
+    """What the order is, in TITLE_CHARS at most, cut at a word with «…»; the
+    section's name when stage 2 wrote none.
 
     Capped: it opens the card inside a <b>, and a title long enough for _clip to
     cut would leave that tag open — Telegram then takes nothing at all."""
-    return str(payload.get("title") or payload.get("role")
-               or texts.UNTITLED.get(facts.section(payload), texts.UNTITLED["order"]))[:200]
+    title = _written_title(payload)
+    if not title:
+        return texts.UNTITLED.get(facts.section(payload), texts.UNTITLED["order"])
+    if len(title) > TITLE_CHARS:
+        title = title[:TITLE_CHARS].rsplit(" ", 1)[0].rstrip(",;:—-.") + "…"
+    return title
 
 
 def _units(text: str) -> int:
@@ -248,27 +258,45 @@ def _units(text: str) -> int:
 
 
 def _tags(payload: dict) -> str:
-    """«📝 Заказ · 💻 Разработка: Боты»: the section, then each niche the post
-    is in, with its sub-niches when stage 2 could tell them."""
-    section = texts.CARD_SECTIONS[facts.section(payload)]
-    return " · ".join(p for p in (section, html.escape(niches.tags(payload.get("niches")))) if p)
+    """«💻 Разработка: Боты»: each niche the post is in, with its sub-niches
+    when stage 2 could tell them."""
+    return html.escape(niches.tags(payload.get("niches")))
+
+
+# What a rate is paid per when a month of it is not what is written: the
+# filters hold a month of it against the threshold (facts.PER_MONTH), and a
+# card that says «$20/час» past «от $300» has to say why it came.
+_RATES = ("hour", "day", "week", "year")
 
 
 def _pay(payload: dict) -> str:
-    """The budget or salary as written, and what it comes to in dollars when
-    it is in another currency: «50 000 ₽ (≈ $550)». The dollars are per the
-    unit written, not the month the filter reads a rate as (facts.PER_MONTH).
-    Empty for a vacancy that names no salary: its card has nothing to say of
-    it, where an order's says the budget is not named."""
+    """The budget or salary as written, under the section's icon, and what
+    the filters read it as when that is not what is written: the dollars of
+    another currency — «50 000 ₽ (≈ $550)» — and the month of a rate —
+    «$20/час (≈ $3 200/мес)». Empty for a vacancy that names no salary: its
+    card has nothing to say of it, where an order's says the budget is not
+    named."""
+    section = facts.section(payload)
     budget = payload.get("budget")
     if not budget:
-        return "" if facts.section(payload) == "vacancy" else texts.NO_BUDGET
-    line = f"💰 {html.escape(str(budget))}"
+        return "" if section == "vacancy" else texts.NO_BUDGET
+    line = f"{texts.PAY_ICONS[section]} {html.escape(str(budget))}"
     usd, per = payload.get("budget_usd"), payload.get("budget_per")
-    if isinstance(usd, int | float) and payload.get("currency") not in (None, "USD"):
-        each = round(usd / facts.PER_MONTH.get(per or "project", 1.0))
-        line += f" (≈ ${each:,})".replace(",", " ")
+    if not isinstance(usd, int | float) or isinstance(usd, bool) or usd <= 0:
+        return line
+    if per in _RATES:
+        line += f" ({texts.per_month(round(usd))})"
+    elif payload.get("currency") not in (None, "USD"):
+        line += f" (≈ {texts.money(round(usd))})"
     return line
+
+
+def _what(payload: dict) -> str:
+    """The card's second line, the one a reader decides on: «📝 Заказ · 💰
+    $500». The section's word is left out under a title that is that word
+    already."""
+    section = texts.CARD_SECTIONS[facts.section(payload)] if _written_title(payload) else ""
+    return " · ".join(p for p in (section, _pay(payload)) if p)
 
 
 def _vacancy(payload: dict) -> str:
@@ -297,16 +325,18 @@ def _gist(text: str) -> str:
 
 
 def _where(payload: dict) -> str:
-    """«👽 Reddit · r/forhire · 🕐 29.09 20:28»: the platform, the feed and
-    when. A forum's letters are named by the forum: that they came by mail
+    """«👽 Reddit · r/forhire · 🕐 29.09 20:28 МСК»: the platform, the feed
+    and when, by the bot's clock and said so — the card is read in every
+    zone. A forum's letters are named by the forum: that they came by mail
     is nobody's business but the reader's. A LinkedIn alert's are named
     LinkedIn and no more: the feed's title is the owner's saved search, whose
     place («Remote», «European Union») can contradict the card's own."""
     source = str(payload.get("source") or "")
     platform = source.partition(":")[0]
     title = source_titles().get(source)
+    icon = PLATFORM_ICONS.get(platform, "🔗")
     if _place(payload) == texts.LINKEDIN:
-        title = "LinkedIn"
+        icon, title = texts.PLACES[texts.LINKEDIN]
     elif title:
         # A feed's title names its platform for the reports, where feeds of
         # every platform meet («HN · Who is hiring?»); here the line has just
@@ -314,9 +344,54 @@ def _where(payload: dict) -> str:
         title = title.removeprefix(TITLE_PREFIXES.get(platform, ""))
     named = [PLATFORM_NAMES.get(platform) if platform != "mail" or not title else None, title]
     parts = [html.escape(p) for p in named if p]
-    where = f"{PLATFORM_ICONS.get(platform, '🔗')} {' · '.join(parts)}" if parts else ""
+    where = f"{icon} {' · '.join(parts)}" if parts else ""
     at = _moment(payload.get("posted_at"))
-    return " · ".join(p for p in (where, f"🕐 {at}" if at else "") if p)
+    return " · ".join(p for p in (where, f"🕐 {at} {_zone()}" if at else "") if p)
+
+
+def _zone() -> str:
+    """The bot's clock as a card names it: «МСК», or «UTC+5» for any other
+    RECAP_TZ — an offset is read by everyone, a zone's letters by few."""
+    if config.tz().key == "Europe/Moscow":
+        return "МСК"
+    offset = datetime.now(config.tz()).utcoffset() or timedelta()
+    minutes = round(offset.total_seconds() / 60)
+    hours, rest = divmod(abs(minutes), 60)
+    return f"UTC{'+' if minutes >= 0 else '−'}{hours}" + (f":{rest:02d}" if rest else "")
+
+
+# A link into a chat with no public name: it opens only for its members.
+_PRIVATE = "https://t.me/c/"
+
+
+def _web(link: str) -> bool:
+    return link.startswith(("https://", "http://"))
+
+
+def _open_link(links: list[str]) -> str:
+    """The link «Открыть пост» opens: the first copy anyone can open, and
+    only when every copy is in a closed chat, the first of those. Nothing
+    when there is no web link: Telegram refuses a whole message over one
+    button URL it does not like."""
+    web = [u for u in links if _web(u)]
+    return next((u for u in web if not u.startswith(_PRIVATE)), web[0] if web else "")
+
+
+def _link_name(link: str) -> str:
+    """A copy of the post, named by where it is: «@chat», «r/forhire», «HN»,
+    «закрытый чат», or the site."""
+    host, _, path = link.partition("://")[2].partition("/")
+    host = host.removeprefix("www.").lower()
+    first = path.split("/")
+    if link.startswith(_PRIVATE):
+        return texts.PRIVATE_CHAT
+    if host == "t.me" and first[0]:
+        return "@" + first[0]
+    if host.endswith("reddit.com") and len(first) > 1 and first[0] == "r":
+        return f"r/{first[1]}"
+    if host == "news.ycombinator.com":
+        return "HN"
+    return host or link
 
 
 def _place(payload: dict) -> str:
@@ -363,7 +438,7 @@ def _banned(ban: dict | None) -> str:
     empty with no block."""
     if not ban:
         return ""
-    line = f"🚫 Автор в блоке: заблокировал(а) {html.escape(str(ban.get('by_name') or 'админ'))}"
+    line = f"🚫 Автор в блоке: блок от {html.escape(str(ban.get('by_name') or 'админ'))}"
     return line + (f" · {at}" if (at := _moment(ban.get("at"))) else "")
 
 
@@ -397,16 +472,17 @@ def render(
     payload: dict, links: list[str], text: str | None = None, *, admin: bool = False,
     ban: dict | None = None, notes: Iterable[str] = (),
 ) -> str:
-    """The card, in Russian HTML within Telegram's limit: what, how much,
-    which niche, where — and the post's own words (`text`, orders.text)
-    folded at the bottom, cut to fit. The post itself is a button: _keyboard.
+    """The card, in Russian HTML within Telegram's limit: what, then the
+    section and how much — the two lines a notification shows — a vacancy's
+    company, format and place, which niche, what is needed, where it is
+    from — and the post's own words (`text`, orders.text) folded at the
+    bottom, cut to fit. The post itself is a button: _keyboard.
 
     `admin` draws what only an admin's card says: why a card nobody else got
     was held back, and `ban`, store.blocked() of its author. `notes` are
     escaped HTML lines /last adds under the tags."""
     e = lambda v: html.escape(str(v))  # noqa: E731
-    vacancy = facts.section(payload) == "vacancy"
-    head = [f"<b>{e(_title(payload))}</b>", _tags(payload)]
+    head = [f"<b>{e(_title(payload))}</b>", _what(payload), _vacancy(payload), _tags(payload)]
     if payload.get("tier") == "b":
         # Only /last draws a doubtful card (match.UNSENT_TIERS): it says why
         # the admin is seeing what nobody else was sent.
@@ -417,10 +493,10 @@ def render(
         head.append(f"🙈 <i>Не доставлено: {e(hidden)}</i>")
     if admin and not match.niches_of(payload):
         head.append("🧩 <i>Без ниши — никому не уходит</i>")
-    head += [*notes, _vacancy(payload), _pay(payload)]
+    head += notes
     body = []
     if payload.get("title_only"):
-        body.append(texts.TITLE_ONLY_VACANCY if vacancy else texts.TITLE_ONLY_ORDER)
+        body.append(texts.TITLE_ONLY)
     elif desc := str(payload.get("description") or "").strip():
         body.append(e(_gist(desc)))
     if stack := payload.get("stack"):
@@ -428,15 +504,31 @@ def render(
         body.append(f"🛠 {e(', '.join(map(str, stack[:STACK_SHOWN])))}{more}")
     if flags := payload.get("red_flags"):
         body.append("⚠️ " + e(" · ".join(map(str, flags))))
-    foot = [f"👤 {e(client)}" if (client := payload.get("client")) else "", _where(payload)]
+    # Who posted it — unless that is the company the line above has named.
+    client = str(payload.get("client") or "").strip()
+    if client.casefold() == str(payload.get("company") or "").strip().casefold():
+        client = ""
+    foot = [f"👤 {e(client)}" if client else "", _where(payload)]
+    opened = _open_link(links)
+    if opened.startswith(_PRIVATE):
+        foot.append(texts.PRIVATE_POST)
     # The marks before the links: _clip drops lines from the end, and a card
     # with a long run of reposts must lose links before it loses its block.
     if admin:
         foot.append(_banned(ban))
-    if len(links) > 1:
-        foot.append(texts.reposts(len(links) - 1, [
-            f'<a href="{e(u)}">{i}</a>'
-            for i, u in enumerate(links[1:1 + REPOSTS_SHOWN], start=1)]))
+    others = [u for u in links if u != opened]
+    if others:
+        # Two copies in one place are «@chat» and «@chat 2»: a name each.
+        met: Counter[str] = Counter()
+
+        def named(link: str) -> str:
+            name = _link_name(link)
+            met[name] += 1
+            return name if met[name] == 1 else f"{name} {met[name]}"
+
+        foot.append(texts.reposts(len(others), [
+            f'<a href="{e(u)}">{e(named(u))}</a>'
+            for u in others[:texts.REPOSTS_SHOWN] if _web(u)]))
     # A blank line between the blocks, carried by the block's first line rather
     # than a line of its own: _clip drops whole lines, and a gap must go with them.
     lines: list[str] = []
@@ -549,11 +641,10 @@ def _keyboard(
     author — the two marks get a row of their own under the post, since three
     buttons to a row would cut the labels short; so do two that would not fit.
 
-    Telegram refuses a whole message over one button URL it does not like, so
-    only a web link becomes one."""
+    The link is the copy anyone can open, when there is one (_open_link)."""
     row = []
-    if links and links[0].startswith(("https://", "http://")):
-        row.append(InlineKeyboardButton(text=texts.POST_BUTTON, url=links[0]))
+    if opened := _open_link(links):
+        row.append(InlineKeyboardButton(text=texts.POST_BUTTON, url=opened))
     rows = [row] if row else []
     if order_id:
         after = [InlineKeyboardButton(
@@ -877,7 +968,7 @@ def product_numbers(first_day: str, last_day: str, data: dict[str, dict[str, int
         "cards": store.all_user_numbers(first_day, last_day),
         "spread": store.card_spread(first_day, last_day),
         "flooded": store.flooded(first_day, last_day, FLOOD_PER_DAY),
-        "quiet": len(store.quiet_users(*_quiet_days(first_day, last_day))),
+        "quiet": len(store.quiet_users(*_quiet_days(last_day))),
         "lag": store.lag_stats(first_day, last_day),
         "commands": store.command_stats(first_day, last_day),
         "delivery": store.delivery_stats(first_day, last_day),
@@ -893,25 +984,28 @@ FLOOD_PER_DAY = 50
 QUIET_DAYS = 7
 
 
-def _quiet_days(first_day: str, last_day: str) -> tuple[str, str]:
-    """The days a quiet feed is looked for over: the report's own, or the
-    last QUIET_DAYS of them when it covers fewer."""
+def _quiet_days(last_day: str) -> tuple[str, str]:
+    """The days a quiet feed is looked for over: the last QUIET_DAYS up to
+    the report's last, whatever the report covers — the same week /users
+    тихие lists, so the count and the list are of the same people."""
     week = (datetime.strptime(last_day, "%Y-%m-%d")
             - timedelta(days=QUIET_DAYS - 1)).strftime("%Y-%m-%d")
-    return min(first_day, week), last_day
+    return week, last_day
 
 
 def _funnel(reached: list[int]) -> str:
-    """«/start 40 → разделы 35 → ниши 30 → готово 22 (55 %)»: of those who
-    joined, how many got as far as each step of the setup. A step nobody
-    dropped out before is left out — it says the number before it again —
-    but the last, which is the point."""
+    """«закончили 22 из 40 (55%) · остановились на шаге: /start 5 · ниши 8 ·
+    сводка 5»: of those who joined, how many finished the setup, and for the
+    rest the furthest step each saw — the step /user names for that person.
+    `reached[i]` is how many got at least as far as step i, so those who
+    stopped at it are the ones the next step is short of."""
     names = texts.SETUP_STEPS
-    parts = [f"{names[0]} {reached[0]}"]
-    for i in range(1, len(reached)):
-        if reached[i] != reached[i - 1] or i == len(reached) - 1:
-            parts.append(f"{names[i]} {reached[i]}")
-    return " → ".join(parts) + f" ({_share(reached[-1], reached[0])})"
+    done, new = reached[-1], reached[0]
+    share = f" ({found})" if (found := _share(done, new)) != NO_SHARE else ""
+    stops = [f"{names[i]} {reached[i] - reached[i + 1]}"
+             for i in range(len(reached) - 1) if reached[i] > reached[i + 1]]
+    return (f"закончили {done} из {new}{share}"
+            + (" · остановились на шаге: " + " · ".join(stops) if stops else ""))
 
 
 # The speeds the product block says a place's cards by: within five minutes,
@@ -933,73 +1027,104 @@ def _lag_table(lag: dict[str, dict[str, int]]) -> InputRichBlockTable:
               for i, name in enumerate(("Скорость", "Карточек", *(c for c, _ in LAG_COLUMNS)))]]
     for name, buckets in [("Все", dict(total)), *known, *other]:
         cards = sum(buckets.values())
+        within = [sum(buckets.get(b, 0) for b in upto) for _, upto in LAG_COLUMNS]
+        # Too few cards for a share: how many of them, which a share of three
+        # would only dress up.
         cells.append([_cell(name, first=True), _cell(str(cards)), *(
-            _cell(_share(sum(buckets.get(b, 0) for b in upto), cards))
-            for _, upto in LAG_COLUMNS)])
+            _cell(found if (found := _share(n, cards)) != NO_SHARE else str(n))
+            for n in within)])
     return InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True)
 
 
+# The fewest a share is taken of: under it one person moves the number by
+# five points or more, and it reads as a finding when it is one user's week.
+MIN_BASE = 20
+# In a share's place when there is none to say.
+NO_SHARE = "—"
+
+
 def _share(part: int, whole: int) -> str:
-    return f"{round(100 * part / whole)} %" if whole else "—"
+    """«55%» of at least MIN_BASE, when the part is no more than the whole —
+    marks are counted on the day of the tap and cards on the day they came,
+    so a day can hold more marks than cards — and «—» otherwise: the two
+    numbers stand beside it either way."""
+    if whole < MIN_BASE or part > whole:
+        return NO_SHARE
+    return f"{round(100 * part / whole)}%"
+
+
+def _of(part: int, whole: int) -> str:
+    """«3 (60%)» of enough, «3» of a few: a count with its share."""
+    return f"{part} ({found})" if (found := _share(part, whole)) != NO_SHARE else str(part)
 
 
 def render_product(header: str, product: dict) -> list:
     """The product block, the report's first message: how many users there
-    are, came and used the bot, and how many paused, stopped, blocked the bot
-    or came back over the period; the cards they got and marked «Отписал», in
-    all, by section and by niche, with the share marked; and the messages
-    the outbox gave up on or dropped."""
+    are and came; whose feed is on now; who was sent a card, came to the bot
+    themselves and pressed «Отписал» over the period; how many times anyone
+    paused, stopped, blocked the bot or came back; how far the new ones got
+    through the setup; the cards and the marks, in all, by section and by
+    niche, with the share marked; how the cards were shared out; how fast
+    they came; and the messages the outbox gave up on or dropped."""
     u, numbers = product["users"], product["cards"]
+    reached = product.get("funnel") if u["new"] else None
     blocks: list = [InputRichBlockSectionHeading(text=f"Пользователи · {header}", size=2)]
     blocks.append(InputRichBlockParagraph(text=[
         RichTextBold(text="Пользователи: "),
         f"всего {u['total']} · новых {u['new']}"
-        + (f" (настроили {u['new_set_up']})" if u["new"] else "")
-        + f" · активных {u['active']} · получали карточки {u['got_cards']}",
+        # Said by the funnel under it, when there is one.
+        + (f" (настроили {u['new_set_up']})" if u["new"] and not reached else ""),
     ]))
-    now = [f"получают карточки {u['gets_cards']}"] + [
+    now = [f"лента включена у {u['gets_cards']}"] + [
         f"{label} {u[key]}" for key, label in texts.USER_STATES if u.get(key)]
     blocks.append(InputRichBlockParagraph(text=[RichTextBold(text="Сейчас: "), " · ".join(now)]))
-    moves = product.get("moves", {})
+    marked = u.get("marked", 0)
     blocks.append(InputRichBlockParagraph(text=[
         RichTextBold(text="За период: "),
+        f"карточка пришла {u['got_cards']} · сами заходили {u.get('used', 0)} · "
+        f"отмечали «Отписал» {marked}"]))
+    moves = product.get("moves", {})
+    blocks.append(InputRichBlockParagraph(text=[
+        RichTextBold(text="Уходы и возвраты, раз: "),
         " · ".join(f"{label} {moves.get(key, 0)}" for key, label in texts.USER_MOVES)]))
-    if u["new"] and (reached := product.get("funnel")):
+    if reached:
         blocks.append(InputRichBlockParagraph(text=[
             RichTextBold(text="Настройка новых: "), _funnel(reached)]))
-    if commands := product.get("commands"):
-        names = [name for name, _ in PUBLIC_COMMANDS]
-        blocks.append(InputRichBlockParagraph(text=[
-            RichTextBold(text="Команды: "),
-            " · ".join(f"/{name} {commands[name]}" for name in names if commands.get(name))]))
 
     rows = [("Всего", "")] + [
         (f"{icon} {name}", f":{key}") for key, (icon, name, _) in texts.SECTIONS.items()
     ] + [(f"{n.icon} {n.label}", f":niche:{n.key}") for n in niches.CATALOG]
     cells = [[_cell(name, first=i == 0, header=True)
-              for i, name in enumerate(("Карточки", "Получено", "Отписал", "Доля"))]]
+              for i, name in enumerate(("Карточки", "Доставлено", "Отписал", "Доля"))]]
     for name, suffix in rows:
-        got, marked = numbers.get(f"cards{suffix}", 0), numbers.get(f"pitched{suffix}", 0)
-        if suffix and not (got or marked):
+        got, pitched = numbers.get(f"cards{suffix}", 0), numbers.get(f"pitched{suffix}", 0)
+        if suffix and not (got or pitched):
             continue
-        cells.append([_cell(name, first=True), _cell(str(got)), _cell(str(marked)),
-                      _cell(_share(marked, got))])
+        cells.append([_cell(name, first=True), _cell(str(got)), _cell(str(pitched)),
+                      _cell(_share(pitched, got))])
     if numbers.get("cards") or numbers.get("pitched"):
         blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
     else:
         blocks.append(InputRichBlockParagraph(text="Карточек за период не было."))
     each = []
     if spread := product.get("spread"):
-        each.append(f"медиана {round(median(spread))}, максимум {max(spread)}")
+        # A median of three is two of them: the few are said as they are.
+        each.append(" · ".join(map(str, spread)) if len(spread) < SPREAD_LISTED
+                    else f"медиана {round(median(spread))}, максимум {max(spread)}")
+        each.append(f"от {FLOOD_PER_DAY} в день: {product.get('flooded', 0)}")
     if u["gets_cards"] and "quiet" in product:
-        each.append(f"тихих {product['quiet']}")
-    if product.get("flooded"):
-        each.append(f"от {FLOOD_PER_DAY} в день получали {product['flooded']}")
+        each.append(f"без карточек {QUIET_DAYS} дн.: {product['quiet']}")
     if each:
         blocks.append(InputRichBlockParagraph(text=[
-            RichTextBold(text="На пользователя: "), " · ".join(each)]))
+            RichTextBold(text=f"Карточек на получавшего ({len(spread)} чел.): " if spread
+                         else "Лента: "), " · ".join(each)]))
     if lag := product.get("lag"):
         blocks.append(_lag_table(lag))
+    if commands := product.get("commands"):
+        names = [name for name, _ in PUBLIC_COMMANDS]
+        blocks.append(InputRichBlockParagraph(text=[
+            RichTextBold(text="Команды: "),
+            " · ".join(f"/{name} {commands[name]}" for name in names if commands.get(name))]))
 
     lost, skipped = product["delivery"].get("delivery:lost", 0), \
         product["delivery"].get("delivery:skipped", 0)
@@ -1017,51 +1142,57 @@ def render_product(header: str, product: dict) -> list:
              "заблокировал его"),
         ]))
     blocks.append(InputRichBlockFooter(
-        text="Активные — получили карточку или пользовались ботом. «Отписал» — сколько раз "
-        "нажали за эти дни, доля — от карточек за эти же дни. Карточка считается в нишах "
-        "получателя, так что по нишам сумма бывает больше."
-        + (f" Тихие — лента включена не меньше {QUIET_DAYS} дн., и ни одной карточки: "
+        text="«Сами заходили» — писали боту или нажимали кнопку. Доля — отметки «Отписал» за "
+        f"эти дни к карточкам за эти же дни, от {MIN_BASE} карточек. По нишам сумма больше "
+        "итога: карточка идёт в каждую нишу получателя."
+        + (f" Без карточек {QUIET_DAYS} дн. — с нами дольше недели, лента сейчас включена: "
            "/users тихие." if product.get("quiet") else "")
-        + (" Скорость — от публикации поста до карточки у получателя."
-           if product.get("lag") else "")
+        + (" Скорость — от публикации поста до карточки, без первых карточек после "
+           "настройки." if product.get("lag") else "")
         + " Удержание по неделям — /stats когорты."
     ))
     return blocks
 
 
+# Up to how many users the cards each was sent are listed one by one, where
+# a median and a maximum would be the same two or three numbers again.
+SPREAD_LISTED = 5
 # How many weeks of joining /stats когорты goes back.
 COHORT_WEEKS = 8
 
 
 def render_cohorts(rows: list[dict]) -> list:
     """/stats когорты: the users by the week they joined — how many came, set
-    up, were still there a week and a month later, and get cards now."""
+    up, came back themselves a week and a month later, and have the feed on
+    now."""
     blocks: list = [InputRichBlockSectionHeading(text="Удержание по неделям прихода", size=2)]
     if not any(row["joined"] for row in rows):
         blocks.append(InputRichBlockParagraph(
             text=f"За {len(rows)} нед. никто не пришёл."))
         return blocks
 
-    def kept(row: dict, key: str) -> str:
-        return "—" if row[key] is None else f"{row[key]} ({_share(row[key], row['joined'])})"
+    def back(row: dict, key: str) -> str:
+        return "—" if row[key] is None else _of(row[key], row["joined"])
 
     cells = [[_cell(name, first=i == 0, header=True) for i, name in enumerate(
-        ("Пришли", "Всего", "Настроили", "2-я нед.", "5-я нед.", "Сейчас"))]]
+        ("Неделя", "Пришло", "Настроили", "Заходили, 2-я нед.", "Заходили, 5-я нед.",
+         "Лента вкл."))]]
     for row in rows:
         if not row["joined"]:
             continue
         cells.append([
-            _cell(f"{_day(row['first'])}–{_day(row['last'])}", first=True),
-            _cell(str(row["joined"])),
-            _cell(f"{row['set_up']} ({_share(row['set_up'], row['joined'])})"),
-            _cell(kept(row, "week2")), _cell(kept(row, "week5")),
-            _cell(f"{row['now']} ({_share(row['now'], row['joined'])})")])
+            _cell(f"{_day(row['first'])}–{_day(row['last'])}" + (" (идёт)" if row["open"] else ""),
+                  first=True),
+            _cell(str(row["joined"])), _cell(_of(row["set_up"], row["joined"])),
+            _cell(back(row, "week2")), _cell(back(row, "week5")),
+            _cell(_of(row["now"], row["joined"]))])
     blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
     blocks.append(InputRichBlockFooter(
-        text="Неделя — семь дней, последняя кончается сегодня. «2-я нед.» и «5-я нед.» — "
-        "кто получил карточку или пользовался ботом на 8–14-й и 29–35-й день после своего "
-        "/start; «—» — эти дни ещё не прошли. «Сейчас» — кто получает карточки сегодня. "
-        "Доли — от пришедших."))
+        text="Неделя — с понедельника по воскресенье. «Заходили» — писали боту или нажимали "
+        "кнопку, в том числе «Отписал», на 8–14-й и 29–35-й день (день /start — первый); "
+        "«—» — эти дни ещё не прошли. Переход по ссылке из карточки бот не видит, так что "
+        "настоящее удержание — между «заходили» и «лента вкл.». Доли — от пришедших, от "
+        f"{MIN_BASE} человек."))
     return blocks
 
 
@@ -1142,9 +1273,9 @@ def llm_usage(counters: dict[str, int]) -> tuple[list[tuple[str, int, str]], str
     ]
     summary = f"всего {total}"
     if reserve := counters.get("llm-reserve", 0):
-        # "0 %" read as "the reserve took nothing" while it was paid for.
+        # "0%" read as "the reserve took nothing" while it was paid for.
         share = round(100 * reserve / total)
-        summary += f" · резерв {reserve} ({share or '<1'} %)"
+        summary += f" · резерв {reserve} ({share or '<1'}%)"
     return rows, summary
 
 
@@ -1606,20 +1737,35 @@ async def outbox_loop() -> None:
 async def _sample(user: users.User) -> None:
     """What a user who has just set up sees first (account.after_setup): the
     newest SAMPLE_SIZE posts of the last SAMPLE_HOURS that match them, oldest
-    first, under one line — or a line saying there were none. Through the
-    outbox, like any card: one batch of their own, so it takes turns with the
-    orders coming in, the line first. A post they have or are owed already is
+    first, under one message that says how many there were in all and what
+    a card's buttons are for — or one saying there were none, with how many
+    their own filters hid and the way to the settings. Through the outbox,
+    like any card: one batch of their own, so it takes turns with the orders
+    coming in, the message first. A post they have or are owed already is
     left out."""
     since = time.time() - texts.SAMPLE_HOURS * 3600
-    fits = [row["id"] for row in store.orders_since(since)
-            if match.wants(user, json.loads(row["payload"])) and not store.owed(row["id"], user.id)]
+    fits, hidden = [], 0
+    for row in store.orders_since(since):
+        payload = json.loads(row["payload"])
+        if not match.deliverable(payload):
+            continue
+        reason = match.why_not(user.settings, payload, user.allows)
+        if reason in match.FILTERS:
+            hidden += 1
+        elif reason is None and not store.owed(row["id"], user.id):
+            fits.append(row["id"])
     chosen = fits[-texts.SAMPLE_SIZE:]
-    head = texts.sample_head(len(chosen)) if chosen else texts.SAMPLE_NONE
     if cfg.dry_run:
         log.info("[dry-run] would send %s after setup: %s", user.id, chosen or "nothing")
         return
     batch = f"sample:{user.id}"
-    store.outbox_add([user.id], batch=batch, body={"text": head})
+    if chosen:
+        body: dict = {"text": texts.sample_head(len(chosen), len(fits))}
+    else:
+        body = {"text": texts.sample_none(hidden)}
+        if buttons := account.shortcuts(user):
+            body["markup"] = buttons.model_dump(mode="json", exclude_none=True)
+    store.outbox_add([user.id], batch=batch, body=body)
     for order_id in chosen:
         store.outbox_add([user.id], batch=batch, order_id=order_id)
     _poke()
@@ -1627,6 +1773,7 @@ async def _sample(user: users.User) -> None:
 
 
 account.after_setup = _sample
+account.support_contact = support_contact
 
 
 # The day the admins were last told cards have nowhere to go. In memory: a
@@ -1826,10 +1973,10 @@ async def cb_ban(q: CallbackQuery) -> None:
                                     "by_name": who.full_name[:64], "at": store.now(),
                                     "order_id": order_id})
         answer = (f"{shown} в блоке: посты автора больше не читаются. "
-                  "Нажал(а) по ошибке — «Разблокировать».")
+                  "Если по ошибке — «Разблокировать».")
     elif not wanted and ban is not None:
         changed = store.block(key, None)
-        answer = f"{shown} разблокирован(а): посты снова читаются."
+        answer = f"Блок с {shown} снят: посты снова читаются."
     elif ban is None:
         changed, answer = False, "Автор уже не в блоке — карточка обновлена."
     else:
@@ -2659,7 +2806,7 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
             f"<code>{html.escape(a['key'])}</code>"
         if ban := store.blocked(a["key"]):
             by = html.escape(ban["by_name"] or str(ban["by"]))
-            line = f"{shown}: уже в блоке — заблокировал(а) {by}"
+            line = f"{shown}: уже в блоке — блок от {by}"
             lines.append(line + (f" · {at}" if (at := _moment(ban["at"])) else ""))
             continue
         name = a["name"][:200] if a["name"] else None
@@ -2695,7 +2842,7 @@ async def cmd_blocked(m: Message) -> None:
         groups.setdefault(r["by_name"] or str(r["by"]), []).append(r)
     out = [f"<h3>🚫 Заблокированные авторы ({len(rows)})</h3>"]
     for by, blocked in groups.items():
-        out.append(f"<h4>Заблокировал(а) {html.escape(by)}</h4>")
+        out.append(f"<h4>Блок от {html.escape(by)}</h4>")
         out.append(_ul(
             f"<b>{html.escape(r['name'] or r['author'])}</b>"
             + (f" · {at}" if (at := _moment(r["at"])) else "")
@@ -2739,7 +2886,7 @@ async def cmd_unblock(m: Message, command: CommandObject) -> None:
     key = hits[0]["author"]
     store.block(key, None)
     log.info("unblocked %s by %s", key, m.from_user.id if m.from_user else "?")
-    await m.answer(f"Разблокирован(а): {html.escape(hits[0]['name'] or key)}. Посты снова читаются.")
+    await m.answer(f"Блок снят: {html.escape(hits[0]['name'] or key)}. Посты снова читаются.")
     await _redraw_author(key)
 
 
@@ -2890,6 +3037,14 @@ async def cmd_user(m: Message, command: CommandObject) -> None:
         return
     spans, kept = account.own_numbers(user)
     await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS))
+
+
+@dp.message(Command(re.compile(r"user_(\d+)")))
+async def cmd_user_link(m: Message, command: CommandObject) -> None:
+    """`/user_<id>`: /user by a tap, the way /users and its lists write each
+    of their rows (texts.user_link)."""
+    await cmd_user(m, CommandObject(prefix="/", command="user",
+                                    args=command.regexp_match.group(1)))
 
 
 @dp.message(Command("ban"))

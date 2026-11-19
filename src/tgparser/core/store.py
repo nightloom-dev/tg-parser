@@ -850,9 +850,12 @@ def user_counts(first_day: str, last_day: str) -> dict[str, int]:
     `set_up`, `gets_cards` (as active_users), and each flag — `paused`,
     `stopped`, `unreachable`, `banned` — on its own, so one user can be in
     two. Over an inclusive range of days: `new`, who joined on one of them,
-    and `new_set_up`, those of them who have finished setup; `active`, who got
-    a card or used the bot on one of them (user_days `cards` or `used`), and
-    `got_cards`, who got a card."""
+    and `new_set_up`, those of them who have finished setup; `got_cards`, who
+    was sent a card on one of them; `used`, who wrote to the bot or tapped a
+    button themselves (user_days `used`) and is not banned — a card arriving
+    is not the user doing anything, and a banned user's taps are refused;
+    `marked`, who pressed «Отписал»; and `active`, who did either of the
+    first two."""
     start, end = day_span(first_day, last_day)
     row = _db.execute(
         "SELECT COUNT(*) total, TOTAL(set_up) set_up,"
@@ -862,11 +865,16 @@ def user_counts(first_day: str, last_day: str) -> dict[str, int]:
         " TOTAL(joined >= ? AND joined < ?) new,"
         " TOTAL(joined >= ? AND joined < ? AND set_up = 1) new_set_up FROM users",
         (start, end, start, end)).fetchone()
-    active, got = _db.execute(
-        "SELECT COUNT(DISTINCT user_id), COUNT(DISTINCT CASE WHEN kind = 'cards' THEN user_id END)"
-        " FROM user_days WHERE day BETWEEN ? AND ? AND kind IN ('cards', 'used') AND n > 0"
-        " AND user_id IN (SELECT user_id FROM users)", (first_day, last_day)).fetchone()
-    return {key: int(n) for key, n in dict(row).items()} | {"active": active, "got_cards": got}
+    active, got, used, marked = _db.execute(
+        "SELECT COUNT(DISTINCT CASE WHEN kind IN ('cards', 'used') THEN d.user_id END),"
+        " COUNT(DISTINCT CASE WHEN kind = 'cards' THEN d.user_id END),"
+        " COUNT(DISTINCT CASE WHEN kind = 'used' AND banned = 0 THEN d.user_id END),"
+        " COUNT(DISTINCT CASE WHEN kind = 'pitched' THEN d.user_id END)"
+        " FROM user_days d JOIN users u ON u.user_id = d.user_id"
+        " WHERE day BETWEEN ? AND ? AND kind IN ('cards', 'used', 'pitched') AND n > 0",
+        (first_day, last_day)).fetchone()
+    return {key: int(n) for key, n in dict(row).items()} | {
+        "active": active, "got_cards": got, "used": used, "marked": marked}
 
 
 def setup_funnel(first_day: str, last_day: str) -> list[int]:
@@ -901,8 +909,10 @@ def flooded(first_day: str, last_day: str, per_day: int) -> int:
 
 def quiet_users(first_day: str, last_day: str) -> list[users.User]:
     """The users who get cards now, were there before `first_day` began and
-    were sent none over the inclusive range: a feed that is on and silent,
-    which is settings too narrow for what is posted. The longest here first."""
+    were sent none over the inclusive range: a feed that is on and silent —
+    most often settings too narrow for what is posted. The flags are read as
+    they are now: a pause taken off yesterday is not remembered, and reads
+    the same. The longest here first."""
     start, _ = day_span(first_day, last_day)
     return [_user(r) for r in _db.execute(
         "SELECT * FROM users WHERE set_up = 1 AND reachable = 1 AND paused = 0"
@@ -928,20 +938,24 @@ def top_users(first_day: str, last_day: str, limit: int) -> list[tuple[users.Use
 
 def cohorts(weeks: int) -> list[dict]:
     """The users by the week they joined, the last `weeks` of them, oldest
-    first — a week is seven days ending today, so the newest is still filling.
-    For each: `first` and `last`, its days; `joined`; `set_up`; `now`, who get
-    cards today; and `week2` and `week5`, who were active — got a card or used
-    the bot (user_days) — on days 7–13 and 28–34 after their own first day,
-    None while those days are not all behind us."""
+    first. A week is a calendar one, Monday to Sunday, so a user stays in
+    their row from one reading to the next; the newest is the one going on
+    (`open`). For each: `first` and `last`, its days; `joined`; `set_up`;
+    `now`, whose feed is on today; and `week2` and `week5`, who came back
+    themselves — wrote or tapped (user_days `used`) — on days 7–13 and 28–34
+    after their own first day, None while those days are not all behind us.
+    A card arriving is not coming back: counted, the two would only repeat
+    whose feed was still on."""
     today = day()
+    monday = -datetime.strptime(today, "%Y-%m-%d").weekday()
     out = []
     for back in range(weeks - 1, -1, -1):
-        first, last = day(-(back * 7 + 6)), day(-back * 7)
+        first, last = day(monday - back * 7), day(monday - back * 7 + 6)
         start, end = day_span(first, last)
         people = _db.execute(
             "SELECT user_id, joined, set_up, reachable, paused, stopped, banned FROM users"
             " WHERE joined >= ? AND joined < ?", (start, end)).fetchall()
-        row = {"first": first, "last": last, "joined": len(people),
+        row = {"first": first, "last": last, "open": last >= today, "joined": len(people),
                "set_up": sum(r["set_up"] for r in people),
                "now": sum(1 for r in people if r["set_up"] and r["reachable"]
                           and not (r["paused"] or r["stopped"] or r["banned"]))}
@@ -957,7 +971,7 @@ def cohorts(weeks: int) -> list[dict]:
                         for n in (since, since + 6)]
                 kept += _db.execute(
                     "SELECT 1 FROM user_days WHERE user_id = ? AND day BETWEEN ? AND ?"
-                    " AND kind IN ('cards', 'used') AND n > 0 LIMIT 1",
+                    " AND kind = 'used' AND n > 0 LIMIT 1",
                     (r["user_id"], *days)).fetchone() is not None
             row[key] = kept
         out.append(row)

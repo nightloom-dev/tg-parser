@@ -569,11 +569,13 @@ approved as written; what the plan left open was decided as it recommended.
   job in another city is the plainest noise in a freelancer's feed. Stored as
   what is left out, like the countries, so a format the facts gain later is
   taken by everyone; a vacancy that names none passes; the last format cannot
-  be tapped off, since none at all is the section turned off.
+  be tapped off, since none at all is the section turned off. *The screen
+  was redrawn by the UX pass below; what is stored did not change.*
 - **Each is a screen of its own in the setup**, «Зарплата» and «Формат
   работы», after the budget and only with vacancies on, and a part of its own
   in `/settings`. — One question a screen; the setup is two taps longer for
   those who take vacancies, each answered already by its default.
+  *Reversed by the UX pass below: the filters left the setup.*
 - **Users set up before this keep their feed as it was**: the new settings
   default to any salary, shown without one, every format. No migration: the
   settings are one JSON column.
@@ -605,7 +607,7 @@ approved as written; what the plan left open was decided as it recommended.
   about users, and a counter cannot say which of its taps were the same
   person going back and forth. The filters are one step: which of them a
   user is asked depends on their sections, and four steps some never see
-  would read as four drops.
+  would read as four drops. *No step at all since the UX pass below.*
 - **Users from before the funnel read «/start N → готово M»**: one who has
   set up counts as through every step, and one who has not as having pressed
   /start only. — Nothing was written down of where they stopped.
@@ -622,6 +624,7 @@ approved as written; what the plan left open was decided as it recommended.
   user who came yesterday has not had a week, and a day without a card is a
   slow day. No message is sent to a quiet user: the owner sees who they are
   (`/users тихие`) and what their filters kept back (`/user`), and decides.
+  *Exactly seven days since the UX pass below.*
 - **Fifty cards a day is "flooded"** (`FLOOD_PER_DAY`), counted and shown
   only when someone was, with nothing held back at it. — A number to look at
   before any digest or daily cap is designed; picked by eye, to be moved once
@@ -629,9 +632,127 @@ approved as written; what the plan left open was decided as it recommended.
 - **Retention is by the week of joining, and "still there" is a card or a
   tap on days 8–14 and 29–35**, beside who gets cards now. — The flags say
   who has not left; the second week and the fifth say who came back, which a
-  user who muted the chat and never paused would otherwise pass for.
+  user who muted the chat and never paused would otherwise pass for. *A card
+  is no return since the UX pass below.*
 - **Only the users' own commands are counted** (`cmd:<name>`). — Whether
   anyone opens `/me` or `/help` is the question; the admins' commands are a
   handful of people, and free text is not a command.
 - **Global numbers stay with the admins.** A user sees their own in `/me`
   and nothing of anyone else's.
+
+## The UX pass: what the audits changed
+
+The last stage of the same plan. Every screen was walked through the real
+dispatcher (`tests/test_ux.py`, written out by `scripts/screens.py`) and the
+transcript read by five reviewers who had not written it — a new user, a
+returning one going through every command and state, a reader of cards, the
+owner reading the reports, a copy editor. What they found was fixed, and the
+rules behind the fixes became checks over the walk. What reverses a decision
+above says so; what was left to the owner is at the end.
+
+**Setup and settings**
+
+- **The filters are no questions of the setup.** Three questions — sections,
+  niches, sub-niches — and the summary, where each filter is a button and
+  already answered by its default. Reverses "each is a screen of its own in
+  the setup" above. — The longest path was eleven screens before the first
+  card and the shortest nine taps; a filter's default is "everything", so
+  the question was a tap to confirm what already held. It is seven taps now,
+  and the heading counts «Шаг N из 3» whatever is chosen: the total used to
+  change under the finger with every section tapped.
+- **The work format is chosen like a sub-niche**: «Любой формат» until one
+  is tapped, then only the ones marked; taking the last off is any again. —
+  It was the one screen where every mark was on and a tap took away, ending
+  in a refusal («Оставь хотя бы один формат»). Stored as before, as what is
+  left out.
+- **Two buttons that say what they do, «Без бюджета — присылать» and «… не
+  присылать»**, in place of a second question answered «Показывать» or «Не
+  показывать». — Under six thresholds nobody could tell what the two words
+  were about.
+- **Turning a section on or off says which filters came or left**, and a
+  set-up user's last section or niche is refused with what to do instead. —
+  The menu a user came back to was not the one they left, with no word why.
+- **A user who left the setup comes back to its summary**, under «Продолжим:
+  твой выбор сохранён», once the three questions are answered.
+
+**The feed's state**
+
+- **Whether the feed is on is said first, in the same words on every
+  screen, and a stop wins over a pause**: the menu's second line, `/me`, the
+  answer to free text. — A user who had paused and forgotten wrote «почему
+  ничего не приходит?» and was told the bot reads no messages.
+- **`/pause` holds the cards and nothing else; `/stop` holds everything, the
+  bot's news included** — said in each command's answer, in the menu and in
+  `/help`. `/pause` under `/stop` is refused.
+- **`/start` after `/stop` still leaves a pause from before in place** — the
+  owner's decision above, kept. What changed is that it is said: «Лента пока
+  на паузе», with the button that turns it on. `/resume` and that button
+  undo both.
+- **No answer is a dead end**: «⚙️ Настройки» under every answer to a set-up
+  user, «▶️ Включить ленту» above it when the feed is off, «🚀 Настроить
+  ленту» for whoever has no feed.
+- **A banned user is told whom to write to** (`SUPPORT_CONTACT`) in the DM,
+  and a tap gets a window instead of a line that is gone in a second.
+
+**The card**
+
+- **Title, then the section and the pay in one line, then the niches.** —
+  "How much" is what a card is opened for, and it was the fourth line.
+- **A rate says the month the filters compared** («$20/час (≈ $3 200/мес)»),
+  as another currency says its dollars. — A $20 order passing a $1 000
+  threshold looked like a filter that does not work.
+- **A salary is 💵 and a budget 💰 everywhere**: on the card, on the filter's
+  button, in the summary, in `/me`.
+- **The time names its zone** («МСК», or an offset for any other
+  `RECAP_TZ`).
+- **«Открыть пост» opens the copy anybody can open**, the other copies are
+  named by where they lead — three, and a count of the rest — and a card
+  whose only link is into a closed chat says so. — The copies were numbered
+  1 to 10, and a button into a private chat opened nothing with no word why.
+- **A title is cut at 70 characters, at a word.**
+
+**Numbers**
+
+- **A percent is «11%», and is said only of twenty or more** (`MIN_BASE`,
+  `ME_SHARE_FROM`), in `/me` and in the owner's reports alike; under that,
+  the count. — With five users «33%» is one person's week. Twenty is picked
+  by eye, like `FLOOD_PER_DAY`.
+- **No "active" users in the owner's reports**: "was sent a card" and "came
+  themselves" are two numbers. — Their sum called everyone the bot wrote to
+  active.
+- **Retention is by calendar week, and coming back is writing or tapping.**
+  Replaces "a card or a tap" above. — A card arriving counted as a return,
+  so everyone whose feed was on had come back; and a week of "the last seven
+  days" moved users between rows from one reading to the next. A tap on a
+  card's link the bot cannot see, and the report says so.
+- **A quiet feed is counted over the last seven days whatever the report's
+  period**, so the number in a report is the list `/users тихие` names.
+- **The setup's line reads «закончили N из M · остановились на шаге: …»**,
+  the stops adding up to those who did not finish. — The chain of arrows was
+  cumulative and read as losses at the wrong step.
+- **`/user` says «последний шаг», never «бросил(а)»**: the user may be on
+  that screen now. No «(а)» anywhere: a sentence is built so it needs no
+  gender.
+- **A line of `/users` carries `/user_<id>`**: a user is opened by a tap,
+  not by an id retyped.
+
+**Words**
+
+- **One vocabulary** (`tests/test_ux.py`, `NEVER`): what arrives is a
+  «карточка», what it is about a «заказ» or a «вакансия», never an
+  «объявление»; the bot «присылает»; «как только», not «сразу, как»; «$1
+  000», the sign first and the thousands apart; a toast is one line without
+  a full stop.
+- **The button is still «Отписал»**, and its count in `/me` is «Отклики».
+
+**Left to the owner**
+
+- The copy editor would rename «Отписал» — it reads as slang and as
+  masculine. It is the product's word since the team's feed, in every doc
+  and in the owner's reports, so it was not changed in a pass about screens.
+- `MIN_BASE`, `FLOOD_PER_DAY`, the salary thresholds and the title's 70
+  characters were all picked without production data.
+- **Nothing here was seen on a phone.** The walk is the bot's real
+  dispatcher with Telegram faked: widths are counted in characters, a
+  private chat's link was not tapped, and the rich messages were not
+  rendered. A pass on iOS, Android and Desktop needs a staging bot's token.
