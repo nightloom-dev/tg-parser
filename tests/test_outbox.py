@@ -590,31 +590,56 @@ def test_a_user_who_has_just_set_up_gets_the_last_day_s_posts_for_them():
         store.save_settings(reader, users.Settings(sections=["order"],
                                                    niches={"design": users.ALL}))
         store.record_delivery(fits[-1], reader, 0, 1)  # already has the newest
+        # The message says how many the day had in all: of this feed's alone
+        # here, whatever other checks left in the database.
+        every = store.orders_since
+
+        def of_this_feed(since: float) -> list:
+            return [row for row in every(since)
+                    if json.loads(row["payload"]).get("source") == feed]
+
         try:
-            asyncio.run(bot._sample(store.user(reader)))
+            with patched(store, "orders_since", of_this_feed):
+                asyncio.run(bot._sample(store.user(reader)))
             took = [text for chat, text, _ in flush() if chat == reader]
-            assert took[0] == texts.sample_head(5) and "сутки — 5 объявлений." in took[0]
-            assert "— 1 объявление." in texts.sample_head(1) and \
-                "— 3 объявления." in texts.sample_head(3), "counted in Russian"
+            assert took[0] == texts.sample_head(5, 7) and \
+                "5 самых свежих карточек" in took[0] and "их было 7" in took[0], \
+                "the newest five, and said to be five of seven"
+            assert "сутки: 1 карточка." in texts.sample_head(1, 1) and \
+                "сутки: 3 карточки." in texts.sample_head(3, 3), "counted in Russian"
+            assert texts.POST_BUTTON in took[0] and texts.PITCH_BUTTON in took[0], \
+                "and what the two buttons under a card are for, said once"
             titles = [text.split("</b>")[0].removeprefix("<b>") for text in took[1:]]
             assert titles == [f"Логотип {i}" for i in range(2, 7)], \
                 "the newest five it does not have, oldest first"
             assert "Позавчерашний логотип" not in titles and "Логотип от бота" not in titles, \
                 "nothing older than a day, nothing of a blocked author's"
 
-            asyncio.run(bot._sample(store.user(reader)))
+            with patched(store, "orders_since", of_this_feed):
+                asyncio.run(bot._sample(store.user(reader)))
             again = [text for chat, text, _ in flush() if chat == reader]
             titles = [text.split("</b>")[0].removeprefix("<b>") for text in again[1:]]
-            assert again[0] == texts.sample_head(len(titles)) and \
-                titles[-2:] == ["Логотип 0", "Логотип 1"], titles
+            assert again[0] == texts.sample_head(2, 2) and \
+                titles == ["Логотип 0", "Логотип 1"], titles
             assert not set(titles) & {f"Логотип {i}" for i in range(2, 8)}, \
                 "only what they do not have yet"
 
             with patched(store, "orders_since", lambda at: []):
                 asyncio.run(bot._sample(store.user(reader)))
-            assert [t for c, t, _ in flush() if c == reader] == [texts.SAMPLE_NONE], \
-                "nothing in the last day is said, in one line"
-            assert "/settings" in texts.SAMPLE_NONE, "with where to get more"
+            ((_, none, markup),) = [sent for sent in flush() if sent[0] == reader]
+            assert none == texts.sample_none(0) and "Это нормально" in none, \
+                "nothing in the last day is said, in one message, as no fault"
+            assert "/settings" in none and \
+                [b.text for row in markup.inline_keyboard for b in row] == [texts.SETTINGS], \
+                "with where to get more, a tap away"
+            # What their own filters hid is the first thing to loosen.
+            store.save_settings(reader, users.Settings(
+                sections=["order"], niches={"design": users.ALL}, min_budget_usd=1000))
+            cheap = [{"id": 1, "payload": json.dumps(dict(design, budget_usd=100))}] * 2
+            with patched(store, "orders_since", lambda at: cheap):
+                asyncio.run(bot._sample(store.user(reader)))
+            assert [t for c, t, _ in flush() if c == reader] == [texts.sample_none(2)]
+            assert "2 карточки скрыли твои фильтры" in texts.sample_none(2)
             with patched(cfg, "dry_run", True):
                 asyncio.run(bot._sample(store.user(reader)))
             assert store.conn().execute("SELECT COUNT(*) FROM outbox WHERE chat_id = ?",

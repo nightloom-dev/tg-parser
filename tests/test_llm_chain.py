@@ -481,9 +481,9 @@ def test_the_stats_say_which_model_answered_and_what_the_reserve_took():
     rows, total = bot.llm_usage({"llm:nim:a": 90, "llm:openrouter:b": 10,
                                  "llm-tok:nim:a": 1_200_000, "llm-reserve": 10})
     assert rows == [("a · nim", 90, "1.2M"), ("b · openrouter", 10, "—")], rows
-    assert total == "всего 100 · резерв 10 (10 %)", total
-    assert bot.llm_usage({"llm:nim:a": 645, "llm-reserve": 1})[1] == "всего 645 · резерв 1 (<1 %)", \
-        "one paid answer in hundreds is not 0 %"
+    assert total == "всего 100 · резерв 10 (10%)", total
+    assert bot.llm_usage({"llm:nim:a": 645, "llm-reserve": 1})[1] == "всего 645 · резерв 1 (<1%)", \
+        "one paid answer in hundreds is not 0%"
     assert bot.llm_usage({}) == ([], "")
     report = plain_all(bot.render_stats("Итоги", {"telegram:-1": {"seen": 1}}, {}, [], {},
                                         models={"llm:nim:a": 3}))

@@ -17,11 +17,19 @@ holds is the payload's own, so the two compare directly:
   min_budget_usd      int, one of BUDGETS; 0 takes any budget. Compared with
                       the payload's `budget_usd`, orders only
   show_no_budget      bool — an order whose `budget_usd` is None is wanted
+  min_salary_usd      int, one of SALARIES; 0 takes any salary. Compared with
+                      the payload's `budget_usd`, vacancies only: a salary
+                      is stored as a month of it (facts.PER_MONTH)
+  show_no_salary      bool — a vacancy whose `budget_usd` is None is wanted
+  exclude_formats     [work format, ...] — facts.WORK_FORMATS: "remote",
+                      "office", "hybrid" — compared with the payload's
+                      `work_format`, vacancies only; never all of them
+                      ([] is every format)
   exclude_countries   [ISO 3166-1 alpha-2, ...], compared with `country`
   exclude_currencies  [ISO 4217, ...], compared with `currency`
 
-The choices the screens offer — the budgets, the countries and currencies to
-leave out — are here too, each list in one place: a new threshold or a new
+The choices the screens offer — the budgets, the salaries, the countries and
+currencies to leave out — are here too, each list in one place: a new threshold or a new
 country is a line here and nothing else.
 
 What a plan allows is decided by `allows` and nowhere else. There is one plan,
@@ -43,6 +51,10 @@ ALL = "*"
 
 # The lowest budgets of an order a user can ask for, in US dollars; 0 is any.
 BUDGETS: tuple[int, ...] = (0, 50, 100, 300, 1000)
+# The lowest salaries of a vacancy a user can ask for, in US dollars a month;
+# 0 is any. A step apart at the low end, where a part-time or a junior's pay
+# is told from a full one, and wider above it.
+SALARIES: tuple[int, ...] = (0, 500, 1000, 2000, 3000, 5000)
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,9 @@ class Settings:
     niches: dict[str, str | list[str]] = field(default_factory=dict)
     min_budget_usd: int = 0
     show_no_budget: bool = True
+    min_salary_usd: int = 0
+    show_no_salary: bool = True
+    exclude_formats: list[str] = field(default_factory=list)
     exclude_countries: list[str] = field(default_factory=list)
     exclude_currencies: list[str] = field(default_factory=list)
 
@@ -111,6 +126,13 @@ class Settings:
         budget = raw.get("min_budget_usd")
         out.min_budget_usd = budget if isinstance(budget, int) and budget >= 0 else 0
         out.show_no_budget = raw.get("show_no_budget") is not False
+        salary = raw.get("min_salary_usd")
+        out.min_salary_usd = salary if isinstance(salary, int) and salary >= 0 else 0
+        out.show_no_salary = raw.get("show_no_salary") is not False
+        # Never every format: that would be the vacancies turned off, which
+        # is the sections' to say.
+        formats = [f for f in facts.WORK_FORMATS if f in _strings(raw.get("exclude_formats"))]
+        out.exclude_formats = formats if len(formats) < len(facts.WORK_FORMATS) else []
         out.exclude_countries = _strings(raw.get("exclude_countries"))
         out.exclude_currencies = _strings(raw.get("exclude_currencies"))
         return out
@@ -185,6 +207,24 @@ def set_sub(s: Settings, niche: str, sub: str, on: bool) -> None:
     s.niches[niche] = [k for k in order if k in chosen] or ALL
 
 
+def set_format(s: Settings, work_format: str, wanted: bool) -> None:
+    """A work format taken or left out, the way a sub-niche is (set_sub):
+    with every format wanted, taking one narrows the choice to it; ALL, or
+    the last one taken off, is every format again — none at all is the
+    vacancies turned off, a screen before, so no choice here sends nothing."""
+    every = list(facts.WORK_FORMATS)
+    if work_format == ALL:
+        s.exclude_formats = []
+        return
+    whole = not s.exclude_formats
+    wanted_now = set() if whole else set(every) - set(s.exclude_formats)
+    wanted_now = wanted_now | {work_format} if wanted else wanted_now - {work_format}
+    if not wanted_now or len(wanted_now) == len(every):
+        s.exclude_formats = []
+    else:
+        s.exclude_formats = [f for f in every if f not in wanted_now]
+
+
 def set_market(s: Settings, m: Market, leave_out: bool) -> None:
     countries, currencies = set(s.exclude_countries), set(s.exclude_currencies)
     if leave_out:
@@ -210,7 +250,8 @@ class Allows:
     sections: tuple[str, ...] = facts.SECTIONS
     # How many niches at once; None is no limit.
     niches: int | None = None
-    # The budget and the country and currency filters.
+    # The budget, the salary, the work format and the country and currency
+    # filters.
     filters: bool = True
 
 
@@ -237,6 +278,18 @@ def allows(plan: str | None) -> Allows:
     return found
 
 
+# --- the setup, as the owner's funnel counts it -------------------------------
+
+# How far into the setup a user got, by the index kept in `users.reached`:
+# pressed /start, then saw the sections, the niches, the sub-niches, the
+# summary, and pressed «Готово». The filters are no step: they are offered
+# on the summary and answered by their defaults. The indexes are stored, so
+# a step is added at the end or not at all; the screens that count as each
+# are the bot's to say (account.STEP_OF).
+STEPS = ("start", "sections", "niches", "subs", "summary", "done")
+DONE_STEP = len(STEPS) - 1
+
+
 # --- the record --------------------------------------------------------------
 
 @dataclass
@@ -253,6 +306,8 @@ class User:
     settings: Settings = field(default_factory=Settings)
     # Finished setup with «Готово» at least once. Until then nothing is sent.
     set_up: bool = False
+    # The furthest step of the setup they saw, an index of STEPS.
+    reached: int = 0
     paused: bool = False
     # /stop: nothing is sent and the settings are kept; /start or /resume
     # undoes it.

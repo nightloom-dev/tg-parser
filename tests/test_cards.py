@@ -6,7 +6,9 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import json
 import os
+import re
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from src.tgparser.core import config, dedup, llm, notify, pipeline, store
 from src.tgparser.core.config import cfg
@@ -71,7 +73,7 @@ def test_a_button_an_older_version_drew_is_answered_not_left_spinning():
     finally:
         bot.bot = real
 
-    assert answers == ["Эта кнопка больше не работает."] * 2, answers
+    assert answers == [texts.STALE] * 2 and "больше не работает" in texts.STALE, answers
 
 
 def test_a_pitch_is_counted_per_mark_under_the_order_s_feed_and_day():
@@ -203,7 +205,7 @@ def test_pitch_button_is_each_user_s_own():
             "a second user's mark is theirs, not a teammate's already taken"
         assert count() == 2, "counted per mark"
         assert await feed_one(tap(bob, take_back, 78)) == {(bob, 78)}
-        assert answers[-1] == ("Отметка снята.", False) and count() == 1
+        assert answers[-1] == (texts.PITCH_OFF, False) and count() == 1
         assert edits[0][3].callback_data == mark and store.marked(order_id, alice), \
             "Bob's taking his back leaves Alice's where it was"
         assert await feed_one(tap(bob, take_back, 78)) == {(bob, 78)}
@@ -214,7 +216,7 @@ def test_pitch_button_is_each_user_s_own():
         for data in ("pitch:424242424:1", "pitch:²:1", f"pitch:{order_id}"):
             await feed_one(tap(alice, data, 77))
             assert answers[-1] == (texts.order_gone(bot.ORDER_DAYS), True), data
-        assert texts.order_gone(7) == "Эта карточка старше 7 дней — отметить её уже нельзя."
+        assert texts.order_gone(7) == "Эта карточка старше 7 дней — изменить отметку уже нельзя."
         assert "старше 1 дня" in texts.order_gone(1) and "старше 21 дня" in texts.order_gone(21)
         assert "баз" not in texts.order_gone(7), "nothing of the database the reader never sees"
         await fake.session.close()
@@ -387,16 +389,17 @@ def test_a_vacancy_in_russia_or_belarus_is_no_longer_marked():
         llm._json_call = saved
     assert data["tier"] == "v", data
     head = bot.render(data, []).split("\n")[:2]
-    assert head == ["<b>Python-разработчик</b>", "💼 Вакансия"], head
+    assert head == ["<b>Python-разработчик</b>",
+                    "💼 Вакансия · 💵 200 000 ₽ (≈ $2 200/мес)"], head
     old = dict(ORDER, title="Python-разработчик", tier="v", reject="vacancy", market="РФ")
     assert "РФ" not in bot.render(old, []), "an older order's marker is not drawn"
     assert not hasattr(llm, "PRIVATE_MARKETS")
 
 # The cards the UX bar is held to: an order, one with no budget, a vacancy, a
 # vacancy that is only a title, and one with a very long post. Each is read on
-# a phone in two seconds: the title first, then what kind and which niche,
-# then how much; the retelling under it; who and where at the foot; the post's
-# own words folded last.
+# a phone in two seconds: the title first, then what kind and how much — the
+# two lines a notification shows — then which niche; the retelling under it;
+# who and where at the foot; the post's own words folded last.
 AT = int(datetime(2026, 9, 29, 20, 28, tzinfo=config.tz()).timestamp())
 CARD = dict(ORDER, tier="a", section="order", title="Допилить REST API магазина",
             niches={"dev": ["backend"]}, budget="1500$", budget_usd=1500,
@@ -418,15 +421,15 @@ def test_an_order_card_says_what_how_much_which_niche_and_where():
                   "Hi! Need my <shop> API & tests finished by Friday.")
     assert card.split("\n") == [
         "<b>Допилить REST API магазина</b>",
-        "📝 Заказ · 💻 Разработка: Бэкенд",
-        "💰 1500$",
+        "📝 Заказ · 💰 1500$",
+        "💻 Разработка: Бэкенд",
         "",
         "Нужно допилить REST API интернет-магазина. Покрыть тестами. Сдать до пятницы.",
         "🛠 Python, FastAPI, PostgreSQL",
         "⚠️ сроки не названы",
         "",
         "👤 @someclient",
-        "👽 Reddit · r/forhire · 🕐 29.09 20:28",
+        "👽 Reddit · r/forhire · 🕐 29.09 20:28 МСК",
         "",
         "📄 <i>Текст поста:</i>",
         "<blockquote expandable>Hi! Need my &lt;shop&gt; API &amp; tests finished by Friday."
@@ -434,13 +437,37 @@ def test_an_order_card_says_what_how_much_which_niche_and_where():
     ], card
     assert len(card) < 600, "a phone screen, not a page"
     assert "http" not in card, "one link is the button"
+    # The time is the bot's clock, and says whose: the card is read in every zone.
+    for zone, said in (("Asia/Yekaterinburg", "UTC+5"), ("Asia/Kolkata", "UTC+5:30"),
+                       ("America/Bogota", "UTC−5"), ("UTC", "UTC+0")):
+        with patched(config, "_tz", ZoneInfo(zone)):
+            assert bot._zone() == said and _drawn(CARD).count(f" {said}") == 1, zone
+    long = "Нужен разработчик, который допилит REST API интернет-магазина и покроет тестами"
+    assert bot._title({"title": long}) == \
+        "Нужен разработчик, который допилит REST API интернет-магазина и…", \
+        "a long title is cut at a word: it is the line a notification shows"
+    assert len(bot._title({"title": "д" * 300})) <= bot.TITLE_CHARS + 1
 
 
 def test_an_order_with_no_budget_says_so():
     card = _drawn(dict(CARD, budget=None, budget_usd=None))
-    assert card.split("\n")[2] == "💰 Бюджет не указан", "no budget is news too"
+    assert card.split("\n")[1] == "📝 Заказ · 💰 Бюджет не указан", "no budget is news too"
     rub = _drawn(dict(CARD, budget="50 000 ₽", budget_usd=550, currency="RUB"))
-    assert "💰 50 000 ₽ (≈ $550)" in rub.split("\n"), "as written, and in dollars"
+    assert rub.split("\n")[1] == "📝 Заказ · 💰 50 000 ₽ (≈ $550)", "as written, and in dollars"
+    # A rate is held against the user's threshold as a month of it: the card
+    # says the figure, or «$20/час» past «от $300» reads as a filter broken.
+    rate = _drawn(dict(CARD, budget="$20/час", budget_usd=3200, budget_per="hour",
+                       currency="USD"))
+    assert rate.split("\n")[1] == "📝 Заказ · 💰 $20/час (≈ $3 200/мес)", rate
+    yearly = _drawn(dict(CARD, budget="120 000 € в год", budget_usd=10800, budget_per="year",
+                         currency="EUR"))
+    assert "(≈ $10 800/мес)" in yearly
+    assert "≈" not in _drawn(dict(CARD, budget="$2000/мес", budget_usd=2000, budget_per="month",
+                                  currency="USD")), "a month in dollars is what is written"
+    untitled = _drawn(dict(CARD, title=None, role=None, budget="$100",
+                           budget_usd=100)).split("\n")
+    assert untitled[:2] == ["<b>Заказ</b>", "💰 $100"], \
+        "the section is not said twice under a title that is its name"
 
 
 def test_a_vacancy_card_says_where_and_how():
@@ -450,13 +477,21 @@ def test_a_vacancy_card_says_where_and_how():
     lines = _drawn(vacancy, ["https://reddit.com/x"], "We are hiring").split("\n")
     assert lines[:4] == [
         "<b>Python-разработчик</b>",
-        "💼 Вакансия · 💻 Разработка: Бэкенд",
+        # A vacancy's dollars are a month of it, and the card says so: it is
+        # the number the salary filter compared.
+        "💼 Вакансия · 💵 5000 € (≈ $5 400/мес)",
         f"🏛 Acme &lt;GmbH&gt; · {texts.WORK_FORMATS['hybrid']} · 📍 Берлин",
-        "💰 5000 € (≈ $5 400)",
+        "💻 Разработка: Бэкенд",
     ], lines
+    assert "💰" not in "\n".join(lines), "a salary under the icon the settings give it"
     unpaid = _drawn(dict(vacancy, budget=None, budget_usd=None, work_format="remote"))
-    assert "💰" not in unpaid, "a vacancy that names no salary says nothing of it"
+    assert "💵" not in unpaid and "💰" not in unpaid, \
+        "a vacancy that names no salary says nothing of it"
+    assert unpaid.split("\n")[1] == "💼 Вакансия"
     assert texts.WORK_FORMATS["remote"] in unpaid.split("\n")[2]
+    assert "👤 @someclient" in lines, "who posted it"
+    assert "👤" not in _drawn(dict(vacancy, client="acme <gmbh>")), \
+        "but not the company the card has just named"
 
 
 def test_a_title_only_vacancy_is_a_compact_card_with_the_link():
@@ -466,17 +501,16 @@ def test_a_title_only_vacancy_is_a_compact_card_with_the_link():
                "source": "mail:li"}
     card = _drawn(listing, ["https://www.linkedin.com/jobs/view/1"])
     lines = card.split("\n")
-    assert lines[:3] == ["<b>Senior Designer</b>", "💼 Вакансия · 🎨 Дизайн",
-                         "🏛 Globex · 📍 United Kingdom"], lines
-    assert texts.TITLE_ONLY_VACANCY in lines, "it says why there is nothing more"
-    assert "«🔗" in texts.TITLE_ONLY_VACANCY and texts.POST_BUTTON in texts.TITLE_ONLY_ORDER, \
-        "and names the button as it reads"
+    assert lines[:4] == ["<b>Senior Designer</b>", "💼 Вакансия",
+                         "🏛 Globex · 📍 United Kingdom", "🎨 Дизайн"], lines
+    assert texts.TITLE_ONLY in lines and "по кнопке" in texts.TITLE_ONLY, \
+        "it says why there is nothing more, and where the rest is"
     assert "<blockquote" not in card, "its words are the title, company and place it shows"
     titles = {"mail:li:77": "LinkedIn · n8n · Remote", "mail:n8n": "n8n · Jobs"}
     with patched(bot, "source_titles", lambda: titles):
         for source in ("mail:li", "mail:li:77"):
             where = bot._where(dict(listing, source=source, posted_at=None))
-            assert where == "📬 LinkedIn", (source, where)
+            assert where == "🟦 LinkedIn", (source, where)
         assert bot._where({"source": "mail:n8n"}) == "📬 n8n · Jobs", "a forum by its name"
     with patched(bot, "source_titles", lambda: {"hn:hiring": "HN · Who is hiring?"}):
         assert bot._where({"source": "hn:hiring"}) == "🟧 Hacker News · Who is hiring?", \
@@ -495,9 +529,9 @@ def test_a_very_long_post_is_cut_to_fit():
     assert 4000 < bot._units(card) <= 4096, "as much of the post as fits, and no more"
     assert card.endswith("…</blockquote>"), "cut inside the quote, and said so"
     assert card.startswith("<b>Допилить REST API магазина</b>"), "the head is never what goes"
-    assert '🔁 Ещё в 2 местах: <a href="https://t.me/c/1/1">1</a> · ' \
-        '<a href="https://t.me/c/2/1">2</a>\n' in card, \
-        "the first link is the button, the rest are reposts, numbered from 1"
+    assert '🔁 Ещё в 2 местах: <a href="https://t.me/c/1/1">закрытый чат</a> · ' \
+        '<a href="https://t.me/c/2/1">закрытый чат 2</a>\n' in card, \
+        "the first link is the button, the rest are reposts, named by where they are"
     assert '"https://t.me/c/0/1"' not in card, "the post itself is not among its copies"
     assert texts.reposts(1, ["a"]) == "🔁 Ещё в 1 месте: a"
     wide = _drawn(CARD, [], "&<>" * 3000)
@@ -515,6 +549,31 @@ def test_a_very_long_post_is_cut_to_fit():
         "one endless sentence is cut to the gist's length"
     assert "<blockquote expandable>ддд" in gist, \
         "and with no post kept, the retelling it cut is folded whole"
+
+
+def test_the_button_opens_the_copy_anyone_can_and_the_rest_are_named():
+    """A post found in a closed chat and in an open one: the button opens the
+    open one, and the other copies are links named by where they lead, never
+    by a number. With closed chats alone the card says why the button may
+    open nothing."""
+    links = ["https://t.me/c/5/1", "https://t.me/jobs_chat/10",
+             "https://www.reddit.com/r/forhire/comments/x/", "https://news.ycombinator.com/item?id=1",
+             "https://example.org/job/1", "https://t.me/jobs_chat/11"]
+    card = _drawn(CARD, links)
+    assert bot._keyboard(1, CARD, links).inline_keyboard[0][0].url == links[1], \
+        "the first copy anyone can open"
+    assert texts.PRIVATE_POST not in card
+    names = re.findall(r'<a href="[^"]+">([^<]+)</a>', card)
+    assert names == [texts.PRIVATE_CHAT, "r/forhire", "HN"] and "</a> +2\n" in card + "\n", card
+    assert "🔁 Ещё в 5 местах: " in card and not any(name.isdigit() for name in names)
+    assert bot._link_name(links[5]) == "@jobs_chat" and bot._link_name(links[4]) == "example.org"
+
+    closed = ["https://t.me/c/5/1", "https://t.me/c/6/2"]
+    card = _drawn(CARD, closed)
+    assert texts.PRIVATE_POST in card.split("\n"), "said, where the button may open nothing"
+    assert bot._keyboard(1, CARD, closed).inline_keyboard[0][0].url == closed[0]
+    assert bot._keyboard(1, CARD, ["tg://resolve?domain=x"]).inline_keyboard[0][0].url is None, \
+        "and what is no web link is no button: Telegram refuses the whole message over one"
 
 
 def test_a_card_escapes_everything_it_was_told():
@@ -542,8 +601,9 @@ def test_what_only_an_admin_s_card_says():
     assert "🧩 <i>Без ниши — никому не уходит</i>" in _drawn(nowhere, admin=True).split("\n")
     assert "Без ниши" not in _drawn(nowhere), "a user is never sent one to be told so"
     reposted = _drawn(CARD, [f"https://t.me/c/{i}/1" for i in range(200)])
-    assert "🔁 Ещё в 199 местах" in reposted and reposted.count("<a href") == bot.REPOSTS_SHOWN \
-        and f"</a> +{199 - bot.REPOSTS_SHOWN}" in reposted, \
+    assert "🔁 Ещё в 199 местах" in reposted and \
+        reposted.count("<a href") == texts.REPOSTS_SHOWN == 3 \
+        and f"</a> +{199 - texts.REPOSTS_SHOWN}" in reposted, \
         "a bot's burst is a count, not a wall: the links shown and the rest add up"
     assert "Отписано" not in reposted and "Ops" not in reposted, "no marks, no names"
 

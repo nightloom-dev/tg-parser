@@ -478,6 +478,7 @@ class Phone:
         self.screens: dict[int, tuple[str, object]] = {}
         self.sent: list[str] = []      # every message the bot sent, in order
         self.toasts: list[str] = []    # every answer to a tap
+        self.alerts: list[bool] = []   # whether it was a window to close, one each
         self.edits: list[int] = []     # the ids of the messages edited
         self.last = 0                  # the screen a tap lands on by default
         self.fail_edit: str | None = None
@@ -505,6 +506,7 @@ class Phone:
                     phone.sent.append(rich.html if rich.html else bot._plain(rich.blocks))
                 elif kind == "AnswerCallbackQuery":
                     phone.toasts.append(method.text or "")
+                    phone.alerts.append(bool(method.show_alert))
                 return True
 
         self.bot = FakeBot(token=os.environ["BOT_TOKEN"])

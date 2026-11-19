@@ -189,35 +189,50 @@ company hiring remotely, posted in Russian, is not `RU`.
 two seconds: what, how much, which niche, where. In blocks, a blank line
 between them:
 
-1. the title in bold; the section and the niches under it («📝 Заказ ·
-   🎨 Дизайн: Логотипы и фирменный стиль»); for a vacancy its company, format
-   and place («🏛 Northwind Labs · 🔀 гибрид · 📍 Алматы» — 🏠 remote, 🏢 office,
-   🔀 hybrid); the pay as
-   written, with what it comes to in dollars when it is in another currency
-   («💰 50 000 ₽ (≈ $550)», per the unit written). An order with no budget
+1. the title in bold, cut at a word with «…» past 70 characters
+   (`TITLE_CHARS`); under it the line a reader decides on, the section and
+   the pay («📝 Заказ · 💰 $500», «💼 Вакансия · 💵 5000 € (≈ $5 400/мес)»). The
+   pay is as written, under the icon of the filter that reads it — 💰 a
+   budget, 💵 a salary — with what the filters compared when that is not
+   what is written: the dollars of another currency («💰 50 000 ₽ (≈ $550)»)
+   and the month of a rate («💰 $20/час (≈ $3 200/мес)»), so a $20 order
+   that passed a $1 000 threshold explains itself. A vacancy's dollars are
+   always a month of it and say so, whatever the unit written. An order
+   with no budget
    says «💰 Бюджет не указан»; a vacancy that names no salary says nothing
-   of it;
+   of it. Then, for a vacancy, its company, format and place («🏛 Northwind
+   Labs · 🔀 гибрид · 📍 Алматы» — 🏠 remote, 🏢 office, 🔀 hybrid); then the
+   niches («🎨 Дизайн: Логотипы и фирменный стиль»);
 2. the gist — the first two or three sentences of stage 2's retelling, about
    400 characters — then the stack and the red flags. A post that is only a
-   title says so instead («📭 Это только заголовок вакансии — описание по
-   кнопке «🔗 Открыть пост»», or «заказа»);
-3. the client, then the platform, the feed and the time posted («👽 Reddit ·
-   r/forhire · 🕐 29.09 20:28»), and the links to the post's other copies,
-   numbered from 1 — the post itself is the button — ten at most and a count
-   of the rest («🔁 Ещё в 12 местах: 1 · … · 10 +2»: a copy may be a chat, a
-   subreddit or HN). A LinkedIn alert's card says
-   «📬 LinkedIn» and no feed: the feed is the owner's saved search, whose
-   place can contradict the card's;
+   title says so instead («📭 Это только заголовок — описание по кнопке
+   ниже»);
+3. the client — left out when it is the company the card already names —
+   then the platform, the feed and the time posted with its zone («👽 Reddit
+   · r/forhire · 🕐 29.09 20:28 МСК»; any other `RECAP_TZ` is written as an
+   offset, «UTC+5»). A card whose button leads into a chat with no public
+   name says so under that line («🔒 Чат закрытый: пост откроется, только
+   если ты в нём состоишь»). Then the post's other copies, each a link named
+   by where it leads — «@chat», «r/forhire», «HN», and a chat with no public
+   name by its title when it is one the bot reads (cut at `LINK_CHARS`, 24),
+   so a member knows it for theirs, or «закрытый чат» — three at
+   most (`texts.REPOSTS_SHOWN`) and a count of the rest («🔁 Ещё в 5 местах:
+   @chat · r/forhire · HN +2»). A LinkedIn alert's card says «🟦 LinkedIn»
+   and no feed: the feed is the owner's saved search, whose place can
+   contradict the card's;
 4. the post's own words (`orders.text`) folded in a `<blockquote expandable>`,
    cut with «…» to whatever room the card has left under Telegram's 4096
    characters. A card from before the text was kept folds the retelling
    instead, where the gist cut it short. A title-only post folds nothing: its
    words are the title, the company and the place the card already shows.
 
-The post itself is the first button, «🔗 Открыть пост», and «📨 Отписал» is
+The post itself is the first button, «🔗 Открыть пост»: of a post's copies
+it opens the first one anybody can open, and one in a closed chat only when
+every copy is in one (`telegram._open_link`). «📨 Отписал» is
 beside it; on an admin's card with «🚫 Блок» the two marks get a row of their
 own under it, since three to a row would cut the labels short. A card with no
-title is titled «Заказ» or «Вакансия». A feed's title that names its platform
+title is titled «Заказ» or «Вакансия», and its second line does not repeat
+the word. A feed's title that names its platform
 («HN · Who is hiring?») loses that name after the platform's own.
 Everything a post or a model wrote is escaped. What only an admin's card
 says — why a doubtful card or one with no niche went to nobody, who blocked
@@ -237,11 +252,15 @@ banned or unreachable — and all of these hold:
 | section | the post's `section` is one of the user's sections |
 | niche | some niche of the post is one of the user's, and for it the user takes the whole niche, or the post names no sub-niche of it (`[]`: it could not be told), or they share a sub-niche |
 | budget, orders only | `budget_usd` is at least the user's minimum — a rate is already a month of it — or, with no dollar figure, the user shows orders without a budget. A vacancy's salary is not held to it |
+| salary, vacancies only | the same way against the user's lowest salary: `budget_usd` — a month of the salary, whatever it was written per — is at least it, or, with no dollar figure, the user shows vacancies without a salary. An order's budget is not held to it |
+| work format, vacancies only | the post's `work_format` is not one the user left out; a vacancy that names none passes |
 | country | the post's `country` is not one the user left out; a post that names none passes |
 | currency | the post's `currency` is not one the user left out; a post that names none passes |
 
-The budget and the country filters apply only when the user's plan has them
-(`users.allows`). Some posts reach nobody whatever the settings
+The budget, the salary, the format and the country filters apply only when
+the user's plan has them (`users.allows`). `match.why_not` names the first
+filter a post fails, in the table's order, and `match.fits` is that there is
+none. Some posts reach nobody whatever the settings
 (`match.deliverable`): a doubtful one (tier B), one an older version kept from
 every chat, and one with no niche of the catalog (`niches: {}`, which stage 2
 no longer lets through; orders from before the niches have it) — stored,

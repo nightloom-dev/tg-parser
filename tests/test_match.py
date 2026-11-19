@@ -25,6 +25,13 @@ def _post(**over) -> dict:
     return base | over
 
 
+def _vacancy(**over) -> dict:
+    """A clean vacancy in backend development, $3 000 a month, remote."""
+    return _post(**(dict(tier="v", section="vacancy", budget="$3 000", budget_usd=3000,
+                         budget_per="month", currency="USD", country=None,
+                         work_format="remote") | over))
+
+
 # (what it checks, the user's settings, the post, whether it goes to them)
 CASES = [
     # the section
@@ -64,10 +71,34 @@ CASES = [
      _post(budget=None, budget_usd=None), False),
     ("a budget with no currency counts as none", _settings(show_no_budget=False),
      _post(budget="40к", budget_usd=None, currency=None), False),
-    ("a vacancy's salary is not held to the minimum", _settings(min_budget_usd=1000),
+    ("a vacancy's salary is not held to the orders' minimum", _settings(min_budget_usd=1000),
      _post(tier="v", section="vacancy", budget_usd=300), True),
     ("a vacancy with no salary to a user who hides orders without one",
      _settings(show_no_budget=False), _post(tier="v", section="vacancy", budget_usd=None), True),
+    # the salary, vacancies only
+    ("a salary over the minimum", _settings(min_salary_usd=2000), _vacancy(budget_usd=3000), True),
+    ("a salary at the minimum", _settings(min_salary_usd=2000), _vacancy(budget_usd=2000), True),
+    ("a salary under the minimum", _settings(min_salary_usd=2000), _vacancy(budget_usd=1500),
+     False),
+    ("a year's salary counts by its month", _settings(min_salary_usd=5000),
+     _vacancy(budget="$120k/year", budget_usd=10000, budget_per="year"), True),
+    ("no salary, shown", _settings(min_salary_usd=2000, show_no_salary=True),
+     _vacancy(budget=None, budget_usd=None), True),
+    ("no salary, not shown", _settings(show_no_salary=False),
+     _vacancy(budget=None, budget_usd=None), False),
+    ("an order's budget is not held to the salaries' minimum", _settings(min_salary_usd=5000),
+     _post(budget_usd=300), True),
+    ("an order with no budget to a user who hides vacancies without a salary",
+     _settings(show_no_salary=False), _post(budget=None, budget_usd=None), True),
+    # the work format, vacancies only
+    ("a format the user takes", _settings(exclude_formats=["office"]),
+     _vacancy(work_format="remote"), True),
+    ("a format left out", _settings(exclude_formats=["office", "hybrid"]),
+     _vacancy(work_format="hybrid"), False),
+    ("no format named is left out by nothing", _settings(exclude_formats=["office", "hybrid"]),
+     _vacancy(work_format=None), True),
+    ("an order is not held to the format", _settings(exclude_formats=["office"]),
+     _post(work_format="office"), True),
     # the country and the currency
     ("a country left out", _settings(exclude_countries=["DE"]), _post(), False),
     ("a currency left out", _settings(exclude_currencies=["EUR"]), _post(), False),
@@ -89,6 +120,29 @@ def test_each_setting_lets_through_exactly_what_it_says():
         assert match.fits(settings, payload) is expected, what
         user = users.User(id=1, settings=settings, set_up=True)
         assert match.wants(user, payload) is expected, what
+
+
+def test_why_not_names_the_first_filter_a_post_fails():
+    """What /me counts as kept back by a filter: the filter's own name, the
+    section and the niche before any of them, and nothing for a post that
+    fits."""
+    cases = [
+        (_settings(), _post(), None),
+        (_settings(sections=["vacancy"]), _post(), match.SECTION),
+        (_settings(niches={"design": users.ALL}, min_budget_usd=1000), _post(), match.NICHE),
+        (_settings(min_budget_usd=1000), _post(), "budget"),
+        (_settings(show_no_budget=False), _post(budget_usd=None), "no_budget"),
+        (_settings(min_salary_usd=5000), _vacancy(), "salary"),
+        (_settings(show_no_salary=False), _vacancy(budget_usd=None), "no_salary"),
+        (_settings(exclude_formats=["remote"]), _vacancy(), "format"),
+        (_settings(exclude_countries=["DE"], exclude_currencies=["EUR"]), _post(), "country"),
+        (_settings(exclude_currencies=["EUR"]), _post(), "currency"),
+        # The budget before the country: one reason a post, the first.
+        (_settings(min_budget_usd=1000, exclude_countries=["DE"]), _post(), "budget"),
+    ]
+    for settings, payload, expected in cases:
+        assert match.why_not(settings, payload) == expected, (settings, payload)
+        assert expected in (None, match.SECTION, match.NICHE) or expected in match.FILTERS
 
 
 def test_some_posts_go_to_nobody_whatever_the_settings():
@@ -126,6 +180,9 @@ def test_a_plan_without_filters_is_not_held_to_them():
     bare = users.Allows(filters=False)
     assert not match.fits(strict, _post())
     assert match.fits(strict, _post(), bare), "no budget or country filter on such a plan"
+    picky = _settings(min_salary_usd=5000, show_no_salary=False, exclude_formats=["remote"])
+    assert not match.fits(picky, _vacancy()) and match.fits(picky, _vacancy(), bare), \
+        "nor a salary or a format filter"
     orders_only = users.Allows(sections=("order",))
     assert not match.fits(_settings(), _post(tier="v", section="vacancy"), orders_only)
     one = users.Allows(niches=1)
@@ -141,6 +198,8 @@ def test_what_a_card_counts_as_for_its_user():
     assert match.counted(_settings(niches={"video": users.ALL}),
                          _post(tier="v", section="vacancy", niches={"dev": []}), "pitched") \
         == ["pitched", "pitched:vacancy", "pitched:niche:dev"]
+    assert match.counted(_settings(), _post(), "cards", "reddit")[-1] == "cards:src:reddit", \
+        "and where it came from, when the bot names it"
 
 
 def test_each_new_order_reaches_exactly_the_users_it_matches():
@@ -153,6 +212,8 @@ def test_each_new_order_reaches_exactly_the_users_it_matches():
         6204: _settings(min_budget_usd=1000, show_no_budget=False),     # dev, $1000 and up
         6205: _settings(exclude_currencies=["RUB"], exclude_countries=["RU"]),  # no Russia
         6206: _settings(niches={"dev": ["bots"], "video": users.ALL}),  # bots and video
+        6207: _settings(sections=["vacancy"], min_salary_usd=2000, show_no_salary=False,
+                        exclude_formats=["office"]),   # dev vacancies, $2 000 and up, no office
     }
     try:
         for user_id, settings in people.items():
@@ -168,8 +229,12 @@ def test_each_new_order_reaches_exactly_the_users_it_matches():
                       country="RU"), {6201, 6204, 6206}),
             "a logo order": (_post(niches={"design": ["brand"]}), {6203}),
             # The budget is not asked of a vacancy: 6204's minimum lets it by.
+            # It names no salary, and 6207 hides those.
             "a dev vacancy": (_post(tier="v", section="vacancy", budget_usd=None),
                               {6201, 6202, 6204, 6205}),
+            "a remote dev vacancy, $3 000 a month": (_vacancy(), {6201, 6202, 6204, 6205, 6207}),
+            "the same in an office": (_vacancy(work_format="office"), {6201, 6202, 6204, 6205}),
+            "the same for $1 000": (_vacancy(budget_usd=1000), {6201, 6202, 6204, 6205}),
             "a video order with no niche read": (_post(niches={}), set()),
             "a doubtful dev order": (_post(tier="b"), set()),
         }

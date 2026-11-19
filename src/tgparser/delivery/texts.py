@@ -7,7 +7,12 @@ And the owner's view of the users — /users, /user, /ban, /unban, /plan,
 /broadcast — since it names users, their settings and their numbers in the
 very words of the screens above.
 
-Russian, short, on «ты», one question per screen. Niches and countries are
+Russian, short, on «ты», one question per screen. One word for one thing:
+a «карточка» is the bot's message about an order or a vacancy and a «пост»
+the original it leads to; the «лента» is the cards coming, on, «на паузе» or
+«остановлена»; the bot «присылает» and never «показывает»; a filter is
+«фильтр», and a press of «Отписал» is an «отклик». tests/test_ux.py holds the
+screens to it. Niches and countries are
 named from their catalogs (core/niches.py, core/users.py), never here: a niche
 added there shows up on every screen without a line changing in this file.
 The rest of the admins' texts — /status, /stats, the alerts, the lines only
@@ -17,7 +22,7 @@ an admin's card carries — stay with the code that draws them in telegram.py.
 import html
 from datetime import datetime
 
-from ..core import config, users
+from ..core import config, facts, users
 from ..core import niches as catalog
 
 # --- the sections, as every screen names them --------------------------------
@@ -50,19 +55,32 @@ DONE = "✅ Готово"
 # «Готово» under a part of /settings: plain, since «✅» on these screens marks
 # what is chosen, and «✅ Готово» under «✅ Все направления» read as a choice.
 PART_DONE = "Готово"
-CHANGE = "✏️ Изменить"
+# The same way out of a filter opened from the setup's summary, where «Готово»
+# is the button that finishes the setup.
+PART_TO_SUMMARY = "← К проверке"
+# From the niches to their sub-niches, in /settings: «Дальше» there read as
+# one more step of a setup that is long over.
+TO_SUBS = "Направления →"
 SETTINGS = "⚙️ Настройки"
-PAUSE = "⏸ Пауза"
+# The user's own numbers (/me), from the menu of /settings.
+STATS = "📊 Статистика"
+PAUSE = "⏸ Поставить на паузу"
 RESUME = "▶️ Включить ленту"
 # What is chosen, and what is left out.
 CHOSEN = "✅"
 LEFT_OUT = "🚫"
 ALL_SUBS = "Все направления"
-# The answer to BUDGET_BODY's last question, the chosen one marked «✅».
-NO_BUDGET_SHOW = "Показывать"
-NO_BUDGET_HIDE = "Не показывать"
-# The parts of /settings, each changed on its own.
-PARTS = {"sec": "🗂 Разделы", "nic": "🧩 Ниши", "bud": "💰 Бюджет", "mkt": "🌍 Страны"}
+ALL_FORMATS = "Любой формат"
+# The answers to BUDGET_BODY's last question and to SALARY_BODY's, the chosen
+# one marked «✅». Each names what it is about: they stand under the
+# thresholds, which are another question's.
+NO_BUDGET_SHOW = "Без бюджета — присылать"
+NO_BUDGET_HIDE = "Без бюджета — не присылать"
+NO_SALARY_SHOW = "Без зарплаты — присылать"
+NO_SALARY_HIDE = "Без зарплаты — не присылать"
+# The parts of /settings, each changed on its own, in the menu's order.
+PARTS = {"sec": "🗂 Разделы", "nic": "🧩 Ниши", "bud": "💰 Бюджет", "sal": "💵 Зарплата",
+         "fmt": "🏠 Формат работы", "mkt": "🌍 Страны"}
 
 
 def section_button(key: str, chosen: bool) -> str:
@@ -80,12 +98,42 @@ def checked(label: str, chosen: bool) -> str:
     return f"{CHOSEN} {label}" if chosen else label
 
 
+def money(amount: int) -> str:
+    """«$1 000»: the sign first, the thousands apart."""
+    return f"${amount:,}".replace(",", " ")
+
+
 def budget_button(amount: int) -> str:
-    return f"от ${amount:,}".replace(",", " ") if amount else "Любой"
+    """A threshold as its button names it — «$300», no «от»: the screen's
+    title asks «от какого», and three to a row leave room for little else."""
+    return money(amount) if amount else "Любой"
+
+
+def salary_button(amount: int) -> str:
+    return money(amount) if amount else "Любая"
+
+
+def format_name(key: str) -> tuple[str, str]:
+    """A work format's icon and its name, as a card writes them
+    (WORK_FORMATS): «🏠», «удалённо»."""
+    icon, _, name = WORK_FORMATS[key].partition(" ")
+    return icon, name
+
+
+def format_button(key: str, wanted: bool) -> str:
+    """«🏠 Удалённо», and «✅ Удалённо» once picked: as a section's."""
+    icon, name = format_name(key)
+    return f"{CHOSEN if wanted else icon} {name.capitalize()}"
 
 
 def market_button(m: users.Market, left_out: bool) -> str:
-    return f"{LEFT_OUT if left_out else m.flag} {m.label}, {m.sign}"
+    return f"{LEFT_OUT if left_out else m.flag} {market_name(m)}"
+
+
+def market_name(m: users.Market) -> str:
+    """«Россия (₽)»: a country and its currency, one choice, written one way
+    on its button, in the summary and in /me."""
+    return f"{m.label} ({m.sign})"
 
 
 # --- the screens -------------------------------------------------------------
@@ -97,8 +145,8 @@ READS = "Telegram-чаты, Reddit, Hacker News, LinkedIn и профильны�
 
 def greeting() -> str:
     return (
-        "👋 <b>Привет! Я присылаю заказы и вакансии для фрилансеров — сразу, "
-        "как они появляются.</b>\n\n"
+        "👋 <b>Привет! Я ищу свежие заказы и вакансии для фрилансеров и присылаю "
+        "их, как только нахожу.</b>\n\n"
         f"Читаю {READS}, отсеиваю рекламу, резюме и спам.\n\n"
         f"Ниши: {_niche_list()}.\n"
         "Это бесплатно. Настройка займёт минуту — и сразу покажу, что нашлось "
@@ -120,13 +168,15 @@ TITLES = {
     "sec": "Что присылать?",
     "nic": "Какие ниши?",
     "bud": "От какого бюджета?",
+    "sal": "От какой зарплаты в месяц?",
+    "fmt": "Какой формат работы?",
     "mkt": "Какие страны исключить?",
 }
 
 
 def sections_body() -> str:
     lines = [f"{icon} <b>{name}</b> — {about}." for icon, name, about in SECTIONS.values()]
-    return "\n".join(lines) + "\n\nМожно выбрать оба."
+    return "\n".join(lines) + "\n\nМожно выбрать оба раздела."
 
 
 NICHES_BODY = "Можно несколько. Направления внутри ниши уточним дальше."
@@ -140,34 +190,67 @@ def sub_title(niche: catalog.Niche, n: int, of: int) -> str:
 SUBS_BODY = ("Какие направления? Отметь нужные — или оставь «Все направления», "
              "и придёт всё по этой нише.")
 
-BUDGET_BODY = ("Заказы с меньшим бюджетом не придут. Рубли, евро и другие валюты "
-               "пересчитываю в доллары.\nНа вакансии это не влияет.\n\n"
-               "А заказы, где бюджет не указан?")
+# An hourly rate is held against the threshold as a month of it
+# (facts.PER_MONTH), which no user would guess from «$20/час» on a card that
+# came past «от $300»: said here, with the sum.
+BUDGET_BODY = ("Выбери минимум — заказы дешевле не пришлю. Всё пересчитываю в доллары, "
+               "а почасовую ставку считаю как месяц работы (160 ч): $20/час = $3 200.\n\n"
+               "А если бюджет не указан — присылать?")
 
-MARKETS_BODY = ("Отметь страну — и я не буду присылать заказы и вакансии оттуда "
-                "и с оплатой в её валюте.")
-# Named as the button is, so the two never drift apart.
-MARKETS_NONE = f"Исключать никого не нужно — жми «{NEXT}»."
+# A LinkedIn listing is a title, a company and a place, so whoever hides
+# vacancies with no salary hides nearly all of them: said before they choose.
+SALARY_BODY = ("Выбери минимум — вакансии с зарплатой ниже не пришлю. Всё пересчитываю "
+               "в доллары за месяц: и другие валюты, и ставку за час или за год.\n\n"
+               "А если зарплата не указана — присылать? Из LinkedIn почти все "
+               "вакансии такие.")
+
+FORMATS_BODY = (f"Отметь нужные — или оставь «{ALL_FORMATS}». Вакансии, где формат "
+                "не указан, придут в любом случае.")
+
+# Either of the two leaves a post out (match.why_not), so «или».
+MARKETS_BODY = ("Отметь страну — и я не буду присылать заказы и вакансии, если они "
+                "оттуда или оплата в её валюте.")
 
 SUMMARY_HEAD = "<b>Почти готово! Проверь:</b>"
-SUMMARY_ASK = "Всё верно? Жми «Готово» — и я начну присылать подходящее."
-
-CHANGE_HEAD = "<b>Что поменять?</b>"
+# Over the filters on the summary: answered already, each by its default, and
+# a button each under the screen.
+SUMMARY_FILTERS = ("<b>Фильтры</b> — можно настроить сейчас кнопками ниже "
+                   "или потом в /settings:")
+SUMMARY_ASK = "Жми «Готово» — сразу покажу, что нашлось за последние сутки."
+# Above the summary of someone who comes back to a setup they left.
+RESUME_SETUP = "👋 Продолжим: твой выбор сохранён — проверь и жми «Готово»."
 
 DONE_TEXT = (
     "🎉 <b>Готово, лента включена!</b>\n\n"
-    "Как появится подходящий заказ или вакансия — пришлю сюда.\n\n"
+    "Сейчас покажу, что нашлось за последние сутки, а новое пришлю, "
+    "как только найду.\n\n"
     "/settings — поменять настройки\n"
     "/me — твоя статистика\n"
     "/pause — поставить на паузу\n"
-    "/help — справка"
+    "/help — что я умею"
 )
 
 MENU_HEAD = "<b>⚙️ Настройки</b>"
 MENU_ASK = "Что поменять?"
-STATUS_ON = "▶️ Лента включена"
-STATUS_PAUSED = "⏸ Лента на паузе"
-STATUS_STOPPED = "⏹ Лента остановлена"
+
+# Whether the cards come, as every screen and answer says it. A stop is the
+# stronger of the two flags: a user both paused and stopped is stopped.
+ON, PAUSED_STATE, STOPPED_STATE = "on", "paused", "stopped"
+# «🟢», not «▶️»: «▶️» is the button that turns the feed on.
+STATUS_ON = "🟢 Лента включена"
+STATUS_PAUSED = "⏸ <b>Лента на паузе</b> — карточки не приходят"
+STATUS_STOPPED = "⏹ <b>Лента остановлена</b> — ничего не приходит"
+
+
+def feed_state(user: users.User) -> str:
+    return STOPPED_STATE if user.stopped else PAUSED_STATE if user.paused else ON
+
+
+def status(user: users.User) -> str:
+    """The menu's second line: the feed's state, in bold when it is off —
+    the first thing to read for someone who wonders why nothing comes."""
+    return {ON: STATUS_ON, PAUSED_STATE: STATUS_PAUSED,
+            STOPPED_STATE: STATUS_STOPPED}[feed_state(user)]
 
 
 # --- the summary: what a user has chosen, a line a part ----------------------
@@ -196,67 +279,181 @@ def _budget_line(s: users.Settings) -> str:
     if not s.min_budget_usd:
         return ("💰 Бюджет любой, в том числе не указанный" if s.show_no_budget
                 else "💰 Бюджет любой, но только если указан")
-    amount = budget_button(s.min_budget_usd).removeprefix("от ")
+    amount = money(s.min_budget_usd)
     return (f"💰 Бюджет от {amount} или не указан" if s.show_no_budget
-            else f"💰 Бюджет от {amount}")
+            else f"💰 Бюджет от {amount}, только если указан")
+
+
+def _salary_line(s: users.Settings) -> str:
+    if not s.min_salary_usd:
+        return ("💵 Зарплата любая, в том числе не указанная" if s.show_no_salary
+                else "💵 Зарплата любая, но только если указана")
+    amount = money(s.min_salary_usd)
+    return (f"💵 Зарплата от {amount} в месяц или не указана" if s.show_no_salary
+            else f"💵 Зарплата от {amount} в месяц, только если указана")
+
+
+def _formats_line(s: users.Settings) -> str:
+    wanted = [format_name(f)[1] for f in facts.WORK_FORMATS if f not in s.exclude_formats]
+    if len(wanted) == len(facts.WORK_FORMATS):
+        return "🏠 Формат работы: любой"
+    return f"🏠 Формат работы: {', '.join(wanted)}"
 
 
 def _markets_line(s: users.Settings) -> str:
-    out = [f"{m.label} ({m.sign})" for m in users.MARKETS if s.leaves_out(m)]
-    if not out:
-        return "🌍 Страны и валюты: все"
-    return f"{LEFT_OUT} Не показывать: {', '.join(out)}"
+    """Under the icon of the part that changes it, like every line here."""
+    out = [market_name(m) for m in users.MARKETS if s.leaves_out(m)]
+    return f"🌍 Исключённые страны: {', '.join(out) if out else 'нет'}"
 
 
-def summary(s: users.Settings, budget: bool, markets: bool) -> str:
-    """The user's settings, a line each: sections, every niche, the budget
-    (when orders are on and the plan has it) and the countries left out."""
-    lines = [_sections_line(s), *_niche_lines(s)]
-    if budget:
-        lines.append(_budget_line(s))
+def _chosen_lines(s: users.Settings) -> list[str]:
+    """What a user asked for: their sections and every niche, a line each."""
+    return [_sections_line(s), *_niche_lines(s)]
+
+
+def _filter_lines_of(s: users.Settings, budget: bool, vacancy: bool,
+                     markets: bool) -> list[str]:
+    """How it is narrowed: the budget (when orders are on and the plan has
+    it), the salary and the work format (when vacancies are) and the
+    countries left out."""
+    lines = [_budget_line(s)] if budget else []
+    if vacancy:
+        lines += [_salary_line(s), _formats_line(s)]
     if markets:
         lines.append(_markets_line(s))
-    return "\n".join(lines)
+    return lines
+
+
+def summary(s: users.Settings, budget: bool, vacancy: bool, markets: bool) -> str:
+    """The user's settings, a line each: sections, every niche, then the
+    filters there are for them."""
+    return "\n".join([*_chosen_lines(s), *_filter_lines_of(s, budget, vacancy, markets)])
+
+
+def _applies(user: users.User) -> tuple[bool, bool, bool]:
+    """Which filters a user has: the budget only with orders on, the salary
+    and the format only with vacancies on, and none of them unless their
+    plan has them."""
+    filters, sections = user.allows.filters, user.settings.sections
+    return filters and "order" in sections, filters and "vacancy" in sections, filters
 
 
 def user_summary(user: users.User) -> str:
-    """A user's settings as their own summary shows them: the budget only
-    with orders on, and the budget and countries only if their plan has the
-    filters."""
-    filters = user.allows.filters
-    return summary(user.settings, filters and "order" in user.settings.sections, filters)
+    """A user's settings as their own menu shows them."""
+    return summary(user.settings, *_applies(user))
+
+
+def summary_screen(user: users.User) -> str:
+    """The setup's last screen: what was chosen, then the filters — set
+    apart and said to be optional, since nobody was asked about them — and
+    what «Готово» brings."""
+    s = user.settings
+    lines = [SUMMARY_HEAD, "", *_chosen_lines(s)]
+    if held := _filter_lines_of(s, *_applies(user)):
+        lines += ["", SUMMARY_FILTERS, *held]
+    return "\n".join([*lines, "", SUMMARY_ASK])
 
 
 # --- answers to a tap, shown for a moment on top of the chat ------------------
 
+# One sentence, no full stop — a line over the chat, not a message.
 NEED_SECTION = "Выбери хотя бы один раздел"
 NEED_NICHE = "Выбери хотя бы одну нишу"
+# The last one of someone who has a feed: taken off, nothing would match it.
+LAST_SECTION = "Нужен хотя бы один раздел — сначала включи другой"
+LAST_NICHE = "Нужна хотя бы одна ниша — сначала выбери другую"
 NICHE_GONE = "Эта ниша уже не выбрана"
 TOO_MANY_NICHES = "Больше ниш не выбрать"
 PAUSED_TOAST = "Лента на паузе"
 RESUMED_TOAST = "Лента снова включена"
-STALE = "Эта кнопка больше не работает."
+STOPPED_TOAST = "Лента остановлена — сначала включи её"
+STALE = "Эта кнопка больше не работает"
+
+
+def section_toast(key: str, on: bool, moved: list[str]) -> str:
+    """A section turned on or off in /settings, when that brings its filters
+    to the menu or takes them away (`moved`, the parts' keys): the menu the
+    user goes back to is not the one they left."""
+    if not moved:
+        return ""
+    name, parts = SECTIONS[key][1], ", ".join(PARTS[x] for x in moved)
+    if on:
+        return f"{name} включены — в настройках теперь есть: {parts}"
+    return f"{name} выключены — в настройках больше нет: {parts}"
+
+
+def niche_off_toast(niche: catalog.Niche) -> str:
+    """A niche taken off while narrowed to some of its sub-niches: they go
+    with it, and a niche put back starts whole — said, since the screen
+    shows only a mark gone."""
+    return f"{niche.icon} {niche.label}: ниша выключена, выбор направлений сброшен"
+
+
+def market_toast(m: users.Market, left_out: bool) -> str:
+    """A country ticked or unticked: the one screen where a tick takes away."""
+    if left_out:
+        return f"{LEFT_OUT} {m.label} и {m.sign} — больше не присылаю"
+    return f"{m.flag} {m.label} и {m.sign} — снова присылаю"
 
 
 # --- answers to the commands -------------------------------------------------
 
-PAUSED = ("⏸ Лента на паузе: заказы и вакансии не приходят, настройки сохранены.\n"
-          "Включить снова — /resume.")
-ALREADY_PAUSED = "Лента и так на паузе. Включить — /resume."
-RESUMED = "▶️ Лента снова включена — присылаю подходящие заказы и вакансии."
-ALREADY_ON = "Лента и так включена. Поменять настройки — /settings."
-STOPPED = "⏹ Хорошо, больше ничего не присылаю. Настройки сохранены — вернуться: /start."
-ALREADY_STOPPED = "Я и так ничего не присылаю. Чтобы начать — /start."
-NOT_SET_UP = "Лента ещё не настроена — это займёт минуту: /start."
+# A pause holds the cards and nothing else; a stop holds everything, the
+# bot's own news with them (store.broadcast_send). Each answer says its half.
+PAUSED = ("⏸ <b>Лента на паузе</b>: карточки не приходят, настройки сохранены. То, что "
+          "найдётся за время паузы, потом не придёт.\n"
+          "Редкие новости бота по-прежнему будут приходить; чтобы не приходило совсем "
+          "ничего — /stop.\n"
+          "Включить — /resume.")
+ALREADY_PAUSED = "Лента уже на паузе. Включить — /resume."
+PAUSE_WHEN_STOPPED = "⏹ Лента уже остановлена — ничего не приходит. Включить — /resume."
+RESUMED = ("▶️ <b>Лента снова включена</b> — присылаю новые заказы и вакансии под твои "
+           "настройки.")
+ALREADY_ON = "Лента уже включена. Поменять настройки — /settings."
+# /resume, not /start: /start brings back a pause set before the stop
+# (decisions.md), and whoever reads this wants the cards.
+STOPPED = ("⏹ Хорошо, больше ничего не присылаю — ни карточек, ни новостей бота. "
+           "Настройки сохранены, вернуться — /resume.")
+ALREADY_STOPPED = "Я уже ничего не присылаю. Вернуться — /resume."
+# The same two for someone with no feed to come back to.
+STOPPED_NEW = "⏹ Хорошо, больше ничего не присылаю. Вернуться и настроить ленту — /start."
+ALREADY_STOPPED_NEW = "Я уже ничего не присылаю. Настроить ленту — /start."
+NOT_SET_UP = "Лента ещё не настроена — это займёт минуту: жми кнопку ниже или /start."
 WELCOME_BACK = "👋 <b>С возвращением! Лента снова включена.</b>"
-# Back with /start, but paused from before /stop: the menu says so.
-WELCOME_BACK_PAUSED = "👋 <b>С возвращением!</b>"
-DM_ONLY = "Это работает в личке — напиши мне туда /start. /help — справка."
-OLD_TEXT_LINK = ("Эта ссылка больше не работает: исходный текст заказа я больше "
+# Back with /start, but paused from before /stop: said, with the way out.
+WELCOME_BACK_PAUSED = ("👋 <b>С возвращением! Лента пока на паузе</b>: пауза была ещё до "
+                       f"/stop. Включить — кнопка «{RESUME}» ниже.")
+DM_ONLY = "Это работает в личке — напиши мне туда /start. /help — что я умею."
+OLD_TEXT_LINK = ("Эта ссылка больше не работает: текст поста я отдельно больше "
                  f"не присылаю. Открой пост кнопкой «{POST_BUTTON}» на карточке.")
 BANNED = "Доступ к боту закрыт."
-UNKNOWN = ("Я не читаю сообщения — всё настраивается кнопками.\n"
-           "/settings — настройки, /me — статистика, /help — что я умею.")
+
+
+def banned_notice(contact: str) -> str:
+    """What a banned user is told in the DM, whatever they write: the
+    refusal, and whom to write to (SUPPORT_CONTACT) if it is a mistake."""
+    return BANNED + (f" Если это ошибка — напиши {contact}." if contact else "")
+
+
+# Anything written in the DM that no command takes. A paused user writes
+# «почему ничего не приходит?»: the state comes first when the feed is off.
+_UNKNOWN_TEXT = "Я понимаю только кнопки и команды из меню."
+_UNKNOWN_COMMAND = "Такой команды у меня нет."
+_UNKNOWN_WHERE = "/settings — настройки, /me — статистика, /help — что я умею."
+_UNKNOWN_OFF = {
+    PAUSED_STATE: f"{STATUS_PAUSED}. Включи её кнопкой ниже или командой /resume.",
+    STOPPED_STATE: f"{STATUS_STOPPED}. Включи её кнопкой ниже или командой /resume.",
+}
+
+
+_UNKNOWN_ON = f"{STATUS_ON} — новое пришлю, как только найду."
+
+
+def unknown(state: str = ON, command: bool = False) -> str:
+    """The feed's state first, whatever it is: «а где заказы?» is what
+    people write, and it is the answer; then that nobody reads this."""
+    lead = _UNKNOWN_COMMAND if command else _UNKNOWN_TEXT
+    return f"{_UNKNOWN_OFF.get(state, _UNKNOWN_ON)}\n\n{lead}\n{_UNKNOWN_WHERE}"
 
 
 def invitation() -> str:
@@ -264,10 +461,11 @@ def invitation() -> str:
     is off, and setting up the new one is a minute."""
     return (
         "👋 <b>Я обновился!</b>\n\n"
-        "Теперь я присылаю заказы и вакансии под твои ниши — "
-        f"{_niche_list()} — с фильтром по бюджету и странам. "
-        "Старая общая лента выключена.\n\n"
-        "Настрой свою — это минута и бесплатно."
+        "Старая общая лента выключена — теперь у каждого своя: только заказы "
+        f"и вакансии под твои ниши ({_niche_list()}), с фильтрами по бюджету, "
+        "зарплате, формату работы и странам.\n\n"
+        "Пока ты её не настроишь, ничего приходить не будет. "
+        "Настройка займёт минуту, и это бесплатно."
     )
 
 
@@ -280,36 +478,53 @@ UNTITLED = {"order": "Заказ", "vacancy": "Вакансия"}
 CARD_SECTIONS = {"order": "📝 Заказ", "vacancy": "💼 Вакансия"}
 # An order that names no budget says so; a vacancy with no salary says nothing.
 NO_BUDGET = "💰 Бюджет не указан"
+# What a card's pay line opens with, by section: the icons of the two
+# filters that read it, so «💵» is a salary on every screen.
+PAY_ICONS = {"order": "💰", "vacancy": "💵"}
+
+
+def per_month(usd: int) -> str:
+    """Beside a rate on a card, the month of it the filters compared
+    (facts.PER_MONTH): «≈ $3 200/мес»."""
+    return f"≈ {money(usd)}/мес"
 # A vacancy's format.
 WORK_FORMATS = {"remote": "🏠 удалённо", "office": "🏢 офис", "hybrid": "🔀 гибрид"}
 # Over the post's own words, folded at the bottom of the card.
 ORIGINAL = "📄 <i>Текст поста:</i>"
 
 
+# How many of a post's other copies a card links to; past them, a count.
+REPOSTS_SHOWN = 3
+
+
 def reposts(more: int, links_html: list[str]) -> str:
     """The post's `more` other copies — the post itself is the button — a
-    link each by number: «🔁 Ещё в 3 местах: 1 · 2 · 3», «местах» since a
-    copy may be a chat, a subreddit or HN; and past the links shown, how many
-    are not: «+40»."""
+    link each, named by where it leads (telegram._link_name): «🔁 Ещё в 3
+    местах: @chat · r/forhire · HN», «местах» since a copy may be a chat, a
+    subreddit or HN; and past the links shown, how many are not: «+40»."""
     rest = more - len(links_html)
     return (f"🔁 Ещё в {more} {plural(more, 'месте', 'местах', 'местах')}: "
             + " · ".join(links_html) + (f" +{rest}" if rest > 0 else ""))
 
 
+# A copy in a chat with no public name, as its link is named.
+PRIVATE_CHAT = "закрытый чат"
+# Under a card whose only link is into such a chat: the button opens nothing
+# for whoever is not in it, and says nothing about why.
+PRIVATE_POST = "🔒 <i>Чат закрытый: пост откроется, только если ты в нём состоишь</i>"
 # Under a card whose post is only a title (a LinkedIn alert's listing): the
-# rest is behind the link, not in the letter. Named as the button reads.
-TITLE_ONLY_ORDER = f"📭 <i>Это только заголовок заказа — описание по кнопке «{POST_BUTTON}»</i>"
-TITLE_ONLY_VACANCY = f"📭 <i>Это только заголовок вакансии — описание по кнопке «{POST_BUTTON}»</i>"
+# rest is behind the link, not in the letter.
+TITLE_ONLY = "📭 <i>Это только заголовок — описание по кнопке ниже</i>"
 PITCH_BUTTON = "📨 Отписал"
 PITCHED_BUTTON = "✅ Отписал"
 
-PITCH_ON = "Отмечено — видно только тебе. Если по ошибке, нажми ещё раз."
-PITCH_OFF = "Отметка снята."
-PITCH_ALREADY_ON = "Уже отмечено — карточка обновлена."
-PITCH_ALREADY_OFF = "Отметки уже нет — карточка обновлена."
+PITCH_ON = "Отмечено: отклик отправлен. Видно только тебе. Нажми ещё раз — сниму."
+PITCH_OFF = "Отметка снята"
+PITCH_ALREADY_ON = "Уже отмечено — карточка обновлена"
+PITCH_ALREADY_OFF = "Отметки уже нет — карточка обновлена"
 
 
-def order_gone(days: int, cannot: str = "отметить её уже нельзя") -> str:
+def order_gone(days: int, cannot: str = "изменить отметку уже нельзя") -> str:
     """A tap on a card older than orders are kept: what it can no longer do,
     said without the database the reader never sees."""
     return f"Эта карточка старше {days} {plural(days, 'дня', 'дней', 'дней')} — {cannot}."
@@ -327,58 +542,188 @@ SAMPLE_SIZE = 5
 SAMPLE_HOURS = 24
 
 
-def sample_head(n: int) -> str:
-    """The one line above the posts a user who has just set up is sent."""
-    return (f"👇 Вот что подошло бы тебе за последние сутки — {n} "
-            f"{plural(n, 'объявление', 'объявления', 'объявлений')}. Дальше буду присылать "
-            "новые сразу, как появятся.")
+def sample_head(n: int, total: int) -> str:
+    """The one message above the cards a user who has just set up is sent:
+    `n` of them, of the `total` the last day had for their settings — and
+    what the two buttons under each are for, said once, here."""
+    cards = f"{n} {plural(n, 'карточка', 'карточки', 'карточек')}"
+    if total > n:
+        found = (f"👇 Вот {n} {plural(n, 'самая свежая карточка', 'самые свежие карточки', 'самых свежих карточек')} "
+                 f"под твои настройки — всего за последние сутки их было {total}.")
+    else:
+        found = f"👇 Вот что нашлось под твои настройки за последние сутки: {cards}."
+    return (f"{found}\n\n«{POST_BUTTON}» ведёт к заказу или вакансии, а «{PITCH_BUTTON}» — "
+            "отметка для себя, что отклик отправлен.")
 
 
-SAMPLE_NONE = ("🗂 За последние сутки под твои настройки ничего не нашлось. Новое пришлю "
-               "сразу, как появится. Чтобы приходило больше — выбери больше направлений "
-               "или снизь минимальный бюджет: /settings.")
+def sample_none(hidden: int) -> str:
+    """The same message when the last day had nothing: that it is not a
+    fault, and — when the user's own filters hid something (`hidden`) — that
+    loosening them is the way to more."""
+    lead = "🔎 За последние сутки под твои настройки ничего не нашлось."
+    if hidden:
+        return (f"{lead} Ещё {hidden} {plural(hidden, 'карточку', 'карточки', 'карточек')} "
+                "скрыли твои фильтры — их можно смягчить в /settings. Новое пришлю, "
+                "как только найду.")
+    return (f"{lead} Это нормально: новое пришлю, как только найду. Хочешь больше — "
+            "добавь ниши или направления в /settings.")
 
 
 # --- /me ---------------------------------------------------------------------
 
-# The ranges /me shows, in days, today included.
+# The ranges /me breaks down by section, niche and place, in days, today
+# included.
 ME_DAYS = (7, 30)
+# The two it says in a line each: today alone, and everything since /start.
+ME_TODAY, ME_ALL = 1, 0
+# Every range /me reads, in the order it shows them (account.own_numbers).
+ME_SPANS = (ME_TODAY, *ME_DAYS, ME_ALL)
+# How far back /me counts what the user's filters kept from them, in days:
+# what the orders are kept for (store.prune_seen), since it is counted off
+# them when asked and nowhere written down.
+KEPT_DAYS = 7
+
+# Where a card came from, as a user's own numbers name it: place key
+# (telegram._place) -> (icon, name), in the order /me lists them. A forum's
+# letters are «Форумы»: that they came by mail is nobody's business but the
+# reader's.
+LINKEDIN = "linkedin"
+PLACES = {
+    "telegram": ("💬", "Telegram"),
+    "reddit": ("👽", "Reddit"),
+    "hn": ("🟧", "Hacker News"),
+    LINKEDIN: ("🟦", "LinkedIn"),
+    "mail": ("📬", "Форумы"),
+}
+
+ME_HEAD = "📊 <b>Твоя статистика</b>"
+# The feed's state, when it is off: the screen's first line under the head.
+ME_OFF = {
+    PAUSED_STATE: f"{STATUS_PAUSED}. Включи её кнопкой ниже или командой /resume.",
+    STOPPED_STATE: f"{STATUS_STOPPED}. Включи её кнопкой ниже или командой /resume.",
+}
+ME_EMPTY = ("Карточек пока не было: пришлю, как только найду заказ или вакансию "
+            "под твои настройки. Поменять их — /settings.")
+# The same with the feed off: no promise of what is not coming.
+ME_EMPTY_OFF = "Карточек пока не было."
+# From how many cards a share of them is said: «1 из 3 — 33%» is no rate.
+ME_SHARE_FROM = 20
+# To someone who got cards and never pressed «Отписал»: what the button is for.
+ME_NO_MARKS = (f"Нажимай «{PITCH_BUTTON}» под карточкой, когда откликнешься, — "
+               "и здесь появится счёт твоих откликов.")
+# Under the niches, when they add up to more than the cards.
+ME_OVERLAP = "<i>Карточка может быть сразу в двух нишах, поэтому в сумме их больше.</i>"
+KEPT_ASK = f"Смягчить фильтры — кнопка «{SETTINGS}» ниже."
 
 
-def me_html(spans: list[tuple[int, dict[str, int]]], paused: bool = False) -> str:
+def me_html(spans: list[tuple[int, dict[str, int]]], kept: dict[str, int] | None = None,
+            settings: users.Settings | None = None, state: str = ON) -> str:
     """/me: for each (days, numbers) — store.user_numbers over those days —
-    the cards that came, by section and by niche, and how many times
-    «Отписал» was pressed. A line each, the counts first: read at a glance.
-    HTML."""
-    lines = ["📊 <b>Твоя лента</b>"]
-    if paused:
-        lines.append("⏸ Сейчас на паузе — заказы и вакансии не приходят. Включить: /resume")
-    if not any(numbers.get("cards") for _, numbers in spans):
-        lines += ["", "Карточек пока не было: они приходят, как только появляется "
-                      "заказ или вакансия под твои настройки. Поменять их — /settings."]
-        return "\n".join(lines)
-    for days, numbers in spans:
-        lines += ["", *_span(days, numbers)]
+    the cards that came and the user's own «отклики», a line a range; the
+    last week by section, niche and place; then what the user's filters kept
+    from them over the last KEPT_DAYS (`kept`, match.why_not's reasons
+    counted; `settings` names the thresholds). `state` is the feed's
+    (feed_state): said first when it is off. HTML."""
+    lines = [ME_HEAD]
+    if off := ME_OFF.get(state):
+        lines.append(off)
+    if any(numbers.get("cards") for _, numbers in spans):
+        lines += numbers_lines(spans)
+        if not any(numbers.get("pitched") for _, numbers in spans):
+            lines += ["", ME_NO_MARKS]
+    else:
+        lines += ["", ME_EMPTY_OFF if off else ME_EMPTY]
+    if held := kept_lines(kept or {}, settings or users.Settings()):
+        lines += ["", *held, KEPT_ASK]
     return "\n".join(lines)
 
 
-def _span(days: int, numbers: dict[str, int]) -> list[str]:
-    """One range of a user's own numbers: the cards and the marks, then the
-    cards by section and by niche, when there were any."""
-    cards, pitched = numbers.get("cards", 0), numbers.get("pitched", 0)
-    lines = [f"<b>За {days} {plural(days, 'день', 'дня', 'дней')}:</b> "
-             f"{cards} {plural(cards, 'карточка', 'карточки', 'карточек')}"
-             f" · 📨 «Отписал»: {pitched}"]
-    if not cards:
-        return lines
+def numbers_lines(spans: list[tuple[int, dict[str, int]]]) -> list[str]:
+    """A user's own numbers: a line a range, then one range — the week, or
+    the month when the week had nothing — by section, niche and place. A
+    wider range that says no more than the one before it — the month of
+    someone who came this week — is left out."""
+    lines = ["", "<b>Карточек пришло</b>"]
+    last: dict[str, int] | None = None
+    for days, numbers in spans:
+        if numbers == last:
+            continue
+        cards, pitched = numbers.get("cards", 0), numbers.get("pitched", 0)
+        lines.append(f"{_span_title(days)}: <b>{cards}</b>{_marked(cards, pitched)}")
+        last = None if days == ME_TODAY else numbers
+    for days, numbers in spans:
+        if days in ME_DAYS and numbers.get("cards"):
+            return lines + ["", *_breakdown(days, numbers)]
+    return lines
+
+
+def _span_title(days: int) -> str:
+    if days == ME_TODAY:
+        return "Сегодня"
+    if days == ME_ALL:
+        return "За всё время"
+    return f"За {days} {plural(days, 'день', 'дня', 'дней')}"
+
+
+def _marked(cards: int, pitched: int) -> str:
+    """« · 📨 Отклики: 5 (21%)»: the presses of «Отписал» — nothing when
+    there were none — and their share of the cards when there are enough
+    cards for one. A mark counts on the day of the tap, so a range can hold
+    more marks than cards; no share is said of that."""
+    if not pitched:
+        return ""
+    share = (f" ({round(100 * pitched / cards)}%)"
+             if pitched <= cards and cards >= ME_SHARE_FROM else "")
+    return f" · 📨 Отклики: {pitched}{share}"
+
+
+def _breakdown(days: int, numbers: dict[str, int]) -> list[str]:
+    """One range's cards by section — each with its own marks — by niche and
+    by where they came from."""
+    lines = [f"<b>Что пришло {_span_title(days).lower()}</b>"]
     sections = [f"{icon} {name} {numbers[f'cards:{key}']}"
+                + (f" (📨 {marks})" if (marks := numbers.get(f"pitched:{key}")) else "")
                 for key, (icon, name, _) in SECTIONS.items() if numbers.get(f"cards:{key}")]
-    lines.append(" · ".join(sections))
-    found = [f"{n.icon} {n.label} {numbers[f'cards:niche:{n.key}']}"
+    if sections:
+        lines.append(" · ".join(sections))
+    found = [(f"{n.icon} {n.label}", numbers[f"cards:niche:{n.key}"])
              for n in catalog.CATALOG if numbers.get(f"cards:niche:{n.key}")]
     if found:
-        lines.append(" · ".join(found))
+        lines.append("Ниши: " + " · ".join(f"{name} {count}" for name, count in found))
+        if sum(count for _, count in found) > numbers.get("cards", 0):
+            lines.append(ME_OVERLAP)
+    places = [f"{icon} {name} {numbers[f'cards:src:{key}']}"
+              for key, (icon, name) in PLACES.items() if numbers.get(f"cards:src:{key}")]
+    if places:
+        lines.append("Откуда: " + " · ".join(places))
     return lines
+
+
+def kept_lines(kept: dict[str, int], s: users.Settings) -> list[str]:
+    """What the user's own filters kept from them (`kept`: {reason: posts},
+    match.FILTERS), a line a filter under how many in all — nothing when
+    they kept nothing. Each line opens with the icon of the part of
+    /settings that changes it and names what is set there; the country and
+    its currency are one line, as they are one choice."""
+    out_formats = ", ".join(format_name(f)[1] for f in facts.WORK_FORMATS
+                            if f in s.exclude_formats)
+    out_markets = ", ".join(m.label for m in users.MARKETS if s.leaves_out(m))
+    rows = [
+        (kept.get("budget", 0), f"💰 бюджет ниже {money(s.min_budget_usd)}"),
+        (kept.get("no_budget", 0), "💰 бюджет не указан"),
+        (kept.get("salary", 0), f"💵 зарплата ниже {money(s.min_salary_usd)} в месяц"),
+        (kept.get("no_salary", 0), "💵 зарплата не указана"),
+        (kept.get("format", 0), "🏠 формат работы" + (f": {out_formats}" if out_formats else "")),
+        (kept.get("country", 0) + kept.get("currency", 0),
+         "🌍 страна или её валюта" + (f": {out_markets}" if out_markets else "")),
+    ]
+    total = sum(n for n, _ in rows)
+    if not total:
+        return []
+    week = f"{KEPT_DAYS} {plural(KEPT_DAYS, 'день', 'дня', 'дней')}"
+    return [f"🔎 <b>За {week} фильтры скрыли {total} "
+            f"{plural(total, 'карточку', 'карточки', 'карточек')}:</b>",
+            *(f"{label} — {n}" for n, label in rows if n)]
 
 
 # --- the owner's view --------------------------------------------------------
@@ -392,15 +737,24 @@ USER_STATES = (
     ("banned", "🚫 забанены"),
 )
 # What users did over a period, as the product block of /stats and the recap
-# count it (store.user_stats): every time, so one user can be in two.
+# count it (store.user_stats): every time, so one user can be in two, and one
+# who paused twice is two — named as acts, not as people.
 USER_MOVES = (
-    ("user:paused", "⏸ поставили на паузу"),
-    ("user:stopped", "⏹ остановили бота"),
-    ("user:unreachable", "📵 заблокировали бота"),
-    ("user:resumed", "▶️ включили снова"),
+    ("user:paused", "⏸ пауза"),
+    ("user:stopped", "⏹ стоп"),
+    ("user:unreachable", "📵 блок бота"),
+    ("user:resumed", "▶️ вернули ленту"),
 )
-# How many of the newest users /users lists.
+# The steps of the setup, as the owner's funnel names them (users.STEPS, in
+# its order).
+SETUP_STEPS = ("/start", "разделы", "ниши", "направления", "сводка", "готово")
+# How many of the newest users /users lists, and how many /users топ.
 LATEST_USERS = 10
+TOP_USERS = 10
+# How many quiet users /users тихие names before it says how many more.
+QUIET_USERS = 30
+USERS_USAGE = ("Так: /users — все пользователи; /users тихие — у кого лента включена, "
+               "а карточек нет; /users топ — отклики и карточки за неделю.")
 # The days /users calls "this week", today included, as /me's first range.
 WEEK = ME_DAYS[0]
 
@@ -422,19 +776,63 @@ def state(user: users.User) -> str:
     """Where a user stands, in a few words: every flag that keeps cards from
     them, or that they get them."""
     found = [label for on, label in (
-        (user.banned, "🚫 забанен(а)"), (not user.reachable, "📵 заблокировал(а) бота"),
-        (user.stopped, "⏹ остановил(а) бота"), (user.paused, "⏸ на паузе"),
-        (not user.set_up, "⏳ не настроил(а) ленту")) if on]
-    return " · ".join(found) or "✅ получает карточки"
+        (user.banned, "🚫 в бане"), (not user.reachable, "📵 бот заблокирован"),
+        (user.stopped, "⏹ лента остановлена"), (user.paused, "⏸ на паузе"),
+        (not user.set_up, "⏳ лента не настроена")) if on]
+    # The words the user's own menu says it in: a feed that is on may still
+    # have brought nothing, which «получает карточки» would deny.
+    return " · ".join(found) or "🟢 лента включена"
+
+
+def user_link(user: users.User) -> str:
+    """«/user_123»: the command that opens this user, to tap in a list — an
+    id to copy and type after /user is three steps on a phone."""
+    return f"/user_{user.id}"
+
+
+def stopped_at(user: users.User) -> str:
+    """Where in the setup someone who has not finished it is, for /user: the
+    furthest step they saw, as the funnel of /stats names it. Nothing for one
+    who has finished, or who only pressed /start — or came before the steps
+    were counted. No verdict in it: they may be on that screen right now."""
+    if user.set_up or not 0 < user.reached < len(SETUP_STEPS):
+        return ""
+    return f"Настройка не закончена: последний шаг — «{SETUP_STEPS[user.reached]}»"
+
+
+def _filter_lines(filters: dict[str, dict]) -> list[str]:
+    """How the users who get cards set their filters, a line a filter: how
+    many chose each threshold, how many hide what names no pay, the formats
+    and the countries left out. Only the lines that have a number."""
+    lines = []
+    for key, icon, name, button, unnamed in (
+            ("budget", "💰", "Бюджет", budget_button, "без бюджета"),
+            ("salary", "💵", "Зарплата", salary_button, "без зарплаты")):
+        chosen = filters.get(key) or {}
+        parts = [f"{f'от {money(amount)}' if amount else button(amount).lower()} "
+                 f"{chosen[amount]}" for amount in sorted(chosen)]
+        if hidden := (filters.get("hide") or {}).get(key):
+            parts.append(f"скрывают «{unnamed}» {hidden}")
+        if parts:
+            lines.append(f"{icon} {name}: " + " · ".join(parts))
+    if out := filters.get("formats"):
+        lines.append("🏠 Не берут формат: " + " · ".join(
+            f"{format_name(f)[1]} {out[f]}" for f in facts.WORK_FORMATS if out.get(f)))
+    if out := filters.get("markets"):
+        lines.append(f"{LEFT_OUT} Исключили: " + " · ".join(
+            f"{m.label} {out[m.country]}" for m in users.MARKETS if out.get(m.country)))
+    return lines
 
 
 def users_html(counts: dict[str, int], today: dict[str, int],
                sections: dict[str, int], niches: dict[str, int],
-               latest: list[users.User]) -> str:
-    """/users: how many there are, came and used the bot (`counts`, the
-    week's store.user_counts; `today`, today's), in which state; what the
-    users who get cards chose (`sections`, `niches`: how many chose each);
-    the newest of them."""
+               latest: list[users.User], filters: dict[str, dict] | None = None) -> str:
+    """/users: how many there are and came (`counts`, the week's
+    store.user_counts; `today`, today's), who was sent a card and who came
+    to the bot themselves, in which state; what the users whose feed is on
+    chose (`sections`, `niches`: how many chose each) and how they set their
+    filters (`filters`, telegram._spread); the newest of them, each with the
+    command that opens them."""
     c = counts
     lines = [
         "👥 <b>Пользователи</b>", "",
@@ -442,43 +840,102 @@ def users_html(counts: dict[str, int], today: dict[str, int],
          f"не настроили {c['total'] - c['set_up']}"),
         (f"Новых: сегодня {today['new']}, за {WEEK} {plural(WEEK, 'день', 'дня', 'дней')} "
          f"{c['new']} (настроили {c['new_set_up']})"),
-        (f"Активных за {WEEK} {plural(WEEK, 'день', 'дня', 'дней')}: {c['active']} — "
-         "получили карточку или пользовались ботом"),
-        f"✅ Получают карточки: {c['gets_cards']}",
+        (f"За {WEEK} {plural(WEEK, 'день', 'дня', 'дней')}: карточка пришла {c['got_cards']} · "
+         f"сами заходили {c['used']} (писали или нажимали кнопку)"),
+        f"🟢 Лента включена: {c['gets_cards']}",
         " · ".join(f"{label} {c[key]}" for key, label in USER_STATES),
-        "", "<b>Что выбрали</b> те, кто получает карточки:",
+        "", "<b>Что выбрали</b> те, у кого лента включена:",
     ]
     if c["gets_cards"]:
         lines.append(" · ".join(f"{icon} {name} {sections.get(key, 0)}"
                                 for key, (icon, name, _) in SECTIONS.items()))
         lines.append(" · ".join(f"{n.icon} {n.label} {niches.get(n.key, 0)}"
                                 for n in catalog.CATALOG))
+        lines += _filter_lines(filters or {})
     else:
-        lines.append("никто пока не получает.")
+        lines.append("пока ни у кого.")
     lines += ["", f"<b>Последние {len(latest)}</b>" if latest else "<b>Пока никого</b>"]
-    lines += [f"• {who(u)} · <code>{u.id}</code> · {_when(u.joined)} · {state(u)}"
-              for u in latest]
+    lines += [f"• {who(u)} · {user_link(u)} · {_when(u.joined)} · {state(u)}" for u in latest]
     if latest:
-        lines += ["", "Подробно о ком-то — /user id или @username"]
+        lines += ["", "Подробно о ком-то — нажми /user_… в строке, или /user @username",
+                  "Ещё: /users тихие · /users топ"]
     return "\n".join(lines)
 
 
+def quiet_html(people: list[users.User]) -> str:
+    """/users тихие: whose feed is on, who has been here longer than a week,
+    and who was sent nothing in it."""
+    days = f"{WEEK} {plural(WEEK, 'день', 'дня', 'дней')}"
+    if not people:
+        return (f"🔇 <b>Тихих нет</b>: у всех, кто с нами дольше {days} и у кого лента "
+                f"включена, за {days} была хотя бы одна карточка.")
+    lines = [f"🔇 <b>Без карточек {days} — {len(people)}</b>",
+             "С нами дольше недели, лента сейчас включена, а карточек не было. Обычно "
+             "настройки у́же, чем то, что публикуют; реже человек только что снял паузу — "
+             "её бот не помнит. Что не подошло под их настройки — по ссылке в строке.", ""]
+    lines += [f"• {who(u)} · {user_link(u)} · с {_when(u.joined)}"
+              for u in people[:QUIET_USERS]]
+    if len(people) > QUIET_USERS:
+        lines.append(f"…и ещё {len(people) - QUIET_USERS}")
+    return "\n".join(lines)
+
+
+def top_html(rows: list[tuple[users.User, int, int]]) -> str:
+    """/users топ: who pressed «Отписал» most this week, and the cards each
+    was sent — by the cards alone, and said so, when nobody pressed it."""
+    days = f"{WEEK} {plural(WEEK, 'день', 'дня', 'дней')}"
+    if not rows:
+        return f"🏆 За {days} карточек никому не приходило."
+    lines = [f"🏆 <b>Отклики и карточки за {days}</b>", ""]
+    if not any(marks for _, _, marks in rows):
+        lines.insert(1, "Никто не отмечал «Отписал» — по числу карточек:")
+    lines += [f"{i}. {who(u)} · {user_link(u)} · 📨 {marks} · "
+              f"{cards} {plural(cards, 'карточка', 'карточки', 'карточек')}"
+              for i, (u, cards, marks) in enumerate(rows, 1)]
+    return "\n".join(lines)
+
+
+# What of the last KEPT_DAYS' posts would or would not have gone to a user,
+# beside what their filters kept back (match.why_not, counted by
+# account.own_numbers): the ones that fit, and the ones of a section or a
+# niche they did not choose.
+FITS = "fits"
+
+
+def reach_line(kept: dict[str, int]) -> str:
+    """For /user alone: of the last days' posts, how many fit this user's
+    settings as they are now, how many are of a section or a niche they did
+    not choose, how many a filter of theirs kept back — the first thing to
+    read when someone says nothing comes and no filter is to blame."""
+    filtered = sum(n for key, n in kept.items() if key not in (FITS, "section", "niche"))
+    week = f"{KEPT_DAYS} {plural(KEPT_DAYS, 'день', 'дня', 'дней')}"
+    return (f"Посты за {week} против нынешних настроек: подошло бы {kept.get(FITS, 0)} · "
+            f"не их раздел или ниша {kept.get('section', 0) + kept.get('niche', 0)} · "
+            f"отсеяли фильтры {filtered}")
+
+
 def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
-              admin: bool = False) -> str:
+              kept: dict[str, int] | None = None, admin: bool = False) -> str:
     """/user: who they are, where they stand, their plan, since when and
-    when last, their settings, and their own numbers over `spans` — what /me
-    shows them."""
+    when last, their settings, and their own numbers over `spans` and what
+    their filters kept from them (`kept`) — what /me shows them."""
     marks = (["👑 админ"] if admin else []) + (["🗂 из старой ленты"] if user.legacy else [])
     lines = [
         f"👤 <b>{who(user)}</b> · <code>{user.id}</code>",
         state(user),
         f"План: <b>{html.escape(user.plan)}</b>" + (" · " + " · ".join(marks) if marks else ""),
         f"С нами с {_when(user.joined, year=True)} · последний раз {_when(user.active)}",
-        "", "<b>Настройки</b>" + ("" if user.set_up else " (настройка не закончена)"),
-        user_summary(user),
+        "", "<b>Настройки</b>", user_summary(user),
     ]
-    for days, numbers in spans:
-        lines += ["", *_span(days, numbers)]
+    if stopped := stopped_at(user):
+        lines.insert(2, stopped)
+    if not user.set_up:
+        # No feed yet: nothing came, and nothing was kept from it.
+        return "\n".join(lines)
+    lines += numbers_lines(spans)
+    lines += ["", reach_line(kept or {})]
+    if held := kept_lines(kept or {}, user.settings):
+        lines += held
     return "\n".join(lines)
 
 
@@ -497,23 +954,23 @@ def ban_admin(user: users.User) -> str:
 
 
 def banned(user: users.User, dropped: int) -> str:
-    return (f"🚫 {who(user)} забанен(а): карточки и рассылки больше не приходят, на любую "
-            "команду бот отвечает «Доступ к боту закрыт»."
+    return (f"🚫 {who(user)} в бане: карточки и рассылки больше не приходят, на всё, что "
+            "человек напишет или нажмёт, бот отвечает «Доступ к боту закрыт»."
             + (f" Убрано из очереди: {dropped}." if dropped else "")
             + f"\nСнять — /unban {user.id}")
 
 
 def already_banned(user: users.User) -> str:
-    return f"{who(user)} уже забанен(а). Снять — /unban {user.id}"
+    return f"{who(user)} уже в бане. Снять — /unban {user.id}"
 
 
 def unbanned(user: users.User) -> str:
-    return (f"✅ {who(user)} разбанен(а): бот снова отвечает, карточки — по настройкам "
+    return (f"✅ Бан с {who(user)} снят: бот снова отвечает, карточки — по настройкам "
             "с ближайшего заказа.")
 
 
 def not_banned(user: users.User) -> str:
-    return f"{who(user)} и так не забанен(а)."
+    return f"{who(user)} не в бане."
 
 
 PLAN_USAGE = "Так: /plan id или @username — какой план сейчас; /plan id план — сменить."
@@ -609,20 +1066,22 @@ def plural(n: int, one: str, few: str, many: str) -> str:
 # What a user sees in Telegram's menu, and in /help, in this order.
 COMMANDS = (
     ("start", "настроить ленту"),
-    ("settings", "разделы, ниши, бюджет, страны"),
-    ("me", "сколько пришло и сколько отмечено «Отписал»"),
-    ("pause", "поставить ленту на паузу"),
-    ("resume", "снова присылать"),
+    ("settings", "настройки: разделы, ниши, фильтры"),
+    ("me", "статистика: карточки и отклики"),
+    ("pause", "пауза: карточки не приходят"),
+    ("resume", "снова включить ленту"),
+    ("stop", "не присылать ничего, даже новости бота"),
     ("help", "что я умею"),
-    ("stop", "больше ничего не присылать (настройки сохранятся)"),
 )
+# Telegram cuts a description in its menu about here.
+COMMAND_CHARS = 40
 # The one command a group sees in its menu.
 GROUP_COMMAND = ("help", "что я умею")
 
 
 def support(contact: str) -> str:
     """The line of /help that says whom to write to (SUPPORT_CONTACT)."""
-    return (f"<p>Вопрос, или нужна ниша, которой здесь нет? Напиши {html.escape(contact)}"
+    return (f"<p>Есть вопрос или нужна ниша, которой здесь нет? Напиши {html.escape(contact)}"
             " — отвечает человек.</p>")
 
 
@@ -636,15 +1095,18 @@ def help_html(commands: list[str], contact: str = "") -> str:
         f"Читаю {READS} и отсеиваю рекламу, резюме, спам и работу без оплаты.</p>"
         "<h4>Два раздела</h4>"
         + _ul([f"<b>{icon} {name}</b> — {about}" for icon, name, about in SECTIONS.values()])
-        + "<p>Разделы, ниши, минимальный бюджет и страны, которые не нужны, "
-        "выбираешь ты — в /settings.</p>"
+        + "<p>Что присылать, выбираешь ты — в /settings: разделы, ниши, минимальный "
+        "бюджет и зарплату, формат работы и страны.</p>"
         "<h4>Кнопки под карточкой</h4>"
         + _ul([
             f"<b>{POST_BUTTON}</b> — заказ или вакансия там, где их опубликовали",
-            ("<b>📨 Отписал</b> — отметка для себя, что отклик клиенту отправлен: "
-             "видно только тебе, повторное нажатие снимает её"),
+            (f"<b>{PITCH_BUTTON}</b> — отметка для себя, что отклик отправлен: "
+             "видна только тебе, повторное нажатие её снимает"),
         ])
         + "<h4>Команды</h4>" + _ul(commands)
+        + "<p>Пауза останавливает только карточки: то, что найдётся за это время, "
+        "потом не придёт. /stop — это совсем: не придут и новости бота, пока не "
+        "вернёшься.</p>"
         + (support(contact) if contact else "")
         + "<p>Это бесплатно.</p>"
     )

@@ -52,6 +52,9 @@ The rule that no site whose terms forbid scripts is read stays.
 * **Filters**, also buttons:
   * the lowest budget an order must have, and whether orders that name no
     budget are shown at all;
+  * the same for a vacancy — the lowest salary a month, and whether vacancies
+    that name none are shown — and which of remote, office and hybrid are
+    wanted;
   * the client's country and currency to leave out — "no clients from Russia,
     no pay in rubles", for example. Every user decides this for themselves;
     nothing is excluded by default.
@@ -81,9 +84,11 @@ What a user does **not** get, on purpose:
 
 1. **/start.** A short greeting: what the bot does, that it is free, and that
    setting it up takes a minute.
-2. **Setup**, one question per screen, each answered with buttons and with a
-   way back: sections → niches → sub-niches → budget → countries and
-   currencies to leave out → a summary to confirm.
+2. **Setup**, three questions, one per screen, each answered with buttons
+   and with a way back: sections → niches → sub-niches → a summary to
+   confirm. The filters — budget, salary and work format, countries and
+   currencies to leave out — are answered by their defaults and changed from
+   the summary or later, so the first cards are seven taps from /start.
 3. **Right after setup** the user sees what the bot would have sent them over
    the last day, so the value is visible at once instead of after the first
    quiet hour.

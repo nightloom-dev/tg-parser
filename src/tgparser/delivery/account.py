@@ -3,10 +3,14 @@
 invitation the old feed's subscribers get.
 
 **Screens.** Setup is a walk of screens, one question each, edited in place:
-the greeting, sections, niches, the sub-niches of each chosen niche, the
-budget (only with orders on), the countries and currencies to leave out, and a
-summary with «Готово». /settings opens a menu of the same screens, each part
-changed on its own. Every screen is drawn by `render` from what the store
+the greeting, sections, niches, the sub-niches of each chosen niche, and a
+summary with «Готово». The filters — the budget (only with orders on), the
+salary and the work format (only with vacancies on), the countries and
+currencies to leave out — are no steps of it: each is answered by its
+default, and the summary offers them as buttons, so the walk is three
+questions long. /settings opens a menu of the same screens, each part
+changed on its own; /me is one more screen, the user's own numbers, a tap
+from the menu and back. Every screen is drawn by `render` from what the store
 holds, so a screen always shows the current choice.
 
 **Buttons.** Callback data is `u:<mode>:<verb>:<args>` — `w` for the setup
@@ -25,7 +29,10 @@ cards is the matching's business, in telegram._destinations.
 Every word on these screens is in texts.py.
 """
 
+import json
 import logging
+import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -40,7 +47,7 @@ from aiogram.types import (
     Message,
 )
 
-from ..core import config, store, users
+from ..core import config, facts, match, store, users
 from ..core import niches as catalog
 from ..core.config import cfg
 from . import texts
@@ -63,8 +70,19 @@ WIZARD, EDIT = "w", "e"
 
 # Where each screen stands in the walk: going forward past a step that is not
 # answered yet is refused, going back never is. "sub" is every sub-niche screen.
-_RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "mkt": 5, "sum": 6, "menu": 6,
-         "done": 7}
+_RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "sal": 5, "fmt": 6, "mkt": 7,
+         "sum": 8, "menu": 8, "me": 8, "done": 9}
+# The filters' screens, in the menu's order: each is there only for the
+# sections it is about, and on a plan that has the filters. Never a step of
+# the setup: opened from its summary or from /settings, always as a part.
+_FILTERS = ("bud", "sal", "fmt", "mkt")
+# The verbs that change a filter (`apply`).
+_FILTER_VERBS = ("bud", "nob", "sal", "nos", "fmt", "mkt")
+# The step of the setup each of its screens is, for the owner's funnel
+# (users.STEPS, by index).
+STEP_OF = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "sum": 4, "done": users.DONE_STEP}
+# The commands counted as they are sent (`cmd:<name>`): the users' own.
+_COUNTED = frozenset(name for name, _ in texts.COMMANDS)
 # The screens of the setup walk alone, and the one of /settings alone.
 _WIZARD_ONLY = ("hi", "sum", "done")
 
@@ -77,6 +95,15 @@ async def _nothing(_: users.User) -> None:
 # user should see right then — the last day's posts that match them
 # (telegram._sample).
 after_setup: Callable[[users.User], Awaitable[None]] = _nothing
+
+
+def _nobody() -> str:
+    return ""
+
+
+# Whom a user writes to (telegram.support_contact, SUPPORT_CONTACT): said to
+# a banned user, who can reach /help no more than anything else.
+support_contact: Callable[[], str] = _nobody
 
 
 # --- drawing a screen --------------------------------------------------------
@@ -100,7 +127,8 @@ def _grid(pairs: list[tuple[str, InlineKeyboardButton]], width: int = 2
     """Buttons `width` to a row, a long one on a row of its own. A short one
     waits for the next short one rather than sit alone beside nothing, so the
     order bends a little and the screen stays short. Measured on the label
-    without its mark, so that a tap that ticks one never moves it."""
+    as wide as it gets (`pairs`' first: with its mark, when a tap adds one),
+    so that a tap that ticks one never moves it and never cuts it short."""
     rows: list[list[InlineKeyboardButton]] = []
     row: list[InlineKeyboardButton] = []
     for plain, button in pairs:
@@ -126,69 +154,139 @@ def _budget_applies(user: users.User) -> bool:
     return user.allows.filters and "order" in user.settings.sections
 
 
+def _vacancy_applies(user: users.User) -> bool:
+    return user.allows.filters and "vacancy" in user.settings.sections
+
+
 def _steps(user: users.User) -> list[str]:
-    """The setup's questions for this user, as they stand: a screen per chosen
-    niche, the budget only with orders on."""
+    """The questions there are for this user, as their settings stand: a
+    screen per chosen niche, and of the filters the budget only with orders
+    on, the salary and the work format only with vacancies on."""
     s = user.settings
     steps = ["sec", "nic", *(f"sub.{n.key}" for n in s.chosen())]
     if _budget_applies(user):
         steps.append("bud")
+    if _vacancy_applies(user):
+        steps += ["sal", "fmt"]
     if user.allows.filters:
         steps.append("mkt")
     return steps
 
 
-def _walk(user: users.User, mode: str, screen: str) -> list[str]:
-    """The screens `screen` is one of, in order: the whole setup, or the one
-    part of the settings it belongs to."""
+def _filters(user: users.User) -> list[str]:
+    """The filters' screens this user has, in the menu's order."""
     steps = _steps(user)
+    return [x for x in _FILTERS if x in steps]
+
+
+def _walk(user: users.User, mode: str, screen: str) -> list[str]:
+    """The screens `screen` is one of, in order: the setup — the greeting,
+    the sections, the niches and their sub-niches, the summary — or the one
+    part of the settings it belongs to."""
+    subs = [x for x in _steps(user) if x.startswith("sub.")]
     if mode == WIZARD:
-        return ["hi", *steps, "sum"]
-    parts = (["sec"], ["nic", *(x for x in steps if x.startswith("sub."))], ["bud"], ["mkt"])
+        return ["hi", "sec", "nic", *subs, "sum"]
+    parts = (["sec"], ["nic", *subs], *([x] for x in _FILTERS))
     return next((p for p in parts if screen in p), [screen])
 
 
 def _around(user: users.User, mode: str, screen: str) -> tuple[str | None, str | None]:
-    """The screens «Назад» and «Дальше» lead to. A part opened from /settings
-    starts and ends at home."""
+    """The screens «Назад» and «Дальше» lead to, within the walk."""
     walk = _walk(user, mode, screen)
     i = walk.index(screen)
-    back = walk[i - 1] if i else (home(user) if mode == EDIT else None)
-    ahead = walk[i + 1] if i + 1 < len(walk) else (home(user) if mode == EDIT else None)
-    return back, ahead
+    return (walk[i - 1] if i else None), (walk[i + 1] if i + 1 < len(walk) else None)
+
+
+# The setup's numbered questions: three, whatever is chosen, so the heading
+# never changes under the finger.
+_NUMBERED = ("sec", "nic", "sub")
 
 
 def _heading(user: users.User, mode: str, screen: str, title: str) -> str:
-    if mode != WIZARD:
-        return texts.part(title)
-    # The budget is counted until the sections say there are no orders, so
-    # the first screen does not say «из 4» and the next «из 5».
-    budget = user.allows.filters and (not user.settings.sections or _budget_applies(user))
-    numbered = ["sec", "nic", "sub", *(["bud"] if budget else []),
-                *(["mkt"] if user.allows.filters else [])]
     key = "sub" if screen.startswith("sub.") else screen
-    return texts.step(numbered.index(key) + 1, len(numbered), title)
+    if mode != WIZARD or key not in _NUMBERED:
+        return texts.part(title)
+    return texts.step(_NUMBERED.index(key) + 1, len(_NUMBERED), title)
 
 
 def _nav(user: users.User, mode: str, screen: str) -> list[InlineKeyboardButton]:
-    """«Назад» and «Дальше»; in a part of the settings, the last screen's
-    «Дальше» is «Готово», back to where the part was opened from. A part of
-    one screen has only that «Готово»: «Назад» would lead to the same place,
-    and a screen left only by «Назад» reads as if the taps were undone."""
+    """The setup: «Назад» and «Дальше», the way on drawn as the main button.
+    A part of the settings: «Готово» on every screen of it, back to where the
+    part was opened from — the menu, or the setup's summary — and beside it
+    «Назад» and the way on when the part has more screens (the niches and
+    their sub-niches). A part of one screen has that «Готово» alone: «Назад»
+    would lead to the same place, and a screen left only by «Назад» reads as
+    if the taps were undone."""
     back, ahead = _around(user, mode, screen)
-    if mode == EDIT and len(_walk(user, mode, screen)) == 1:
-        return [_button(texts.PART_DONE, mode, "go", home(user))]
-    row = []
-    if back:
-        row.append(_button(texts.BACK, mode, "go", back))
+    row = [_button(texts.BACK, mode, "go", back)] if back else []
+    if mode == EDIT:
+        done = texts.PART_DONE if user.set_up else texts.PART_TO_SUMMARY
+        row.append(_button(done, mode, "go", home(user)))
     if ahead:
-        label = texts.PART_DONE if mode == EDIT and ahead == home(user) else texts.NEXT
-        row.append(_button(label, mode, "go", ahead))
+        label = texts.TO_SUBS if mode == EDIT and screen == "nic" else texts.NEXT
+        row.append(_button(label, mode, "go", ahead,
+                           style=ButtonStyle.PRIMARY if mode == WIZARD else None))
     return row
+
+
+def _switch(user: users.User) -> InlineKeyboardButton:
+    """The feed's one switch, as the menu draws it: off when it is on, and on
+    — the one the eye should find — when it is paused or stopped."""
+    if user.paused or user.stopped:
+        return _button(texts.RESUME, EDIT, "pause", 0, style=ButtonStyle.SUCCESS)
+    return _button(texts.PAUSE, EDIT, "pause", 1)
+
+
+def shortcuts(user: users.User, stats: bool = False) -> InlineKeyboardMarkup | None:
+    """The buttons under an answer to a command or to a line of text, so that
+    no answer is a dead end: the feed back on when it is off, and the
+    settings — with the user's numbers beside them when asked. Nothing for
+    someone who has not set up: what they get is the setup."""
+    if not user.set_up:
+        return None
+    rows = [[_switch(user)]] if user.paused or user.stopped else []
+    rows.append([_button(texts.SETTINGS, EDIT, "go", "menu"),
+                 *([_button(texts.STATS, EDIT, "go", "me")] if stats else [])])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def setup_button(user: users.User | None) -> InlineKeyboardMarkup:
+    """«Настроить ленту» under a line that says the feed is not set up: on to
+    the summary when the questions are answered already, to the first of
+    them otherwise — and for whoever the bot has not met."""
+    target = "sum" if user and user.settings.missing() is None else "sec"
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        _button(texts.START, WIZARD, "go", target, style=ButtonStyle.PRIMARY)]])
 
 
 def _summary(user: users.User) -> str:
     return texts.user_summary(user)
+
+
+def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dict[str, int]]:
+    """What /me shows a user, and /user an admin: their own numbers over each
+    of texts.ME_SPANS, and what their filters kept from them over the last
+    texts.KEPT_DAYS — {reason: posts} of match.FILTERS.
+
+    The second is counted when asked, off the orders still kept, and never
+    written down: every post held against every user's filters as it comes
+    would be a row per user per post, to answer a question a user asks now
+    and then. A post that fits their sections and niches and fails a filter
+    of theirs counts once, under the first it fails; one that goes to nobody
+    whatever the settings (match.deliverable) under none. Beside the
+    filters' own, for the owner's /user: `texts.FITS`, the posts that fit as
+    the settings stand, and match.SECTION and match.NICHE, the ones of a
+    section or a niche they did not choose."""
+    today = store.day()
+    spans = [(days, store.user_numbers(user.id, store.day(1 - days) if days else "", today))
+             for days in texts.ME_SPANS]
+    kept: Counter[str] = Counter()
+    for row in store.orders_since(time.time() - texts.KEPT_DAYS * 86400):
+        payload = json.loads(row["payload"])
+        if not match.deliverable(payload):
+            continue
+        kept[match.why_not(user.settings, payload, user.allows) or texts.FITS] += 1
+    return spans, dict(kept)
 
 
 def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboardMarkup]:
@@ -217,44 +315,62 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         whole = subs == users.ALL
         rows = [[_button(texts.checked(texts.ALL_SUBS, whole), mode, "sub", niche.key,
                          users.ALL, 1)]]
-        rows += _grid([(sub.label, _button(
+        rows += _grid([(texts.checked(sub.label, True), _button(
             texts.checked(sub.label, not whole and sub.key in subs), mode, "sub", niche.key,
             sub.key, int(whole or sub.key not in subs))) for sub in niche.subs])
     elif screen == "bud":
         text = _heading(user, mode, screen, texts.TITLES["bud"]) + "\n\n" + texts.BUDGET_BODY
-        rows = _grid([(texts.budget_button(b), _button(
+        rows = _grid([(texts.checked(texts.budget_button(b), True), _button(
             texts.checked(texts.budget_button(b), b == s.min_budget_usd), mode, "bud", b))
             for b in users.BUDGETS], width=3)
-        # The body's last question, answered by two buttons rather than one
-        # switch whose label has to be read twice to tell what it does.
-        rows.append([_button(texts.checked(label, s.show_no_budget == on), mode, "nob", int(on))
-                     for label, on in ((texts.NO_BUDGET_SHOW, True),
-                                       (texts.NO_BUDGET_HIDE, False))])
+        # The body's second question, answered by two buttons that each say
+        # what they are about — a row each, under the thresholds they are not.
+        rows += [[_button(texts.checked(label, s.show_no_budget == on), mode, "nob", int(on))]
+                 for label, on in ((texts.NO_BUDGET_SHOW, True), (texts.NO_BUDGET_HIDE, False))]
+    elif screen == "sal":
+        text = _heading(user, mode, screen, texts.TITLES["sal"]) + "\n\n" + texts.SALARY_BODY
+        rows = _grid([(texts.checked(texts.salary_button(b), True), _button(
+            texts.checked(texts.salary_button(b), b == s.min_salary_usd), mode, "sal", b))
+            for b in users.SALARIES], width=3)
+        rows += [[_button(texts.checked(label, s.show_no_salary == on), mode, "nos", int(on))]
+                 for label, on in ((texts.NO_SALARY_SHOW, True), (texts.NO_SALARY_HIDE, False))]
+    elif screen == "fmt":
+        # As a niche's sub-niches: every format until one is picked.
+        text = _heading(user, mode, screen, texts.TITLES["fmt"]) + "\n\n" + texts.FORMATS_BODY
+        whole = not s.exclude_formats
+        rows = [[_button(texts.checked(texts.ALL_FORMATS, whole), mode, "fmt", users.ALL, 1)]]
+        rows += _grid([(texts.format_button(f, False), _button(
+            texts.format_button(f, not whole and f not in s.exclude_formats), mode, "fmt", f,
+            int(whole or f in s.exclude_formats))) for f in facts.WORK_FORMATS], width=3)
     elif screen == "mkt":
-        body = texts.MARKETS_BODY + ("\n" + texts.MARKETS_NONE if mode == WIZARD else "")
-        text = _heading(user, mode, screen, texts.TITLES["mkt"]) + "\n\n" + body
+        text = _heading(user, mode, screen, texts.TITLES["mkt"]) + "\n\n" + texts.MARKETS_BODY
         rows = _grid([(texts.market_button(m, False), _button(
             texts.market_button(m, s.leaves_out(m)), mode, "mkt", m.country,
             int(not s.leaves_out(m)))) for m in users.MARKETS])
     elif screen == "sum":
-        text = f"{texts.SUMMARY_HEAD}\n\n{_summary(user)}\n\n{texts.SUMMARY_ASK}"
-        rows = [[_button(texts.DONE, WIZARD, "go", "done", style=ButtonStyle.SUCCESS)],
-                [_button(texts.BACK, WIZARD, "go", _walk(user, WIZARD, "sum")[-2]),
-                 _button(texts.CHANGE, EDIT, "go", "menu")]]
+        # The setup's last screen and the filters' hub: «Готово» first, then
+        # each filter as a button — answered already by its default, and
+        # changed here or later in /settings.
+        text = texts.summary_screen(user)
+        rows = [[_button(texts.DONE, WIZARD, "go", "done", style=ButtonStyle.SUCCESS)]]
+        rows += _grid([(texts.PARTS[k], _button(texts.PARTS[k], EDIT, "go", k))
+                       for k in _filters(user)])
+        rows.append([_button(texts.BACK, WIZARD, "go", _walk(user, WIZARD, "sum")[-2])])
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "menu":
-        parts = ["sec", "nic", *(["bud"] if _budget_applies(user) else []),
-                 *(["mkt"] if allow.filters else [])]
+        parts = ["sec", "nic", *_filters(user)]
         rows = _grid([(texts.PARTS[k], _button(texts.PARTS[k], EDIT, "go", k)) for k in parts])
-        if user.set_up:
-            status = (texts.STATUS_STOPPED if user.stopped else
-                      texts.STATUS_PAUSED if user.paused else texts.STATUS_ON)
-            text = f"{texts.MENU_HEAD}\n{status}\n\n{_summary(user)}\n\n{texts.MENU_ASK}"
-            on = user.paused or user.stopped
-            rows.append([_button(texts.RESUME if on else texts.PAUSE, EDIT, "pause", int(not on))])
-        else:
-            text = f"{texts.CHANGE_HEAD}\n\n{_summary(user)}"
-            rows.append([_button(texts.BACK, WIZARD, "go", "sum")])
+        text = f"{texts.MENU_HEAD}\n{texts.status(user)}\n\n{_summary(user)}\n\n{texts.MENU_ASK}"
+        # The numbers and the switch a row each, in every state: the switch
+        # is the last thing on the screen whichever way it points, and never
+        # half a row away from a button that only looks.
+        rows += [[_button(texts.STATS, EDIT, "go", "me")], [_switch(user)]]
+        return text, InlineKeyboardMarkup(inline_keyboard=rows)
+    elif screen == "me":
+        spans, kept = own_numbers(user)
+        text = texts.me_html(spans, kept, s, state=texts.feed_state(user))
+        rows = [[_switch(user)]] if user.paused or user.stopped else []
+        rows.append([_button(texts.SETTINGS, EDIT, "go", "menu")])
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "done":
         text = texts.DONE_TEXT
@@ -287,40 +403,50 @@ def _rank(screen: str) -> int:
 def go(user: users.User, mode: str, target: str) -> tuple[str, str, str]:
     """Where a tap that leads somewhere lands: (mode, screen, what to say).
 
-    The setup walk's own screens become the menu once set up, a screen this
-    user's walk no longer has gives way to the nearest one that is, and a step
-    forward past a question not answered yet lands on that question. «Готово»
-    on the summary is where setup finishes."""
-    s = user.settings
+    The mode is the user's, not the button's: everything is a part of the
+    settings once set up, and before that everything but a filter is the
+    setup. The setup's own screens become the menu once set up, the menu and
+    the numbers its summary before; a screen this user no longer has gives
+    way to where it was opened from, and a step forward past a question not
+    answered yet lands on that question. «Готово» on the summary is where
+    setup finishes."""
+    s, said = user.settings, ""
     if user.set_up and target in _WIZARD_ONLY:
         target = "menu"
-    if target in _WIZARD_ONLY:
-        mode = WIZARD
-    elif target == "menu":
-        mode = EDIT
+    if not user.set_up and target in ("menu", "me"):
+        # Their settings and their numbers, before there is a feed: the setup.
+        target = "sum"
     if target.startswith("sub.") and target[4:] not in [n.key for n in s.chosen()]:
         target = "nic"
-    steps = _steps(user)
-    if target in ("bud", "mkt") and target not in steps:
-        # The budget with orders off, or a filter the plan does not have: the
-        # setup goes on to what comes after it, a part of the settings home.
-        if mode == EDIT:
-            target = home(user)
-        else:
-            target = "mkt" if target == "bud" and "mkt" in steps else "sum"
+    if target in _FILTERS and target not in _steps(user):
+        # The budget with orders off, the salary with vacancies off, or a
+        # filter the plan does not have: a button of a screen drawn before
+        # that, and said to be one — the screen it lands on may read exactly
+        # as the one tapped.
+        target, said = home(user), texts.STALE
     if target not in _RANK and not target.startswith("sub."):
         raise _Stale(target)
+    mode = EDIT if user.set_up or target in _FILTERS else WIZARD
     gap = s.missing()
     if gap is not None:
         question = "sec" if gap == "sections" else "nic"
         if _rank(target) > _rank(question):
-            return mode, question, texts.NEED_SECTION if question == "sec" else texts.NEED_NICHE
+            return WIZARD, question, texts.NEED_SECTION if question == "sec" else texts.NEED_NICHE
     if target == "done":
         store.set_flag(user.id, "set_up", True)
         # Finishing setup is asking for cards, whatever /stop said before it.
         store.set_flag(user.id, "stopped", False)
         log.info("user %s finished setup", user.id)
-    return mode, target, ""
+    return mode, target, said
+
+
+def _landed(user: users.User, mode: str, screen: str) -> tuple[str, str, str]:
+    """Where a tap that changed a filter lands. The change is saved whatever
+    the screen — a threshold tapped on a screen drawn before its section was
+    turned off is kept for when it is on again — so the button is not said to
+    be dead, as one that only leads to that screen is."""
+    mode, screen, said = go(user, mode, screen)
+    return mode, screen, "" if said == texts.STALE else said
 
 
 def apply(user: users.User, data: str) -> tuple[str, str, str]:
@@ -330,9 +456,10 @@ def apply(user: users.User, data: str) -> tuple[str, str, str]:
     parts = data.split(":")
     if len(parts) < 4 or parts[0] != PREFIX[:-1] or parts[1] not in (WIZARD, EDIT):
         raise _Stale(data)
-    mode, verb, args = parts[1], parts[2], parts[3:]
-    if user.set_up and mode == WIZARD:
-        mode = EDIT
+    verb, args = parts[2], parts[3:]
+    # The mode a button was drawn in is not trusted: a setup's button tapped
+    # after the setup is a part's, and a filter is a part always (`go`).
+    mode = EDIT if user.set_up or verb in _FILTER_VERBS else WIZARD
     s, allow = user.settings, user.allows
     if verb == "go":
         return go(user, mode, args[0])
@@ -340,6 +467,10 @@ def apply(user: users.User, data: str) -> tuple[str, str, str]:
         if not user.set_up:
             return go(user, WIZARD, "sum")
         on = _on(args[0])
+        if on and user.stopped:
+            # A stop is the stronger of the two: a pause under it would only
+            # be what /start comes back to.
+            return EDIT, "menu", texts.STOPPED_TOAST
         if on:
             store.set_flag(user.id, "paused", True)
         else:
@@ -348,20 +479,29 @@ def apply(user: users.User, data: str) -> tuple[str, str, str]:
     if verb == "sec" and len(args) == 2 and args[0] in allow.sections:
         key, on = args[0], _on(args[1])
         if not on and user.set_up and s.sections == [key]:
-            return mode, "sec", texts.NEED_SECTION
+            return mode, "sec", texts.LAST_SECTION
+        had = _filters(user)
+        changed = on != (key in s.sections)
         users.set_section(s, key, on)
         store.save_settings(user.id, s)
-        return mode, "sec", ""
+        # A section brings its filters to the menu and takes them away: said,
+        # since the menu the user comes back to is not the one they left.
+        moved = [x for x in _FILTERS if (x in had) != (x in _filters(user))]
+        told = texts.section_toast(key, on, moved) if user.set_up and changed else ""
+        return mode, "sec", told
     if verb == "nic" and len(args) == 2 and args[0] in catalog.NICHES:
         key, on = args[0], _on(args[1])
         chosen = [n.key for n in s.chosen()]
         if not on and user.set_up and chosen == [key]:
-            return mode, "nic", texts.NEED_NICHE
+            return mode, "nic", texts.LAST_NICHE
         if on and key not in chosen and allow.niches is not None and len(chosen) >= allow.niches:
             return mode, "nic", texts.TOO_MANY_NICHES
+        # Its sub-niches go with a niche taken off: said when there were any
+        # to lose, since a niche put back starts whole.
+        lost = not on and key in chosen and s.subs(key) != users.ALL
         users.set_niche(s, key, on)
         store.save_settings(user.id, s)
-        return mode, "nic", ""
+        return mode, "nic", texts.niche_off_toast(catalog.NICHES[key]) if lost else ""
     if verb == "sub" and len(args) == 3 and args[0] in catalog.NICHES:
         niche, sub, on = catalog.NICHES[args[0]], args[1], _on(args[2])
         if sub != users.ALL and sub not in {x.key for x in niche.subs}:
@@ -377,15 +517,34 @@ def apply(user: users.User, data: str) -> tuple[str, str, str]:
             raise _Stale(data)
         s.min_budget_usd = amount
         store.save_settings(user.id, s)
-        return go(user, mode, "bud")
+        return _landed(user, mode, "bud")
     if verb == "nob" and len(args) == 1 and allow.filters:
         s.show_no_budget = _on(args[0])
         store.save_settings(user.id, s)
-        return go(user, mode, "bud")
-    if verb == "mkt" and len(args) == 2 and allow.filters and (m := users.market(args[0])):
-        users.set_market(s, m, _on(args[1]))
+        return _landed(user, mode, "bud")
+    if verb == "sal" and len(args) == 1 and allow.filters:
+        amount = int(args[0]) if args[0].isdigit() else -1
+        if amount not in users.SALARIES:
+            raise _Stale(data)
+        s.min_salary_usd = amount
         store.save_settings(user.id, s)
-        return mode, "mkt", ""
+        return _landed(user, mode, "sal")
+    if verb == "nos" and len(args) == 1 and allow.filters:
+        s.show_no_salary = _on(args[0])
+        store.save_settings(user.id, s)
+        return _landed(user, mode, "sal")
+    if verb == "fmt" and len(args) == 2 and allow.filters \
+            and args[0] in (*facts.WORK_FORMATS, users.ALL):
+        users.set_format(s, args[0], _on(args[1]))
+        store.save_settings(user.id, s)
+        return _landed(user, mode, "fmt")
+    if verb == "mkt" and len(args) == 2 and allow.filters and (m := users.market(args[0])):
+        out = _on(args[1])
+        users.set_market(s, m, out)
+        store.save_settings(user.id, s)
+        # The one screen where a tap takes away: said in words each time.
+        mode, screen, _ = _landed(user, mode, "mkt")
+        return mode, screen, texts.market_toast(m, out)
     raise _Stale(data)
 
 
@@ -425,9 +584,11 @@ async def on_tap(q: CallbackQuery) -> None:
         # offered: said so, and the screen the user would be on now instead.
         log.info("stale settings button from %s: %s", who.id, q.data)
         user = store.user(who.id) or user
-        mode, screen, _ = go(user, EDIT if user.set_up else WIZARD, home(user))
+        mode, screen, _ = go(user, EDIT, home(user))
         toast = texts.STALE
     await answer_tap(q, toast)
+    if mode == WIZARD and (step := STEP_OF.get(screen.partition(".")[0])):
+        store.setup_step(who.id, step)
     user = store.user(who.id) or user
     await _show(q, *render(user, mode, screen))
     if screen == "done":
@@ -449,6 +610,17 @@ async def _send_screen(m: Message, user: users.User, mode: str, screen: str,
     await m.answer(f"{above}\n\n{text}" if above else text, reply_markup=markup)
 
 
+async def _send_setup(m: Message, user: users.User) -> None:
+    """The setup, for someone who has not finished it: its summary when the
+    questions are answered already — they left before «Готово», and what
+    they chose is kept — and the greeting otherwise."""
+    if user.settings.missing() is None:
+        store.setup_step(user.id, STEP_OF["sum"])
+        await _send_screen(m, user, WIZARD, "sum", texts.RESUME_SETUP)
+    else:
+        await _send_screen(m, user, WIZARD, "hi")
+
+
 @router.message(Command("start"))
 async def cmd_start(m: Message, command: CommandObject) -> None:
     """A new user gets the greeting and the setup it opens; one who has set up
@@ -468,11 +640,12 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
         store.set_flag(user.id, "stopped", False)
         user = store.user(user.id) or user
     if user.set_up:
-        # Paused before /stop, they come back paused, and the menu says so.
+        # Paused before /stop, they come back paused, and are told so in as
+        # many words: «С возвращением» alone read as the feed being back.
         welcome = texts.WELCOME_BACK_PAUSED if user.paused else texts.WELCOME_BACK
         await _send_screen(m, user, EDIT, "menu", welcome if came_back else "")
     else:
-        await _send_screen(m, user, WIZARD, "hi")
+        await _send_setup(m, user)
 
 
 @router.message(Command("settings"))
@@ -484,27 +657,31 @@ async def cmd_settings(m: Message) -> None:
     user = store.user(who.id)
     if user is None or not user.set_up:
         # Nothing to change yet: the setup is what there is.
-        user = store.join(who.id, who.full_name, who.username)
-        await _send_screen(m, user, WIZARD, "hi")
+        await _send_setup(m, store.join(who.id, who.full_name, who.username))
         return
     await _send_screen(m, user, EDIT, "menu")
 
 
+async def _not_set_up(m: Message) -> None:
+    """A command about a feed there is not yet: said, with the way to one.
+    It makes nobody a user: the button's tap does."""
+    await m.answer(texts.NOT_SET_UP, reply_markup=setup_button(store.user(m.from_user.id)))
+
+
 @router.message(Command("me"))
 async def cmd_me(m: Message) -> None:
-    """The user's own numbers: the cards that came in the last week and month,
-    by section and niche, and how many times they pressed «Отписал»."""
+    """The user's own numbers: the cards that came today, in the last week and
+    month and in all, by section, niche and place, how many times they pressed
+    «Отписал», and what their filters kept from them — a screen like the
+    settings', with the menu a tap away."""
     if not _private(m):
         await m.answer(texts.DM_ONLY)
         return
     user = store.user(m.from_user.id)
     if user is None or not user.set_up:
-        await m.answer(texts.NOT_SET_UP)
+        await _not_set_up(m)
         return
-    today = store.day()
-    spans = [(days, store.user_numbers(user.id, store.day(1 - days), today))
-             for days in texts.ME_DAYS]
-    await m.answer(texts.me_html(spans, paused=user.paused or user.stopped))
+    await _send_screen(m, user, EDIT, "me")
 
 
 @router.message(Command("pause"))
@@ -514,12 +691,16 @@ async def cmd_pause(m: Message) -> None:
         return
     user = store.user(m.from_user.id)
     if user is None or not user.set_up:
-        await m.answer(texts.NOT_SET_UP)
+        await _not_set_up(m)
+    elif user.stopped:
+        # Stopped is the stronger of the two, and every screen says the feed
+        # is stopped: a pause set under it would change no word of them.
+        await m.answer(texts.PAUSE_WHEN_STOPPED, reply_markup=shortcuts(user))
     elif user.paused:
-        await m.answer(texts.ALREADY_PAUSED)
+        await m.answer(texts.ALREADY_PAUSED, reply_markup=shortcuts(user))
     else:
         store.set_flag(user.id, "paused", True)
-        await m.answer(texts.PAUSED)
+        await m.answer(texts.PAUSED, reply_markup=shortcuts(store.user(user.id) or user))
 
 
 @router.message(Command("resume"))
@@ -530,12 +711,12 @@ async def cmd_resume(m: Message) -> None:
         return
     user = store.user(m.from_user.id)
     if user is None or not user.set_up:
-        await m.answer(texts.NOT_SET_UP)
+        await _not_set_up(m)
     elif not (user.paused or user.stopped):
-        await m.answer(texts.ALREADY_ON)
+        await m.answer(texts.ALREADY_ON, reply_markup=shortcuts(user))
     else:
         store.resume(user.id)
-        await m.answer(texts.RESUMED)
+        await m.answer(texts.RESUMED, reply_markup=shortcuts(store.user(user.id) or user))
 
 
 @router.message(Command("stop"))
@@ -546,26 +727,32 @@ async def cmd_stop(m: Message) -> None:
         return
     user = store.user(m.from_user.id)
     if user is None or user.stopped:
-        await m.answer(texts.ALREADY_STOPPED)
+        has_feed = user is not None and user.set_up
+        await m.answer(texts.ALREADY_STOPPED if has_feed else texts.ALREADY_STOPPED_NEW,
+                       reply_markup=shortcuts(user) if user else None)
         return
     store.set_flag(user.id, "stopped", True)
-    await m.answer(texts.STOPPED)
+    user = store.user(user.id) or user
+    await m.answer(texts.STOPPED if user.set_up else texts.STOPPED_NEW,
+                   reply_markup=shortcuts(user))
 
 
 async def unknown(m: Message) -> None:
     """Whatever a user writes in the DM that no command takes: free text, a
     sticker, a mistyped command. Nobody reads it, so instead of silence the
-    bot says where things are — someone not set up yet gets the greeting and
-    the setup it opens, as /settings would give them; someone set up, the
-    buttons and the commands. Registered after every command (telegram.py's
-    last router); a banned user never gets this far (the Gate)."""
+    bot says where things are — someone not set up yet gets the setup, as
+    /settings would give them; someone set up, whether their feed is on —
+    «почему ничего не приходит?» is what a paused user writes — and the
+    buttons that lead on. Registered after every command (telegram.py's last
+    router); a banned user never gets this far (the Gate)."""
     who = m.from_user
     user = store.user(who.id)
     if user is None or not user.set_up:
-        user = store.join(who.id, who.full_name, who.username)
-        await _send_screen(m, user, WIZARD, "hi")
+        await _send_setup(m, store.join(who.id, who.full_name, who.username))
         return
-    await m.answer(texts.UNKNOWN)
+    command = (m.text or "").startswith("/")
+    await m.answer(texts.unknown(texts.feed_state(user), command),
+                   reply_markup=shortcuts(user, stats=True))
 
 
 # --- the gate ----------------------------------------------------------------
@@ -573,7 +760,9 @@ async def unknown(m: Message) -> None:
 class Gate(BaseMiddleware):
     """Before any handler, for every message and tap: whoever it is from, if
     they are a user, was active just now and is reachable again. A banned one
-    gets the short refusal to a command or a tap, and nothing else happens."""
+    gets the short refusal — to a tap, and to anything they write in the DM,
+    with whom to write to if it is a mistake — and nothing else happens.
+    Nothing is said in a group: the refusal is theirs, not the chat's."""
 
     async def __call__(self, handler: Callable[[Any, dict], Awaitable[Any]],
                        event: Any, data: dict) -> Any:
@@ -582,11 +771,17 @@ class Gate(BaseMiddleware):
             return await handler(event, data)
         user = store.seen_user(who.id, who.full_name, who.username)
         if user is None or not user.banned or who.id in ADMINS:
+            if isinstance(event, Message) and event.chat.type == ChatType.PRIVATE:
+                name = (event.text or "").partition(" ")[0].partition("@")[0]
+                if name.startswith("/") and name[1:].lower() in _COUNTED:
+                    store.count_command(name[1:].lower())
             return await handler(event, data)
         if isinstance(event, CallbackQuery):
-            await answer_tap(event, texts.BANNED)
-        elif isinstance(event, Message) and (event.text or "").startswith("/"):
-            await event.answer(texts.BANNED)
+            # A window to close, not a line that is gone in a second: it is
+            # the only answer this tap will ever get.
+            await answer_tap(event, texts.BANNED, alert=True)
+        elif isinstance(event, Message) and event.chat.type == ChatType.PRIVATE:
+            await event.answer(texts.banned_notice(support_contact()))
         return None
 
 

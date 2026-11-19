@@ -4,11 +4,11 @@
 
 | Command | Where | Who | Effect |
 |---|---|---|---|
-| `/start` | DM | anyone | a new user: the greeting and the setup; one who has set up: their settings and the menu, and the feed back on if `/stop` had stopped it («С возвращением! Лента снова включена.», or only «С возвращением!» when a pause from before `/stop` still holds) |
-| `/settings` | DM | anyone | the menu: sections, niches and sub-niches, budget, countries — each changed on its own — and pause or resume; before setup, the setup |
-| `/me` | DM | anyone | their own numbers for the last 7 and 30 days: the cards that came, by section and by niche, and how many times they pressed «Отписал»; and that the feed is paused, if it is |
-| `/pause`, `/resume` | DM | anyone | no cards for now, settings kept / cards again (`/resume` undoes `/stop` too) |
-| `/stop` | DM | anyone | no cards at all, settings kept — the menu says «больше ничего не присылать (настройки сохранятся)», so it is not taken for `/pause`; `/start` or `/resume` brings them back |
+| `/start` | DM | anyone | a new user: the greeting and the setup; one who left the setup with its questions answered: the summary, to finish from; one who has set up: their settings and the menu, and the feed back on if `/stop` had stopped it («С возвращением! Лента снова включена.», or «С возвращением! Лента пока на паузе» and the button that turns it on, when a pause from before `/stop` still holds) |
+| `/settings` | DM | anyone | the menu: whether the feed is on, the settings in words, and sections, niches and sub-niches, budget, salary, work format, countries — each changed on its own — the user's numbers and pause or resume; before setup, the setup |
+| `/me` | DM | anyone | their own numbers: the cards that came and their own «Отписал» («📨 Отклики») today, in the last 7 and 30 days and in all, a line a range; the last week by section, niche and where they came from; what their own filters kept from them this week; and before any of it that the feed is paused or stopped, if it is, with the button that turns it on; «⚙️ Настройки» under it (see [stats.md](stats.md)) |
+| `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already |
+| `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place |
 | `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (`SUPPORT_CONTACT`, only when set), that it is free; plus the admin part if you are one |
 | `/status` | anywhere | admin | are the sources and the models alive, what is the queue, what is configured |
 | `/llm [days]` | anywhere | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
@@ -21,10 +21,10 @@
 | `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
 | `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
 | `/list [telegram\|reddit\|hn\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
-| `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни]` | anywhere | admin | the users and their cards, the totals, then one report per platform; with a name, that platform alone (see [stats.md](stats.md)) |
-| `/users` | anywhere | admin | how many users there are, joined today and this week, were active this week, got set up; how many get cards, are paused, stopped, unreachable or banned; what the ones who get cards chose; the ten newest (see [The owner's view](#the-owners-view)) |
-| `/user <id\|@username>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and their cards and «Отписал» for the last 7 and 30 days |
-| `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
+| `/stats [days] [telegram\|reddit\|hn\|mail\|key\|дни\|когорты]` | anywhere | admin | the users and their cards — the setup funnel, the speed of the feed and the quiet feeds with them — the totals, then one report per platform; with a name, that platform alone; `когорты`, the users by the week they joined (see [stats.md](stats.md)) |
+| `/users [тихие\|топ]` | anywhere | admin | how many users there are, joined today and this week, got set up; how many were sent a card this week and how many came to the bot themselves; whose feed is on, and who is paused, stopped, unreachable or banned; what the ones whose feed is on chose and how they set their filters; the ten newest, each with the `/user_<id>` that opens them. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week, and who was sent most cards (see [The owner's view](#the-owners-view)) |
+| `/user <id\|@username>`, `/user_<id>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
+| `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (`SUPPORT_CONTACT`, when set) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
 | `/plan <id\|@username> [plan]` | anywhere | admin | a user's plan, shown or set; `free` is the only one, anything else is refused with the list |
 | `/broadcast <text>` | anywhere | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
@@ -32,7 +32,8 @@
 
 The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the users'
-commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`), a group sees
+commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
+`/pause` and `/resume` and `/help` last), a group sees
 `/help`, and each id in `ADMIN_IDS` gets the users' commands and theirs in
 their own chat — so the admin commands are never advertised to a group.
 An admin who has never written to the bot has no chat to scope to; they get no
@@ -47,7 +48,8 @@ and counted and reaches no one, and the admins are told so once a day.
 A user is whoever pressed `/start` in a DM. The `users` table keeps for each
 their Telegram id (which is also their DM's chat id), name and username as
 Telegram last showed them, when they joined and were last active, their
-settings, their plan, and the flags below. `core/users.py` has the record
+settings, their plan, the furthest step of the setup they saw (`reached`,
+for the funnel in [stats.md](stats.md)), and the flags below. `core/users.py` has the record
 (`User`) and the settings (`Settings`); `core/store.py` the table and its
 functions; `delivery/account.py` the screens and the commands; and
 `delivery/texts.py` every word a user reads, in one place.
@@ -61,36 +63,85 @@ functions; `delivery/account.py` the screens and the commands; and
 | `niches` | `{niche: "*" \| [sub-niche, …]}` — catalog keys, at least one niche; `"*"` is the whole niche, sub-niches added to the catalog later included | `niches` |
 | `min_budget_usd` | 0 (any), 50, 100, 300, 1000 — `users.BUDGETS` | `budget_usd`, orders only |
 | `show_no_budget` | whether an order with no dollar budget is wanted | `budget_usd` is `null` |
+| `min_salary_usd` | 0 (any), 500, 1000, 2000, 3000, 5000 a month — `users.SALARIES` | `budget_usd`, vacancies only: a salary is stored as a month of it |
+| `show_no_salary` | whether a vacancy with no dollar salary is wanted | `budget_usd` is `null` |
+| `exclude_formats` | `remote`, `office`, `hybrid` — the formats left out, never all three | `work_format`, vacancies only |
 | `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT) | `country`, `currency` |
 
 A choice is offered from one list in `core/users.py` — the budgets, the
-countries — and the niches from the catalog (`core/niches.py`); a new one is a
+salaries, the countries — the work formats from `facts.WORK_FORMATS`, and the
+niches from the catalog (`core/niches.py`); a new one is a
 line there, and every screen shows it.
 
 **Setup.** `/start` greets a new user — what the bot does and where it reads
 (`texts.READS`, said the same way in `/help`), that it is free, that setup
-takes a minute and ends with the last day's matches — with one button. Then one question per screen,
-answered with buttons, the message edited in place, «← Назад» on every one:
-sections → niches → the sub-niches of each chosen niche, a screen each, a
-niche starting whole («✅ Все направления»; a tap on a sub-niche narrows it to
-that one, taking the last one off makes it whole again) → the lowest budget,
-then «А заказы, где бюджет не указан?» answered «Показывать» or «Не
-показывать», the one in force marked (skipped with orders off) → the
-countries and currencies to leave out, none by default → a summary with
-«✅ Готово» and «✏️ Изменить», which opens the parts below and comes back to
-the summary. «Дальше» past a question with nothing chosen is answered «Выбери
-хотя бы один раздел» (or niche) and stays put. Nothing is sent before
-«Готово».
+takes a minute and ends with the last day's matches — with one button. Then
+three questions, a screen each, answered with buttons, the message edited in
+place, «← Назад» on every one and the heading counting «Шаг 1 из 3» to «3 из
+3» whatever is chosen: the sections → the niches → the sub-niches of each
+chosen niche, a screen each under the third step, a niche starting whole
+(«✅ Все направления»; a tap on a sub-niche narrows it to that one, taking the
+last one off makes it whole again). «Дальше» past a question with nothing
+chosen is answered «Выбери хотя бы один раздел» (or niche) and stays put.
+Then the **summary**: what was chosen, then the filters as they stand — each
+answered by its default, so nobody is asked about them; a threshold says
+what it does to a post that names no money, «от $300 или не указан» or «от
+$300, только если указан» — and «✅ Готово»
+first, a button per filter under it, «← Назад» last. The shortest way from
+`/start` to the first cards is seven taps. Nothing is sent before «Готово».
 
-**`/settings`** shows the user's settings and a menu: «🗂 Разделы», «🧩 Ниши»,
-«💰 Бюджет» (with orders on), «🌍 Страны», and «⏸ Пауза» or «▶️ Включить
-ленту». A part opens the same screen as the setup, without the step number,
-and «Готово» — plain, since «✅» there marks what is chosen — leads back to
-the menu: the only button under a part of one
-screen (sections, budget, countries), where «Назад» would lead to the same
-place; after the last sub-niche, beside «Назад». Every tap is saved at once,
-and a set-up user cannot tap away their last section or niche, so what they
-are matched on is always whole.
+**The filters** are four screens, opened from the summary («← К проверке»
+leads back to it) or, after setup, from the menu:
+
+* **the budget** (with orders on): the lowest of `users.BUDGETS`, three
+  buttons to a row and the one in force marked; the screen says that
+  everything is counted in dollars and an hourly rate as a month of work
+  («$20/час = $3 200»); under the thresholds «Без бюджета — присылать» and
+  «Без бюджета — не присылать», a row each, the one in force marked;
+* **the salary** a month (with vacancies on), the same way, with «Без
+  зарплаты — присылать» and «… не присылать» — the screen says that nearly
+  every LinkedIn listing names none, since hiding them hides those;
+* **the work format** (with vacancies on), as a niche's sub-niches: «✅ Любой
+  формат» until one is tapped, then only the ones marked, and taking the
+  last one off is every format again. A vacancy that names no format comes
+  either way, and the screen says so;
+* **the countries and currencies** to leave out, none by default; a tap is
+  answered by name («🚫 Россия и ₽ — больше не присылаю»), since it is the
+  one screen where a tap takes something away.
+
+A user who leaves the setup and comes back — `/start`, `/settings`, any text
+— gets the summary under «Продолжим: твой выбор сохранён» once the three
+questions are answered, and the greeting before that.
+
+**`/settings`** shows whether the feed is on («🟢 Лента включена», or in bold
+«⏸ Лента на паузе — карточки не приходят», «⏹ Лента остановлена — ничего не
+приходит»), the user's settings a line a part, each opening with the icon of
+the button that changes it, and a menu: «🗂 Разделы», «🧩 Ниши», «💰 Бюджет»
+(with orders on), «💵 Зарплата» and «🏠 Формат работы» (with vacancies on),
+«🌍 Страны», then «📊 Статистика» — `/me`'s screen, in place — and last, a
+row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
+when the feed is paused or stopped. A part opens the same screen as the
+setup, without the step number, and «Готово» — plain, since «✅» there marks
+what is chosen — leads back to the menu: the only button under a part of one
+screen, where «Назад» would lead to the same place; the niches have
+«Направления →» beside it, and each sub-niche screen «Назад» and «Дальше».
+Every tap is saved at once. A niche taken off while narrowed to some of its
+sub-niches loses that choice — put back, it starts whole — and the tap says
+so («ниша выключена, выбор направлений сброшен», `texts.niche_off_toast`).
+A set-up user cannot tap away their last section
+or niche — «Нужен хотя бы один раздел — сначала включи другой» — so what they
+are matched on is always whole; turning a section on or off says which
+filters came to the menu or left it with it.
+
+**No answer is a dead end.** Under every answer to a command or to a line of
+text a set-up user gets «⚙️ Настройки» (`account.shortcuts`), with «▶️
+Включить ленту» above it when the feed is off; one who has not set up gets
+«🚀 Настроить ленту». When the feed is off, the answer says so first — the
+menu, `/me` and the answer to free text alike — in the same words everywhere
+(`texts.status`, `texts.feed_state`), and a stop wins over a pause. The
+answer to free text opens with the state when the feed is on too («🟢 Лента
+включена — новое пришлю, как только найду»): what people write there is
+«а где заказы?», and that line is the answer.
 
 **Buttons survive a restart.** Callback data is `u:<w|e>:<verb>:<args>` — `w`
 the setup, `e` a part opened from the menu — at most about 31 bytes against
@@ -98,28 +149,41 @@ Telegram's 64, and like the card's buttons it carries what it offers (`sec:
 order:1`, `sub:dev:bots:0`, `go:mkt`), not a toggle. No walk lives in memory:
 a tap on a screen drawn before a restart does what it says, or, when that no
 longer applies — a sub-niche of a niche since turned off, the budget with
-orders off — brings up the screen that does. A setup screen tapped after
-setup acts as the part of the settings it is. Data this version cannot read is
+orders off, the salary with vacancies off — brings up the screen that does. A setup screen tapped after
+setup acts as the part of the settings it is. Data this version cannot read,
+and a button that only leads to a filter the user no longer has, is
 answered «Эта кнопка больше не работает» and the user's current screen. Every
-tap is answered, so none spins. So is whatever is written in the DM that no
+tap is answered, so none spins, and a tap that leaves the screen reading as
+it did always says why. A toast is one line with no full stop; what has to
+be read — a card too old to mark, the ban — is a window to close. So is
+answered whatever is written in the DM that no
 command takes — free text, a sticker, a mistyped command (`account.unknown`, on
-the last router, after every command): before setup it gets the greeting and
-the setup, as `/settings` would; after, «Я не читаю сообщения — всё
-настраивается кнопками» and where `/settings`, `/me` and `/help` are. In a
-group nothing is answered, and a banned user gets nothing (to a command, the
-short refusal).
+the last router, after every command): before setup it gets the greeting or
+the summary, as `/settings` would; after, «Я понимаю только кнопки и команды
+из меню» (or «Такой команды у меня нет») and where `/settings`, `/me` and
+`/help` are, under the feed's state, on or off. In a
+group nothing is answered but a command, with «Это работает в личке».
 
 **States.** A user gets cards when they have finished setup and are not
 paused, stopped, banned or unreachable (`User.gets_cards`,
 `store.active_users`):
 
 * `set_up` — «Готово» was pressed once. Until then nothing is sent.
-* `paused` — `/pause` or the menu's button; `/resume` or the button undoes it.
-* `stopped` — `/stop`; the settings stay. `/start` undoes it and shows the
-  menu (still paused if it was), and so does `/resume`.
-* `banned` — every command and every button, cards' included, gets «Доступ
-  к боту закрыт.» and nothing else; no cards and no broadcast. Set by
-  `/ban` (`store.ban`). An admin is never turned away, and `/ban` refuses one.
+* `paused` — `/pause` or the menu's button; `/resume` or the button undoes
+  it. No cards, and none of what is found meanwhile comes afterwards —
+  `/pause`'s answer and `/help` say so; a broadcast still comes.
+* `stopped` — `/stop`; the settings stay and nothing comes, a broadcast
+  included. `/resume` and «▶️ Включить ленту» undo it and a pause with it;
+  `/start` undoes it and shows the menu, still paused if it was, and says
+  so. A stop is the stronger of the two: every screen calls a user who is
+  both stopped, and a pause asked for under a stop is refused with that.
+  `/stop` before the setup is finished is answered with the way back,
+  `/start`.
+* `banned` — every button, cards' included, gets «Доступ к боту закрыт.» in
+  a window, and everything written in the DM the same line with whom to
+  write to if it is a mistake (`SUPPORT_CONTACT`, when set); nothing in a
+  group; no cards and no broadcast. Set by `/ban` (`store.ban`). An admin is
+  never turned away, and `/ban` refuses one.
 * `reachable` — false once Telegram refuses a message because the user
   blocked the bot: nothing more is sent, and it is counted as
   `user:unreachable` (see [stats.md](stats.md)) rather than alerted. Their
@@ -131,7 +195,7 @@ and writes a `used` row for the day in their own numbers, once a day — what
 "active" counts in `/users` and `/stats` besides the cards.
 
 **Plans.** Each user has one, `free` for everyone. What a plan allows —
-sections, how many niches, the budget and country filters — is decided by
+sections, how many niches, the budget, salary, format and country filters — is decided by
 `users.allows(plan)` and nowhere else; the screens follow it. `free` allows
 everything; a plan nobody knows is treated as `free`. `/plan` sets one of
 `users.plans()` — today only `free` — and nothing outside `users.py` reads a
@@ -157,11 +221,12 @@ post](pipeline.md#who-gets-a-post).
 
 **The first cards.** Once a user presses «Готово» (`account.after_setup`,
 `telegram._sample`), they are sent the newest five posts of the last 24
-hours that match their settings, oldest first, under one line —
-«👇 Вот что подошло бы тебе за последние сутки — 5 объявлений. Дальше буду
-присылать новые сразу, как появятся.» — or, with none, a line saying so,
-that new ones will come at once, and that more niches or a lower minimum
-budget in `/settings` bring more. A post they have or are owed
+hours that match their settings, oldest first, under one message: how many
+— «Вот 5 самых свежих карточек под твои настройки — всего за последние сутки
+их было 7» when the day had more — and what the two buttons under a card are
+for, said once, here. With none, a line saying so with «⚙️ Настройки» under
+it: that it is no fault and new ones will come, and — when their own filters
+hid some — how many, since loosening those is the way to more. A post they have or are owed
 already, or whose author is blocked, is left out. It goes through the
 outbox, a batch of its own, so it takes turns with the orders coming in;
 under `DRY_RUN` it is logged.
@@ -260,21 +325,48 @@ Their words are in `texts.py` with the users' screens, since they name users
 and settings the same way.
 
 **`/users`** — as they are now: how many users there are, how many finished
-setup and how many did not; how many get cards (`active_users`), and each
-state on its own (paused, stopped, unreachable, banned — one user can be in
-two). Over time: how many joined today and in the last 7 days (and of those,
-how many have set up), and how many were **active** in the last 7 days — got
-a card or used the bot on one of them (`user_days`, `cards` or `used`). Then
-how the users who get cards spread over the sections and the niches, from
-their settings; then the ten newest, with name and @username, id, when they
-joined and where they stand.
+setup and how many did not; whose feed is on (`active_users`), and each
+other state on its own (paused, stopped, unreachable, banned — one user can
+be in two). Over time: how many joined today and in the last 7 days (and of
+those, how many have set up), and over the last 7 days two numbers that are
+not added together — how many **were sent a card** (`user_days`, `cards`)
+and how many **came to the bot themselves**, wrote or tapped (`used`): a
+card arriving is the bot's doing, not the user's. Then how the users whose
+feed is on spread over the sections and the niches, from their settings, and
+how they set their filters — how many chose each budget and each salary and
+how many hide what names none, the work formats and the countries left out,
+only the lines that have a number; then the ten newest, with name and
+@username, the `/user_<id>` that opens them, when they joined and where they
+stand — in the words and under the icons their own menu uses («🟢 лента
+включена», «⏸ на паузе»,
+«⏹ лента остановлена», «⏳ лента не настроена», «📵 бот заблокирован», «🚫 в
+бане»).
 
-**`/user <id|@username>`** — one user, found by id or by username in any case
-(two who held one username in turn: the one active last): their name and id,
-state, plan, admin or carried over from the old feed, when they joined and
-were last active, their settings as their own summary shows them, and the
-numbers `/me` shows them — cards by section and niche and «Отписал» for the
-last 7 and 30 days.
+**`/users тихие`** lists the users whose feed is on, was on a week ago and
+brought no card in the seven days since (`store.quiet_users`) — always the
+last seven days, whatever the report that counts them covers — the longest
+here first, thirty at most and a count of the rest: settings narrower than
+what is posted. `/user` on one of them shows what their filters kept back.
+**`/users топ`** lists the ten who pressed «Отписал» most this week, then
+by the cards each was sent (`store.top_users`), and says so when nobody
+pressed it and the list is by cards alone. Anything else after `/users`
+gets the usage.
+
+**`/user <id|@username>`** (or `/user_<id>`, the tap from `/users`) — one
+user, found by id or by username in any case (two who held one username in
+turn: the one active last): their name and id, state — and, for one who has
+not finished the setup, the last step they saw («Настройка не закончена:
+последний шаг — «ниши»», `users.reached`; no verdict, they may be on that
+screen now) — plan, admin or carried over from the old feed, when they
+joined and were last active, their settings as their own summary shows
+them, and the numbers `/me` shows them — cards and «Отписал» for today, the
+last 7 and 30 days and in all, the week by section, niche and place. Under
+them, how the last 7 days' posts stand against their settings as they are
+now («Посты за 7 дней против нынешних настроек», `texts.reach_line`): how many
+would have reached them, how many are
+not their section or niche, how many their filters turned away — with the
+filters' own lines, as `/me` has them. It is the first thing to look at
+when someone says nothing comes. A user with no feed yet has no numbers.
 
 **`/ban` and `/unban`** call `store.ban`. A ban also drops whatever was
 queued for them at once (`delivery:skipped`), so the queue `/status` shows is
