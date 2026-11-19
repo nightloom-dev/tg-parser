@@ -4,8 +4,9 @@ invitation the old feed's subscribers get.
 
 **Screens.** Setup is a walk of screens, one question each, edited in place:
 the greeting, sections, niches, the sub-niches of each chosen niche, the
-budget (only with orders on), the countries and currencies to leave out, and a
-summary with «Готово». /settings opens a menu of the same screens, each part
+budget (only with orders on), the salary and the work format (only with
+vacancies on), the countries and currencies to leave out, and a summary with
+«Готово». /settings opens a menu of the same screens, each part
 changed on its own. Every screen is drawn by `render` from what the store
 holds, so a screen always shows the current choice.
 
@@ -40,7 +41,7 @@ from aiogram.types import (
     Message,
 )
 
-from ..core import config, store, users
+from ..core import config, facts, store, users
 from ..core import niches as catalog
 from ..core.config import cfg
 from . import texts
@@ -63,8 +64,11 @@ WIZARD, EDIT = "w", "e"
 
 # Where each screen stands in the walk: going forward past a step that is not
 # answered yet is refused, going back never is. "sub" is every sub-niche screen.
-_RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "mkt": 5, "sum": 6, "menu": 6,
-         "done": 7}
+_RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "sal": 5, "fmt": 6, "mkt": 7,
+         "sum": 8, "menu": 8, "done": 9}
+# The filters' screens, in the walk's order: each is there only for the
+# sections it is about, and on a plan that has the filters.
+_FILTERS = ("bud", "sal", "fmt", "mkt")
 # The screens of the setup walk alone, and the one of /settings alone.
 _WIZARD_ONLY = ("hi", "sum", "done")
 
@@ -126,13 +130,20 @@ def _budget_applies(user: users.User) -> bool:
     return user.allows.filters and "order" in user.settings.sections
 
 
+def _vacancy_applies(user: users.User) -> bool:
+    return user.allows.filters and "vacancy" in user.settings.sections
+
+
 def _steps(user: users.User) -> list[str]:
     """The setup's questions for this user, as they stand: a screen per chosen
-    niche, the budget only with orders on."""
+    niche, the budget only with orders on, the salary and the work format
+    only with vacancies on."""
     s = user.settings
     steps = ["sec", "nic", *(f"sub.{n.key}" for n in s.chosen())]
     if _budget_applies(user):
         steps.append("bud")
+    if _vacancy_applies(user):
+        steps += ["sal", "fmt"]
     if user.allows.filters:
         steps.append("mkt")
     return steps
@@ -144,7 +155,8 @@ def _walk(user: users.User, mode: str, screen: str) -> list[str]:
     steps = _steps(user)
     if mode == WIZARD:
         return ["hi", *steps, "sum"]
-    parts = (["sec"], ["nic", *(x for x in steps if x.startswith("sub."))], ["bud"], ["mkt"])
+    parts = (["sec"], ["nic", *(x for x in steps if x.startswith("sub."))],
+             *([x] for x in _FILTERS))
     return next((p for p in parts if screen in p), [screen])
 
 
@@ -161,10 +173,11 @@ def _around(user: users.User, mode: str, screen: str) -> tuple[str | None, str |
 def _heading(user: users.User, mode: str, screen: str, title: str) -> str:
     if mode != WIZARD:
         return texts.part(title)
-    # The budget is counted until the sections say there are no orders, so
-    # the first screen does not say «из 4» and the next «из 5».
-    budget = user.allows.filters and (not user.settings.sections or _budget_applies(user))
-    numbered = ["sec", "nic", "sub", *(["bud"] if budget else []),
+    # A section's filters are counted until the sections say it is off, so
+    # the first screen does not say «из 4» and the next «из 7».
+    undecided = user.allows.filters and not user.settings.sections
+    numbered = ["sec", "nic", "sub", *(["bud"] if undecided or _budget_applies(user) else []),
+                *(["sal", "fmt"] if undecided or _vacancy_applies(user) else []),
                 *(["mkt"] if user.allows.filters else [])]
     key = "sub" if screen.startswith("sub.") else screen
     return texts.step(numbered.index(key) + 1, len(numbered), title)
@@ -230,6 +243,19 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         rows.append([_button(texts.checked(label, s.show_no_budget == on), mode, "nob", int(on))
                      for label, on in ((texts.NO_BUDGET_SHOW, True),
                                        (texts.NO_BUDGET_HIDE, False))])
+    elif screen == "sal":
+        text = _heading(user, mode, screen, texts.TITLES["sal"]) + "\n\n" + texts.SALARY_BODY
+        rows = _grid([(texts.salary_button(b), _button(
+            texts.checked(texts.salary_button(b), b == s.min_salary_usd), mode, "sal", b))
+            for b in users.SALARIES], width=3)
+        rows.append([_button(texts.checked(label, s.show_no_salary == on), mode, "nos", int(on))
+                     for label, on in ((texts.NO_BUDGET_SHOW, True),
+                                       (texts.NO_BUDGET_HIDE, False))])
+    elif screen == "fmt":
+        text = _heading(user, mode, screen, texts.TITLES["fmt"]) + "\n\n" + texts.FORMATS_BODY
+        rows = _grid([(texts.format_button(f, False), _button(
+            texts.format_button(f, f not in s.exclude_formats), mode, "fmt", f,
+            int(f in s.exclude_formats))) for f in facts.WORK_FORMATS], width=3)
     elif screen == "mkt":
         body = texts.MARKETS_BODY + ("\n" + texts.MARKETS_NONE if mode == WIZARD else "")
         text = _heading(user, mode, screen, texts.TITLES["mkt"]) + "\n\n" + body
@@ -243,8 +269,8 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
                  _button(texts.CHANGE, EDIT, "go", "menu")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "menu":
-        parts = ["sec", "nic", *(["bud"] if _budget_applies(user) else []),
-                 *(["mkt"] if allow.filters else [])]
+        steps = _steps(user)
+        parts = ["sec", "nic", *(x for x in _FILTERS if x in steps)]
         rows = _grid([(texts.PARTS[k], _button(texts.PARTS[k], EDIT, "go", k)) for k in parts])
         if user.set_up:
             status = (texts.STATUS_STOPPED if user.stopped else
@@ -301,13 +327,15 @@ def go(user: users.User, mode: str, target: str) -> tuple[str, str, str]:
     if target.startswith("sub.") and target[4:] not in [n.key for n in s.chosen()]:
         target = "nic"
     steps = _steps(user)
-    if target in ("bud", "mkt") and target not in steps:
-        # The budget with orders off, or a filter the plan does not have: the
-        # setup goes on to what comes after it, a part of the settings home.
+    if target in _FILTERS and target not in steps:
+        # The budget with orders off, the salary with vacancies off, or a
+        # filter the plan does not have: the setup goes on to what comes
+        # after it, a part of the settings home.
         if mode == EDIT:
             target = home(user)
         else:
-            target = "mkt" if target == "bud" and "mkt" in steps else "sum"
+            after = _FILTERS[_FILTERS.index(target) + 1:]
+            target = next((x for x in after if x in steps), "sum")
     if target not in _RANK and not target.startswith("sub."):
         raise _Stale(target)
     gap = s.missing()
@@ -382,6 +410,24 @@ def apply(user: users.User, data: str) -> tuple[str, str, str]:
         s.show_no_budget = _on(args[0])
         store.save_settings(user.id, s)
         return go(user, mode, "bud")
+    if verb == "sal" and len(args) == 1 and allow.filters:
+        amount = int(args[0]) if args[0].isdigit() else -1
+        if amount not in users.SALARIES:
+            raise _Stale(data)
+        s.min_salary_usd = amount
+        store.save_settings(user.id, s)
+        return go(user, mode, "sal")
+    if verb == "nos" and len(args) == 1 and allow.filters:
+        s.show_no_salary = _on(args[0])
+        store.save_settings(user.id, s)
+        return go(user, mode, "sal")
+    if verb == "fmt" and len(args) == 2 and allow.filters and args[0] in facts.WORK_FORMATS:
+        changed = users.set_format(s, args[0], _on(args[1]))
+        if changed:
+            store.save_settings(user.id, s)
+        mode, screen, toast = go(user, mode, "fmt")
+        # The last format wanted stays: none of them is the vacancies off.
+        return mode, screen, toast or ("" if changed else texts.NEED_FORMAT)
     if verb == "mkt" and len(args) == 2 and allow.filters and (m := users.market(args[0])):
         users.set_market(s, m, _on(args[1]))
         store.save_settings(user.id, s)

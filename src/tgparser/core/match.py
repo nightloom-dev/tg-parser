@@ -13,16 +13,23 @@ the same keys and codes, so the comparison is direct:
               a sub-niche. A post with no niche at all (`{}`) reaches nobody
   budget      orders only: `budget_usd` at least the user's `min_budget_usd`,
               as stored — a rate is already a month of it; with no dollar
-              figure, the user's `show_no_budget` decides. Vacancies are not
-              held to it
+              figure, the user's `show_no_budget` decides
+  salary      vacancies only, the same way: `budget_usd`, a month of the
+              salary, at least `min_salary_usd`; with no dollar figure,
+              `show_no_salary` decides
+  format      vacancies only: the post's `work_format` is not in
+              `exclude_formats`; a vacancy that names none is left out by
+              none
   country     the post's `country` is not in `exclude_countries`, and its
   currency    `currency` not in `exclude_currencies`; a post that names
               neither is left out by neither
 
-The budget and the country filters apply only when the user's plan has them
-(`users.allows`). Whether anything is sent to the user at all — set up, not
-paused, stopped, banned or unreachable — is `User.gets_cards`, and `wants`
-asks it first.
+The budget, the salary, the format and the country filters apply only when
+the user's plan has them (`users.allows`). `why_not` names the first of these
+a post fails, in the order above, for the user's own numbers (/me says what
+their filters kept from them); `fits` is that there is none. Whether anything
+is sent to the user at all — set up, not paused, stopped, banned or
+unreachable — is `User.gets_cards`, and `wants` asks it first.
 
 Some posts go to nobody whoever the users are (`deliverable`): a doubtful one
 (tier B), one an older version kept from every chat (`hidden`), and one with
@@ -68,33 +75,53 @@ def _dollars(payload: dict) -> int | float | None:
     return usd if isinstance(usd, int | float) and not isinstance(usd, bool) else None
 
 
-def fits(settings: users.Settings, payload: dict, allows: users.Allows | None = None) -> bool:
-    """Whether a post is one of those `settings` ask for, on a plan that
-    allows `allows` (the default plan's when None). Pure: the user's state
+# What keeps a post from a user, as `why_not` names it: the first filter it
+# fails. The ones a user set themselves and can loosen are FILTERS.
+SECTION, NICHE = "section", "niche"
+FILTERS = ("budget", "no_budget", "salary", "no_salary", "format", "country", "currency")
+
+
+def why_not(settings: users.Settings, payload: dict,
+            allows: users.Allows | None = None) -> str | None:
+    """The first filter of `settings` the post fails — SECTION, NICHE or one
+    of FILTERS — on a plan that allows `allows` (the default plan's when
+    None); None when it is one of those they ask for. Pure: the user's state
     and the post's tier are `wants`' and `deliverable`'s."""
     allows = allows or users.allows(None)
     section = facts.section(payload)
     if section not in settings.sections or section not in allows.sections:
-        return False
+        return SECTION
     chosen = list(settings.niches)
     if allows.niches is not None:
         chosen = chosen[:allows.niches]
     if not any(_niche_fits(settings.niches[n], subs)
                for n, subs in niches_of(payload).items() if n in chosen):
-        return False
+        return NICHE
     if not allows.filters:
-        return True
+        return None
+    usd = _dollars(payload)
     if section == "order":
-        usd = _dollars(payload)
         if usd is None and not settings.show_no_budget:
-            return False
+            return "no_budget"
         if usd is not None and usd < settings.min_budget_usd:
-            return False
+            return "budget"
+    else:
+        if usd is None and not settings.show_no_salary:
+            return "no_salary"
+        if usd is not None and usd < settings.min_salary_usd:
+            return "salary"
+        if (work_format := payload.get("work_format")) and work_format in settings.exclude_formats:
+            return "format"
     if (country := payload.get("country")) and country in settings.exclude_countries:
-        return False
+        return "country"
     if (currency := payload.get("currency")) and currency in settings.exclude_currencies:
-        return False
-    return True
+        return "currency"
+    return None
+
+
+def fits(settings: users.Settings, payload: dict, allows: users.Allows | None = None) -> bool:
+    """Whether a post is one of those `settings` ask for."""
+    return why_not(settings, payload, allows) is None
 
 
 def wants(user: users.User, payload: dict) -> bool:

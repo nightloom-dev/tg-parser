@@ -47,6 +47,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   admins are users too and get their own feed the same way.
 - **The budget filter applies to orders only**; vacancies are filtered by
   section, niche and country/currency. A salary filter can come later.
+  (It came: see [After the product: metrics, vacancy filters and the UX
+  pass](#after-the-product-metrics-vacancy-filters-and-the-ux-pass).)
 
 ## Taken during implementation
 
@@ -543,3 +545,35 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   week it was given; nemotron-3.5-super let 39 of its 40 through. The board's
   line sells the reader nothing, and the opening is what a freelancer looking
   for work would want.
+
+## After the product: metrics, vacancy filters and the UX pass
+
+Asked for by the owner on 2026-11-19 as one plan — statistics for everyone
+and for each user, the orders' filters for vacancies, a full UX test — and
+approved as written; what the plan left open was decided as it recommended.
+
+- **Vacancies have the orders' filters: a lowest salary and «без зарплаты»**
+  (`min_salary_usd`, `show_no_salary`), settings of their own beside the
+  budget's. — A user of both sections wants $300 orders and $3 000 jobs; one
+  number could not say both.
+- **The salary thresholds are $500, $1 000, $2 000, $3 000 and $5 000 a
+  month** (`users.SALARIES`). — Chosen without a look at production, which a
+  session has no reach to: `budget_usd` of a vacancy is already a month of
+  it. To be checked against what vacancies really pay; a threshold is a line.
+- **A vacancy with no salary is shown unless the user says otherwise, and the
+  screen says what hiding them costs** («Из LinkedIn почти все такие»). — A
+  LinkedIn listing is a title, a company and a place; a default that hid them
+  would empty the section.
+- **Work format is a filter too** (`exclude_formats`), though orders have no
+  such thing. — The fact was already read out of every vacancy, and an office
+  job in another city is the plainest noise in a freelancer's feed. Stored as
+  what is left out, like the countries, so a format the facts gain later is
+  taken by everyone; a vacancy that names none passes; the last format cannot
+  be tapped off, since none at all is the section turned off.
+- **Each is a screen of its own in the setup**, «Зарплата» and «Формат
+  работы», after the budget and only with vacancies on, and a part of its own
+  in `/settings`. — One question a screen; the setup is two taps longer for
+  those who take vacancies, each answered already by its default.
+- **Users set up before this keep their feed as it was**: the new settings
+  default to any salary, shown without one, every format. No migration: the
+  settings are one JSON column.

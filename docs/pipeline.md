@@ -237,11 +237,15 @@ banned or unreachable — and all of these hold:
 | section | the post's `section` is one of the user's sections |
 | niche | some niche of the post is one of the user's, and for it the user takes the whole niche, or the post names no sub-niche of it (`[]`: it could not be told), or they share a sub-niche |
 | budget, orders only | `budget_usd` is at least the user's minimum — a rate is already a month of it — or, with no dollar figure, the user shows orders without a budget. A vacancy's salary is not held to it |
+| salary, vacancies only | the same way against the user's lowest salary: `budget_usd` — a month of the salary, whatever it was written per — is at least it, or, with no dollar figure, the user shows vacancies without a salary. An order's budget is not held to it |
+| work format, vacancies only | the post's `work_format` is not one the user left out; a vacancy that names none passes |
 | country | the post's `country` is not one the user left out; a post that names none passes |
 | currency | the post's `currency` is not one the user left out; a post that names none passes |
 
-The budget and the country filters apply only when the user's plan has them
-(`users.allows`). Some posts reach nobody whatever the settings
+The budget, the salary, the format and the country filters apply only when
+the user's plan has them (`users.allows`). `match.why_not` names the first
+filter a post fails, in the table's order, and `match.fits` is that there is
+none. Some posts reach nobody whatever the settings
 (`match.deliverable`): a doubtful one (tier B), one an older version kept from
 every chat, and one with no niche of the catalog (`niches: {}`, which stage 2
 no longer lets through; orders from before the niches have it) — stored,

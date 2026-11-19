@@ -31,7 +31,7 @@ The platform-neutral middle: everything between a source handing over a
   the lines stage 2's prompt lists, and `clean`, which keeps only catalog keys
   of an answer. A niche is added there and nowhere else.
 - `users.py` — a user's record and settings, in the payload's own keys and
-  codes; the budgets and countries the screens offer; `allows(plan)`, the one
+  codes; the budgets, salaries and countries the screens offer; `allows(plan)`, the one
   place that decides what a plan allows. The settings contract the matching
   reads is its docstring.
 - `match.py` — who a post goes to: each user's settings held against its

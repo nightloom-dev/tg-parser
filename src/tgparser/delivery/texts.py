@@ -17,7 +17,7 @@ an admin's card carries — stay with the code that draws them in telegram.py.
 import html
 from datetime import datetime
 
-from ..core import config, users
+from ..core import config, facts, users
 from ..core import niches as catalog
 
 # --- the sections, as every screen names them --------------------------------
@@ -58,11 +58,13 @@ RESUME = "▶️ Включить ленту"
 CHOSEN = "✅"
 LEFT_OUT = "🚫"
 ALL_SUBS = "Все направления"
-# The answer to BUDGET_BODY's last question, the chosen one marked «✅».
+# The answer to BUDGET_BODY's last question and to SALARY_BODY's, the chosen
+# one marked «✅».
 NO_BUDGET_SHOW = "Показывать"
 NO_BUDGET_HIDE = "Не показывать"
-# The parts of /settings, each changed on its own.
-PARTS = {"sec": "🗂 Разделы", "nic": "🧩 Ниши", "bud": "💰 Бюджет", "mkt": "🌍 Страны"}
+# The parts of /settings, each changed on its own, in the menu's order.
+PARTS = {"sec": "🗂 Разделы", "nic": "🧩 Ниши", "bud": "💰 Бюджет", "sal": "💵 Зарплата",
+         "fmt": "🏠 Формат работы", "mkt": "🌍 Страны"}
 
 
 def section_button(key: str, chosen: bool) -> str:
@@ -82,6 +84,23 @@ def checked(label: str, chosen: bool) -> str:
 
 def budget_button(amount: int) -> str:
     return f"от ${amount:,}".replace(",", " ") if amount else "Любой"
+
+
+def salary_button(amount: int) -> str:
+    return f"от ${amount:,}".replace(",", " ") if amount else "Любая"
+
+
+def format_name(key: str) -> tuple[str, str]:
+    """A work format's icon and its name, as a card writes them
+    (WORK_FORMATS): «🏠», «удалённо»."""
+    icon, _, name = WORK_FORMATS[key].partition(" ")
+    return icon, name
+
+
+def format_button(key: str, wanted: bool) -> str:
+    """«✅ Удалённо», and «🏠 Удалённо» once left out: as a section's."""
+    icon, name = format_name(key)
+    return f"{CHOSEN if wanted else icon} {name.capitalize()}"
 
 
 def market_button(m: users.Market, left_out: bool) -> str:
@@ -120,6 +139,8 @@ TITLES = {
     "sec": "Что присылать?",
     "nic": "Какие ниши?",
     "bud": "От какого бюджета?",
+    "sal": "От какой зарплаты?",
+    "fmt": "Какой формат работы?",
     "mkt": "Какие страны исключить?",
 }
 
@@ -141,8 +162,17 @@ SUBS_BODY = ("Какие направления? Отметь нужные — �
              "и придёт всё по этой нише.")
 
 BUDGET_BODY = ("Заказы с меньшим бюджетом не придут. Рубли, евро и другие валюты "
-               "пересчитываю в доллары.\nНа вакансии это не влияет.\n\n"
+               "пересчитываю в доллары.\n\n"
                "А заказы, где бюджет не указан?")
+
+# A LinkedIn listing is a title, a company and a place, so whoever hides
+# vacancies with no salary hides nearly all of them: said before they choose.
+SALARY_BODY = ("Вакансии с зарплатой ниже не придут. Считаю в долларах за месяц: "
+               "ставку за час или за год и другие валюты пересчитываю.\n\n"
+               "А вакансии, где зарплата не указана? Из LinkedIn почти все такие.")
+
+FORMATS_BODY = ("Отметь, что подходит. Вакансии, где формат не указан, "
+                "придут в любом случае.")
 
 MARKETS_BODY = ("Отметь страну — и я не буду присылать заказы и вакансии оттуда "
                 "и с оплатой в её валюте.")
@@ -201,6 +231,22 @@ def _budget_line(s: users.Settings) -> str:
             else f"💰 Бюджет от {amount}")
 
 
+def _salary_line(s: users.Settings) -> str:
+    if not s.min_salary_usd:
+        return ("💵 Зарплата любая, в том числе не указанная" if s.show_no_salary
+                else "💵 Зарплата любая, но только если указана")
+    amount = salary_button(s.min_salary_usd).removeprefix("от ")
+    return (f"💵 Зарплата от {amount} или не указана" if s.show_no_salary
+            else f"💵 Зарплата от {amount}")
+
+
+def _formats_line(s: users.Settings) -> str:
+    wanted = [format_name(f)[1] for f in facts.WORK_FORMATS if f not in s.exclude_formats]
+    if len(wanted) == len(facts.WORK_FORMATS):
+        return "🏠 Формат работы: любой"
+    return f"🏠 Формат работы: {', '.join(wanted)}"
+
+
 def _markets_line(s: users.Settings) -> str:
     out = [f"{m.label} ({m.sign})" for m in users.MARKETS if s.leaves_out(m)]
     if not out:
@@ -208,12 +254,15 @@ def _markets_line(s: users.Settings) -> str:
     return f"{LEFT_OUT} Не показывать: {', '.join(out)}"
 
 
-def summary(s: users.Settings, budget: bool, markets: bool) -> str:
+def summary(s: users.Settings, budget: bool, vacancy: bool, markets: bool) -> str:
     """The user's settings, a line each: sections, every niche, the budget
-    (when orders are on and the plan has it) and the countries left out."""
+    (when orders are on and the plan has it), the salary and the work format
+    (when vacancies are) and the countries left out."""
     lines = [_sections_line(s), *_niche_lines(s)]
     if budget:
         lines.append(_budget_line(s))
+    if vacancy:
+        lines += [_salary_line(s), _formats_line(s)]
     if markets:
         lines.append(_markets_line(s))
     return "\n".join(lines)
@@ -221,16 +270,18 @@ def summary(s: users.Settings, budget: bool, markets: bool) -> str:
 
 def user_summary(user: users.User) -> str:
     """A user's settings as their own summary shows them: the budget only
-    with orders on, and the budget and countries only if their plan has the
-    filters."""
-    filters = user.allows.filters
-    return summary(user.settings, filters and "order" in user.settings.sections, filters)
+    with orders on, the salary and the format only with vacancies on, and
+    none of the filters unless their plan has them."""
+    filters, sections = user.allows.filters, user.settings.sections
+    return summary(user.settings, filters and "order" in sections,
+                   filters and "vacancy" in sections, filters)
 
 
 # --- answers to a tap, shown for a moment on top of the chat ------------------
 
 NEED_SECTION = "Выбери хотя бы один раздел"
 NEED_NICHE = "Выбери хотя бы одну нишу"
+NEED_FORMAT = "Оставь хотя бы один формат"
 NICHE_GONE = "Эта ниша уже не выбрана"
 TOO_MANY_NICHES = "Больше ниш не выбрать"
 PAUSED_TOAST = "Лента на паузе"
@@ -336,7 +387,7 @@ def sample_head(n: int) -> str:
 
 SAMPLE_NONE = ("🗂 За последние сутки под твои настройки ничего не нашлось. Новое пришлю "
                "сразу, как появится. Чтобы приходило больше — выбери больше направлений "
-               "или снизь минимальный бюджет: /settings.")
+               "или смягчи фильтры: /settings.")
 
 
 # --- /me ---------------------------------------------------------------------
@@ -609,7 +660,7 @@ def plural(n: int, one: str, few: str, many: str) -> str:
 # What a user sees in Telegram's menu, and in /help, in this order.
 COMMANDS = (
     ("start", "настроить ленту"),
-    ("settings", "разделы, ниши, бюджет, страны"),
+    ("settings", "разделы, ниши, бюджет, зарплата, страны"),
     ("me", "сколько пришло и сколько отмечено «Отписал»"),
     ("pause", "поставить ленту на паузу"),
     ("resume", "снова присылать"),
@@ -636,8 +687,8 @@ def help_html(commands: list[str], contact: str = "") -> str:
         f"Читаю {READS} и отсеиваю рекламу, резюме, спам и работу без оплаты.</p>"
         "<h4>Два раздела</h4>"
         + _ul([f"<b>{icon} {name}</b> — {about}" for icon, name, about in SECTIONS.values()])
-        + "<p>Разделы, ниши, минимальный бюджет и страны, которые не нужны, "
-        "выбираешь ты — в /settings.</p>"
+        + "<p>Разделы, ниши, минимальный бюджет заказа, зарплату и формат работы "
+        "в вакансии, страны, которые не нужны, выбираешь ты — в /settings.</p>"
         "<h4>Кнопки под карточкой</h4>"
         + _ul([
             f"<b>{POST_BUTTON}</b> — заказ или вакансия там, где их опубликовали",

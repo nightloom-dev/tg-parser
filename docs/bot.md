@@ -5,7 +5,7 @@
 | Command | Where | Who | Effect |
 |---|---|---|---|
 | `/start` | DM | anyone | a new user: the greeting and the setup; one who has set up: their settings and the menu, and the feed back on if `/stop` had stopped it («С возвращением! Лента снова включена.», or only «С возвращением!» when a pause from before `/stop` still holds) |
-| `/settings` | DM | anyone | the menu: sections, niches and sub-niches, budget, countries — each changed on its own — and pause or resume; before setup, the setup |
+| `/settings` | DM | anyone | the menu: sections, niches and sub-niches, budget, salary, work format, countries — each changed on its own — and pause or resume; before setup, the setup |
 | `/me` | DM | anyone | their own numbers for the last 7 and 30 days: the cards that came, by section and by niche, and how many times they pressed «Отписал»; and that the feed is paused, if it is |
 | `/pause`, `/resume` | DM | anyone | no cards for now, settings kept / cards again (`/resume` undoes `/stop` too) |
 | `/stop` | DM | anyone | no cards at all, settings kept — the menu says «больше ничего не присылать (настройки сохранятся)», so it is not taken for `/pause`; `/start` or `/resume` brings them back |
@@ -61,10 +61,14 @@ functions; `delivery/account.py` the screens and the commands; and
 | `niches` | `{niche: "*" \| [sub-niche, …]}` — catalog keys, at least one niche; `"*"` is the whole niche, sub-niches added to the catalog later included | `niches` |
 | `min_budget_usd` | 0 (any), 50, 100, 300, 1000 — `users.BUDGETS` | `budget_usd`, orders only |
 | `show_no_budget` | whether an order with no dollar budget is wanted | `budget_usd` is `null` |
+| `min_salary_usd` | 0 (any), 500, 1000, 2000, 3000, 5000 a month — `users.SALARIES` | `budget_usd`, vacancies only: a salary is stored as a month of it |
+| `show_no_salary` | whether a vacancy with no dollar salary is wanted | `budget_usd` is `null` |
+| `exclude_formats` | `remote`, `office`, `hybrid` — the formats left out, never all three | `work_format`, vacancies only |
 | `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT) | `country`, `currency` |
 
 A choice is offered from one list in `core/users.py` — the budgets, the
-countries — and the niches from the catalog (`core/niches.py`); a new one is a
+salaries, the countries — the work formats from `facts.WORK_FORMATS`, and the
+niches from the catalog (`core/niches.py`); a new one is a
 line there, and every screen shows it.
 
 **Setup.** `/start` greets a new user — what the bot does and where it reads
@@ -75,7 +79,12 @@ sections → niches → the sub-niches of each chosen niche, a screen each, a
 niche starting whole («✅ Все направления»; a tap on a sub-niche narrows it to
 that one, taking the last one off makes it whole again) → the lowest budget,
 then «А заказы, где бюджет не указан?» answered «Показывать» or «Не
-показывать», the one in force marked (skipped with orders off) → the
+показывать», the one in force marked (skipped with orders off) → the lowest
+salary a month, with the same question about vacancies that name none — the
+screen says that nearly every LinkedIn listing is one, since hiding them
+hides those — then the work formats, all three taken until one is tapped off
+and the last one staying («Оставь хотя бы один формат»; both skipped with
+vacancies off) → the
 countries and currencies to leave out, none by default → a summary with
 «✅ Готово» and «✏️ Изменить», which opens the parts below and comes back to
 the summary. «Дальше» past a question with nothing chosen is answered «Выбери
@@ -83,11 +92,12 @@ the summary. «Дальше» past a question with nothing chosen is answered «
 «Готово».
 
 **`/settings`** shows the user's settings and a menu: «🗂 Разделы», «🧩 Ниши»,
-«💰 Бюджет» (with orders on), «🌍 Страны», and «⏸ Пауза» or «▶️ Включить
+«💰 Бюджет» (with orders on), «💵 Зарплата» and «🏠 Формат работы» (with
+vacancies on), «🌍 Страны», and «⏸ Пауза» or «▶️ Включить
 ленту». A part opens the same screen as the setup, without the step number,
 and «Готово» — plain, since «✅» there marks what is chosen — leads back to
 the menu: the only button under a part of one
-screen (sections, budget, countries), where «Назад» would lead to the same
+screen (sections, budget, salary, format, countries), where «Назад» would lead to the same
 place; after the last sub-niche, beside «Назад». Every tap is saved at once,
 and a set-up user cannot tap away their last section or niche, so what they
 are matched on is always whole.
@@ -98,7 +108,7 @@ Telegram's 64, and like the card's buttons it carries what it offers (`sec:
 order:1`, `sub:dev:bots:0`, `go:mkt`), not a toggle. No walk lives in memory:
 a tap on a screen drawn before a restart does what it says, or, when that no
 longer applies — a sub-niche of a niche since turned off, the budget with
-orders off — brings up the screen that does. A setup screen tapped after
+orders off, the salary with vacancies off — brings up the screen that does. A setup screen tapped after
 setup acts as the part of the settings it is. Data this version cannot read is
 answered «Эта кнопка больше не работает» and the user's current screen. Every
 tap is answered, so none spins. So is whatever is written in the DM that no
@@ -131,7 +141,7 @@ and writes a `used` row for the day in their own numbers, once a day — what
 "active" counts in `/users` and `/stats` besides the cards.
 
 **Plans.** Each user has one, `free` for everyone. What a plan allows —
-sections, how many niches, the budget and country filters — is decided by
+sections, how many niches, the budget, salary, format and country filters — is decided by
 `users.allows(plan)` and nowhere else; the screens follow it. `free` allows
 everything; a plan nobody knows is treated as `free`. `/plan` sets one of
 `users.plans()` — today only `free` — and nothing outside `users.py` reads a
@@ -160,8 +170,8 @@ post](pipeline.md#who-gets-a-post).
 hours that match their settings, oldest first, under one line —
 «👇 Вот что подошло бы тебе за последние сутки — 5 объявлений. Дальше буду
 присылать новые сразу, как появятся.» — or, with none, a line saying so,
-that new ones will come at once, and that more niches or a lower minimum
-budget in `/settings` bring more. A post they have or are owed
+that new ones will come at once, and that more niches or looser filters
+in `/settings` bring more. A post they have or are owed
 already, or whose author is blocked, is left out. It goes through the
 outbox, a batch of its own, so it takes turns with the orders coming in;
 under `DRY_RUN` it is logged.

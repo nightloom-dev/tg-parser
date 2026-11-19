@@ -17,11 +17,18 @@ holds is the payload's own, so the two compare directly:
   min_budget_usd      int, one of BUDGETS; 0 takes any budget. Compared with
                       the payload's `budget_usd`, orders only
   show_no_budget      bool — an order whose `budget_usd` is None is wanted
+  min_salary_usd      int, one of SALARIES; 0 takes any salary. Compared with
+                      the payload's `budget_usd`, vacancies only: a salary
+                      is stored as a month of it (facts.PER_MONTH)
+  show_no_salary      bool — a vacancy whose `budget_usd` is None is wanted
+  exclude_formats     [work format, ...] — facts.WORK_FORMATS: "remote",
+                      "office", "hybrid" — compared with the payload's
+                      `work_format`, vacancies only; never all of them
   exclude_countries   [ISO 3166-1 alpha-2, ...], compared with `country`
   exclude_currencies  [ISO 4217, ...], compared with `currency`
 
-The choices the screens offer — the budgets, the countries and currencies to
-leave out — are here too, each list in one place: a new threshold or a new
+The choices the screens offer — the budgets, the salaries, the countries and
+currencies to leave out — are here too, each list in one place: a new threshold or a new
 country is a line here and nothing else.
 
 What a plan allows is decided by `allows` and nowhere else. There is one plan,
@@ -43,6 +50,10 @@ ALL = "*"
 
 # The lowest budgets of an order a user can ask for, in US dollars; 0 is any.
 BUDGETS: tuple[int, ...] = (0, 50, 100, 300, 1000)
+# The lowest salaries of a vacancy a user can ask for, in US dollars a month;
+# 0 is any. A step apart at the low end, where a part-time or a junior's pay
+# is told from a full one, and wider above it.
+SALARIES: tuple[int, ...] = (0, 500, 1000, 2000, 3000, 5000)
 
 
 @dataclass(frozen=True)
@@ -83,6 +94,9 @@ class Settings:
     niches: dict[str, str | list[str]] = field(default_factory=dict)
     min_budget_usd: int = 0
     show_no_budget: bool = True
+    min_salary_usd: int = 0
+    show_no_salary: bool = True
+    exclude_formats: list[str] = field(default_factory=list)
     exclude_countries: list[str] = field(default_factory=list)
     exclude_currencies: list[str] = field(default_factory=list)
 
@@ -111,6 +125,13 @@ class Settings:
         budget = raw.get("min_budget_usd")
         out.min_budget_usd = budget if isinstance(budget, int) and budget >= 0 else 0
         out.show_no_budget = raw.get("show_no_budget") is not False
+        salary = raw.get("min_salary_usd")
+        out.min_salary_usd = salary if isinstance(salary, int) and salary >= 0 else 0
+        out.show_no_salary = raw.get("show_no_salary") is not False
+        # Never every format: that would be the vacancies turned off, which
+        # is the sections' to say.
+        formats = [f for f in facts.WORK_FORMATS if f in _strings(raw.get("exclude_formats"))]
+        out.exclude_formats = formats if len(formats) < len(facts.WORK_FORMATS) else []
         out.exclude_countries = _strings(raw.get("exclude_countries"))
         out.exclude_currencies = _strings(raw.get("exclude_currencies"))
         return out
@@ -185,6 +206,17 @@ def set_sub(s: Settings, niche: str, sub: str, on: bool) -> None:
     s.niches[niche] = [k for k in order if k in chosen] or ALL
 
 
+def set_format(s: Settings, work_format: str, wanted: bool) -> bool:
+    """A work format taken or left out. The last one wanted stays: none at
+    all is the vacancies turned off, a screen before. Whether it changed."""
+    out = set(s.exclude_formats)
+    out = out - {work_format} if wanted else out | {work_format}
+    if len(out) >= len(facts.WORK_FORMATS):
+        return False
+    s.exclude_formats = [f for f in facts.WORK_FORMATS if f in out]
+    return True
+
+
 def set_market(s: Settings, m: Market, leave_out: bool) -> None:
     countries, currencies = set(s.exclude_countries), set(s.exclude_currencies)
     if leave_out:
@@ -210,7 +242,8 @@ class Allows:
     sections: tuple[str, ...] = facts.SECTIONS
     # How many niches at once; None is no limit.
     niches: int | None = None
-    # The budget and the country and currency filters.
+    # The budget, the salary, the work format and the country and currency
+    # filters.
     filters: bool = True
 
 
