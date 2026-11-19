@@ -33,7 +33,11 @@ claimed there and never queued. Two optional methods,
 lines under the source's own entry in `/status`. Two more, `add(ref)` and
 `drop(ref)`, wire up `/add` and `/remove` for a platform whose feeds are managed
 from the bot; with several of those, `owns(ref)` says which arguments are whose
-(`registry.owner`), and the one without it — Telegram — takes the rest.
+(`registry.owner`), and the one without it — Telegram — takes the rest. A
+source that reads more than its name says, `reads()`, lists what it reads now
+as the start of the `Post.source` it stamps — the mailbox `mail`, and
+`mail:li` while it reads LinkedIn's alerts — and the bot offers users only
+those places to leave out (`registry.reads`).
 
 Adding a platform is that package plus its name in `SOURCES`. The core never
 names one: `registry.load` resolves adapters by import at startup, and the test

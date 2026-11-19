@@ -12,6 +12,7 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import dataclasses
 import json
+import logging
 import pathlib
 import re
 import sqlite3
@@ -19,7 +20,7 @@ import tempfile
 
 from aiogram.exceptions import TelegramForbiddenError
 
-from src.tgparser.core import facts, match, store, users
+from src.tgparser.core import facts, match, registry, store, users
 from src.tgparser.core import niches as catalog
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, texts
@@ -724,9 +725,9 @@ def test_cards_go_to_set_up_active_users_only():
 def test_a_place_left_out_sends_nothing_from_it():
     """Where a card came from, as a user leaves it out: the platform, and
     LinkedIn apart from the forums though both come by mail. Only the places
-    this host reads are offered, and a place left out while more were read
-    keeps nothing back once it is the only one: no screen is left to see
-    that on."""
+    this host reads are offered, and a choice made while more were read
+    keeps nothing back once SOURCES has shrunk to what the user left out —
+    to one place, with no screen left to see it on, or to several."""
     picky, anyone = 6157, 6158
     with nobody(picky, anyone):
         set_up(picky, dataclasses.replace(everything(), exclude_places=["reddit", texts.LINKEDIN]))
@@ -737,21 +738,121 @@ def test_a_place_left_out_sends_nothing_from_it():
                     if c in (picky, anyone)]
 
         assert who("reddit:forhire") == [anyone]
-        assert who("mail:li:alerts") == [anyone], "LinkedIn's alerts are LinkedIn's"
+        assert who("mail:li:alerts") == who("mail:li") == [anyone], \
+            "LinkedIn's alerts are LinkedIn's"
         assert who("mail:n8n") == [picky, anyone], "and the forums' mail is the forums'"
         assert who("hn:whoishiring") == who("telegram:-100555") == [picky, anyone]
 
-        assert bot._places(["telegram", "mail"]) == ["telegram", texts.LINKEDIN, "mail"], \
-            "the mailbox brings both LinkedIn and the forums"
+        assert bot._places(["telegram", "mail", "mail:li"]) == [
+            "telegram", texts.LINKEDIN, "mail"], "the mailbox brings both"
+        assert bot._places(["telegram", "mail"]) == ["telegram", "mail"], \
+            "and LinkedIn only while it reads the alerts (MAIL_LINKEDIN)"
         assert bot._places(["reddit", "hn", "boards"]) == ["reddit", "hn", "boards"]
         assert bot._places([]) == list(texts.PLACES), "before main() wires the names in"
-        with patched(bot, "source_names", lambda: ["telegram", "reddit"]):
+        with patched(bot, "source_reads", lambda: ["telegram", "reddit"]):
             assert account.places() == ["telegram", "reddit"]
             assert who("reddit:forhire") == [anyone]
-        with patched(bot, "source_names", lambda: ["reddit"]):
+        with patched(bot, "source_reads", lambda: ["reddit"]):
             assert who("reddit:forhire") == [picky, anyone], \
                 "one place read: nothing to choose, and nothing left out"
             assert account.own_numbers(store.user(picky))[1].get("place", 0) == 0
+        with patched(bot, "source_reads", lambda: ["reddit", "mail", "mail:li"]):
+            assert account.places() == ["reddit", texts.LINKEDIN, "mail"]
+            assert who("reddit:forhire") == [anyone], "the forums still theirs"
+        with patched(bot, "source_reads", lambda: ["reddit", "mail:li"]):
+            assert who("reddit:forhire") == who("mail:li") == [picky, anyone], \
+                "every place read left out is no feed at all: none is"
+
+    # The reads of each source: its name, or what it says it reads.
+    class Plain:
+        name = "plain"
+
+    class Mailbox:
+        name = "box"
+
+        def reads(self):
+            return ["box", "box:li"]
+
+    class Broken:
+        name = "broken"
+
+        def reads(self):
+            raise RuntimeError("no")
+
+    quiet = logging.getLogger("src.tgparser.core.registry")
+    level = quiet.level
+    quiet.setLevel(logging.CRITICAL)
+    try:
+        assert registry.reads([Plain(), Mailbox(), Broken()]) == [
+            "plain", "box", "box:li", "broken"]
+    finally:
+        quiet.setLevel(level)
+    from src.tgparser.sources.mail import adapter as mailbox
+    with patched(mailbox, "LINKEDIN", False):
+        assert mailbox.MailSource().reads() == ["mail"]
+    with patched(mailbox, "LINKEDIN", True):
+        assert mailbox.MailSource().reads() == ["mail", "mail:li"]
+
+
+def test_a_repost_from_a_place_kept_reaches_who_left_out_the_first():
+    """A repost is folded into its order and its card is not sent again;
+    but one from a place none of the order's copies came from reaches the
+    users who left those out and keep this one — once, whatever the reposts
+    after it — and passes the check when its turn in the outbox comes."""
+    picky, anyone = 6163, 6164
+    with nobody(picky, anyone), patched(cfg, "dry_run", False):
+        set_up(picky, dataclasses.replace(everything(), exclude_places=["mail"]))
+        set_up(anyone)
+        payload = dict(MATCHED, title="Бот для n8n", source="mail:n8n")
+        order_id = store.insert_order("repost from a place kept", payload,
+                                      ["https://community.n8n.io/t/1"])
+
+        def sent() -> list[int]:
+            return [chat for chat, _, _ in flush() if chat in (picky, anyone)]
+
+        asyncio.run(bot.deliver(order_id, payload, ["https://community.n8n.io/t/1"]))
+        assert sent() == [anyone]
+        # A repost from the same place: nobody new.
+        store.append_link(order_id, "https://community.n8n.io/t/2", "mail:n8n-questions")
+        asyncio.run(bot.reposted(order_id, "mail:n8n-questions"))
+        assert sent() == []
+        # From Reddit, which they keep: theirs now, and only theirs.
+        store.append_link(order_id, "https://reddit.com/r/n8n/1", "reddit:n8n")
+        asyncio.run(bot.reposted(order_id, "reddit:n8n"))
+        assert sent() == [picky]
+        asyncio.run(bot.reposted(order_id, "reddit:n8n"))
+        store.append_link(order_id, "https://reddit.com/r/forhire/2", "reddit:forhire")
+        asyncio.run(bot.reposted(order_id, "reddit:forhire"))
+        assert sent() == [], "told again, or reposted again there: nobody twice"
+        asyncio.run(bot.reposted(order_id + 10_000, "reddit:n8n"))  # an order gone
+
+
+def test_the_places_screen_takes_only_what_this_host_reads():
+    """A button to leave out a place this host does not read — from a
+    screen drawn when it did, or made up — is a stale button, and nothing is
+    saved: left out now, it would take effect, unseen, the day it is read
+    again. Putting one back is harmless and is done. What the owner sees of
+    a user's places is what applies: nothing where there is no choice."""
+    with nobody(6165):
+        set_up(6165, dataclasses.replace(everything(), exclude_places=["hn"]))
+        phone = Phone(6165)
+        with patched(account, "places", lambda: ["telegram", "reddit"]):
+            assert phone.press("u:e:src:hn:1") == texts.STALE
+            assert phone.press("u:e:src:boards:1") == texts.STALE
+            assert store.user(6165).settings.exclude_places == ["hn"]
+            assert phone.press("u:e:src:hn:0") == texts.place_toast("hn", False)
+            assert store.user(6165).settings.exclude_places == []
+            store.save_settings(6165, dataclasses.replace(everything(), exclude_places=["reddit"]))
+            user = store.user(6165)
+            spans, kept = account.own_numbers(user)
+            assert "📡 Исключённые источники: Reddit" in texts.user_html(
+                user, spans, kept, places=account.places_apply())
+            assert bot._spread([user])[2]["places"] == {"reddit": 1}
+        with patched(account, "places", lambda: ["reddit"]):
+            user = store.user(6165)
+            spans, kept = account.own_numbers(user)
+            assert "📡" not in texts.user_html(user, spans, kept, places=account.places_apply())
+            assert not bot._spread([user])[2]["places"]
 
 
 def test_a_user_who_blocked_the_bot_is_marked_unreachable_and_counted():

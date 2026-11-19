@@ -954,17 +954,20 @@ def reach_line(kept: dict[str, int]) -> str:
 
 
 def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
-              kept: dict[str, int] | None = None, admin: bool = False) -> str:
+              kept: dict[str, int] | None = None, admin: bool = False,
+              places: bool = True) -> str:
     """/user: who they are, where they stand, their plan, since when and
-    when last, their settings, and their own numbers over `spans` and what
-    their filters kept from them (`kept`) — what /me shows them."""
+    when last, their settings — the places left out only where `places` are
+    a choice, as their own /settings has them — and their own numbers over
+    `spans` and what their filters kept from them (`kept`) — what /me shows
+    them."""
     marks = (["👑 админ"] if admin else []) + (["🗂 из старой ленты"] if user.legacy else [])
     lines = [
         f"👤 <b>{who(user)}</b> · <code>{user.id}</code>",
         state(user),
         f"План: <b>{html.escape(user.plan)}</b>" + (" · " + " · ".join(marks) if marks else ""),
         f"С нами с {_when(user.joined, year=True)} · последний раз {_when(user.active)}",
-        "", "<b>Настройки</b>", user_summary(user),
+        "", "<b>Настройки</b>", user_summary(user, places),
     ]
     if stopped := stopped_at(user):
         lines.insert(2, stopped)

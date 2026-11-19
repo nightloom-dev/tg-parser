@@ -160,6 +160,10 @@ source_vitals: Callable[[], dict[str, list[str]]] = dict
 # The names under SOURCES this host reads, in that order: what /off and /on
 # can switch.
 source_names: Callable[[], list[str]] = list
+# What those sources read now, as the start of the Post.source they stamp
+# (registry.reads): a platform's name, and "mail:li" beside "mail" while the
+# mailbox reads LinkedIn's alerts. The places a user may leave out (_places).
+source_reads: Callable[[], list[str]] = list
 
 
 def is_admin(m: Message) -> bool:
@@ -416,14 +420,25 @@ def _place(payload: dict) -> str:
     return source.partition(":")[0]
 
 
-def _places(names: list[str]) -> list[str]:
-    """The places a user may leave out (account.places): those of the
-    platforms in `names` — this host's SOURCES — in texts.PLACES' order;
-    LinkedIn's alerts are the mailbox's. With no names, as before main()
-    wires them in, every place."""
-    if not names:
+def _places(reads: list[str]) -> list[str]:
+    """The places a user may leave out (account.places): those of what this
+    host reads (`reads`, registry.reads), in texts.PLACES' order — LinkedIn
+    only while the mailbox reads its alerts. With nothing given, as before
+    main() wires it in, every place."""
+    if not reads:
         return list(texts.PLACES)
-    return [p for p in texts.PLACES if (MAIL if p == texts.LINKEDIN else p) in names]
+    read = {_place({"source": prefix}) for prefix in reads}
+    return [p for p in texts.PLACES if p in read]
+
+
+def _places_of(payload: dict) -> list[str]:
+    """Every place an order came from: its own, then those of the reposts
+    folded into it since (`also_from`, store.append_link), each once. A user
+    who left out one of them still gets it from another."""
+    also = payload.get("also_from")
+    sources = [payload.get("source"), *(also if isinstance(also, list) else [])]
+    found = [_place({"source": source}) for source in sources]
+    return list(dict.fromkeys(p for p in found if p))
 
 
 def _moment(at: object) -> str:
@@ -817,8 +832,6 @@ PLATFORM_ICONS = {"telegram": "💬", "reddit": "👽", "hn": "🟧", "boards": 
 # The LinkedIn alerts' feeds, `mail:li` and `mail:li:<alert id>`
 # (sources/mail/linkedin.SOURCE): a card names them LinkedIn, see _where.
 LINKEDIN = "mail:li"
-# The platform LinkedIn's alerts come through.
-MAIL = LINKEDIN.partition(":")[0]
 # What a platform's feed titles start with, when they name it: dropped on a
 # card, after the platform's own name (_where).
 TITLE_PREFIXES = {"hn": "HN · "}
@@ -1486,8 +1499,11 @@ def _destinations(payload: dict) -> list[int]:
     every user who gets cards at all (store.active_users: set up, and not
     paused, stopped, banned or unreachable) whose settings the post matches
     (core/match.py). The one place that decides who a card is for."""
-    place = account.place_filtered(payload)
-    return [user.id for user in match.recipients(store.active_users(), payload, place)]
+    if not match.deliverable(payload):
+        return []
+    came_from = _places_of(payload)
+    return [user.id for user in store.active_users()
+            if match.wants(user, payload, account.places_for(user, came_from))]
 
 
 async def _send(
@@ -1618,6 +1634,39 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
                  "" if match.niches_of(payload) else ": it has no niche")
 
 
+async def reposted(order_id: int, source: str) -> None:
+    """A repost folded into an order (notify.reposted), from `source`. The
+    card is not sent again to anyone who has it or is owed it; but from a
+    place none of the order's other copies came from, it reaches the users
+    who left those places out and keep this one, and theirs it is now —
+    queued like any card, and checked again when its turn comes."""
+    row = store.get_order(order_id)
+    place = _place({"source": source})
+    if row is None or not place:
+        return
+    payload = json.loads(row["payload"])
+    came_from = _places_of(payload)
+    also = payload.get("also_from")
+    others = _places_of(dict(payload, also_from=[s for s in also if s != source]
+                             if isinstance(also, list) else []))
+    if place in others or place not in came_from:
+        return
+    people = [user.id for user in store.active_users()
+              if match.wants(user, payload, account.places_for(user, came_from))
+              and not match.wants(user, payload, account.places_for(user, others))]
+    if not people:
+        return
+    if cfg.dry_run:
+        log.info("[dry-run] would send order %s to %d user(s) its repost from %s reaches",
+                 order_id, len(people), source)
+        return
+    queued = store.outbox_add(people, batch=f"order:{order_id}", order_id=order_id)
+    _poke()
+    if queued:
+        log.info("order %s: its repost from %s queued for %d user(s) who left out where it"
+                 " came from before", order_id, source, queued)
+
+
 # The sender of the outbox, while outbox_loop runs it.
 sender: outbox.Sender | None = None
 
@@ -1674,7 +1723,7 @@ async def _send_row(row: sqlite3.Row) -> None:
     # Queued under the settings they had then; narrowed since — a niche or a
     # section dropped, the budget raised, a country or a place left out — it
     # is no longer theirs, however long it waited.
-    if not match.wants(reader, payload, account.place_filtered(payload)):
+    if not match.wants(reader, payload, account.places_for(reader, _places_of(payload))):
         raise outbox.Skip("no longer matches their settings")
     text, markup = _card(order_id, order, chat_id)
     if cfg.dry_run:
@@ -1802,7 +1851,7 @@ async def _sample(user: users.User) -> None:
         if not match.deliverable(payload):
             continue
         reason = match.why_not(user.settings, payload, user.allows,
-                               account.place_filtered(payload))
+                               account.places_for(user, _places_of(payload)))
         if reason in match.FILTERS:
             hidden += 1
         elif reason is None and not store.owed(row["id"], user.id):
@@ -1827,8 +1876,8 @@ async def _sample(user: users.User) -> None:
 
 account.after_setup = _sample
 account.support_contact = support_contact
-account.place_of = _place
-account.places = lambda: _places(source_names())
+account.places_of = _places_of
+account.places = lambda: _places(source_reads())
 
 
 # The day the admins were last told cards have nowhere to go. In memory: a
@@ -3144,7 +3193,8 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
             filters["hide"]["salary"] += not s.show_no_salary
             filters["formats"].update(s.exclude_formats)
         filters["markets"].update(m.country for m in users.MARKETS if s.leaves_out(m))
-        filters["places"].update(s.exclude_places)
+        if account.places_apply():
+            filters["places"].update(s.exclude_places)
     return sections, chosen, filters
 
 
@@ -3200,7 +3250,8 @@ async def cmd_user(m: Message, command: CommandObject) -> None:
     if (user := await _named(m, command, "user")) is None:
         return
     spans, kept = account.own_numbers(user)
-    await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS))
+    await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS,
+                                   places=account.places_apply()))
 
 
 @dp.message(Command(re.compile(r"user_(\d+)")))

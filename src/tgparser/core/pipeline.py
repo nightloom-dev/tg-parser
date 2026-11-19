@@ -273,11 +273,14 @@ def waiting() -> int:
 def _fold(existing: int, post: Post) -> list[str] | None:
     """Add this message to the order it repeats. Caller holds the publish lock.
 
-    The link goes on the order, and nothing is sent or edited: the users who
-    got the card keep it as it is — with hundreds of copies, an edit each per
-    repost would cost more of Telegram's limits than the new cards do — and
-    a card that goes out from now on, or /last, lists every link."""
-    links = store.append_link(existing, post.url)
+    The link goes on the order, and nothing is edited: the users who got the
+    card keep it as it is — with hundreds of copies, an edit each per repost
+    would cost more of Telegram's limits than the new cards do — and a card
+    that goes out from now on, or /last, lists every link. Where the repost
+    came from goes on the order too, and the caller tells the bot
+    (notify.reposted) once the lock is let go: a user who left out where the
+    order came from may keep where this copy did."""
+    links = store.append_link(existing, post.url, post.source)
     if links is not None:
         # None is a link the order already has: the same message read twice,
         # not a repost of it.
@@ -302,6 +305,9 @@ async def _collapse(post: Post, text_hash: str) -> bool:
              dup={"order": existing, "how": "hash", "ratio": 1.0, "before_stage_2": True})
     log.info("%s: exact repost of order %s, stage 2 skipped, %d link(s) on it now",
              post.source, existing, len(links or []))
+    # Even when the link was on the order already: a post read again after a
+    # failure here is the same repost, and what the bot queues is idempotent.
+    await notify.reposted(existing, post.source)
     return True
 
 
@@ -364,6 +370,7 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
                  dup={"order": existing, "how": found[1], "ratio": found[2]}, **_noted(payload))
         log.info("%s: repeats order %s, %d link(s) on it now",
                  post.source, existing, len(links or []))
+        await notify.reposted(existing, post.source)
         return
     _journal(post, "order", order_id=order_id, **_noted(payload))
     log.info("order %s from %s · tier %s · %s", order_id, post.source,

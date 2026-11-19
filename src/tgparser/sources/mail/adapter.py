@@ -912,6 +912,11 @@ class MailSource:
         if POLL < 15:
             raise SystemExit(f"MAIL_POLL {POLL} is too eager for one mailbox")
 
+    def reads(self) -> list[str]:
+        # The forums always; LinkedIn's alerts only while they are read, so
+        # nobody is offered a place to keep that brings nothing.
+        return [NAME, *([linkedin.SOURCE] if LINKEDIN else [])]
+
     def titles(self) -> dict[str, str]:
         # The alerts whatever MAIL_LINKEDIN says now: their days in /stats
         # still need a name after it is switched off.

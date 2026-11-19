@@ -1212,8 +1212,13 @@ def get_order(order_id: int) -> sqlite3.Row | None:
     return _db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
 
 
-def append_link(order_id: int, link: str) -> list[str] | None:
-    """Add a repost link to an existing order. None if it was already there."""
+def append_link(order_id: int, link: str, source: str = "") -> list[str] | None:
+    """Add a repost link to an existing order. None if it was already there.
+
+    The repost's `source`, when it is not the order's own, goes into the
+    payload's `also_from`, in the same write: a user who left out where the
+    order came from may keep where its repost did, and the bot matches on
+    every place an order came from (telegram.reposted)."""
     row = get_order(order_id)
     if row is None:
         return None
@@ -1221,7 +1226,15 @@ def append_link(order_id: int, link: str) -> list[str] | None:
     if link in links:
         return None
     links.append(link)
-    _db.execute("UPDATE orders SET links=? WHERE id=?", (json.dumps(links), order_id))
+    payload = json.loads(row["payload"])
+    also = payload.get("also_from")
+    also = list(also) if isinstance(also, list) else []
+    if source and source != payload.get("source") and source not in also:
+        payload["also_from"] = [*also, source]
+        _db.execute("UPDATE orders SET links=?, payload=? WHERE id=?",
+                    (json.dumps(links), json.dumps(payload, ensure_ascii=False), order_id))
+    else:
+        _db.execute("UPDATE orders SET links=? WHERE id=?", (json.dumps(links), order_id))
     _db.commit()
     return links
 

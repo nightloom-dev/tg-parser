@@ -19,10 +19,11 @@ log = logging.getLogger(__name__)
 
 
 def _wire(sources: list[registry.Source]) -> None:
-    # The core reaches the outside world through these two names, which is
-    # the whole reason it never imports aiogram.
+    # The core reaches the outside world through these names, which is the
+    # whole reason it never imports aiogram.
     notify.deliver = delivery.deliver
     notify.alert = delivery.alert
+    notify.reposted = delivery.reposted
 
     # And the bot reaches the sources through these, so /list and /stats can
     # report on platforms this module is the only one to have heard of.
@@ -32,6 +33,8 @@ def _wire(sources: list[registry.Source]) -> None:
     delivery.source_vitals = lambda: registry.vitals(sources)
     # Which sources /off and /on can switch: the ones this host reads.
     delivery.source_names = lambda: [s.name for s in sources]
+    # And what they read, for the places a user may leave out.
+    delivery.source_reads = lambda: registry.reads(sources)
 
     # /mail belongs to whichever source keeps a journal of what it read. Only
     # the mailbox does — the others hand everything to the pipeline, which has

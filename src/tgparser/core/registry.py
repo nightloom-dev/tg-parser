@@ -68,6 +68,10 @@ class Source(Protocol):
     #       clears by itself answers with a Later, and the bot asks again.
     #   owns(ref) -> bool   whether an /add or /remove argument is this
     #       source's — `r/forhire` is Reddit's. See owner().
+    #   reads() -> list[str]   what it reads now, as the start of the
+    #       Post.source it stamps, when that is more than its name: the
+    #       mailbox's forums and, unless MAIL_LINKEDIN=0, its LinkedIn
+    #       alerts. See reads().
 
 
 class Later(str):
@@ -209,6 +213,23 @@ def span(seconds: float) -> str:
     if seconds < 172800:
         return f"{seconds // 3600}ч"
     return f"{seconds // 86400}д"
+
+
+def reads(sources: list[Source]) -> list[str]:
+    """What the sources read now, as the start of the Post.source each
+    stamps: a source's name, or what its optional reads() says. The bot
+    offers a user the places to leave out from this, so a part a source
+    does not read is no button; a source that cannot say is taken by its
+    name, like one with nothing more to say."""
+    out: list[str] = []
+    for source in sources:
+        fn = getattr(source, "reads", None)
+        try:
+            out.extend(fn() if fn is not None else [source.name])
+        except Exception:
+            log.exception("source %s failed to say what it reads", source.name)
+            out.append(source.name)
+    return out
 
 
 def describe(sources: list[Source]) -> dict[str, list[str]]:

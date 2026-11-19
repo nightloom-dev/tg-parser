@@ -251,7 +251,7 @@ banned or unreachable — and all of these hold:
 |---|---|
 | section | the post's `section` is one of the user's sections |
 | niche | some niche of the post is one of the user's, and for it the user takes the whole niche, or the post names no sub-niche of it (`[]`: it could not be told), or they share a sub-niche |
-| place | where the post came from is not a place the user left out: its platform (Telegram, Reddit, Hacker News, the job boards), LinkedIn, or the forums by mail. The bot names it (`telegram._place`) and hands it to the matching, which names no platform; given none, as on a host that reads one place, no post is left out by it |
+| place | some place the post came from — its own, or a repost's folded into it — is not one the user left out: a platform (Telegram, Reddit, Hacker News, the job boards), LinkedIn, or the forums by mail. The bot names them (`telegram._places_of`) and hands them to the matching, which names no platform; given none — to a user who keeps none of the places this host reads — no post is left out by it |
 | budget, orders only | `budget_usd` is at least the user's minimum — a rate is already a month of it — or, with no dollar figure, the user shows orders without a budget. A vacancy's salary is not held to it |
 | salary, vacancies only | the same way against the user's lowest salary: `budget_usd` — a month of the salary, whatever it was written per — is at least it, or, with no dollar figure, the user shows vacancies without a salary. An order's budget is not held to it |
 | work format, vacancies only | the post's `work_format` is not one the user left out; a vacancy that names none passes |
@@ -320,8 +320,11 @@ when both orders name the same client: one person reposting their own task
 rewrites more of it than a copy-paste between two chats does.
 
 A repost never re-sends a card, and reaches nobody a second time. It is
-appended to the original's link list and counted (`dupes`); the cards already
-sent are not edited for it. With every user's card a copy of its own, one
+appended to the original's link list and counted (`dupes`), where it came
+from goes into the payload's `also_from`, and the cards already sent are not
+edited for it. The bot is told of it (`notify.reposted`): a repost from a
+place none of the order's copies came from reaches the users who left those
+out and keep this one, queued like any card. With every user's card a copy of its own, one
 repost was an edit per user, and Telegram's limits went on edits that told
 nobody anything new. The links show on every card that goes out after the
 fold and on `/last`, where an admin finds the live link when the first

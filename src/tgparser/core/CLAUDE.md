@@ -54,5 +54,5 @@ The platform-neutral middle: everything between a source handing over a
 - `dedup.py` — text hash, stemmed word overlap, fuzzy match.
 - `registry.py` — the `Source` protocol, loading by name, the supervisor and `beat`,
   and the switch `/off` and `/on` turn (`switch`, `is_on`).
-- `notify.py` — `deliver` and `alert`, the hooks to the bot.
+- `notify.py` — `deliver`, `alert` and `reposted`, the hooks to the bot.
 - `logs.py` — the log line rules and the ring buffer `/logs` reads.

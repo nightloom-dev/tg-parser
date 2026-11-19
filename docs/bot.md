@@ -68,7 +68,7 @@ functions; `delivery/account.py` the screens and the commands; and
 | `show_no_salary` | whether a vacancy with no dollar salary is wanted | `budget_usd` is `null` |
 | `exclude_formats` | `remote`, `office`, `hybrid` — the formats left out, never all three | `work_format`, vacancies only |
 | `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT) | `country`, `currency` |
-| `exclude_places` | keys of `texts.PLACES` — `telegram`, `reddit`, `hn`, `boards`, `linkedin`, `mail` (the forums) — the places left out, never every one this host reads | where the post came from, as the bot names it (`telegram._place`): its platform, and LinkedIn apart from the forums' mail |
+| `exclude_places` | keys of `texts.PLACES` — `telegram`, `reddit`, `hn`, `boards`, `linkedin`, `mail` (the forums) — the places left out, never every one this host reads | every place the post came from, its own and its reposts', as the bot names them (`telegram._places_of`): its platform, and LinkedIn apart from the forums' mail |
 
 A choice is offered from one list in `core/users.py` — the budgets, the
 salaries, the countries — the work formats from `facts.WORK_FORMATS`, and the
@@ -112,14 +112,21 @@ leads back to it) or, after setup, from the menu:
   one screen where a tap takes something away;
 * **the sources** («📡 Источники») to leave out, none by default, the same
   way («🚫 Reddit — больше не присылаю», «👽 Reddit — снова присылаю»): only
-  the places this host reads (`telegram._places`, from `SOURCES`; the
-  mailbox brings both LinkedIn and the forums), and the last one left is
-  answered «Нужен хотя бы один источник — сначала верни другой». With one
-  place read there is nothing to choose: no screen, no line in the summary,
-  and the matching is given no place (`account.place_filtered`), so a place
-  left out while more were read cannot, once it is the only one, keep every
-  card from a user with no screen left to see why. A platform switched off
-  with `/off` is still read here, and still offered.
+  the places this host reads (`telegram._places`, from what each source
+  says it reads, `registry.reads`: the mailbox brings the forums, and
+  LinkedIn too unless `MAIL_LINKEDIN=0`), and the last one left is answered
+  «Нужен хотя бы один источник — сначала верни другой». A button to leave
+  out a place not read — from a screen drawn when it was — is answered as
+  a stale one and saves nothing; putting one back always works. With one
+  place read there is nothing to choose: no screen, no line in the summary
+  or in the owner's `/user` and `/users`. And a user who keeps none of the
+  places read — `SOURCES` shrank to what they left out, to one place or to
+  several — is held to no place at all (`account.places_for`), so a choice
+  made when more were read cannot quietly end their feed. A platform
+  switched off with `/off` is still read here, and still offered. A post
+  reposted elsewhere comes from every place its copies did: a user who
+  left out the first and keeps the repost's gets the card when the repost
+  is folded in (`telegram.reposted`).
 
 A user who leaves the setup and comes back — `/start`, `/settings`, any text
 — gets the summary under «Продолжим: твой выбор сохранён» once the three

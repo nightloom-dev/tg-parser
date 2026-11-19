@@ -143,7 +143,7 @@ def test_why_not_names_the_first_filter_a_post_fails():
         (_settings(exclude_places=["reddit"], min_budget_usd=1000), _post(), "place"),
     ]
     for settings, payload, expected in cases:
-        assert match.why_not(settings, payload, place="reddit") == expected, (settings, payload)
+        assert match.why_not(settings, payload, places=["reddit"]) == expected, (settings, payload)
         assert expected in (None, match.SECTION, match.NICHE) or expected in match.FILTERS
 
 
@@ -155,7 +155,7 @@ def test_some_posts_go_to_nobody_whatever_the_settings():
     for what, payload in (("doubtful", _post(tier="b")), ("hidden", _post(hidden="старый фильтр")),
                           ("no niche", _post(niches={}))):
         assert not match.deliverable(payload), what
-        assert not match.wants(user, payload) and match.recipients([user], payload) == [], what
+        assert not match.wants(user, payload), what
     assert match.deliverable(_post()) and match.deliverable(_post(tier="v", section="vacancy"))
 
 
@@ -194,18 +194,22 @@ def test_a_plan_without_filters_is_not_held_to_them():
 
 def test_a_place_left_out_keeps_its_posts_from_the_user():
     """A user who left out a place gets nothing from it, and everything else
-    as before. The place is the bot's to name: a post given none — a caller
-    that knows no platform — is left out by none of them."""
+    as before. The places are the bot's to name: a post given none — a
+    caller that knows no platform — is left out by none of them; one that
+    came from two, the second a repost, by both or by neither."""
     no_reddit = _settings(exclude_places=["reddit"])
     user = users.User(id=1, settings=no_reddit, set_up=True)
     other = users.User(id=2, settings=_settings(), set_up=True)
-    assert match.why_not(no_reddit, _post(), place="reddit") == "place"
-    assert not match.wants(user, _post(), "reddit") and match.wants(user, _post(), "hn")
+    assert match.why_not(no_reddit, _post(), places=["reddit"]) == "place"
+    assert not match.wants(user, _post(), ["reddit"]) and match.wants(user, _post(), ["hn"])
     assert match.wants(user, _post()), "no place named, none left out"
-    assert match.recipients([user, other], _post(), "reddit") == [other]
-    assert match.recipients([user, other], _vacancy(), "telegram") == [user, other], \
-        "a vacancy the same way as an order"
-    assert match.fits(no_reddit, _post(), users.Allows(filters=False), "reddit"), \
+    assert match.wants(other, _post(), ["reddit"])
+    assert match.wants(user, _vacancy(), ["telegram"]), "a vacancy the same way as an order"
+    assert match.wants(user, _post(), ["reddit", "telegram"]), \
+        "reposted somewhere they keep: theirs"
+    assert not match.wants(users.User(id=3, set_up=True, settings=_settings(
+        exclude_places=["reddit", "telegram"])), _post(), ["reddit", "telegram"])
+    assert match.fits(no_reddit, _post(), users.Allows(filters=False), ["reddit"]), \
         "a plan without filters is not held to it either"
 
 

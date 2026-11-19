@@ -1,6 +1,6 @@
 """Where the core hands finished work to the outside world.
 
-Two functions, filled in by __main__ with the delivery channel's own. The
+Three functions, filled in by __main__ with the delivery channel's own. The
 core calls them and never imports the channel, which is what keeps aiogram out
 of everything upstream of it — and lets the tests swap a list for a bot.
 
@@ -32,3 +32,16 @@ async def _unwired(*args: object, **kwargs: object) -> None:
 deliver: Callable[[int, dict, list[str]], Awaitable[None]] = _unwired
 # Operational trouble, to the operators only — never to an order feed.
 alert: Callable[[str], Awaitable[None]] = _unwired
+
+
+async def _no_more(order_id: int, source: str) -> None:
+    """Nothing: the card went to everyone it matched when it was new."""
+
+
+# A repost folded into an order (pipeline._fold), with where it came from
+# (Post.source). Who it reaches that the order did not — a user who left out
+# where the order came from and keeps where this copy did — is the bot's to
+# work out, since only the bot names a place. Quiet when unwired, unlike the
+# two above: the card itself went out already, and what an unwired one misses
+# is only those few.
+reposted: Callable[[int, str], Awaitable[None]] = _no_more

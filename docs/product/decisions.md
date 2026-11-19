@@ -852,9 +852,15 @@ transcript again, as a user and as the owner. What that changed:
   platform added later reaches everyone.
 - **The last place cannot be left out**, as the last section or niche
   cannot: no place at all is the feed turned off, which its own switch says.
-- **Only the places this host reads are offered, and with one there is no
-  screen and no filter.** — A button for a platform not read changes
-  nothing; and a place left out while more were read must not, after
-  `SOURCES` shrinks to it, keep every card from a user who has no screen
-  left to see why. A platform switched off with `/off` is still offered:
+- **Only the places this host reads are offered, and a user who keeps none
+  of them is held to none.** — A button for a platform not read changes
+  nothing, LinkedIn included when the mailbox leaves its alerts unread; and
+  a choice made while more were read must not, after `SOURCES` shrinks to
+  what the user left out, quietly end their feed. With one place there is
+  no screen at all. A platform switched off with `/off` is still offered:
   it is meant to come back.
+- **A post comes from every place its copies did.** — Reposts are folded
+  into the first copy, and a user who left out where that one came from
+  would otherwise never see a post reposted where they read. The repost's
+  source is kept on the order (`also_from`), and the bot queues the card
+  for the users only that place lets through; nobody gets it twice.

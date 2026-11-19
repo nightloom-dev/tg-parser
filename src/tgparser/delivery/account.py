@@ -115,9 +115,10 @@ def _every_place() -> list[str]:
 # platforms this host reads (telegram._places). A place it does not read
 # would be a button that changes nothing.
 places: Callable[[], list[str]] = _every_place
-# Where a post came from (telegram._place), which the matching is given:
-# naming a platform is the bot's, and nothing in core does it.
-place_of: Callable[[dict], str] = lambda payload: ""
+# Every place a post came from, its own and its reposts' (telegram._places_of),
+# which the matching is given: naming a platform is the bot's, and nothing in
+# core does it.
+places_of: Callable[[dict], list[str]] = lambda payload: []
 
 
 # --- drawing a screen --------------------------------------------------------
@@ -185,7 +186,7 @@ def _steps(user: users.User) -> list[str]:
     if user.allows.filters:
         steps.append("mkt")
         # One place or none is nothing to choose between: never all of them.
-        if _places_apply():
+        if places_apply():
             steps.append("src")
     return steps
 
@@ -277,20 +278,24 @@ def setup_button(user: users.User | None) -> InlineKeyboardMarkup:
 
 
 def _summary(user: users.User) -> str:
-    return texts.user_summary(user, _places_apply())
+    return texts.user_summary(user, places_apply())
 
 
-def _places_apply() -> bool:
+def places_apply() -> bool:
     """Whether the places are a choice here: more than one is read."""
     return len(places()) > 1
 
 
-def place_filtered(payload: dict) -> str:
-    """The place the matching is given for a post: where it came from while
-    the places are a choice here, and none while they are not. A place left
-    out when more were read must not, once only it is, keep every card from
-    a user who has no screen left to see that on."""
-    return place_of(payload) if _places_apply() else ""
+def places_for(user: users.User, came_from: list[str]) -> list[str]:
+    """The places the matching is given for a post that came from
+    `came_from`, for this user: those, while the user keeps a place this
+    host reads, and none once they keep none. The screen never lets the last
+    place go, but SOURCES can shrink under a choice made when more were read
+    — to one place, with no screen left to see it on, or to only those the
+    user left out — and that must not quietly end their feed."""
+    if not set(places()) - set(user.settings.exclude_places):
+        return []
+    return came_from
 
 
 def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dict[str, int]]:
@@ -315,7 +320,8 @@ def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dic
         payload = json.loads(row["payload"])
         if not match.deliverable(payload):
             continue
-        reason = match.why_not(user.settings, payload, user.allows, place_filtered(payload))
+        reason = match.why_not(user.settings, payload, user.allows,
+                               places_for(user, places_of(payload)))
         kept[reason or texts.FITS] += 1
     return spans, dict(kept)
 
@@ -388,7 +394,7 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         # The setup's last screen and the filters' hub: «Готово» first, then
         # each filter as a button — answered already by its default, and
         # changed here or later in /settings.
-        text = texts.summary_screen(user, _places_apply())
+        text = texts.summary_screen(user, places_apply())
         rows = [[_button(texts.DONE, WIZARD, "go", "done", style=ButtonStyle.SUCCESS)]]
         rows += _grid([(texts.PARTS[k], _button(texts.PARTS[k], EDIT, "go", k))
                        for k in _filters(user)])
@@ -577,6 +583,11 @@ def apply(user: users.User, data: str) -> tuple[str, str, str]:
         return _landed(user, mode, "fmt")
     if verb == "src" and len(args) == 2 and allow.filters and args[0] in texts.PLACES:
         place, out = args[0], _on(args[1])
+        if out and place not in places():
+            # A button of a screen drawn when this host read it, or one made
+            # up: left out now, it would take effect, unseen, the day it is
+            # read again. Putting a place back is harmless either way.
+            raise _Stale(place)
         # Every place left out is no feed at all, which the feed's switch
         # says and this screen must not: the last one stays.
         last = out and not set(places()) - set(s.exclude_places) - {place}

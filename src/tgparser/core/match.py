@@ -11,10 +11,11 @@ the same keys and codes, so the comparison is direct:
               user takes the whole niche ("*"), or the post names no
               sub-niche of it (`[]`: it could not be told), or the two share
               a sub-niche. A post with no niche at all (`{}`) reaches nobody
-  place       where the post came from is not in `exclude_places`. The
-              place is the caller's to give (telegram._place): nothing here
-              names a platform, and LinkedIn's alerts come by mail but are
-              no forum's. A post given no place is left out by none
+  place       some place the post came from — its own, or a repost's folded
+              into it — is not in `exclude_places`. The places are the
+              caller's to give (telegram._places_of): nothing here names a
+              platform, and LinkedIn's alerts come by mail but are no
+              forum's. A post given no place is left out by none
   budget      orders only: `budget_usd` at least the user's `min_budget_usd`,
               as stored — a rate is already a month of it; with no dollar
               figure, the user's `show_no_budget` decides
@@ -40,6 +41,8 @@ Some posts go to nobody whoever the users are (`deliverable`): a doubtful one
 no niche of the catalog. They are stored and counted, and /last shows them to
 the admins.
 """
+
+from collections.abc import Collection
 
 from . import facts, users
 
@@ -87,11 +90,11 @@ FILTERS = ("place", "budget", "no_budget", "salary", "no_salary", "format", "cou
 
 
 def why_not(settings: users.Settings, payload: dict,
-            allows: users.Allows | None = None, place: str = "") -> str | None:
+            allows: users.Allows | None = None, places: Collection[str] = ()) -> str | None:
     """The first filter of `settings` the post fails — SECTION, NICHE or one
     of FILTERS — on a plan that allows `allows` (the default plan's when
-    None), for a post from `place`; None when it is one of those they ask
-    for. Pure: the user's state and the post's tier are `wants`' and
+    None), for a post that came from `places`; None when it is one of those
+    they ask for. Pure: the user's state and the post's tier are `wants`' and
     `deliverable`'s."""
     allows = allows or users.allows(None)
     section = facts.section(payload)
@@ -105,7 +108,7 @@ def why_not(settings: users.Settings, payload: dict,
         return NICHE
     if not allows.filters:
         return None
-    if place and place in settings.exclude_places:
+    if places and set(places) <= set(settings.exclude_places):
         return "place"
     usd = _dollars(payload)
     if section == "order":
@@ -128,22 +131,15 @@ def why_not(settings: users.Settings, payload: dict,
 
 
 def fits(settings: users.Settings, payload: dict, allows: users.Allows | None = None,
-         place: str = "") -> bool:
-    """Whether a post from `place` is one of those `settings` ask for."""
-    return why_not(settings, payload, allows, place) is None
+         places: Collection[str] = ()) -> bool:
+    """Whether a post from `places` is one of those `settings` ask for."""
+    return why_not(settings, payload, allows, places) is None
 
 
-def wants(user: users.User, payload: dict, place: str = "") -> bool:
-    """Whether the card of this post, from `place`, goes to this user."""
+def wants(user: users.User, payload: dict, places: Collection[str] = ()) -> bool:
+    """Whether the card of this post, from `places`, goes to this user."""
     return (user.gets_cards and deliverable(payload)
-            and fits(user.settings, payload, user.allows, place))
-
-
-def recipients(people: list[users.User], payload: dict, place: str = "") -> list[users.User]:
-    """Of `people`, those the post from `place` goes to, in the order given."""
-    if not deliverable(payload):
-        return []
-    return [u for u in people if wants(u, payload, place)]
+            and fits(user.settings, payload, user.allows, places))
 
 
 def counted(settings: users.Settings, payload: dict, what: str, place: str = "") -> list[str]:
