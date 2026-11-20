@@ -69,7 +69,7 @@ a crash's backoff ends the wait at once, and `/on` starts from a clean slate.
 | `TG_SESSION` | — | the reader's session string, minted by `scripts/login.py` |
 | `POLL_INTERVAL` | `75` | seconds between polls of the `🕓` chats |
 | `SWEEP_INTERVAL` | `180` | seconds between sweeps of the `⚡` chats, for what the live stream missed |
-| `MAX_JOINS_PER_DAY` | `3` | joins a day, so the account does not look like a spammer |
+| `MAX_JOINS_PER_DAY` | `3` | joins in any 24 hours, so the account does not look like a spammer |
 
 A chat is probed when added. Publicly readable chats are polled on a timer
 and the account never joins them (`🕓`). Chats that require membership are
@@ -81,6 +81,14 @@ after a stop used to move the cursor past everything posted meanwhile, which
 the sweep, reading from the cursor, then never reached. Private invite links are always `⚡` and count against
 `MAX_JOINS_PER_DAY`; if the account is already a member, no join happens and
 the quota is untouched.
+
+The quota counts joins in a ledger of their own (`tg_joins`), each written
+before the join is asked for, over the last 24 hours. It used to count the `⚡`
+chats added that day and still on the list, so `/remove` gave a join back and
+a join whose read then failed was never counted — though both were joins to
+Telegram, and a dozen in an afternoon is the signature it exists to avoid.
+`/remove` still leaves the account in the chat: leaving en masse is a ban
+signal of its own.
 
 The cursor of a chat moves past every message read, text or not. It used to
 move only on a new message with text, so a hundred pictures or join notices in

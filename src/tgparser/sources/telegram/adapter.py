@@ -684,8 +684,10 @@ class TelegramSource:
 
         if entity is None:
             # Only an actual join costs quota — being in the chat already is free.
+            title = getattr(info, "title", None) or "чат по инвайту"
             if tg_store.joins_today() >= MAX_JOINS_PER_DAY:
-                return _join_limit_msg(getattr(info, "title", None) or "чат по инвайту")
+                return _join_limit_msg(title)
+            tg_store.joined(title)
             try:
                 updates = await self.client(
                     functions.messages.ImportChatInviteRequest(invite_hash)
@@ -748,6 +750,9 @@ class TelegramSource:
         except RPCError:
             if tg_store.joins_today() >= MAX_JOINS_PER_DAY:
                 return _join_limit_msg(title)
+            # Before it is sent: a join that fails halfway, or a chat that is
+            # removed again, was asked for all the same.
+            tg_store.joined(title)
             try:
                 await self.client(functions.channels.JoinChannelRequest(entity))
                 latest = await self.client.get_messages(entity, limit=1)

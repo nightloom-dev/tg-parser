@@ -30,6 +30,15 @@ CREATE TABLE IF NOT EXISTS sources (
     failing_since INTEGER,
     alerted       INTEGER NOT NULL DEFAULT 0
 );
+
+-- Every join the account asked Telegram for, written before it is sent: what
+-- the quota of joins a day counts. Counted from the list instead, a chat
+-- removed again gave its join back and a join whose read then failed was
+-- never counted, though both were joins to Telegram. Never deleted by /remove.
+CREATE TABLE IF NOT EXISTS tg_joins (
+    at    INTEGER NOT NULL,
+    title TEXT NOT NULL
+);
 """
 
 # The columns added after the table first shipped, as ALTER TABLE declares them.
@@ -85,10 +94,17 @@ def list_sources() -> list[sqlite3.Row]:
     return store.conn().execute("SELECT * FROM sources ORDER BY title").fetchall()
 
 
+def joined(title: str) -> None:
+    """A join about to be asked for, whatever comes of it."""
+    db = store.conn()
+    db.execute("INSERT INTO tg_joins (at, title) VALUES (?,?)", (store.now(), title))
+    db.commit()
+
+
 def joins_today() -> int:
+    """Joins asked for in the last 24 hours."""
     row = store.conn().execute(
-        "SELECT COUNT(*) c FROM sources WHERE mode='live' AND added_at > ?",
-        (store.now() - 86400,),
+        "SELECT COUNT(*) c FROM tg_joins WHERE at > ?", (store.now() - 86400,)
     ).fetchone()
     return int(row["c"])
 

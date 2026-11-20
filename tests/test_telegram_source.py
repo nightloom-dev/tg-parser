@@ -18,11 +18,77 @@ from tests.helpers import patched, tg
 def test_join_throttle():
     assert tg_store.joins_today() == 0
     for i in range(3):
+        tg_store.joined(f"joined {i}")
         tg_store.add_source(-500 - i, f"joined {i}", None, "live")
     # Public sources are polled, never joined, so they must not consume the quota.
     for i in range(20):
         tg_store.add_source(-900 - i, f"public {i}", f"pub{i}", "poll")
     assert tg_store.joins_today() == 3
+    # A day later they are not today's.
+    store.conn().execute("UPDATE tg_joins SET at = at - 86401")
+    store.conn().commit()
+    assert tg_store.joins_today() == 0
+
+
+def test_a_join_counts_whatever_becomes_of_the_chat():
+    """The quota of joins a day counted the live chats added in the last day
+    that were still on the list: /remove gave a join back, and a join whose
+    read then failed — still a join, to Telegram — was never counted. Fourteen
+    joins in an afternoon, on an account whose one defence against a spam ban
+    is three a day. Joins are a ledger of their own now."""
+    import zlib
+
+    from telethon.errors import ChannelPrivateError
+    from telethon.tl import functions
+    from telethon.tl import types as tl
+
+    joins: list[str] = []
+
+    class Client:
+        def is_connected(self):
+            return True
+
+        async def get_entity(self, value):
+            return tl.Channel(id=zlib.crc32(value.encode()), title=value,
+                              photo=tl.ChatPhotoEmpty(), date=None, access_hash=1,
+                              username=value)
+
+        async def get_messages(self, entity, limit):
+            # Private: read only from inside, and some not even then.
+            if entity.username.startswith("unreadable") or entity.username not in joins:
+                raise ChannelPrivateError(request=None)
+            return []
+
+        async def __call__(self, request):
+            if isinstance(request, functions.channels.JoinChannelRequest):
+                joins.append(request.channel.username)
+
+    source = reader.TelegramSource()
+    source._client = Client()
+    names = [f"private_{i}" for i in range(3)]
+
+    def forget_joins():
+        store.conn().execute("DELETE FROM tg_joins")
+        store.conn().commit()
+
+    try:
+        for name in names:
+            assert "вступил" in asyncio.run(source.add(name))
+        for name in names:
+            asyncio.run(source.drop(name))
+        assert tg_store.joins_today() == 3, "a chat removed again was joined all the same"
+        refused = asyncio.run(source.add("private_more"))
+        assert "лимит вступлений" in refused and len(joins) == 3, (refused, joins)
+
+        forget_joins()
+        assert "Нет доступа" in asyncio.run(source.add("unreadable_0"))
+        assert tg_store.joins_today() == 1, "a join whose read then failed was a join"
+    finally:
+        for name in [*names, "private_more", "unreadable_0"]:
+            if (row := reader._find_local(name)) is not None:
+                tg_store.remove_source(row["tg_id"])
+        with contextlib.suppress(Exception):
+            forget_joins()
 
 
 def test_ref_parsing():
