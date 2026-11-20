@@ -149,7 +149,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `reason` | stage 2's reject, or why a source skipped it |
 | `post` | the post: text, link, author, time, `about` — without the platform's raw payload, and without its context, which is other posts' rows |
 | `stage1` | the model that answered, the prompt's version, which batch, its size and the post's place in it; `fallback` when stage 1 could not answer and passed the batch through, `struck_out` when it kept failing on this post alone |
-| `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `section`, `reject`, the verbatim `evidence` (`dev_evidence` in older rows), the tier and the fields |
+| `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `section`, `reject`, the verbatim `evidence` (`dev_evidence` in older rows), the tier and the fields; and `raw`, the answer as the model wrote it, before the code read its reason, section and niches (none in older rows) |
 | `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
 | `score`, `reply` | older rows only: what an older version asked a model about a new order after stage 2. Nothing is asked after stage 2 now, and nothing is written here |
 | `card` | where the card went: how many readers — DMs and Team groups — have it or are owed it (`dms`; `topics`, the group feeds an older version posted into, is always 0 now), `held` when it was sent to nobody on purpose (`doubtful`: tier B), and `dry_run`. `order` says the order was stored; none of either and no `held` is a card nobody saw |

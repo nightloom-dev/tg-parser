@@ -12,7 +12,7 @@ import time
 import httpx2
 import openai
 
-from src.tgparser.core import llm, notify, pipeline
+from src.tgparser.core import llm, notify, pipeline, store
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.mail import adapter as mail
@@ -22,6 +22,7 @@ from tests.helpers import (
     REAL,
     answered,
     api_error,
+    journalled,
     moderated,
     paused,
     post,
@@ -65,7 +66,7 @@ def test_tier_needs_a_quote_from_the_text():
         "a reason still turns it away"
     assert llm.tier(
         {"reject": "nonsense", "evidence": "телеграм-бот на python"}, REAL
-    ) == "a", "an unknown reason is not a reason"
+    ) == "b", "a reason the code does not know is a reason all the same"
 
 
 def test_stage_2_says_a_job_board_s_single_opening_is_no_ad():
@@ -159,11 +160,100 @@ def test_a_reason_outweighs_is_order_false():
         assert parsed(is_order=False, reject=None) is None
         assert parsed(is_order=False, reject=None, section="vacancy") is None, \
             "a section is no reason: a job seeker's CV is about a job too"
-        assert parsed(is_order=False, reject="Vacancy") is None, "not a reason it knows"
+        assert pipeline.stage_2_outcome(parsed(is_order=False, reject="Spam")) == \
+            ("rejected", "spam"), "a reason it does not know is a reason, by its own name"
         assert parsed(is_order=False, reject=None, evidence="process automation") is None, \
             "a quote is no reason: a question names the technology it asks about too"
     finally:
         llm._json_call = saved
+
+
+def test_a_reason_spelled_another_way_is_never_an_order():
+    """A model that writes a reason with a capital, a hyphen, a space or as a
+    list still named it; one that names a reason the code does not know still
+    turned the post away. Read as no reason at all, a self-promotion with a
+    verbatim quote of its own went out as a clean order to every user of its
+    niche, and the journal showed the answer as the code had rewritten it."""
+    text = "Делаю сайты на Tilda под ключ, от 15 000 ₽. Портфолио в профиле, пишите в лс!"
+    base = {"is_order": True, "section": "order", "reject": None,
+            "evidence": "Делаю сайты на Tilda под ключ", "niches": {"dev": ["cms"]},
+            "title": "Сайт на Tilda", "stack": ["Tilda"], "budget": "от 15 000 ₽",
+            "description": "Сайты на Tilda.", "red_flags": [], "client": None}
+
+    def read(**over) -> tuple[dict | None, dict]:
+        answer = dict(base, **over)
+
+        async def create(**kw):
+            return answered(json.dumps(answer, ensure_ascii=False))
+
+        async def go():
+            llm.last_answer.set(None)
+            payload = await llm.parse((), text)
+            return payload, llm.last_answer.get()
+
+        with provider(create):
+            return asyncio.run(go())
+
+    def outcome(**over) -> tuple[str, str | None]:
+        return pipeline.stage_2_outcome(read(**over)[0])
+
+    assert outcome() == ("order", None), "the answer as asked for is an order"
+    for spelled in ("Self_promo", "self-promo", "self promo", " SELF_PROMO ", ["self_promo"],
+                    ["self_promo", "ad"], [None, "", "self_promo"]):
+        assert outcome(reject=spelled) == ("rejected", "self_promo"), spelled
+    assert outcome(reject="Not-Dev") == ("rejected", "not_niche"), "an old name, spelled anyhow"
+    assert outcome(reject="spam") == ("rejected", "spam"), "a reason it does not know, by its name"
+    assert outcome(reject="self_promo (portfolio post)") == \
+        ("rejected", "self_promo_portfolio_post")
+    for odd in (True, 1, {"reason": "self_promo"}, [{"reason": "ad"}], "!!!"):
+        assert outcome(reject=odd) == ("rejected", "unknown"), odd
+    assert outcome(reject="spam", is_order=False) == ("rejected", "spam"), \
+        "a reason it does not know outweighs is_order false as a known one does"
+    for nothing in ("", "null", "None", [], False):
+        assert outcome(reject=nothing) == ("order", None), f"{nothing!r} is no reason"
+
+    for spelled in ("Vacancy", " vacancy ", "ВАКАНСИЯ", ["vacancy"]):
+        payload = read(section=spelled, evidence=None)[0]
+        assert payload["section"] == "vacancy" and payload["tier"] == "v", (spelled, payload)
+    assert read(section="Заказ")[0]["section"] == "order"
+    vacancy = read(reject="Vacancy", is_order=False)[0]
+    assert vacancy["section"] == "vacancy" and vacancy["reject"] is None, \
+        "a vacancy named as a reason, the old way, in capitals"
+    assert read(is_order="TRUE")[0]["tier"] == "a", "true in capitals is still true"
+
+    payload, said = read(reject="self-promo", section="Vacancy", stack={"a": 1})
+    assert payload["reject"] == "self_promo" and said["data"] is payload
+    assert said["raw"]["reject"] == "self-promo" and said["raw"]["section"] == "Vacancy" \
+        and said["raw"]["stack"] == {"a": 1}, "what the model wrote, as it wrote it"
+
+    # Through the pipeline: nothing is sent, the counter names the reason,
+    # and the journal keeps both the answer as read and as written.
+    sent, chat = [], reader.source_key(-1005)
+
+    async def fake_publish(payload, post, text_hash):
+        sent.append(payload)
+
+    async def create(**kw):
+        user = kw["messages"][1]["content"]
+        reject = "spam" if "спам" in user else "Self-Promo"
+        return answered(json.dumps(dict(base, reject=reject), ensure_ascii=False))
+
+    saved = pipeline._publish
+    pipeline._publish = fake_publish
+    try:
+        with provider(create):
+            for key, words in (("promo", text), ("spam", "спам " + text)):
+                asyncio.run(pipeline._handle(post(chat, f"r001-{key}", words, f"l-{key}")))
+    finally:
+        pipeline._publish = saved
+    assert sent == [], sent
+    row = journalled(chat, "r001-promo")
+    assert (row["outcome"], row["reason"]) == ("rejected", "self_promo"), row
+    assert row["stage2"]["answer"]["reject"] == "self_promo"
+    assert row["stage2"]["raw"]["reject"] == "Self-Promo", row["stage2"]
+    assert journalled(chat, "r001-spam")["reason"] == "spam"
+    today = store.day()
+    assert store.stats_between(today, today)[chat].get("rej:spam") == 1
 
 
 def test_junk_is_never_delivered():

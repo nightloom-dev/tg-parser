@@ -18,7 +18,9 @@ shows, it returns:
   hourly, a contract, ГПХ, B2B, outstaffing, even part-time and paid monthly),
   or `vacancy`, a hire onto the employer's own staff (an open-ended salaried
   position, full-time or part-time, office or remote). When unsure, it is an
-  order, and an answer with a section the code does not know is read as one.
+  order, and an answer with a section the code does not know is read as one —
+  after case, spaces, a list and the Russian «вакансия» or «заказ» are read
+  as the word they spell, so "Vacancy" is a vacancy.
 
 * `reject` — the first criterion the message fails, or null:
 
@@ -39,6 +41,18 @@ shows, it returns:
   prompt's words is read in the new ones: `not_dev` is `not_niche`, and
   `vacancy` named as a reason, the way the prompt asked before vacancies were
   a section, is the vacancy section.
+
+  A reason is read whatever its spelling: case, spaces, hyphens and
+  punctuation, and the first of a list ("Self-Promo", `["self_promo"]` are
+  `self_promo`). A reason that is none of these is still a reason, never an
+  order: a model that writes "spam" or a reason with a sentence after it has
+  turned the post away, and it is counted under its own word (`rej:spam`, cut
+  to 40 characters) or as `rej:unknown` when the value is no word at all — a
+  number, `true`, an object. Only null, false, an empty string or list, or
+  "null"/"none" written out are no reason. It used to be read as no reason,
+  and a self-promotion that quoted its own work went out as a clean order.
+  The journal keeps stage 2's answer twice: as read (`answer`) and as the
+  model wrote it (`raw`).
 
 * `evidence` — a fragment copied verbatim out of the message that names the
   work to do: the thing to build, design or film, or the technology, tool or
