@@ -680,7 +680,7 @@ def test_ban_and_unban_a_user_and_never_an_admin():
         assert not store.conn().execute("SELECT 1 FROM outbox WHERE chat_id = ?",
                                         (target,)).fetchone()
         assert store.delivery_stats(store.day(), store.day())["delivery:skipped"] == skipped + 2
-        assert phone.send("/settings") == [texts.BANNED], "turned away"
+        assert phone.send("/settings") == [texts.banned_notice(bot.support_team())], "turned away"
         assert admin.send("/ban 9201") == [texts.already_banned(store.user(target))]
 
         (answer,) = admin.send("/unban 9201")

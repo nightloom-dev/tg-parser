@@ -461,17 +461,18 @@ OLD_TEXT_LINK = ("Эта ссылка больше не работает: тек
 BANNED = "Доступ к боту закрыт."
 
 
-def banned_notice(contact: str) -> str:
+def banned_notice(team: list[str]) -> str:
     """What a banned user is told in the DM, whatever they write: the
-    refusal, and whom to write to (SUPPORT_CONTACT) if it is a mistake."""
-    return BANNED + (f" Если это ошибка — напиши {contact}." if contact else "")
+    refusal, and whom to write to (telegram.support_team) if it is a mistake."""
+    return BANNED + (f" Если это ошибка — напиши {contacts(team)}." if team else "")
 
 
 # Anything written in the DM that no command takes. A paused user writes
 # «почему ничего не приходит?»: the state comes first when the feed is off.
 _UNKNOWN_TEXT = "Я понимаю только кнопки и команды из меню."
 _UNKNOWN_COMMAND = "Такой команды у меня нет."
-_UNKNOWN_WHERE = "/settings — настройки, /me — статистика, /help — что я умею."
+_UNKNOWN_WHERE = ("/settings — настройки, /me — статистика, /help — что я умею, "
+                  "/support — написать человеку.")
 _UNKNOWN_OFF = {
     PAUSED_STATE: f"{STATUS_PAUSED}. Включи её кнопкой ниже или командой /resume.",
     STOPPED_STATE: f"{STATUS_STOPPED}. Включи её кнопкой ниже или командой /resume.",
@@ -1113,6 +1114,7 @@ COMMANDS = (
     ("pause", "пауза: карточки не приходят"),
     ("resume", "снова включить ленту"),
     ("stop", "не присылать ничего, даже новости бота"),
+    ("support", "поддержка: написать человеку"),
     ("help", "что я умею"),
 )
 # Telegram cuts a description in its menu about here.
@@ -1121,16 +1123,52 @@ COMMAND_CHARS = 40
 GROUP_COMMAND = ("help", "что я умею")
 
 
-def support(contact: str) -> str:
-    """The line of /help that says whom to write to (SUPPORT_CONTACT)."""
-    return (f"<p>Есть вопрос или нужна ниша, которой здесь нет? Напиши {html.escape(contact)}"
-            " — отвечает человек.</p>")
+# --- support -------------------------------------------------------------------
+
+SUPPORT = "🛟 Поддержка"
 
 
-def help_html(commands: list[str], contact: str = "") -> str:
+def contacts(handles: list[str]) -> str:
+    """The team's accounts in a sentence: «@a или @b»."""
+    named = [f"@{h}" for h in handles]
+    return " или ".join([", ".join(named[:-1]), named[-1]] if len(named) > 2 else named)
+
+
+def support_button(handle: str) -> str:
+    return f"Написать @{handle}"
+
+
+def support_screen(handles: list[str]) -> str:
+    """/support and «🛟 Поддержка» in the settings: who answers — people, by
+    name — what to write about, and how to tell them from someone posing as
+    them. The buttons under it open each one's chat."""
+    team = "\n".join(f"@{html.escape(h)}" for h in handles)
+    return (
+        "<b>Поддержка</b>\n\n"
+        "Команда бота:\n"
+        f"{team}\n\n"
+        "<b>Пиши, если</b>\n"
+        "• что-то не работает или карточки не приходят\n"
+        "• приходит не то, что нужно\n"
+        "• нужна ниша или площадка, которой здесь нет\n"
+        "• есть вопрос или идея\n\n"
+        "Опиши, что случилось, и приложи скриншот — так разберёмся быстрее.\n\n"
+        "<b>Это наши единственные аккаунты.</b> Бот бесплатный: мы не просим "
+        "оплату, пароли, коды из Telegram и доступ к аккаунту. Если кто-то пишет "
+        "от нашего имени и просит такое — это мошенник, не отвечай ему."
+    )
+
+
+def support(handles: list[str]) -> str:
+    """The line of /help that says whom to write to."""
+    return (f"<p>Есть вопрос или нужна ниша, которой здесь нет? Напиши "
+            f"{html.escape(contacts(handles))} — отвечает человек. Подробнее — /support.</p>")
+
+
+def help_html(commands: list[str], team: list[str]) -> str:
     """/help for everyone, rich HTML: what the bot does, the two sections, the
     buttons on a card, the commands (`commands`, written out by the caller),
-    and whom to write to, when SUPPORT_CONTACT names anyone (`contact`)."""
+    and whom to write to (`team`, telegram.support_team)."""
     return (
         "<h3>🤖 Что я умею</h3>"
         f"<p>Присылаю свежие заказы и вакансии для фрилансеров: {_niche_list()}. "
@@ -1149,6 +1187,6 @@ def help_html(commands: list[str], contact: str = "") -> str:
         + "<p>Пауза останавливает только карточки: то, что найдётся за это время, "
         "потом не придёт. /stop — это совсем: не придут и новости бота, пока не "
         "вернёшься.</p>"
-        + (support(contact) if contact else "")
+        + support(team)
         + "<p>Это бесплатно.</p>"
     )

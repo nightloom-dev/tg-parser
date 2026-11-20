@@ -9,7 +9,8 @@
 | `/me` | DM | anyone | their own numbers: the cards that came and their own «Отписал» («📨 Отклики») today, in the last 7 and 30 days and in all, a line a range; the last week by section, niche and where they came from; what their own filters kept from them this week; and before any of it that the feed is paused or stopped, if it is, with the button that turns it on; «⚙️ Настройки» under it (see [stats.md](stats.md)) |
 | `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already |
 | `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place |
-| `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (`SUPPORT_CONTACT`, only when set), that it is free; plus the admin part if you are one |
+| `/support` | anywhere | anyone | whom to write to — the team by name (`SUPPORT_CONTACT`, the team's own @x0Naezo and @unwinned when unset), a «Написать @…» button that opens each one's chat, what to write about, and that these are the only accounts and never ask for money, passwords, codes or access; under it, in the DM, «⚙️ Настройки» once set up and «🚀 Настроить ленту» before. The same screen as «🛟 Поддержка» in `/settings`. It makes nobody a user |
+| `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (the support team, and `/support`), that it is free; plus the admin part if you are one |
 | `/status` | anywhere | admin | are the sources and the models alive, what is the queue, what is configured |
 | `/llm [days]` | anywhere | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
 | `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
@@ -25,7 +26,7 @@
 | `/stats [days] [telegram\|reddit\|hn\|boards\|mail\|key\|дни\|когорты]` | anywhere | admin | the users and their cards — the setup funnel, the speed of the feed and the quiet feeds with them — the totals, then one report per platform; with a name, that platform alone; `когорты`, the users by the week they joined (see [stats.md](stats.md)) |
 | `/users [тихие\|топ]` | anywhere | admin | how many users there are, joined today and this week, got set up; how many were sent a card this week and how many came to the bot themselves; whose feed is on, and who is paused, stopped, unreachable or banned; what the ones whose feed is on chose and how they set their filters; the ten newest, each with the `/user_<id>` that opens them. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week, and who was sent most cards (see [The owner's view](#the-owners-view)) |
 | `/user <id\|@username>`, `/user_<id>` | anywhere | admin | one user: their state, plan, when they joined and were last active, their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
-| `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (`SUPPORT_CONTACT`, when set) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
+| `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (the support team) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
 | `/plan <id\|@username> [plan]` | anywhere | admin | a user's plan, shown or set; `free` is the only one, anything else is refused with the list |
 | `/broadcast <text>` | anywhere | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
@@ -34,7 +35,7 @@
 The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the users'
 commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
-`/pause` and `/resume` and `/help` last), a group sees
+`/pause` and `/resume`, `/support` and `/help` last), a group sees
 `/help`, and each id in `ADMIN_IDS` gets the users' commands and theirs in
 their own chat — so the admin commands are never advertised to a group.
 An admin who has never written to the bot has no chat to scope to; they get no
@@ -138,8 +139,8 @@ questions are answered, and the greeting before that.
 the button that changes it, and a menu: «🗂 Разделы», «🧩 Ниши», «💰 Бюджет»
 (with orders on), «💵 Зарплата» and «🏠 Формат работы» (with vacancies on),
 «🌍 Страны», «📡 Источники» (when this host reads more than one place),
-then «📊 Статистика» — `/me`'s screen, in place — and last, a
-row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
+then «📊 Статистика» — `/me`'s screen, in place — beside «🛟 Поддержка» —
+`/support`'s screen, in place — and last, a row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
 when the feed is paused or stopped. A part opens the same screen as the
 setup, without the step number, and «Готово» — plain, since «✅» there marks
 what is chosen — leads back to the menu: the only button under a part of one
@@ -201,7 +202,7 @@ paused, stopped, banned or unreachable (`User.gets_cards`,
   `/start`.
 * `banned` — every button, cards' included, gets «Доступ к боту закрыт.» in
   a window, and everything written in the DM the same line with whom to
-  write to if it is a mistake (`SUPPORT_CONTACT`, when set); nothing in a
+  write to if it is a mistake (the support team); nothing in a
   group; no cards and no broadcast. Set by `/ban` (`store.ban`). An admin is
   never turned away, and `/ban` refuses one.
 * `reachable` — false once Telegram refuses a message because the user

@@ -72,7 +72,7 @@ WIZARD, EDIT = "w", "e"
 # Where each screen stands in the walk: going forward past a step that is not
 # answered yet is refused, going back never is. "sub" is every sub-niche screen.
 _RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "sal": 5, "fmt": 6, "mkt": 7,
-         "src": 7, "sum": 8, "menu": 8, "me": 8, "done": 9}
+         "src": 7, "sum": 8, "menu": 8, "me": 8, "done": 9, "sup": 0}
 # The filters' screens, in the menu's order: each is there only for the
 # sections it is about, and on a plan that has the filters. Never a step of
 # the setup: opened from its summary or from /settings, always as a part.
@@ -98,13 +98,10 @@ async def _nothing(_: users.User) -> None:
 after_setup: Callable[[users.User], Awaitable[None]] = _nothing
 
 
-def _nobody() -> str:
-    return ""
-
-
-# Whom a user writes to (telegram.support_contact, SUPPORT_CONTACT): said to
-# a banned user, who can reach /help no more than anything else.
-support_contact: Callable[[], str] = _nobody
+# The Telegram usernames a user writes to (telegram.support_team): the
+# buttons of /support and of «🛟 Поддержка», and named to a banned user, who
+# can reach neither.
+support_team: Callable[[], list[str]] = lambda: []
 
 
 def _every_place() -> list[str]:
@@ -277,6 +274,20 @@ def setup_button(user: users.User | None) -> InlineKeyboardMarkup:
         _button(texts.START, WIZARD, "go", target, style=ButtonStyle.PRIMARY)]])
 
 
+def support(user: users.User | None, private: bool = True) -> tuple[str, InlineKeyboardMarkup]:
+    """Whom to write to: the screen of /support and of «🛟 Поддержка», with a
+    button that opens each one's chat — a link, so no tap of it reaches the
+    bot. Under them, in the DM, the way on: the settings for someone set up,
+    the setup for anyone else; nothing in a group."""
+    rows = [[InlineKeyboardButton(text=texts.support_button(handle), url=f"https://t.me/{handle}",
+                                  style=ButtonStyle.PRIMARY)] for handle in support_team()]
+    if private and user is not None and user.set_up:
+        rows.append([_button(texts.SETTINGS, EDIT, "go", "menu")])
+    elif private:
+        rows += setup_button(user).inline_keyboard
+    return texts.support_screen(support_team()), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def _summary(user: users.User) -> str:
     return texts.user_summary(user, places_apply())
 
@@ -404,10 +415,11 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         parts = ["sec", "nic", *_filters(user)]
         rows = _grid([(texts.PARTS[k], _button(texts.PARTS[k], EDIT, "go", k)) for k in parts])
         text = f"{texts.MENU_HEAD}\n{texts.status(user)}\n\n{_summary(user)}\n\n{texts.MENU_ASK}"
-        # The numbers and the switch a row each, in every state: the switch
-        # is the last thing on the screen whichever way it points, and never
-        # half a row away from a button that only looks.
-        rows += [[_button(texts.STATS, EDIT, "go", "me")], [_switch(user)]]
+        # The numbers and support share a row, and the switch has its own, in
+        # every state: it is the last thing on the screen whichever way it
+        # points, and never half a row away from a button that only looks.
+        rows += [[_button(texts.STATS, EDIT, "go", "me"), _button(texts.SUPPORT, EDIT, "go", "sup")],
+                 [_switch(user)]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "me":
         spans, kept = own_numbers(user)
@@ -415,6 +427,8 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         rows = [[_switch(user)]] if user.paused or user.stopped else []
         rows.append([_button(texts.SETTINGS, EDIT, "go", "menu")])
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
+    elif screen == "sup":
+        return support(user)
     elif screen == "done":
         text = texts.DONE_TEXT
         rows = [[_button(texts.SETTINGS, EDIT, "go", "menu")]]
@@ -742,6 +756,14 @@ async def cmd_me(m: Message) -> None:
     await _send_screen(m, user, EDIT, "me")
 
 
+@router.message(Command("support"))
+async def cmd_support(m: Message) -> None:
+    """Whom to write to, with a button for each. Not private-only, like /help:
+    a question asked in a group is answered there. It makes nobody a user."""
+    text, markup = support(store.user(m.from_user.id), _private(m))
+    await m.answer(text, reply_markup=markup)
+
+
 @router.message(Command("pause"))
 async def cmd_pause(m: Message) -> None:
     if not _private(m):
@@ -839,7 +861,7 @@ class Gate(BaseMiddleware):
             # the only answer this tap will ever get.
             await answer_tap(event, texts.BANNED, alert=True)
         elif isinstance(event, Message) and event.chat.type == ChatType.PRIVATE:
-            await event.answer(texts.banned_notice(support_contact()))
+            await event.answer(texts.banned_notice(support_team()))
         return None
 
 

@@ -489,6 +489,7 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   «За период». — The states now say who is gone; the moves say how fast.
 - **Review: `SUPPORT_CONTACT` is optional**, and `/help` names whom to write
   to only when it is set. — No placeholder contact in front of users.
+  *Superseded below: the support team is always named.*
 - **Review: whatever is written in the DM that no command takes is
   answered**: before setup with the greeting and the setup (the user record
   made, as `/settings` makes it), after with «Я не читаю сообщения…»; a group
@@ -864,3 +865,18 @@ transcript again, as a user and as the owner. What that changed:
   would otherwise never see a post reposted where they read. The repost's
   source is kept on the order (`also_from`), and the bot queues the card
   for the users only that place lets through; nobody gets it twice.
+
+## Support
+
+- **`/support` and «🛟 Поддержка» in `/settings` name the team by name**,
+  @x0Naezo and @unwinned unless `SUPPORT_CONTACT` names others, with a
+  button that opens each one's chat. — A question had nowhere to go but a
+  line at the end of `/help`, shown only when the setting was filled in;
+  free text in the DM now points to `/support` as well.
+- **The screen says these are the only accounts and that they never ask for
+  money, passwords, codes or access.** — A free bot with a public username
+  is what scammers pose as; saying what the real team never does is what
+  lets a user tell them apart.
+- **`SUPPORT_CONTACT` takes Telegram usernames only.** — Each becomes a
+  link button, and an e-mail address or a typo would be a dead one; what is
+  not a username is left out, and with none left the team's own are named.
