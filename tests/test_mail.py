@@ -5,6 +5,7 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import re
 import sqlite3
 import time
 
@@ -492,7 +493,13 @@ class FakeIMAP:
             if uid in self.gone:
                 # Deleted between the search and the fetch: OK, and nothing in it.
                 return "OK", [None]
-            return "OK", [(f"1 (UID {uid} BODY[] ".encode(), self.letters[uid]), b")"]
+            # As a server answers: the size when it is asked for, and only the
+            # bytes a partial fetch (`BODY.PEEK[]<0.n>`) names.
+            raw, spec = self.letters[uid], args[1]
+            if partial := re.search(r"<0\.(\d+)>", spec):
+                raw = raw[:int(partial[1])]
+            size = f"RFC822.SIZE {len(self.letters[uid])} " if "RFC822.SIZE" in spec else ""
+            return "OK", [(f"1 (UID {uid} {size}BODY[] {{{len(raw)}}}".encode(), raw), b")"]
         raise AssertionError(command)
 
 
@@ -564,6 +571,36 @@ def test_mail_topic_ids_do_not_collide_between_the_two_boards():
     assert mail_store.claim_topic(mail.topic_key(n8n)), "first board, first alert"
     assert mail_store.claim_topic(mail.topic_key(make)), \
         "the other board's topic 4120 is a different topic"
+
+
+def test_mail_fetches_at_most_a_megabyte_of_a_letter():
+    """Every letter in the folder is fetched, and one with attachments is
+    megabytes: a batch of fifty was held whole before the first was read, about
+    a gigabyte, the OOM killer's, and the same batch again after the restart
+    (R06-008). The first megabyte holds the headers and the text, which come
+    first; the rest is not fetched, and the letter is counted as cut."""
+    megabyte = 1024 * 1024
+    big = letter("We need an n8n developer for a HubSpot sync.\n\n"
+                 + "attachment " * (3 * megabyte // 11), x_discourse_topic_id="99101")
+    sent, today = [], store.day()
+    before = store.platform_stats(today, today).get("mail", {}).get("too_big", 0)
+    store._db.execute("DELETE FROM mail_state")
+    mail_store.set_state("uidvalidity", str(mail._validity))
+    mail_store.set_state("last_uid", "29")
+    store._db.commit()
+    conn = FakeIMAP({30: big, 31: letter(x_discourse_topic_id="99102")})
+    with patched(mail, "_conn", conn):
+        _, _, letters = mail._fetch_new(mail._validity, 29)
+        assert [uid for uid, _ in letters] == [30, 31]
+        assert len(letters[0][1]) <= megabyte, "no more of a letter than that is held"
+        assert mail._cut == [30]
+        mail._cut.clear()  # that read was this check's own, not a cycle's
+        asyncio.run(mail._cycle(collecting(sent)))
+    assert [p.external_id for p in sent] == ["99101", "99102"], "the cut letter is still read"
+    assert "\n\nWe need an n8n developer for a HubSpot sync." in sent[0].text
+    assert store.platform_stats(today, today)["mail"]["too_big"] == before + 1
+    assert any("больше 1 МБ" in line for line in mail.MailSource().vitals()), "/status says so"
+    assert mail_store.state("last_uid") == "31"
 
 
 def test_mail_cursor_never_passes_a_letter_it_could_not_read():

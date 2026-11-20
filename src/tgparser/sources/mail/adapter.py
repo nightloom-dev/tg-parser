@@ -576,6 +576,13 @@ def _post(msg: EmailMessage, forum: Forum, subject: str, sender: str, topic_id: 
 
 _conn: imaplib.IMAP4_SSL | None = None
 _validity = 0
+# The most of one letter that is fetched, in bytes. A forum letter or a
+# LinkedIn alert is tens of KB, and anything in the folder is fetched; a
+# letter with attachments is megabytes, and a batch of fifty of them, held
+# whole before the first was read, was a gigabyte. The headers and the text
+# come first, so this much of a letter is all that is ever read of it anyway.
+LETTER_MAX = 1024 * 1024
+_SIZE = re.compile(rb"RFC822\.SIZE (\d+)")
 # Reentrant: _fetch_new closes a connection that went away while it holds it.
 _IMAP = threading.RLock()
 
@@ -649,20 +656,29 @@ def _newest_uid(conn: imaplib.IMAP4_SSL) -> int:
 
 
 def _fetch(conn: imaplib.IMAP4_SSL, uid: int) -> bytes | None:
-    """One whole letter. PEEK, so the server does not set \\Seen.
+    """One letter, up to LETTER_MAX of it. PEEK, so the server does not set
+    \\Seen.
 
     Headers first and the body only for survivors would save a round trip, but
     this mailbox sees a few dozen letters a day and the branch costs more than
-    the bytes do.
+    the bytes do. A partial fetch costs no round trip at all, and the size
+    asked for beside it says whether the letter was cut.
     """
-    typ, dat = conn.uid("FETCH", str(uid), "(BODY.PEEK[])")
+    typ, dat = conn.uid("FETCH", str(uid), f"(RFC822.SIZE BODY.PEEK[]<0.{LETTER_MAX}>)")
     if typ != "OK":
         # Transient as far as we can tell. Raising stops the batch here, so the
         # cursor cannot move past a letter nobody has read.
         raise imaplib.IMAP4.error(f"fetch of uid {uid} answered {typ}")
     for part in dat:
         if isinstance(part, tuple) and len(part) > 1 and part[1]:
-            return bytes(part[1])
+            raw = bytes(part[1])
+            # The size may come before the letter or after it, as the server
+            # pleases: it is looked for in everything but the letter itself.
+            meta = b" ".join(p[0] if isinstance(p, tuple) else p for p in dat if p)
+            if (size := _SIZE.search(meta)) and int(size[1]) > len(raw):
+                log.warning("uid %s is %s bytes, only the first %d read", uid, size[1], len(raw))
+                _cut.append(uid)
+            return raw
     # OK, and nothing in it: the letter is gone from the folder, which is what
     # it looks like when someone clears the inbox from their phone mid-cycle.
     log.info("uid %s is no longer in the folder", uid)
@@ -713,6 +729,9 @@ def _read_new(known_validity: int, last_uid: int) -> tuple[int, int, list[tuple[
 # permanent is not something a list of exception classes can be trusted to
 # know — so the count is simply bounded.
 _retries: dict[int, int] = {}
+# Letters the last fetch cut at LETTER_MAX, for the cycle to count: the fetch
+# runs in a thread, and the database is the loop's.
+_cut: list[int] = []
 
 
 def _attempts_left(counter: dict, key, limit: int) -> bool:
@@ -888,6 +907,10 @@ async def _cycle(sink: Sink) -> None:
     known = int(mail_store.state("uidvalidity") or 0)
     last_uid = _cursor()
     validity, baseline, letters = await asyncio.to_thread(_fetch_new, known, last_uid)
+    # Counted per read, as letters are: what the fetch left out of a letter.
+    while _cut:
+        _cut.pop()
+        store.bump_platform(NAME, "too_big")
     # The cursor first, and only then the validity that vouches for it: these
     # are two commits, and a crash in between must not leave a new validity
     # standing behind a cursor from the old numbering — that combination reads
@@ -1055,6 +1078,9 @@ class MailSource:
         # Failures first, a line of their own, and only when there were any.
         warnings = ([f"⚠️ неудачных циклов: {ops['cycle_fail']}"]
                     if ops.get("cycle_fail") else [])
+        if ops.get("too_big"):
+            warnings.append(f"⚠️ писем больше {LETTER_MAX // 2**20} МБ: {ops['too_big']},"
+                            " прочитано только начало")
         if (quiet := _li_quiet()) is not None:
             warnings.append(f"⚠️ LinkedIn молчит {registry.span(quiet)}: проверь пересылку")
         elif LINKEDIN:

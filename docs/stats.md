@@ -64,6 +64,7 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `boards` | `quiet` | a board with nothing new for longer than its `quiet`; alerted once per quiet spell |
 | `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
 | `mail` | `letters`, `foreign`, `li_off` | every letter handled, the ones from no watched forum, and LinkedIn alerts left unread by `MAIL_LINKEDIN=0` |
+| `mail` | `too_big` | letters over a megabyte, of which only the first megabyte was fetched and read; a line in `/status` |
 
 Users are counted under the process-wide key too, as `user:<what>`, read
 by `store.user_stats`, on the day it happened — counted where the flag

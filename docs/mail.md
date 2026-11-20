@@ -115,6 +115,16 @@ when a letter was longer, and the letter is read in a thread, so a slow one
 holds up the mailbox and nothing else. A LinkedIn letter's signature is checked
 before its body is read, and a forum letter's before anything but the List-Id.
 
+Memory is bounded the same way. Every letter in the folder is fetched, not
+only the forums' and LinkedIn's, and a cycle holds its batch (`MAIL_BATCH`, 50)
+before it reads the first, so fifty letters with 20 MB attachments were a
+gigabyte, enough for the OOM killer and the same batch again after the
+restart. Only the first megabyte of a letter is fetched (`LETTER_MAX`, a
+partial `BODY.PEEK[]<0.n>`, which is still a peek): a forum letter or an alert
+is tens of KB, and its headers and text come first, so a longer letter is cut
+and still read. The size asked for beside it says when one was cut: counted
+as `too_big` and shown in `/status`.
+
 Before trusting the filter against a real inbox, dump one:
 
 ```bash
