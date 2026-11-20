@@ -237,6 +237,20 @@ Every message and tap from a user also updates when they were last active
 and writes a `used` row for the day in their own numbers, once a day — what
 "active" counts in `/users` and `/stats` besides the cards.
 
+**The pace.** Ahead of the gate, `account.pace` keeps one person's DM from
+tying up the bot: every command and tap is answered at once, on the one loop
+that also sends the cards, and the answers share Telegram's ~30 messages a
+second with the outbox. A person has 30 messages and taps at once
+(`account.PACE_BURST`), refilled at one a second (`PACE_RATE`); past that
+they are told once «Слишком много сообщений и нажатий подряд…» (a toast for
+a tap, `texts.TOO_FAST`), and nothing of theirs is handled for half a
+minute (`PACE_REST`) — no answer, no refusal to a banned user, a tap's
+spinner left to time out — then all is answered again. The numbers are
+there so that nobody tapping through the settings ever meets them. Admins
+are never held, and a group's chat is not paced; the counts live in memory
+only, forgotten once a person has their whole burst back, and a restart
+starts everyone afresh.
+
 **Plans.** Each user has one — `free`, `plus` or `pro` — and a new user
 gets `plus` for 5 days at the first «Готово». What a plan allows — how many
 profiles, whether the filters, how late and how many cards a day — is

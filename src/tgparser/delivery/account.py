@@ -1313,6 +1313,78 @@ class Gate(BaseMiddleware):
         return None
 
 
+# --- the pace ----------------------------------------------------------------
+
+# How much one person may ask of the bot in its DM, all in one place. Every
+# command and tap is answered at once, on the one loop that runs everything,
+# and the answers share Telegram's ~30 messages a second with the outbox that
+# carries everyone's cards: one account writing or tapping in a loop could
+# hold up the feed for all. So a person has PACE_BURST at once, refilled at
+# PACE_RATE a second — far past anybody tapping through the settings as fast
+# as they can, a whole setup being a few dozen taps over a minute or two —
+# and past that nothing of theirs is handled for PACE_REST seconds, which
+# texts.TOO_FAST, said once, calls half a minute.
+PACE_BURST = 30
+PACE_RATE = 1.0
+PACE_REST = 30
+
+
+class Pace(BaseMiddleware):
+    """Before the gate, for every message and tap in a DM: whoever is past
+    the pace above is told so once, and then nothing they send is handled —
+    not answered, not counted, not even a banned user's refusal — until the
+    rest is over. An admin is never held, and a group's chat is not this."""
+
+    def __init__(self) -> None:
+        self.clock: Callable[[], float] = time.monotonic
+        # user id -> (what is left of the burst, when that was, resting until).
+        self.seen: dict[int, tuple[float, float, float]] = {}
+        self.swept = 0.0
+
+    async def __call__(self, handler: Callable[[Any, dict], Awaitable[Any]],
+                       event: Any, data: dict) -> Any:
+        who = getattr(event, "from_user", None)
+        message = event if isinstance(event, Message) else getattr(event, "message", None)
+        if (who is None or who.is_bot or who.id in ADMINS
+                or (message is not None and message.chat.type != ChatType.PRIVATE)):
+            return await handler(event, data)
+        now = self.clock()
+        self._sweep(now)
+        left, at, rest = self.seen.get(who.id, (PACE_BURST, now, 0.0))
+        left = min(PACE_BURST, left + (now - at) * PACE_RATE)
+        if now < rest:
+            self.seen[who.id] = (left, now, rest)
+            return None
+        if left >= 1:
+            self.seen[who.id] = (left - 1, now, 0.0)
+            return await handler(event, data)
+        self.seen[who.id] = (left, now, now + PACE_REST)
+        log.info("user %s held for %ds: messages and taps faster than the pace",
+                 who.id, PACE_REST)
+        if isinstance(event, CallbackQuery):
+            await answer_tap(event, texts.TOO_FAST)
+        elif isinstance(event, Message):
+            await event.answer(texts.TOO_FAST)
+        return None
+
+    def _sweep(self, now: float) -> None:
+        """Forget, once a minute, whoever has their whole burst back: the
+        same as someone never seen, so the table holds only the last
+        minute's busy ones."""
+        if now - self.swept < 60:
+            return
+        self.swept = now
+        whole = PACE_BURST / PACE_RATE
+        for user_id in [u for u, (_, at, rest) in self.seen.items()
+                        if now - at >= whole and now >= rest]:
+            del self.seen[user_id]
+
+
+# The one pace every message and tap goes through (telegram.dp), so a
+# person's taps and messages draw on one allowance.
+pace = Pace()
+
+
 # --- the old feed's subscribers ----------------------------------------------
 
 def invite_old_subscribers() -> int:

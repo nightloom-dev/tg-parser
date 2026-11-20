@@ -900,6 +900,7 @@ DM_ONLY = "This works in a private chat - write /start to me there. /help - what
 OLD_TEXT_LINK = ("This link no longer works: I don't send the post's text separately any "
                  f"more. Open the post with the “{POST_BUTTON}” button on the card.")
 BANNED = "Access to the bot is closed."
+TOO_FAST = "Too many messages and taps in a row. Give me half a minute, and I'll answer again."
 
 
 def banned_notice(team: list[str]) -> str:

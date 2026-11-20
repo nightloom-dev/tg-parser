@@ -946,6 +946,9 @@ DM_ONLY = "Это работает в личке - напиши мне туда 
 OLD_TEXT_LINK = ("Эта ссылка больше не работает: текст поста я отдельно больше "
                  f"не присылаю. Открой пост кнопкой «{POST_BUTTON}» на карточке.")
 BANNED = "Доступ к боту закрыт."
+# Said once to someone who wrote or tapped faster than anybody could, and
+# then nothing for account.PACE_REST seconds (half a minute).
+TOO_FAST = "Слишком много сообщений и нажатий подряд. Подожди полминуты, и я снова отвечу."
 
 
 def banned_notice(team: list[str]) -> str:

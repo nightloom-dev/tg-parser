@@ -155,6 +155,10 @@ async def _in_their_language(handler: Callable[[Any, dict], Awaitable[Any]], eve
         return await handler(event, data)
 
 
+# Before anything else, a person writing or tapping in the DM faster than
+# anybody could is held a while (account.pace).
+dp.message.outer_middleware(account.pace)
+dp.callback_query.outer_middleware(account.pace)
 # Before any handler: whoever writes or taps was active just now, and a banned
 # user is turned away (account.Gate).
 dp.message.outer_middleware(account.Gate())

@@ -18,13 +18,15 @@ import re
 import sqlite3
 import tempfile
 import time
+from datetime import UTC, datetime
 
 from aiogram.exceptions import TelegramForbiddenError
+from aiogram.types import CallbackQuery, Message, Update
 
 from src.tgparser.core import facts, match, registry, store, users
 from src.tgparser.core import niches as catalog
 from src.tgparser.core.config import cfg
-from src.tgparser.delivery import account, texts
+from src.tgparser.delivery import account, texts, texts_en
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
     MATCHED,
@@ -633,6 +635,66 @@ def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
         store.ban(admin, False)
         if saved is None:
             forget_users(admin)
+
+
+def test_one_person_writing_faster_than_anybody_could_is_held_a_while():
+    """Every command and tap was answered at once, and the answers share
+    Telegram's ~30 messages a second with everyone's cards, on the one loop:
+    one account in a loop held up the feed for all (R12-009). Past
+    account.PACE_BURST at once, a person's DM is told so once, in their
+    language, and then not handled at all — not a tap answered, not a banned
+    user's refusal — for account.PACE_REST seconds; then it is answered
+    again. An admin is never held, and a group's chat is not this."""
+    flood, english = 6131, 6132
+    clock = [1000.0]
+
+    def press_unanswered(phone: Phone, data: str) -> None:
+        toasts = len(phone.toasts)
+        phone._feed(Update(update_id=1, callback_query=CallbackQuery(
+            id="1", from_user=phone.who, chat_instance="ci", data=data,
+            message=Message(message_id=phone.last, date=datetime.now(UTC), chat=phone.chat))))
+        assert len(phone.toasts) == toasts, "held: not even the spinner is answered"
+
+    assert account.PACE_REST == 30, "half a minute, as texts.TOO_FAST says"
+    with nobody(flood, english), patched(account.pace, "clock", lambda: clock[0]):
+        set_up(flood)
+        phone = Phone(flood)
+        for n in range(account.PACE_BURST):
+            assert phone.send("/pause" if n % 2 else "/resume")[0] != texts.TOO_FAST, n
+        assert phone.send("/pause") == [texts.TOO_FAST], "told once"
+        paused = store.user(flood).paused
+        assert phone.send("/pause") == phone.send("/resume") == phone.send("/help") == []
+        press_unanswered(phone, "pitch:1:1")
+        assert store.user(flood).paused == paused, "and nothing they sent was done"
+        store.ban(flood)
+        assert phone.send("/start") == [], "held before the gate: no refusal either"
+        store.ban(flood, False)
+
+        clock[0] += account.PACE_REST
+        assert phone.send("/resume") == [texts.RESUMED], "half a minute on, answered again"
+        clock[0] += account.PACE_BURST / account.PACE_RATE
+        for _ in range(account.PACE_BURST):
+            assert phone.press("u:e:go:menu") != texts.TOO_FAST, "the whole burst back"
+        assert phone.press("u:e:go:menu") == texts.TOO_FAST, "a tap is told the same"
+
+        # A stranger whose Telegram is in English is told in English.
+        stranger = Phone(english, lang="en")
+        answers = [stranger.send("/help") for _ in range(account.PACE_BURST + 2)]
+        assert answers[-2:] == [[texts_en.TOO_FAST], []], answers[-2:]
+
+        # A group's chat is not held, and an admin never is.
+        group = Phone(flood, chat_type="supergroup")
+        assert all(group.send("/help") for _ in range(account.PACE_BURST + 2))
+        admin = Phone(7)
+        assert all(admin.send("/help") != [texts.TOO_FAST]
+                   for _ in range(account.PACE_BURST + 2))
+        assert 7 not in account.pace.seen
+
+        # Nobody busy for a minute is remembered.
+        clock[0] += 3600
+        Phone(english).send("/help")
+        assert flood not in account.pace.seen and english in account.pace.seen
+    account.pace.seen.clear()
 
 
 # --- the old feed's subscribers ----------------------------------------------
