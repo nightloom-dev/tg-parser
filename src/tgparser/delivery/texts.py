@@ -554,9 +554,13 @@ def plans_screen(user: users.User, offers: bool) -> str:
     — when `offers` — that the buttons below pay."""
     lines = [f"<b>{TARIFF}</b>", plan_line(user), ""]
     for key in users.plans():
-        price = users.PRICES.get((key, 1))
-        group = " за группу" if users.allows(key).group else ""
-        cost = f" · ${price} в месяц{group}" if price else ""
+        # Every term a plan is sold for, in the words and sums of its buy
+        # buttons: a user sees buttons only for the plans on offer to them, so
+        # the month's price alone left the other sums nowhere to be read.
+        costs = ", ".join(f"${usd} за {_term(months)}"
+                          for (sold, months), usd in users.PRICES.items() if sold == key)
+        group = "за группу: " if users.allows(key).group else ""
+        cost = f" · {group}{costs}" if costs else ""
         lines.append(f"<b>{plan_name(key)}</b> — {plan_gives(key)}{cost}")
     lines += ["", "Профиль — это раздел (заказы или вакансии), ниша и фильтры."]
     if offers:
@@ -566,9 +570,12 @@ def plans_screen(user: users.User, offers: bool) -> str:
     return "\n".join(lines)
 
 
+def _term(months: int) -> str:
+    return {1: "1 месяц", 3: "3 месяца", 12: "12 месяцев"}.get(months, f"{months} мес.")
+
+
 def buy_button(plan: str, months: int) -> str:
-    term = {1: "1 месяц", 3: "3 месяца", 12: "12 месяцев"}.get(months, f"{months} мес.")
-    return f"{plan_name(plan)} · {term} — ${users.PRICES[(plan, months)]}"
+    return f"{plan_name(plan)} · {_term(months)} — ${users.PRICES[(plan, months)]}"
 
 
 def invoice_text(plan: str, months: int, usd: int, test: bool = False) -> str:
