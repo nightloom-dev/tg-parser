@@ -335,19 +335,30 @@ def _open(*user_ids: int) -> list:
     return [r for r in store.open_payments() if r["user_id"] in user_ids]
 
 
-def test_the_tariff_screen_names_every_sum_its_buttons_sell():
+def test_a_plan_is_chosen_first_and_its_term_next():
     user_id = 8013
     with nobody(user_id):
         set_up(user_id)
         store.set_plan(user_id, "free")
         phone = Phone(user_id)
         phone.send("/tariff")
-        screen = phone.text()
-        for (plan, months), usd in users.PRICES.items():
-            term = texts.buy_button(plan, months).split(" · ")[1].split(" — ")[0]
-            assert f"${usd} за {term}" in screen, \
-                f"{plan} for {months}: the button's sum is not in the screen above it"
-        assert "за группу: $49" in screen, "a group's sums say they are a group's"
+        assert phone.labels() == [texts.plan_button("plus"), texts.plan_button("pro"),
+                                  texts.TEAM_BUTTON, texts.TO_MENU], "a button a plan, no terms yet"
+        assert "$10 в месяц" in phone.text() and "$49 в месяц за группу" in phone.text()
+
+        assert phone.tap(texts.plan_button("pro")) == ""
+        assert phone.labels() == [texts.buy_button("pro", m) for m in (1, 3, 12)] + [
+            texts.TO_PLANS], "the plan's terms, each with its sum"
+        assert phone.labels()[:3] == ["1 месяц — $20", "3 месяца — $50", "12 месяцев — $200"]
+        assert "Pro" in phone.text() and "до 5 профилей" in phone.text().lower()
+        assert phone.tap(texts.TO_PLANS) == "" and phone.labels()[0] == texts.plan_button("plus")
+
+        # The terms of a plan no longer on offer — a button drawn before the
+        # plan changed — land on the plans as they stand, and say so.
+        store.set_plan(user_id, "pro", store.now() + 30 * DAY)
+        assert phone.tap(texts.plan_button("plus")) == texts.NO_OFFER
+        assert phone.labels() == [texts.plan_button("pro"), texts.TEAM_BUTTON, texts.TO_MENU]
+        assert phone.press(f"{account.PREFIX}{account.EDIT}:go:plan.gold") == texts.NO_OFFER
 
 
 def test_the_stub_sells_to_admins_alone_with_a_test_invoice():
@@ -366,6 +377,7 @@ def test_the_stub_sells_to_admins_alone_with_a_test_invoice():
 
         user = Phone(user_id)
         user.send("/tariff")
+        user.tap(texts.plan_button("plus"))
         assert user.labels()[:3] == [texts.buy_button("plus", m) for m in (1, 3, 12)]
         assert user.tap(texts.buy_button("plus", 1)) == \
             texts.pay_soon(account.support_team()) and user.alerts[-1], \
@@ -374,10 +386,11 @@ def test_the_stub_sells_to_admins_alone_with_a_test_invoice():
 
         admin = Phone(admin_id)
         admin.send("/tariff")
+        admin.tap(texts.plan_button("pro"))
         admin.tap(texts.buy_button("pro", 1))
         assert "тестовый счёт" in admin.text() and admin.labels() == [
-            texts.TEST_PAY, texts.TO_PLANS]
-        admin.tap(texts.TO_PLANS)
+            texts.TEST_PAY, texts.BACK]
+        admin.tap(texts.BACK)  # back to the plan's terms
         admin.tap(texts.buy_button("pro", 1))
         (payment,) = _open(admin_id)  # a second tap, the same invoice
         assert user.press(f"{billing.TEST_PAID}{payment['id']}") == texts.INVOICE_GONE, \
@@ -420,15 +433,18 @@ def test_a_live_provider_s_invoice_is_its_page():
         store.set_plan(8012, "free")
         phone = Phone(8012)
         phone.send("/tariff")
+        phone.tap(texts.plan_button("plus"))
         with patched(billing, "_create", made):
             assert phone.tap(texts.buy_button("plus", 3)) == ""
         (button, back) = phone.buttons()
         assert button.text == texts.pay_button(25) and button.url == "https://pay.example/inv"
-        assert back.text == texts.TO_PLANS and "Plus" in phone.text()
+        assert back.text == texts.BACK and "Plus на 3 месяца — $25" in phone.text()
         (row,) = _open(8012)
         assert row["invoice"] == f"uuid-{row['id']}" and row["usd"] == 25
 
+        phone.tap(texts.BACK)
         phone.tap(texts.TO_PLANS)
+        phone.tap(texts.plan_button("pro"))
         with patched(billing, "_call", refused):
             assert phone.tap(texts.buy_button("pro", 1)) == texts.INVOICE_FAILED
         assert phone.alerts[-1] and len(_open(8012)) == 1, "the refused one is closed"
@@ -469,13 +485,18 @@ def test_a_heleket_call_is_signed_over_the_bytes_it_sends():
             return Response()
 
     with patched(cfg, "heleket_merchant", "merchant-1"), patched(cfg, "heleket_key", "key-1"), \
-            patched(billing.aiohttp, "ClientSession", Session):
+            patched(billing.aiohttp, "ClientSession", Session), \
+            patched(account, "bot_name", "finder_bot"):
         row = {"id": 5, "at": 1_800_000_000, "usd": 25}
         assert asyncio.run(billing._create(row)) == ("u-1", "https://pay.example/u-1")
     body = json.loads(sent["data"])
     assert sent["url"] == billing.API + "/payment"
     assert body == {"amount": "25", "currency": "USD", "order_id": "tgparser-5-1800000000",
-                    "lifetime": billing.LIFETIME}
+                    "lifetime": billing.LIFETIME, "accuracy_payment_percent": 1,
+                    "url_return": "https://t.me/finder_bot",
+                    "url_success": "https://t.me/finder_bot"}
+    assert b"https:\\/\\/t.me\\/finder_bot" in sent["data"], \
+        "slashes go out escaped, as PHP writes them, and are signed that way"
     assert sent["headers"]["merchant"] == "merchant-1"
     assert sent["headers"]["sign"] == hashlib.md5(
         base64.b64encode(sent["data"]) + b"key-1").hexdigest()

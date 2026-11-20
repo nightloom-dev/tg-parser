@@ -367,6 +367,7 @@ def _settings(w: _Walk, a: Phone) -> None:
     w.screen(a, "Меню после частей", f"«{texts.PART_DONE}»", toast)
     # A second profile: past what the trial's plan allows, then on Pro.
     w.tap(a, texts.NEW_PROFILE, "Новый профиль на Plus: тарифы")
+    w.tap(a, texts.plan_button("pro"), "Тариф Pro: срок")
     w.tap(a, texts.buy_button("pro", 1), "Оплата ещё не подключена")
     store.set_plan(ANNA, "pro", store.now() + 30 * users.DAY)
     w.say(a, "/tariff", "/tariff на Pro")

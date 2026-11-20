@@ -92,28 +92,37 @@ now and drops the cap's line if it has not gone yet.
 
 ## Paying
 
-`/tariff` (or «💳 Тариф» in the menu) shows the plan the user is on, what
-each plan gives and what it costs for every term — the sums the buttons
-name, for the plans with no button on this screen too — and a button per
-(plan, term) on offer
-(`account.offered`): every one but those cheaper a month than the plan
-running, whose days would only become fewer days of it — and nothing to a
-user whose plan has no end. A button is `pay:buy:<plan>:<months>`, checked
-against what is on offer when tapped.
+`/tariff` (or «💳 Тариф» in the menu) is two steps. The first shows the plan
+the user is on, what each plan gives and costs a month, and a button per plan
+on offer (`account.offered`): every one but those cheaper a month than the
+plan running, whose days would only become fewer days of it — and nothing to
+a user whose plan has no end. A plan's button opens its own screen
+(`plan.<plan>`): what it gives and a button per term with its sum,
+`pay:buy:<plan>:<months>`, checked against what is on offer when tapped. The
+terms of a plan no longer on offer — a button drawn before a payment or
+`/plan` — land back on the plans, and say so. Team's terms are on its own
+screen the same way («👥 Team для группы»), and a group's on the group's plan.
 
 The tap opens an invoice (`billing.open_invoice`): a `payments` row first,
 then the provider is asked for an invoice whose order id is
 `tgparser-<row id>-<row time>`, so neither a retry nor a database started
 afresh asks for one twice; a second tap on the same plan and term within the
 invoice's hour shows the same invoice again. The screen shows what it is for
-and a button to the provider's page. A provider that refuses closes the row `failed`, tells
+— the plan, the term and the sum — a button to the provider's page, and one
+back to the plan's terms. A provider that refuses closes the row `failed`, tells
 the admins and answers the tap «Не получилось выставить счёт».
 
 **The provider** is Heleket, a crypto gateway: `POST /v1/payment` makes an
 invoice and `POST /v1/payment/info` reads it, each signed
-`md5(base64(body) + key)` with the merchant id in a header. `HELEKET_MERCHANT`
-and `HELEKET_KEY` are the two settings; how its answers are read is from its
-public docs and has not been run against it yet.
+`md5(base64(body) + key)` with the merchant id in a header; the body goes out
+as PHP's `json_encode` writes it, every slash escaped, so the signature holds
+whether Heleket checks the bytes or its own re-encoding. An invoice is in US
+dollars, lives an hour, counts as paid up to 1% under its sum
+(`accuracy_payment_percent`: a wallet that sends the network fee short still
+bought the plan) and leads back to the bot from the provider's page
+(`url_return`, `url_success`). `HELEKET_MERCHANT` and `HELEKET_KEY` are the
+two settings; how its answers are read is from its public docs and has not
+been run against it yet.
 
 **Settling.** The bot polls Telegram and has no public address, so there is
 no webhook: every 30 seconds `billing.check` reads every open invoice back.

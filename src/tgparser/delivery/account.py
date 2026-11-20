@@ -504,14 +504,21 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         rows.append([_button(texts.BACK, edit, "go", "new")])
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "plan":
+        # Two steps: a button a plan on offer here, its terms on its own screen.
         offers = offered(user)
         text = texts.plans_screen(user, bool(offers))
-        rows = [[InlineKeyboardButton(text=texts.buy_button(plan, months),
-                                      callback_data=f"{BUY}{plan}:{months}")]
-                for plan, months in offers]
+        rows = [[_button(texts.plan_button(name), EDIT, "go", f"plan.{name}")]
+                for name in dict.fromkeys(name for name, _ in offers)]
         rows += [[_button(texts.TEAM_BUTTON, EDIT, "go", "addgroup")],
                  [_button(texts.TO_MENU, EDIT, "go", "menu")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
+    elif screen.startswith("plan."):
+        name = screen[5:]
+        rows = [[InlineKeyboardButton(text=texts.buy_button(name, months),
+                                      callback_data=f"{BUY}{name}:{months}")]
+                for sold, months in offered(user) if sold == name]
+        rows.append([_button(texts.TO_PLANS, EDIT, "go", "plan")])
+        return texts.terms_screen(name), InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "groups":
         groups = store.groups_of(user.id)
         rows = [[_button(texts.group_button(g), _edit(g), "go", "menu")] for g in groups]
@@ -654,7 +661,7 @@ def go(user: users.User, mode: str, target: str) -> tuple[str, str, str]:
     s, said = user.settings, ""
     if user.set_up and target in _WIZARD_ONLY or user.group and target in _PERSON_ONLY:
         target = "menu"
-    if not user.set_up and (target in _SET_UP_ONLY or target.startswith("new.")):
+    if not user.set_up and (target in _SET_UP_ONLY or target.startswith(("new.", "plan."))):
         # Their settings, numbers, profiles and plan, before there is a feed:
         # the setup.
         target = "sum"
@@ -669,6 +676,12 @@ def go(user: users.User, mode: str, target: str) -> tuple[str, str, str]:
         target, said = "plan", texts.more_profiles(user)
     if target.startswith("sub.") and target[4:] not in [n.key for n in s.chosen()]:
         target = "nic"
+    if target.startswith("plan.") and (
+            user.group or target[5:] not in [name for name, _ in offered(user)]):
+        # A plan's terms, and the plan is not on offer to this user any more —
+        # a button drawn before a payment or /plan — or a group's, whose plan
+        # is one screen: the plans as they stand.
+        target, said = "plan", "" if user.group else texts.NO_OFFER
     if target in _FILTERS and target not in _steps(user):
         # The budget with orders off, the salary with vacancies off, or a
         # filter the plan does not have: a button of a screen drawn before
@@ -676,7 +689,7 @@ def go(user: users.User, mode: str, target: str) -> tuple[str, str, str]:
         # as the one tapped.
         target, said = home(user), texts.STALE
     if target.partition(".")[0] not in _RANK or (
-            "." in target and not target.startswith(("sub.", "new."))):
+            "." in target and not target.startswith(("sub.", "new.", "plan."))):
         raise _Stale(target)
     mode = EDIT if user.set_up or target in _FILTERS else WIZARD
     gap = s.missing()

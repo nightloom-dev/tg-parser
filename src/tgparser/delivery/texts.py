@@ -550,24 +550,38 @@ def plan_line(user: users.User) -> str:
 
 
 def plans_screen(user: users.User, offers: bool) -> str:
-    """/tariff: where the user stands, what each plan gives and costs, and
-    — when `offers` — that the buttons below pay."""
+    """/tariff, the first of two steps: where the user stands, what each plan
+    gives and costs a month, and — when `offers` — that a plan's button below
+    leads to its terms."""
     lines = [f"<b>{TARIFF}</b>", plan_line(user), ""]
     for key in users.plans():
-        # Every term a plan is sold for, in the words and sums of its buy
-        # buttons: a user sees buttons only for the plans on offer to them, so
-        # the month's price alone left the other sums nowhere to be read.
-        costs = ", ".join(f"${usd} за {_term(months)}"
-                          for (sold, months), usd in users.PRICES.items() if sold == key)
-        group = "за группу: " if users.allows(key).group else ""
-        cost = f" · {group}{costs}" if costs else ""
+        price = users.PRICES.get((key, 1))
+        group = " за группу" if users.allows(key).group else ""
+        cost = f" · ${price} в месяц{group}" if price else ""
         lines.append(f"<b>{plan_name(key)}</b> — {plan_gives(key)}{cost}")
     lines += ["", "Профиль — это раздел (заказы или вакансии), ниша и фильтры."]
     if offers:
-        lines.append("Оплата — криптовалютой. Срок прибавится к текущему, а при переходе "
-                     "с Plus на Pro оставшиеся дни пересчитаю по цене.")
+        lines.append("Выбери тариф кнопкой ниже — срок и сумма на следующем шаге.")
     lines.append(f"Ленту в группу — «{TEAM_BUTTON}»: личный тариф от этого не меняется.")
     return "\n".join(lines)
+
+
+def plan_button(plan: str) -> str:
+    """A plan on /tariff: the button that opens its terms."""
+    return f"{plan_name(plan)} — ${users.PRICES[(plan, 1)]} в месяц"
+
+
+def terms_screen(plan: str) -> str:
+    """The second step: the plan chosen, what it gives, and that the buttons
+    below are its terms, each with its sum. Where the user stands is the
+    first step's to say: two plans named here would read as one."""
+    gives = plan_gives(plan)
+    return "\n".join([
+        f"<b>{TARIFF} {plan_name(plan)}</b>", "",
+        f"{gives[:1].upper()}{gives[1:]}.", "",
+        "Выбери срок. Оплата — криптовалютой. Срок прибавится к текущему, а при переходе "
+        "с Plus на Pro оставшиеся дни пересчитаю по цене.",
+    ])
 
 
 def _term(months: int) -> str:
@@ -575,11 +589,13 @@ def _term(months: int) -> str:
 
 
 def buy_button(plan: str, months: int) -> str:
-    return f"{plan_name(plan)} · {_term(months)} — ${users.PRICES[(plan, months)]}"
+    """A term of a plan and its sum. The plan is not named: the button stands
+    on that plan's own screen."""
+    return f"{_term(months)} — ${users.PRICES[(plan, months)]}"
 
 
 def invoice_text(plan: str, months: int, usd: int, test: bool = False) -> str:
-    head = f"🧾 <b>Счёт: {plan_name(plan)} на {buy_button(plan, months).split(' · ')[1]}</b>"
+    head = f"🧾 <b>Счёт: {plan_name(plan)} на {buy_button(plan, months)}</b>"
     if test:
         return (f"{head}\n\n🧪 Оплата ещё не подключена — это тестовый счёт. Кнопка ниже "
                 "проводит его так, будто деньги пришли.")
@@ -674,7 +690,7 @@ def team_screen(has_groups: bool) -> str:
     """What the group's plan is, how it is connected, and what it costs."""
     terms = _group_terms()
     plan = terms[0][0] if terms else users.DEFAULT_PLAN
-    prices = " · ".join(buy_button(p, m).split(" · ")[1] for p, m in terms)
+    prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         f"<b>👥 {plan_name(plan)} — лента в Telegram-группу</b>", "",
         f"Карточки приходят не в личку, а в группу: {plan_gives(plan)}. Кто нажал "
