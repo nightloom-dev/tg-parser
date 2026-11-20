@@ -301,7 +301,14 @@ transaction, and `delivery/outbox.py` sends them:
   air after that — Telegram hanging — and everything in the air when the
   process dies outright (a crash, SIGKILL, the machine) is sent again: at
   `SEND_RATE` that is typically two to eight cards, at most `2 × SEND_RATE`
-  (the cap on requests in the air);
+  (the cap on requests in the air). A database that refuses to write a
+  message down after Telegram took it — a full disk, a read-only remount, a
+  lock held past its timeout — does not make it go again: the sender keeps
+  the row aside, sends nothing new while the database takes no writes, and
+  tries only the write again, after 1 s, 5 s, 30 s and then every minute
+  (`outbox.WRITE_AGAIN`); the admins are told once each time it starts
+  («База не принимает запись»). A row still kept aside at a stop is sent
+  again by the next start, like one cut off in the air;
 * "retry after N seconds" stops every send for N seconds and the message
   waits, no try counted — except a group's own, which holds only that
   group's chat, so one busy group does not stop everyone's cards. A reader who blocked the bot is marked unreachable

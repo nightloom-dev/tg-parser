@@ -1893,11 +1893,13 @@ async def _send_row(row: sqlite3.Row) -> None:
         log.info("[dry-run] would send order %s to %s:\n%s\n", order_id, chat_id, text)
         return
     chat_id, message_id = await _post_to(reader, text, markup)
+    kinds = match.counted(reader.wanted, payload, "cards", _place(payload))
     # A plan that holds cards back on purpose is no slowness of the feed's.
-    store.record_delivery(order_id, chat_id, 0, message_id,
-                          match.counted(reader.wanted, payload, "cards", _place(payload)),
-                          outbox_id=row["id"],
-                          also=[] if reader.allows.delay else _lag(row, payload))
+    also = [] if reader.allows.delay else _lag(row, payload)
+    # Telegram has it now: a database that refuses to write it down has the
+    # outbox try the write again, never the card.
+    outbox.written(lambda: store.record_delivery(order_id, chat_id, 0, message_id, kinds,
+                                                 outbox_id=row["id"], also=also))
 
 
 def _lag(row: sqlite3.Row, payload: dict) -> list[str]:
@@ -1972,11 +1974,24 @@ async def _settle_later() -> None:
     await _settled()
 
 
+async def _stuck(why: str) -> None:
+    """The database refused to write down a message Telegram took
+    (outbox.Sender's `stuck`): said to the admins once each time it starts,
+    since nothing is sent until it passes."""
+    await alert("⚠️ <b>База не принимает запись</b>\n"
+                f"Telegram принял сообщение, а записать это не удалось: "
+                f"<code>{html.escape(why[:200])}</code>\n"
+                "Отправка стоит и пойдёт сама, когда база снова примет запись; принятое "
+                "Telegram повторно не уйдёт. Проверьте место на диске: перезапуск до этого "
+                "отправит принятое ещё раз.")
+
+
 def make_sender(clock: outbox.Clock | None = None, rate: float | None = None) -> outbox.Sender:
     """The sender of the outbox with what the bot hangs on it: each row drawn
-    when its turn comes, a loss told, a broadcast reported."""
+    when its turn comes, a loss told, a broadcast reported, a database that
+    refuses writes told."""
     return outbox.Sender(_send_row, rate=rate or send_rate(), clock=clock,
-                         lost=_lost, settled=_settled)
+                         lost=_lost, settled=_settled, stuck=_stuck)
 
 
 async def outbox_loop() -> None:
@@ -1997,7 +2012,11 @@ async def outbox_loop() -> None:
         except Exception:
             log.exception("outbox: the sender crashed, starting it again")
             await asyncio.sleep(5)
+            # What Telegram took and the database has not written down yet
+            # is not to be sent again by the new one either.
+            unwritten = sender.unwritten
             sender = make_sender()
+            sender.unwritten.update(unwritten)
 
 
 async def _sample(user: users.User) -> None:

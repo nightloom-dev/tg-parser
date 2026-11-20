@@ -416,6 +416,76 @@ def test_sigterm_stops_the_bot_once_the_cards_in_the_air_landed():
         raise AssertionError("a job that fails still ends the process, and says why")
 
 
+def test_a_card_telegram_took_is_not_sent_again_while_the_database_refuses_writes():
+    """A full disk, a read-only remount or a lock held too long: Telegram
+    takes a card, and writing it down fails. The card is not sent again —
+    once a second, to every reader, for as long as it lasted (R03-001,
+    R08-001) — nothing new goes while the database takes no writes, the
+    admins are told once, and when writes come back every card, and the
+    message for many users that went with them, is written down and every
+    reader has had each once."""
+    readers = list(range(720_210, 720_220))
+    note = "Новость для всех"
+    order_id, payload = _order("диск полон")
+    clock = FakeClock()
+    took: Counter[tuple[int, str]] = Counter()
+    told: list[str] = []
+    db = store.conn()
+
+    async def telegram(chat_id, text, markup):
+        if chat_id in readers:
+            took[chat_id, "note" if text == note else "card"] += 1
+            if took.total() == 1:
+                # Telegram took the first message; from now on, for a
+                # minute, the database takes no writes, as on a full disk.
+                db.execute("PRAGMA query_only=1")
+        return 1
+
+    async def alert(text):
+        told.append(text)
+
+    def owed() -> int:
+        marks = ",".join("?" * len(readers))
+        return db.execute(f"SELECT COUNT(*) FROM outbox WHERE chat_id IN ({marks})",
+                          readers).fetchone()[0]
+
+    async def go() -> None:
+        sender = bot.make_sender(clock=clock)
+        task = asyncio.create_task(sender.run())
+        start = clock.now()
+        try:
+            for _ in range(200_000):
+                await asyncio.sleep(0)
+                if clock.now() > start + 60:
+                    break
+            during = took.copy()
+            db.execute("PRAGMA query_only=0")  # the disk freed
+            for _ in range(200_000):
+                await asyncio.sleep(0)
+                if not owed() and not sender.flying:
+                    break
+        finally:
+            db.execute("PRAGMA query_only=0")
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        assert max(during.values()) == 1, \
+            f"a message Telegram took is never sent again: {sorted(during.values())}"
+        assert during.total() < len(readers), "and nothing new goes meanwhile"
+
+    with card_readers(*readers), patched(bot, "alert", alert), patched(bot, "_post", telegram):
+        try:
+            store.outbox_add([readers[0]], batch="note:disk", body={"text": note})
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            asyncio.run(go())
+            assert took == Counter({(readers[0], "note"): 1} | {(r, "card"): 1 for r in readers}), \
+                f"every reader has each once: {took}"
+            assert store.reach(order_id) == {"sent": len(readers), "queued": 0, "lost": 0} \
+                and not owed(), "and once writes came back, every one is written down"
+            assert len(told) == 1 and "запись" in told[0], f"the admins are told once: {told}"
+        finally:
+            _clean(*readers)
+
+
 def test_a_repost_reaches_nobody_twice():
     """The same order posted again, an hour later and elsewhere: folded into
     the first, and its card, already out, is sent to nobody again."""
