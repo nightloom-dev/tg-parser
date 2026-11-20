@@ -219,6 +219,38 @@ def test_money_that_bought_no_plan_is_told_to_whoever_paid_it():
         assert en == texts_en.payment_trouble_notice(held, 10, "locked") and f"#{held}" in en
 
 
+def test_an_invoice_whose_status_cannot_be_read_is_told_and_given_up_on():
+    """A revoked key or a broken info endpoint: every read fails, and no
+    invoice of its own would say so. The admins are told once while it
+    lasts, and an invoice still unread two days on is closed and told by its
+    number, as one the provider never settled is."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        raise billing.ProviderError('/payment/info: HTTP 401: {"state":1}')
+
+    with nobody(8020), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_status", status), patched(billing, "alert", told), \
+            patched(billing, "_unread", {"since": None, "told": False}):
+        set_up(8020)
+        store.set_plan(8020, "free")
+        payment = store.payment_open(8020, "plus", 1, 10)
+        store.payment_invoice(payment, "unreadable", "https://pay.example")
+        now = store.now()
+        for minutes in (0, 1, 5, 30, 60, 600):
+            asyncio.run(billing.check(now + minutes * 60))
+        assert len(alerts) == 1 and "HTTP 401" in alerts[0], "told once, while it lasts"
+        assert store.payment(payment)["status"] == "open", "and read on meanwhile"
+
+        asyncio.run(billing.check(now + billing.GIVE_UP + 60))
+        assert store.payment(payment)["status"] == "failed", "given up on two days on"
+        assert len(alerts) == 2 and f"#{payment}" in alerts[1] and "HTTP 401" in alerts[1]
+        assert not _said(8020), "an invoice nobody can say was paid is the admins' alone"
+
+
 def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_open():
     alerts: list[str] = []
 

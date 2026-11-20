@@ -150,7 +150,13 @@ the team knows, and to write to `/support` with the invoice's number
 (`texts.payment_trouble_notice`, with a button to support); the admins'
 alert says they were told. An invoice merely never settled is the admins'
 alone: it may never have been paid. A status that cannot be read
-is tried again on the next pass. A payment whose invoice id never got
+is tried again on the next pass; when some open invoice's read has failed in
+every pass for ten minutes (`UNREAD`) — a revoked key or a broken endpoint,
+with which nothing settles — the admins are told once, with how many failed
+and why, and told again only after a pass that read them all. An invoice
+still unread two days after it was made is closed `failed` and told by its
+number, as one never settled is: whether it was paid is for the admins to
+see in Heleket's cabinet. A payment whose invoice id never got
 written down — a restart between asking and writing — is read by its order
 id, and closed only when the provider still does not know it two days on.
 One payment or user that fails is logged and left for the next pass; the

@@ -19,9 +19,11 @@ that says so in one transaction, once — or that it never will be. One that
 ran out unpaid is read again every LATE_POLL seconds until GIVE_UP after it
 was made: a payment the network confirms after its invoice expired turns it
 paid at the provider, and it is settled then. An invoice the provider
-settles neither way within GIVE_UP, and one where money moved and no plan
-came of it (an underpayment, a refund, a hold), is told to the admins by its
-number.
+settles neither way within GIVE_UP — or whose status cannot be read that
+long — and one where money moved and no plan came of it (an underpayment, a
+refund, a hold), is told to the admins by its number; reads that keep
+failing (a revoked key, a broken endpoint) are told to them once, after
+UNREAD.
 
 Polled, not a webhook: the bot polls Telegram, and there is no public address
 for the provider to call back. An open invoice is a call every half minute,
@@ -65,6 +67,10 @@ GIVE_UP = 2 * users.DAY
 # for the network's confirmations turns `paid` once they come, and its staff
 # may mark one paid by hand. Rarer than POLL: most of them were never paid.
 LATE_POLL = 600.0
+# Seconds the open invoices' reads may fail, pass after pass, before the
+# admins are told: a revoked key or a broken endpoint fails every read, and
+# no single invoice would say so before GIVE_UP.
+UNREAD = 600.0
 # How long before a plan ends its user is reminded.
 REMIND = users.DAY
 # Heleket's payment_status values, by what they mean here.
@@ -87,6 +93,9 @@ alert: Callable[[str], Awaitable[None]] = _no_alert
 poke: Callable[[], None] = lambda: None
 # When the invoices closed unpaid were last read again (check).
 _late_read = 0.0
+# Since when some open invoice's status has failed to be read in every pass,
+# and whether the admins were told (_watch_reads).
+_unread: dict = {"since": None, "told": False}
 
 
 def live() -> bool:
@@ -275,11 +284,14 @@ async def check(at: float | None = None) -> None:
                 log.warning("invoice #%s not read again: %s", row["id"], exc)
     # One payment or user that fails is logged and left for the next pass;
     # it never stops the rest of this one.
+    unread: list[str] = []
     for row in store.open_payments():
         try:
-            await _check_payment(row, at)
+            if (error := await _check_payment(row, at)) is not None:
+                unread.append(error)
         except Exception:
             log.exception("invoice #%s not checked", row["id"])
+    await _watch_reads(at, unread)
     queued = 0
     for user in store.plans_ended(int(at)):
         try:
@@ -327,30 +339,55 @@ async def check(at: float | None = None) -> None:
         poke()
 
 
-async def _check_payment(row: sqlite3.Row, at: float) -> None:
+async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
     """One open payment read back from the provider and settled, closed or
-    given up on."""
+    given up on. Why its status could not be read, if it could not."""
     if str(row["invoice"] or "").startswith(STUB) or not live():
         # A test invoice nobody pressed, or a payment of a provider since
         # switched off: nothing to ask.
         if at - row["at"] > GIVE_UP:
             store.payment_close(row["id"], "expired", "never paid")
-        return
+        return None
     try:
         status = await _status(row)
     except Exception as exc:
         log.warning("invoice #%s not read: %s", row["id"], exc)
-        if row["invoice"] or at - row["at"] <= GIVE_UP:
-            return
-        # Never made, as far as the provider can say: an order id it does not
-        # know, two days on.
-        status = "never made"
+        if at - row["at"] > GIVE_UP:
+            if row["invoice"]:
+                # Unread for two days: whether it was paid is for the admins
+                # to find in the provider's cabinet, not to be read for ever.
+                await _trouble(row, f"unread: {exc}")
+            else:
+                # Never made, as far as the provider can say: an order id it
+                # does not know, two days on.
+                store.payment_close(row["id"], "expired", "never made")
+        return str(exc)
     if status in PAID:
         await settle(row, status)
-    elif status in UNPAID or status == "never made":
+    elif status in UNPAID:
         store.payment_close(row["id"], "expired", status)
     elif status in TROUBLE or at - row["at"] > GIVE_UP:
         await _trouble(row, status)
+    return None
+
+
+async def _watch_reads(at: float, unread: list[str]) -> None:
+    """The admins told once when some open invoice's status has failed to
+    be read in every pass for UNREAD seconds — a revoked key, a broken
+    endpoint: nothing settles meanwhile — with how many failed this pass
+    and why. A pass with no failed read ends it, and the next one is told
+    again."""
+    if not unread:
+        _unread.update(since=None, told=False)
+        return
+    if _unread["since"] is None:
+        _unread["since"] = at
+    if not _unread["told"] and at - _unread["since"] >= UNREAD:
+        _unread["told"] = True
+        log.warning("billing: %s invoice(s) unread for %ss: %s", len(unread),
+                    int(at - _unread["since"]), unread[-1])
+        await alert(texts.payments_unread(len(unread), int(at - _unread["since"]) // 60,
+                                          unread[-1]))
 
 
 async def _check_late(row: sqlite3.Row) -> None:
