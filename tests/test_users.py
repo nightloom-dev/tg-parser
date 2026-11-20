@@ -186,7 +186,7 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
 
         assert "Готово, лента включена" in phone.text() and "/settings" in phone.text()
         assert "/me - твоя статистика" in phone.text(), "and where their numbers are"
-        assert "Сейчас покажу" in phone.text(), "and that the last day's cards are coming"
+        assert "Сейчас пришлю" in phone.text(), "and that the last day's cards are coming"
         assert phone.edits and set(phone.edits) == {screen} and len(phone.sent) == 1, \
             "one message, edited in place all the way"
         user = store.user(6101)
@@ -459,6 +459,37 @@ def test_every_part_of_settings_changes_only_that_part():
 
 
 # --- pause, resume, stop, start ----------------------------------------------
+
+def test_the_copy_says_what_it_means_in_both_languages():
+    """R09's wording: «Беру» on a group's card that may be a vacancy says
+    «карточка», not «заказ»; nothing found is not «ещё»; Team's screen names
+    its button once; step 1 asks before it names profiles; and the English
+    that read translated reads as English."""
+    from src.tgparser.delivery import texts_en
+
+    for text in (texts.TAKE_ON, texts.TAKE_MINE, texts.take_held("Анна"), texts.GROUP_BOUND,
+                 texts.order_gone(7, texts.TAKE_GONE)):
+        assert "Заказ" not in text and "взять заказ" not in text and " его " not in text, text
+    assert "взять заказ" not in texts.help_html([], ["x"])
+    for text in (texts_en.TAKE_ON, texts_en.TAKE_MINE, texts_en.take_held("Anna")):
+        assert "gig" not in text, text
+    assert "takes the gig" not in texts_en.GROUP_BOUND
+    assert "take the gig" not in texts_en.help_html([], ["x"])
+    assert "Ещё" not in texts.sample_none(4) and "4 карточки скрыли" in texts.sample_none(4)
+    for t in (texts, texts_en):
+        assert t.team_screen(False).count(t.TAKE_BUTTON) == 1, t.team_screen(False)
+    assert texts.sections_body().endswith("на тарифе Pro.") and "Выбери одно" in \
+        texts.sections_body() and "профиль" not in texts.sections_body()
+    assert "Pick one" in texts_en.sections_body() and "profile" not in texts_en.sections_body()
+    for text in (texts_en.STOPPED, texts_en.ALREADY_STOPPED, texts_en.STOPPED_NEW,
+                 texts_en.ALREADY_STOPPED_NEW, texts_en.NOT_SET_UP):
+        assert "sending nothing" not in text and "send /" in text, text
+    assert texts_en.BANNED == "Your access to this bot has been blocked."
+    assert "rare news" not in texts_en.PAUSED and "Released" in texts_en.TAKE_OFF
+    assert "Only the title came through" in texts_en.TITLE_ONLY
+    plans = texts_en.plans_screen(users.User(id=1), True)
+    assert "the sum" not in plans and "stays as it is" not in plans, plans
+
 
 def test_an_empty_first_sample_advises_what_any_plan_can_do():
     """The day before setup had nothing: the advice is what a user on one

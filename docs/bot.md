@@ -717,7 +717,8 @@ order. The first tap takes it — one row per card and group in `takes`,
 and the card, which everyone in the group sees, is redrawn with «✋ Взял:
 <имя>» under its tags and on its button. A tap by anyone else is told who has
 it, in a window; the one who took it lets it go with the same button, and
-the card is free again. The button carries what it offers (`take:<id>:1` to
+the card is free again. What a tap is told says «карточка», never «заказ»: a
+group's feed may be vacancies. The button carries what it offers (`take:<id>:1` to
 take, `:0` to let go): a tap on a copy drawn before the last change redraws
 it. Kept: who, when, which card, which group. Counted `took` in the group's
 own numbers on the day it was taken, and taken off again when it is let go

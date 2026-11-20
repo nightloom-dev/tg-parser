@@ -180,7 +180,7 @@ def greeting() -> str:
         f"Ниши: {_niche_list()}.\n\n"
         f"🎁 Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, бесплатно: "
         f"{_feed(users.TRIAL_PLAN)}. {_after_trial(users.TRIAL_PLAN)}.\n\n"
-        "Настройка займёт минуту - и сразу покажу, что нашлось за последние сутки."
+        "Настройка займёт минуту - и сразу пришлю, что нашлось за последние сутки."
     )
 
 
@@ -207,8 +207,8 @@ TITLES = {
 
 def sections_body() -> str:
     lines = [f"{icon} <b>{name}</b> - {about}." for icon, name, about in SECTIONS.values()]
-    return "\n".join(lines) + ("\n\nОдин раздел на профиль. Нужны оба - это второй профиль, "
-                               f"на тарифе {plan_name('pro')}.")
+    return "\n".join(lines) + ("\n\nВыбери одно. Нужны и заказы, и вакансии - второй раздел "
+                               f"можно добавить в /settings, на тарифе {plan_name('pro')}.")
 
 
 NICHES_BODY = "Одна ниша на профиль. Направления внутри неё уточним дальше."
@@ -253,13 +253,13 @@ SUMMARY_HEAD = "<b>Почти готово! Проверь:</b>"
 # a button each under the screen.
 SUMMARY_FILTERS = ("<b>Фильтры</b> - можно настроить сейчас кнопками ниже "
                    "или потом в /settings:")
-SUMMARY_ASK = "Жми «Готово» - сразу покажу, что нашлось за последние сутки."
+SUMMARY_ASK = "Жми «Готово» - сразу пришлю, что нашлось за последние сутки."
 # Above the summary of someone who comes back to a setup they left.
 RESUME_SETUP = "👋 Продолжим: твой выбор сохранён - проверь и жми «Готово»."
 
 DONE_TEXT = (
     "🎉 <b>Готово, лента включена!</b>\n\n"
-    "Сейчас покажу, что нашлось за последние сутки, а новое пришлю, "
+    "Сейчас пришлю, что нашлось за последние сутки, а новое - "
     "как только найду.\n\n"
     "/settings - поменять настройки\n"
     "/me - твоя статистика\n"
@@ -581,12 +581,16 @@ def _feed(plan: str) -> str:
 def plan_gives(plan: str) -> str:
     """What a plan gives, in one line: the profiles, how many cards and how
     soon."""
-    a = users.allows(plan)
-    profiles = f"{a.profiles} {plural(a.profiles, 'профиль', 'профиля', 'профилей')}"
-    if a.profiles > 1:
-        profiles = f"до {profiles}"
-    where = f" - в Telegram-группу, с кнопкой «{TAKE_BUTTON}»" if a.group else ""
-    return f"{profiles}, {_feed(plan)}{where}"
+    where = f" - в Telegram-группу, с кнопкой «{TAKE_BUTTON}»" if users.allows(plan).group \
+        else ""
+    return f"{_profiles(plan)}, {_feed(plan)}{where}"
+
+
+def _profiles(plan: str) -> str:
+    """How many profiles a plan has: «1 профиль», «до 5 профилей»."""
+    n = users.allows(plan).profiles
+    profiles = f"{n} {plural(n, 'профиль', 'профиля', 'профилей')}"
+    return f"до {profiles}" if n > 1 else profiles
 
 
 def _after_trial(plan: str) -> str:
@@ -730,11 +734,11 @@ def capped_notice(daily: int) -> str:
 
 # «Беру» on a group's card.
 TAKE_BUTTON = "🙋 Беру"
-TAKE_ON = "Заказ твой - остальные это видят. Нажми ещё раз, чтобы отпустить"
+TAKE_ON = "Карточка твоя - остальные это видят. Нажми ещё раз, чтобы отпустить"
 TAKE_OFF = "Отпущено - карточка снова свободна"
 TAKE_FREE = "Карточка уже свободна - обновил"
-TAKE_MINE = "Заказ уже твой - обновил"
-TAKE_GONE = "взять его уже нельзя"
+TAKE_MINE = "Уже твоя - обновил"
+TAKE_GONE = "взять её уже нельзя"
 TAKE_DM = "«Беру» работает только в группе"
 
 
@@ -748,7 +752,7 @@ def taken_line(name: str) -> str:
 
 def take_held(name: str) -> str:
     """A tap on a card someone else took."""
-    return f"Заказ уже взят: {name[:48]}. Отпустить его может только тот, кто взял"
+    return f"Уже взяли: {name[:48]}. Отпустить может только тот, кто взял"
 
 
 TEAM_BUTTON = "👥 Team для группы"
@@ -778,8 +782,9 @@ def team_screen(has_groups: bool) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         f"<b>👥 {plan_name(plan)} - лента в Telegram-группу</b>", "",
-        f"Карточки приходят не в личку, а в группу: {plan_gives(plan)}. Кто нажал "
-        f"«{TAKE_BUTTON}» первым, тот взял заказ, - остальные видят, кто.",
+        f"Карточки приходят не в личку, а в вашу Telegram-группу: {_profiles(plan)}, "
+        f"{_feed(plan)}. Под каждой - кнопка «{TAKE_BUTTON}»: кто нажал первым, тот взял, "
+        "остальные видят, кто.",
         "Платит один человек - владелец группы, цена за группу. Твой личный тариф "
         "от этого не меняется.", "",
         f"<b>Цена:</b> {prices}", "",
@@ -920,7 +925,7 @@ GROUP_HOW = ("👋 Привет! Ленту заказов и вакансий �
              f"/tariff → «{TEAM_BUTTON}». После оплаты придёт ссылка, по которой меня "
              "добавляют в группу.")
 GROUP_BOUND = ("✅ <b>Лента подключена</b>: сюда будут приходить заказы и вакансии. "
-               f"«{TAKE_BUTTON}» на карточке - взять заказ себе: кто нажал первым, тот "
+               f"«{TAKE_BUTTON}» на карточке - взять её себе: кто нажал первым, тот "
                "взял, остальные видят, кто. Настраивают ленту владелец и админы группы - "
                "/settings.")
 GROUP_TOKEN_USED = ("Эта ссылка уже использована или неверна. Новую даёт владелец: "
@@ -972,6 +977,8 @@ def plan_runs(user: users.User) -> str:
         return ""
     return (f"\n💳 Тариф <b>{plan_name(user.plan)}</b> при этом идёт до {_day(user.paid_until)}: "
             "пока лента выключена, его дни не замораживаются.")
+
+
 NOT_SET_UP = "Лента ещё не настроена - это займёт минуту: жми кнопку ниже или /start."
 WELCOME_BACK = "👋 <b>С возвращением! Лента снова включена.</b>"
 # Back with /start, but paused from before /stop: said, with the way out.
@@ -1129,9 +1136,9 @@ def sample_none(hidden: int) -> str:
     loosening them is the way to more."""
     lead = "🔎 За последние сутки под твои настройки ничего не нашлось."
     if hidden:
-        return (f"{lead} Ещё {hidden} {plural(hidden, 'карточку', 'карточки', 'карточек')} "
-                "скрыли твои фильтры - их можно смягчить в /settings. Новое пришлю, "
-                "как только найду.")
+        return (f"🔎 За последние сутки под твои настройки ничего не прошло: {hidden} "
+                f"{plural(hidden, 'карточку', 'карточки', 'карточек')} скрыли твои фильтры - "
+                "их можно смягчить в /settings. Новое пришлю, как только найду.")
     # Not «add niches»: a profile holds one, and a second profile is Pro's.
     return (f"{lead} Это нормально: заказы и вакансии приходят волнами, новое пришлю, как "
             "только найду. Если и дальше будет тихо - смягчи фильтры или выбери другие "
@@ -1701,7 +1708,7 @@ def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = Fal
 BROADCAST_CHARS = 3800
 BROADCAST_USAGE = (
     "Напиши текст сразу после команды:\n/broadcast Привет! У бота новая ниша - …\n\n"
-    "Жирный, курсив и ссылки сохранятся. Сначала покажу, как это будет выглядеть, "
+    "Жирный, курсив и ссылки сохранятся. Сначала пришлю предпросмотр, "
     "и отправлю только после «Отправить».")
 BROADCAST_SEND = "📣 Отправить"
 BROADCAST_CANCEL = "Отмена"
@@ -1845,7 +1852,7 @@ def help_html(commands: list[str], team: list[str]) -> str:
             f"<b>{POST_BUTTON}</b> - заказ или вакансия там, где их опубликовали",
             (f"<b>{PITCH_BUTTON}</b> - отметка для себя, что отклик отправлен: "
              "видна только тебе, повторное нажатие её снимает"),
-            (f"<b>{TAKE_BUTTON}</b> - в группе на тарифе Team: взять заказ себе; кто "
+            (f"<b>{TAKE_BUTTON}</b> - в группе на тарифе Team: взять карточку себе; кто "
              "нажал первым, тот взял, остальные видят кто, отпустить может только он"),
         ])
         + "<h4>Команды</h4>" + _ul(commands)

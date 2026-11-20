@@ -798,6 +798,7 @@ def test_the_summary_names_each_part_by_its_icon():
 NEVER = {
     "объявлени": "a post is «заказ», «вакансия» or «карточка»",
     "показыва": "the bot «присылает»",
+    "покаж": "the bot «присылает», «покажу» too",
     "сразу, как": "«как только»",
     "(а)": "no «отписал(а)»: a sentence built so it needs no gender",
     "...": "an ellipsis is «…»",
