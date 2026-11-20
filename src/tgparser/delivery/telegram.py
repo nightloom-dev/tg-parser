@@ -196,7 +196,7 @@ async def _admin_only(m: Message) -> bool:
     a new operator has no way to tell "not for you" from "typo"."""
     if is_admin(m):
         return True
-    await m.answer("Эта команда только для админов. /help — что доступно всем.")
+    await m.answer(account.words(m.from_user).ADMIN_ONLY)
     return False
 
 
@@ -2265,7 +2265,7 @@ async def cb_ban(q: CallbackQuery) -> None:
         await q.answer("Автор этого заказа неизвестен — блокировать некого.", show_alert=True)
         return
     if who.id not in ADMINS:
-        await q.answer("Блокировать авторов могут только админы.", show_alert=True)
+        await q.answer(account.words(who).BAN_ADMINS_ONLY, show_alert=True)
         return
     key, name = author
     # Cut for the answer: Telegram takes 200 characters in a callback answer.
@@ -2409,17 +2409,23 @@ async def _publish_commands() -> None:
             log.warning("no command menu for admin %s", user_id)
 
 
-async def _own_menu(sender: Any, user: users.User) -> None:
+async def _own_menu(sender: Any, user: users.User, code: str | None = None) -> None:
     """The menu of one person's chat, in their language rather than their
-    app's (account.own_menu): set when they choose the other one, and for an
-    admin, whose chat's menu has their commands too, always. A chat's own
-    list outranks every list by language, so it stays theirs whatever their
-    app is set to."""
+    app's, set to `code` (account.own_menu): set when they choose the other
+    one, and for an admin, whose chat's menu has their commands too, always.
+    A chat's own list outranks every list by language, so it stays theirs
+    whatever their app is set to — and, kept once they choose their app's
+    language again, would stay as it was when the commands change; it is
+    deleted then, and the menu by language is theirs again."""
+    scope = BotCommandScopeChat(chat_id=user.id)
+    if user.id not in ADMINS and user.lang == account.menu_lang(code):
+        await sender.delete_my_commands(scope=scope)
+        return
     commands = list(texts.of(user.lang).COMMANDS)
     if user.id in ADMINS:
         commands += ADMIN_COMMANDS
     await sender.set_my_commands([BotCommand(command=n, description=d) for n, d in commands],
-                                 scope=BotCommandScopeChat(chat_id=user.id))
+                                 scope=scope)
 
 
 account.own_menu = _own_menu

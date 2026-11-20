@@ -80,8 +80,10 @@ everyone.
   it in a row of its own above the feed's switch: the other language,
   named in itself, so whoever cannot read the screen still reads that. A
   tap saves it, redraws the screen in it and says so in it («Language:
-  English»). Before `/start` — a command, `/support` — the bot answers in
-  the app's language.
+  English»). Before `/start` — a command, `/support`, an admin command's
+  refusal — the bot answers in the app's language; the refusal of what only
+  admins may (`ADMIN_ONLY`, «Блок» tapped by anyone else) is read by
+  someone who is not one, so it is in their words, not the owner's.
 * **Who reads what.** Every word is taken from the words of whoever reads
   it, `texts.of(lang)`: a screen or a toast, the person who tapped; a card,
   its reader (`telegram._card`, drawn when its turn in the outbox comes);
@@ -97,9 +99,13 @@ everyone.
   the bot's: a user whose language is not the one their app's menu is in
   — an older user with an app in English, or one who chose the other —
   gets a menu of their own chat in theirs (`account._menu_once`,
-  `telegram._own_menu`), on their first message or tap after a start and
-  again when they switch. A chat's own list outranks every list by
-  language, so it stays theirs whatever the app says.
+  `telegram._own_menu`), on their first message or tap after a start —
+  whichever update made them a user, too — and again when they switch. A
+  chat's own list outranks every list by language, so it stays theirs
+  whatever the app says. Switching back to the app's language deletes it,
+  so the list by language, which a change of the commands keeps up to
+  date, is theirs again; an admin's chat keeps its own, which has the
+  admin commands.
 * **Where.** The Russian is `delivery/texts.py`; `delivery/texts_en.py` says
   the same in English, name for name and with the same arguments, which a
   check holds (`tests/test_languages.py`). Niches, sub-niches and countries

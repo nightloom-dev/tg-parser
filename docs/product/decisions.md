@@ -1064,6 +1064,8 @@ task gave.
 - **The command menu is English by default**, and Russian for apps in
   Russian, Ukrainian, Belarusian or Kazakh; a user whose language is not
   their app's menu's gets a menu of their own chat in theirs, set on their
-  first message or tap after each start. — Telegram has a default list and
-  one per language, nothing for "every language but"; a chat's own list
-  outranks both. Change: `telegram._publish_commands`, `account._menu_once`.
+  first message or tap after each start, and deleted when they switch back
+  to their app's. — Telegram has a default list and one per language,
+  nothing for "every language but"; a chat's own list outranks both, and
+  one kept after it matches the app again would not follow a change of the
+  commands. Change: `telegram._publish_commands`, `account._menu_once`.

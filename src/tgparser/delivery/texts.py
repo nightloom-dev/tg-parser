@@ -886,6 +886,10 @@ WELCOME_BACK = "👋 <b>С возвращением! Лента снова вк�
 WELCOME_BACK_PAUSED = ("👋 <b>С возвращением! Лента пока на паузе</b>: пауза была ещё до "
                        f"/stop. Включить — кнопка «{RESUME}» ниже.")
 DM_ONLY = "Это работает в личке — напиши мне туда /start. /help — что я умею."
+# What someone who is not an admin is told when they try what only admins
+# may: they read it, so it is in their language, not the owner's.
+ADMIN_ONLY = "Эта команда только для админов. /help — что доступно всем."
+BAN_ADMINS_ONLY = "Блокировать авторов могут только админы."
 OLD_TEXT_LINK = ("Эта ссылка больше не работает: текст поста я отдельно больше "
                  f"не присылаю. Открой пост кнопкой «{POST_BUTTON}» на карточке.")
 BANNED = "Доступ к боту закрыт."

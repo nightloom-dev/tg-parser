@@ -753,6 +753,8 @@ WELCOME_BACK = "👋 <b>Welcome back! Your feed is on again.</b>"
 WELCOME_BACK_PAUSED = ("👋 <b>Welcome back! Your feed is still paused</b>: it was paused "
                        f"before /stop. To turn it on — the “{RESUME}” button below.")
 DM_ONLY = "This works in a DM — write /start to me there. /help — what I can do."
+ADMIN_ONLY = "This command is for admins only. /help — what everyone can use."
+BAN_ADMINS_ONLY = "Only admins can block authors."
 OLD_TEXT_LINK = ("This link no longer works: I don't send a post's text separately any "
                  f"more. Open the post with “{POST_BUTTON}” on the card.")
 BANNED = "Access to the bot is closed."

@@ -330,7 +330,8 @@ def _odd_turns(w: _Walk) -> None:
     w.part = "C. Настройка: странные пути"
     c = Phone(VERA, "Вера", lang=LANG)
     w.say(c, "привет, как дела?", "Текст от того, кого бот ещё не видел")
-    for command in ("/me", "/pause", "/resume", "/settings", "/stop", "/stop", "/start"):
+    for command in ("/me", "/support", "/pause", "/resume", "/settings", "/stop", "/stop",
+                    "/start"):
         again = " ещё раз" if w.shots[-1].name.startswith(command) else ""
         w.say(c, command, f"{command} до настройки{again}")
     c.tap(T.START)
@@ -964,9 +965,11 @@ def test_the_english_session_says_nothing_in_russian_but_the_posts():
     said += [(shot.name, shot.toast) for shot in shots if shot.toast]
     said += [(shot.name, label) for shot in shots for label in shot.labels]
     for where, text in said:
+        # A gist cut short ends in part of a word of the post, and «…».
+        cut = set(re.findall(CYRILLIC.pattern + "(?=…)", text))
         for word in CYRILLIC.findall(text):
-            # A gist cut short ends in part of a word of the post.
-            assert word in data or any(w.startswith(word) for w in data), (where, word, text)
+            assert word in data or word in cut and any(w.startswith(word) for w in data), \
+                (where, word, text)
     for text in _texts_own(texts_en):
         assert not CYRILLIC.search(text) or text == texts_en.LANG_BUTTON, text
 

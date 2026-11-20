@@ -517,6 +517,9 @@ class Phone:
                 elif kind == "SetMyCommands":
                     phone.menus.append((getattr(method.scope, "chat_id", None),
                                         [(c.command, c.description) for c in method.commands]))
+                elif kind == "DeleteMyCommands":
+                    # A chat's own menu taken away: None for its commands.
+                    phone.menus.append((getattr(method.scope, "chat_id", None), None))
                 return True
 
         self.bot = FakeBot(token=os.environ["BOT_TOKEN"])

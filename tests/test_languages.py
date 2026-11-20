@@ -12,6 +12,7 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import inspect
 import json
+import tempfile
 
 from src.tgparser.core import store, users
 from src.tgparser.delivery import account, billing, groups, texts, texts_en
@@ -23,10 +24,11 @@ from tests.helpers import (
     flush,
     gibberish,
     nobody,
+    other_database,
     patched,
     set_up,
 )
-from tests.test_team import _team
+from tests.test_team import _said, _team
 
 ID = 7_710_000
 
@@ -113,7 +115,9 @@ def test_the_language_button_changes_every_screen_and_the_menu():
         assert store.user(ID + 3).lang == "en"
         assert phone.text().startswith(texts_en.MENU_HEAD), "the menu, now in English"
         assert texts_en.LANG_BUTTON in phone.labels() and texts_en.PAUSE in phone.labels()
-        assert phone.menus[-1] == (ID + 3, list(texts_en.COMMANDS))
+        assert phone.menus[-1] == (ID + 3, None), \
+            "back to their app's language: their chat's own menu is gone, so the menu " \
+            "by language, which a change of the commands keeps up to date, is theirs again"
         assert phone.send("/pause") == [texts_en.PAUSED]
         assert phone.send("/resume") == [texts_en.RESUMED]
         # A button of a screen drawn before the change answers in the words
@@ -285,3 +289,80 @@ def test_a_language_is_one_the_bot_speaks_and_a_change_says_so():
             pass
         else:
             raise AssertionError("a change is only to a language the bot speaks")
+
+
+def test_someone_new_by_a_tap_or_a_word_gets_their_menu_too():
+    """Whichever update makes someone a user — /start, a tap of the setup's
+    button, /settings, a word — one whose app names no language is spoken to
+    in Russian under the default menu, the English one: their chat gets its
+    own, in Russian."""
+    with nobody(ID + 14, ID + 15, ID + 16):
+        tapped = Phone(ID + 14, "Ann")
+        tapped.send("/me")
+        assert store.user(ID + 14) is None and tapped.menus == []
+        tapped.tap(texts.START)
+        assert store.user(ID + 14).lang == "ru"
+        assert tapped.menus == [(ID + 14, list(texts.COMMANDS))]
+        for user_id, said in ((ID + 15, "/settings"), (ID + 16, "привет")):
+            phone = Phone(user_id, "Bob")
+            phone.send(said)
+            assert phone.menus == [(user_id, list(texts.COMMANDS))], said
+
+
+def test_what_only_admins_may_is_refused_in_the_reader_s_language():
+    """A refusal is read by whoever is not an admin, so it is in their
+    words, not the owner's; so is /support, a user or not."""
+    with nobody(ID + 17):
+        phone = Phone(ID + 17, "Ann", lang="en")
+        assert phone.send("/status") == [texts_en.ADMIN_ONLY]
+        assert phone.send("/support") == [account.support(None, True, texts_en)[0]]
+        assert store.user(ID + 17) is None
+        assert Phone(ID + 17, "Ann", lang="ru").send("/status") == [texts.ADMIN_ONLY]
+        payload = dict(ORDER, **MATCHED, title="Заказ спамера", source="telegram:-1007712",
+                       author={"key": "telegram:7710017", "name": "@spam"})
+        order_id = store.insert_order(f"lang ban {gibberish(20)}", payload, ["l"])
+        assert phone.press(f"ban:{order_id}:1") == texts_en.BAN_ADMINS_ONLY
+        assert store.blocked("telegram:7710017") is None
+
+
+def test_a_team_s_notices_are_in_its_owner_s_language():
+    """Bound, removed, ending and ended: every notice of a group, to its
+    owner and to its chat, is in the group's language, its owner's — and a
+    person's own plan's end in theirs."""
+    owner, chat = ID + 18, -1_007_710_018
+    with _team(owner, chats=(chat,)), patched(billing, "poke", lambda: None), \
+            patched(groups, "poke", lambda: None):
+        store.join(owner, "Owner", lang="en")
+        set_up(owner)
+        payment = store.payment_open(owner, "team", 1, users.PRICES[("team", 1)])
+        paid = store.pay(payment, billing._paid, "test")
+        bound = store.group_bind(store.group_token(paid.group), chat, "Studio", groups._bound)
+        assert texts_en.group_bound_notice(bound) in _said(owner)
+        removed = groups.flags(chat, False, False)
+        assert texts_en.group_removed_notice(removed) in _said(owner)
+        groups.flags(chat, True, True)
+        store.set_group_plan(bound.group, "team", store.now() + billing.REMIND // 2)
+        asyncio.run(billing.check())
+        assert texts_en.group_ending_notice(store.group(bound.group)) in _said(owner)
+        store.set_group_plan(bound.group, "team", store.now() - 5)
+        asyncio.run(billing.check())
+        assert texts_en.group_ended_notice(store.group(bound.group)) in _said(owner)
+        assert texts_en.GROUP_ENDED in _said(chat), "the group is told in its language too"
+        store.set_plan(owner, "plus", store.now() - 5)
+        asyncio.run(billing.check())
+        assert texts_en.ended_notice("plus") in _said(owner)
+
+
+def test_everyone_from_before_the_languages_speaks_russian():
+    """A database from before the bot spoke English gets the column on
+    start, and everyone in it — users and groups — speaks Russian."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/old.db"
+        with other_database(path):
+            store.join(1, "Old", lang="en")
+            store.conn().execute("ALTER TABLE users DROP COLUMN lang")
+            store.conn().execute("ALTER TABLE groups DROP COLUMN lang")
+            store.conn().commit()
+        with other_database(path):
+            assert store.user(1).lang == "ru"
+            assert "lang" in {row[1] for row in store.conn().execute("PRAGMA table_info(groups)")}

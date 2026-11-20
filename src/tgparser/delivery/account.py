@@ -130,13 +130,14 @@ after_setup: Callable[[users.User], Awaitable[None]] = _nothing
 support_team: Callable[[], list[str]] = lambda: []
 
 
-async def _no_menu(bot: Any, user: users.User) -> None:
+async def _no_menu(bot: Any, user: users.User, code: str | None) -> None:
     return None
 
 
 # Called when a user's language is not the one Telegram's menu shows them by
-# their app's (telegram._own_menu): the commands' menu of their chat, in theirs.
-own_menu: Callable[[Any, users.User], Awaitable[None]] = _no_menu
+# their app's, set to `code` (telegram._own_menu): the commands' menu of their
+# chat, in theirs — or none of its own again once the two are the same.
+own_menu: Callable[[Any, users.User, str | None], Awaitable[None]] = _no_menu
 # Whose chat has had its own menu set since the bot started: once each, on
 # the first message or tap after a start, and again when they change it.
 _menus: set[int] = set()
@@ -158,7 +159,7 @@ async def _menu_once(bot: Any, user: users.User, code: str | None) -> None:
     without a bot to set it with: a message no update brought."""
     if bot is not None and user.id not in _menus and user.lang != menu_lang(code):
         _menus.add(user.id)
-        await _own_menu(bot, user)
+        await _own_menu(bot, user, code)
 
 
 def words(who: Any, user: users.User | None = None) -> ModuleType:
@@ -172,11 +173,15 @@ def words(who: Any, user: users.User | None = None) -> ModuleType:
     return texts.of(users.lang_for(getattr(who, "language_code", None)))
 
 
-def _join(who: Any) -> users.User:
+async def _join(who: Any, bot: Any) -> users.User:
     """store.join for whoever wrote or tapped: someone new speaks the
-    language their Telegram is set to."""
-    return store.join(who.id, who.full_name, who.username,
-                      users.lang_for(getattr(who, "language_code", None)))
+    language their Telegram is set to — and one whose app names none is
+    spoken to in Russian under the default menu, the English one, so their
+    chat gets its own (_menu_once) whichever update made them a user."""
+    code = getattr(who, "language_code", None)
+    user = store.join(who.id, who.full_name, who.username, users.lang_for(code))
+    await _menu_once(bot, user, code)
+    return user
 
 
 def _every_place() -> list[str]:
@@ -1064,7 +1069,7 @@ async def _on_group_tap(q: CallbackQuery, group_id: int) -> None:
 @router.callback_query(F.data.startswith(PREFIX))
 async def on_tap(q: CallbackQuery) -> None:
     who = q.from_user
-    user = _join(who)
+    user = await _join(who, q.bot)
     if found := _GROUP_TAP.match(q.data or ""):
         await _on_group_tap(q, int(found[1]))
         return
@@ -1087,7 +1092,7 @@ async def on_tap(q: CallbackQuery) -> None:
     await _show(q, *render(user, mode, screen))
     if user.lang != spoke:
         _menus.add(user.id)
-        await _own_menu(q.bot, user)
+        await _own_menu(q.bot, user, who.language_code)
     if screen == "done":
         try:
             await after_setup(user)
@@ -1101,9 +1106,9 @@ def _private(m: Message) -> bool:
     return m.chat.type == ChatType.PRIVATE
 
 
-async def _own_menu(bot: Any, user: users.User) -> None:
+async def _own_menu(bot: Any, user: users.User, code: str | None) -> None:
     try:
-        await own_menu(bot, user)
+        await own_menu(bot, user, code)
     except Exception:
         # The menu is a convenience: a tap or /start answers all the same.
         log.exception("command menu of %s not changed", user.id)
@@ -1139,11 +1144,8 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
         await m.answer(words(m.from_user).OLD_TEXT_LINK)
         return
     who = m.from_user
-    user = _join(who)
+    user = await _join(who, m.bot)
     t = texts.of(user.lang)
-    # Someone new whose app says no language is spoken to in Russian, and
-    # shown the default menu, which is English.
-    await _menu_once(m.bot, user, who.language_code)
     # Digits short of SQLite's integers: a link anyone can type is no crash.
     if (ref := command.args or "").startswith("g") and ref[1:].isascii() \
             and ref[1:].isdigit() and len(ref) <= 19:
@@ -1177,7 +1179,7 @@ async def cmd_settings(m: Message) -> None:
     user = store.user(who.id)
     if user is None or not user.set_up:
         # Nothing to change yet: the setup is what there is.
-        await _send_setup(m, _join(who))
+        await _send_setup(m, await _join(who, m.bot))
         return
     await _send_screen(m, user, EDIT, "menu")
 
@@ -1209,7 +1211,8 @@ async def cmd_me(m: Message) -> None:
 async def cmd_support(m: Message) -> None:
     """Whom to write to, with a button for each. Not private-only, like /help:
     a question asked in a group is answered there. It makes nobody a user."""
-    text, markup = support(store.user(m.from_user.id), _private(m))
+    user = store.user(m.from_user.id)
+    text, markup = support(user, _private(m), words(m.from_user, user))
     await m.answer(text, reply_markup=markup)
 
 @router.message(Command("tariff"))
@@ -1293,7 +1296,7 @@ async def unknown(m: Message) -> None:
     who = m.from_user
     user = store.user(who.id)
     if user is None or not user.set_up:
-        await _send_setup(m, _join(who))
+        await _send_setup(m, await _join(who, m.bot))
         return
     command = (m.text or "").startswith("/")
     await m.answer(texts.of(user.lang).unknown(texts.feed_state(user), command),
