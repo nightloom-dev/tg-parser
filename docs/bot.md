@@ -413,7 +413,12 @@ a feed's title is the owner's. English there is a change to stage 2's prompt.
 shape, no Russian is left in it, every catalog key has an English name, and
 the walk through every screen ([operations.md](operations.md#the-screens-all-of-them))
 is made once more in English and held to the rules that are not about
-Russian words. A new text is written in both files.
+Russian words, and no Russian is on any of it — a card's frame included —
+but stage 2's, the post's, a feed's title or a name. The bot runs there as
+it does in production, in no language but the one it sets itself
+(`tests/helpers.run`), so a text read where no update or reader says whose
+language it is fails the walk instead of passing in the check's English. A
+new text is written in both files.
 
 ## The owner's view
 

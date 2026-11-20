@@ -17,6 +17,7 @@ from tests import test_ux as ux
 from tests.helpers import Phone, flush, nobody, patched, set_up
 
 _CYRILLIC = re.compile("[а-яёА-ЯЁ]")
+_WORD = re.compile("[а-яёА-ЯЁ]+")
 _SOURCE = pathlib.Path(texts.__file__)
 # What only the owner reads stays Russian: from the first mark to the second,
 # and the language's own names after the third.
@@ -181,11 +182,33 @@ def test_a_group_reads_its_owner_s_language():
             "and in the other once the owner switches"
 
 
+def _data_words() -> set[str]:
+    """The Russian an English reader is shown all the same: what stage 2
+    wrote and the post's own words, the feeds' titles, people's names."""
+    found: set[str] = set()
+
+    def take(value) -> None:
+        if isinstance(value, str):
+            found.update(_WORD.findall(value))
+        elif isinstance(value, dict):
+            for item in value.values():
+                take(item)
+        elif isinstance(value, list | tuple):
+            for item in value:
+                take(item)
+
+    take([ux.POSTS, ux.FEEDS, ["Анна", "Борис", "Вера", "Галина", "Спамер", "Готовый"]])
+    return found
+
+
 def test_every_screen_in_english_is_held_to_the_bar():
     """The walk through every screen (tests/test_ux.py), by people whose
     Telegram is in English: the rules that are not about Russian words hold,
     and nothing the bot itself says to them is left in Russian — which is
-    what a text written in a handler, past texts.py, would be."""
+    what a text written in a handler, past texts.py, would be, or one read
+    where no update or reader says whose language it is: the bot runs with
+    none lent by the check (helpers.run). A card's frame is the bot's too;
+    the Russian on it is stage 2's, the post's, a feed's title or a name."""
     with texts.use("en"):
         shots = ux.walk("en")
         ux.test_every_message_is_one_telegram_takes("en")
@@ -193,15 +216,20 @@ def test_every_screen_in_english_is_held_to_the_bar():
         ux.test_no_answer_in_the_dm_is_a_dead_end("en")
         ux.test_a_toast_is_one_line_and_a_window_a_sentence("en")
     assert len(shots) == len(ux.walk()), "the same walk, screen for screen"
-    russian = texts.language_button("en")
+    russian, data = texts.language_button("en"), _data_words()
+    assert any(shot.kind == ux.CARD for shot in ux._users_own("en"))
     for shot in ux._users_own("en"):
-        # A card quotes its post and names its feed, and stage 2 words its
-        # title: those are Russian whoever reads them.
-        if shot.kind in (ux.CARD, ux.NEWS):
-            continue
         for said in (shot.text, shot.toast or "", *shot.labels):
-            assert said == russian or not _CYRILLIC.search(said), (shot.name, said)
-            assert " - " not in said, (shot.name, "a dash is «—»", said)
+            if said == russian:
+                continue
+            # A gist cut short ends in part of a word of the post, and «…».
+            cut = set(re.findall(_WORD.pattern + "(?=…)", said))
+            for word in _WORD.findall(said):
+                assert word in data or word in cut and any(w.startswith(word) for w in data), \
+                    (shot.name, word, said)
+            if shot.kind not in (ux.CARD, ux.NEWS):
+                # A card quotes its post as it was posted, dashes and all.
+                assert " - " not in said, (shot.name, "a dash is «—»", said)
 
 
 def test_what_only_admins_may_is_refused_in_the_reader_s_language():

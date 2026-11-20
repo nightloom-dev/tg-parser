@@ -325,7 +325,8 @@ def _odd_turns(w: _Walk) -> None:
     w.part = "C. Настройка: странные пути"
     c = Phone(VERA, "Вера")
     w.say(c, "привет, как дела?", "Текст от того, кого бот ещё не видел")
-    for command in ("/me", "/pause", "/resume", "/settings", "/stop", "/stop", "/start"):
+    for command in ("/me", "/support", "/pause", "/resume", "/settings", "/stop", "/stop",
+                    "/start"):
         again = " ещё раз" if w.shots[-1].name.startswith(command) else ""
         w.say(c, command, f"{command} до настройки{again}")
     c.tap(texts.START)
@@ -444,7 +445,7 @@ def _cards(w: _Walk) -> Phone:
     ids = {}
     for name, (payload, text, links) in POSTS.items():
         ids[name], payload = _stored(payload, text, links, hours=0.1)
-        asyncio.run(bot.deliver(ids[name], payload, links))
+        helpers.run(bot.deliver(ids[name], payload, links))
         for chat, card, markup in flush():
             if chat == GALINA:
                 w.add(name, "приходит сама", CARD, card, _markup(markup), phone=g)

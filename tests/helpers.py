@@ -6,6 +6,7 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import contextvars
 import heapq
 import itertools
 import json
@@ -470,6 +471,15 @@ def args(text: str):
 TELEGRAM_IN: str | None = None
 
 
+def run(coro):
+    """asyncio.run in a context of its own, with no language set in it: the
+    way the bot runs an update, a delivery or the outbox, each of which says
+    whose language it writes in (texts.use). A check that reads its own words
+    inside texts.use("en") would otherwise lend the bot its language, and a
+    text the bot reads outside one — Russian in production — would pass."""
+    return contextvars.Context().run(asyncio.run, coro)
+
+
 class Phone:
     """One person's chat with the bot, through the real dispatcher.
 
@@ -534,7 +544,7 @@ class Phone:
         # What a handler sends through the module's bot rather than the one
         # the update came with lands here too, and never on the network.
         with patched(bot, "bot", self.bot):
-            asyncio.run(bot.dp.feed_update(self.bot, update))
+            run(bot.dp.feed_update(self.bot, update))
 
     def send(self, text: str, entities: list | None = None) -> list[str]:
         """What the bot answered to it. `entities`: its bold, links and the
@@ -727,7 +737,7 @@ def flush(post=None, *, clock: FakeClock | None = None, rate: float = 25.0, lost
     sender = outbox.Sender(bot._send_row, rate=rate, clock=clock or FakeClock(), lost=lost,
                            settled=bot._settled)
     with patched(bot, "_post", post or anything), patched(bot, "sender", sender):
-        asyncio.run(sender.run(until_empty=True))
+        run(sender.run(until_empty=True))
     return took
 
 
