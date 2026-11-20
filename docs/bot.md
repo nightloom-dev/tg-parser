@@ -294,10 +294,15 @@ transaction, and `delivery/outbox.py` sends them:
   from the send until Telegram's answer is written down, typically a fifth
   of a second — and one cut off in the air is sent again by the next start,
   since Telegram may have taken it. A stop — systemd's SIGTERM on a deploy or
-  a restart, Ctrl+C — is graceful (`__main__.until_stopped`): the sender
-  takes no new row and waits up to `outbox.STOP_GRACE` (10 s) for the
-  requests in the air to come back and be written down, inside the unit's
-  `TimeoutStopSec=30`, so a deploy sends nothing twice. What is still in the
+  a restart, Ctrl+C — is graceful (`__main__.serve`): the bot stops polling
+  at once, so no update is fetched (and confirmed to Telegram) that the end
+  of the process would cut off, and the taps and commands fetched before get
+  `__main__.ANSWER_GRACE` (5 s) to be answered; the sender takes no new row
+  and waits up to `outbox.STOP_GRACE` (10 s) for the requests in the air to
+  come back and be written down; and the bot's session is closed only after
+  both, inside the unit's `TimeoutStopSec=30`, so a deploy sends nothing
+  twice. (aiogram's own stop closed the session at once and cut off the
+  cards in the air, which then went again after the start.) What is still in the
   air after that — Telegram hanging — and everything in the air when the
   process dies outright (a crash, SIGKILL, the machine) is sent again: at
   `SEND_RATE` that is typically two to eight cards, at most `2 × SEND_RATE`

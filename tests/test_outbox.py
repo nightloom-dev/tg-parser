@@ -9,7 +9,9 @@ import dataclasses
 import json
 import os
 import signal
+import time
 from collections import Counter, defaultdict
+from datetime import datetime
 from itertools import pairwise
 
 from aiogram.exceptions import (
@@ -19,7 +21,9 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
     TelegramServerError,
 )
-from aiogram.methods import SendMessage
+from aiogram.client.session.base import BaseSession
+from aiogram.methods import AnswerCallbackQuery, GetMe, GetUpdates, SendMessage
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
 from src.tgparser import __main__ as entry
 from src.tgparser.core import llm, notify, pipeline, store
@@ -370,37 +374,103 @@ def test_a_stop_lets_the_cards_in_the_air_land():
             _clean(*readers)
 
 
+class _BotAPI(BaseSession):
+    """Telegram's Bot API behind the bot's own session, as a deploy meets it.
+    The first getUpdates brings a tap, the rest nothing every 50 ms; a card
+    is taken at once and answered a fifth of a second later, the tap's
+    answer half a second later — unless the session is closed meanwhile,
+    which cuts the request off, as closing aiohttp's does. The fifth card
+    taken sends the process SIGTERM, as systemd does."""
+
+    def __init__(self, readers: list[int]) -> None:
+        super().__init__()
+        self.readers = readers
+        self.took: list[int] = []
+        self.answered: list[int] = []
+        self.replied: list[str] = []
+        self.polled: list[float] = []
+        self.stopped = self.closed = 0.0
+        self.shut = asyncio.Event()
+        self.tap = Update(update_id=1, callback_query=CallbackQuery(
+            id="tap", chat_instance="1", data="zz:stale",
+            from_user=User(id=readers[0], is_bot=False, first_name="Reader")))
+
+    async def close(self) -> None:
+        self.closed = self.closed or time.monotonic()
+        self.shut.set()
+
+    async def stream_content(self, *args, **kwargs):
+        raise NotImplementedError
+
+    async def _cut_off(self, method, seconds: float) -> None:
+        """In the air for `seconds`, unless the session is closed first."""
+        shut = asyncio.ensure_future(self.shut.wait())
+        try:
+            done, _ = await asyncio.wait({shut}, timeout=seconds)
+        finally:
+            shut.cancel()
+        if done:
+            raise TelegramNetworkError(method, "Server disconnected")
+
+    async def make_request(self, bot_, method, timeout=None):
+        if isinstance(method, GetUpdates):
+            self.polled.append(time.monotonic())
+            if len(self.polled) == 1:
+                return [self.tap]
+            await asyncio.sleep(0.05)
+            return []
+        if isinstance(method, GetMe):
+            return User(id=bot_.id, is_bot=True, first_name="Бот", username="test_bot")
+        if isinstance(method, AnswerCallbackQuery):
+            await self._cut_off(method, 0.5)
+            self.replied.append(method.callback_query_id)
+            return True
+        if not isinstance(method, SendMessage) or method.chat_id not in self.readers:
+            return True  # owed by a check before this one
+        self.took.append(method.chat_id)
+        if len(self.took) == 5:
+            self.stopped = time.monotonic()
+            os.kill(os.getpid(), signal.SIGTERM)
+        await self._cut_off(method, 0.2)
+        self.answered.append(method.chat_id)
+        return Message(message_id=len(self.took), date=datetime.now(),
+                       chat=Chat(id=method.chat_id, type="private"))
+
+
 def test_sigterm_stops_the_bot_once_the_cards_in_the_air_landed():
     """What a deploy does to the process: systemd's SIGTERM, here at
-    ourselves, ends the jobs instead of the process, and the outbox's cards
-    in the air — real requests, a fifth of a second each — are written down
-    before it returns."""
+    ourselves, ends the jobs instead of the process. The bot stops polling at
+    once, so no update is fetched and confirmed whose handler would be cut
+    off (R04-002), and a tap fetched before is answered; the outbox's cards in
+    the air — real requests through the bot's own session, a fifth of a
+    second each — are written down before it returns, and the session is
+    closed only then (R04-001)."""
     readers = list(range(720_180, 720_200))
     order_id, payload = _order("сигнал")
-    started: list[int] = []
-    landed: list[int] = []
-
-    async def telegram(chat_id, text, markup):
-        if chat_id not in readers:
-            return 1  # owed by a check before this one
-        started.append(chat_id)
-        if len(started) == 5:
-            os.kill(os.getpid(), signal.SIGTERM)
-        await asyncio.sleep(0.2)
-        landed.append(chat_id)
-        return len(started)
 
     async def forever() -> None:
         await asyncio.Event().wait()
 
-    with card_readers(*readers), patched(bot, "_post", telegram):
+    async def go() -> _BotAPI:
+        api = _BotAPI(readers)
+        with patched(bot.bot, "session", api):
+            sender = outbox.Sender(bot._send_row, rate=25)
+            await entry.serve(sender.run(), forever())
+        return api
+
+    # The menu and the old subscribers' invitation are not this check's.
+    with card_readers(*readers), patched(bot.dp.startup, "handlers", []):
         try:
             asyncio.run(bot.deliver(order_id, payload, ["l"]))
-            sender = outbox.Sender(bot._send_row, rate=25)
-            asyncio.run(entry.until_stopped(sender.run(), forever()))
-            assert started and sorted(landed) == sorted(started), "what was in the air landed"
-            assert store.reach(order_id)["sent"] == len(started) < len(readers), \
+            api = asyncio.run(go())
+            assert api.took and sorted(api.answered) == sorted(api.took), \
+                f"what was in the air landed: took {len(api.took)}, answered {len(api.answered)}"
+            assert store.reach(order_id)["sent"] == len(api.took) < len(readers), \
                 "and is written down; the rest is still owed"
+            assert not [t for t in api.polled if t > api.stopped + 0.02], \
+                "no update is fetched after the stop"
+            assert api.replied == ["tap"], "and the tap fetched before it is answered"
+            assert api.closed, "the session is closed, last"
             assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL, "and the handler is gone"
         finally:
             _clean(*readers)
