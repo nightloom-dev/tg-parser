@@ -37,10 +37,12 @@ and each role in it becomes a post of its own.
 
 import asyncio
 import email
+import email.parser
 import email.policy
 import email.utils
 import html
 import imaplib
+import json
 import logging
 import os
 import re
@@ -124,13 +126,6 @@ class Forum(NamedTuple):
     # Whose accounts post there. One sign-up covers every section of a forum,
     # so a handle is "<site>/<name>", and «Блок» on one section holds in all.
     site: str
-    # Whose DKIM signature vouches for the forum's mail (auth.signed_by): its
-    # own domain, or one under it. Every other header is the sender's to
-    # write, List-Id included. Never a mail provider's domain, whose signature
-    # anyone with an account there gets too. A letter it does not cover is
-    # `unsigned`, counted and journalled: check it against a real letter's
-    # Authentication-Results (scripts/mailprobe.py 5 --all) when that changes.
-    signer: str
     # Post.about: where it was posted, and so what a post there usually is,
     # the way a hiring thread's title goes with an HN comment.
     about: str
@@ -164,7 +159,6 @@ FORUMS = (
         subject=N8N_SUBJECT,
         base="https://community.n8n.io",
         site="n8n",
-        signer="n8n.io",
         about="A new topic in the Jobs category of the n8n Community forum,"
               " where people hire for n8n work and offer it.",
     ),
@@ -176,7 +170,6 @@ FORUMS = (
         subject=MAKE_SUBJECT,
         base="https://community.make.com",
         site="make",
-        signer="make.com",
         about="A new topic in the Hire a Pro / Hire Help category of the Make"
               " Community forum, where people hire for Make work and offer it.",
     ),
@@ -188,7 +181,6 @@ FORUMS = (
         subject=N8N_SUBJECT,
         base="https://community.n8n.io",
         site="n8n",
-        signer="n8n.io",
         about="A new topic in the Questions category of the n8n Community forum,"
               " where people ask how to do things in n8n and mostly want free advice."
               " A word in it looked like money; it is an order only if the author"
@@ -203,7 +195,6 @@ FORUMS = (
         subject=N8N_SUBJECT,
         base="https://community.n8n.io",
         site="n8n",
-        signer="n8n.io",
         about="A new topic in the Help me Build my Workflow category of the n8n"
               " Community forum, where people ask for help with a workflow and"
               " mostly want free advice. A word in it looked like money; it is an"
@@ -211,6 +202,35 @@ FORUMS = (
         paid_only=True,
     ),
 )
+
+# Whose DKIM signature vouches for a forum's mail (auth.signed_by), as
+# "<site>:<domain>" pairs, a site named as often as it has domains: the domain
+# itself or one under it. Every other header is the sender's to write, List-Id
+# included. Both forums are hosted Discourse, which may sign as its host's mail
+# domain rather than the forum's, so this is a setting and not code: a topic
+# letter it does not cover is `unsigned`, never queued, and the admins hear of
+# it once a day with the domains Gmail did see (_unsigned_alert). Never a mail
+# provider's own domain, whose signature anyone with an account there gets too.
+FORUM_DKIM = os.environ.get("MAIL_FORUM_DKIM", "n8n:n8n.io,make:make.com")
+
+
+def _forum_dkim(value: str) -> tuple[dict[str, tuple[str, ...]], list[str]]:
+    """MAIL_FORUM_DKIM read: the domains per site, and every entry that is not
+    a watched site and a domain with a dot in it, for validate() to name."""
+    sites = {forum.site for forum in FORUMS}
+    signers: dict[str, tuple[str, ...]] = {}
+    bad: list[str] = []
+    for entry in filter(None, (part.strip() for part in value.split(","))):
+        site, _, domain = (half.strip() for half in entry.lower().partition(":"))
+        # A dot, or "com" alone would let any .com vouch for a forum.
+        if site not in sites or not auth.DOMAIN.fullmatch(domain) or "." not in domain:
+            bad.append(entry)
+        elif domain not in signers.get(site, ()):
+            signers[site] = (*signers.get(site, ()), domain)
+    return signers, bad
+
+
+SIGNERS, _SIGNERS_BAD = _forum_dkim(FORUM_DKIM)
 
 # What makes a question a request for paid work: an offer to pay, a budget or
 # a sum, a hire. Only opens the door for a paid_only board's topic: the models
@@ -463,11 +483,11 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     A LinkedIn alert first, by its From — cheap, and its verdicts are
     linkedin.parse's, or `li_off` when reading them is switched off. Then the
     forums, whose verdicts are, in the order they are decided: `foreign` (not
-    one of the watched lists), `unsigned` (the forum's DKIM signature is not
-    on it, so none of its headers is believed), `not_a_post` (a digest or
-    forum admin mail),
+    one of the watched lists), `not_a_post` (a digest or forum admin mail),
     `reply` (a post inside an existing topic), `self_promo` (a contractor
-    advertising), `ours` (our own account), `unpaid` (a question board's topic
+    advertising), `ours` (our own account), `unsigned` (a new topic but for
+    the signature: none MAIL_FORUM_DKIM accepts for that forum is on it, so
+    none of its headers is believed), `unpaid` (a question board's topic
     that never mentions pay), `no_topic` (nothing to deduplicate on) and `ok`,
     the only one that carries
     posts: the first post of a topic, or a post per role in a LinkedIn letter,
@@ -499,13 +519,6 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     forum = forum_of(msg)
     if forum is None:
         return "foreign", None, []
-    if not auth.signed_by(msg, forum.signer):
-        # Before anything is read off it: what it says it is, its topic id and
-        # its link are all its sender's words. Queued, it would put a link of
-        # theirs on every matching card, and claim a topic id that the real
-        # topic would then be a repeat of, for good.
-        log.warning("letter for %s without the forum's signature, not read", forum.title)
-        return "unsigned", forum, []
     if reason := first_post(msg):
         return reason, forum, []
 
@@ -517,6 +530,16 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     # empty strings would call every letter our own and drop the lot.
     if sender and sender.strip().lower() == SELF.strip().lower():
         return "ours", forum, []
+    if not auth.signed_by(msg, *SIGNERS.get(forum.site, ())):
+        # Before the body is read or anything is taken off it as fact: what it
+        # says it is, its topic id and its link are all its sender's words.
+        # Queued, it would put a link of theirs on every matching card, and
+        # claim a topic id that the real topic would then be a repeat of, for
+        # good. After the header checks above, which only ever turn a letter
+        # away, so this verdict is a topic lost to its signature alone, which
+        # is what _unsigned_alert tells the admins of.
+        log.warning("letter for %s without the forum's signature, not read", forum.title)
+        return "unsigned", forum, []
     if forum.paid_only and not PAID.search(paid_text(subject, msg)):
         return "unpaid", forum, []
 
@@ -817,6 +840,8 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
         store.bump(feed.source, f"rej:{verdict}")
         if verdict in JOURNALLED:
             await _journal(raw, uid, feed, verdict)
+        if verdict == "unsigned" and isinstance(feed, Forum):
+            await _unsigned_alert(feed, raw)
         return verdict
     queued = 0
     for post in posts:
@@ -865,6 +890,70 @@ JOURNALLED = frozenset({"self_promo", "unpaid", "no_topic", "unsigned",
 # mail_state keys: when the last LinkedIn letter was read, and when reading
 # them was switched on — the silence is counted from the later of the two.
 LI_LAST, LI_SINCE = "li_last", "li_since"
+
+
+# How many different signatures the unsigned tally tells apart before the
+# rest are counted together, and what the two labels that are no domain say.
+UNSIGNED_KINDS = 8
+_NO_LABEL = {"": "подписи нет", "*": "другие подписи"}
+
+
+async def _unsigned_alert(forum: Forum, raw: bytes) -> None:
+    """A topic turned away for its signature alone, told to the admins.
+
+    From here a forgery and a forum signing as a domain MAIL_FORUM_DKIM does
+    not name look the same, and the second is every topic of that forum lost,
+    with only a counter to show for it. So the letters are tallied per forum
+    site by what Gmail saw sign them, and the first one of a day sends the
+    tally since the last alert: once a day per forum, never per letter. The
+    alert names the domains but never offers one as the fix, since a forger
+    can sign as a domain of their own just as well.
+    """
+    domains = await asyncio.to_thread(_signers_of, raw)
+    key = f"unsigned:{forum.site}"
+    today = store.day()
+    try:
+        tally = json.loads(mail_store.state(key) or "{}")
+        seen: dict[str, int] = tally["seen"]
+    except (ValueError, KeyError, TypeError):
+        tally, seen = {"since": today}, {}
+    # Bounded both ways: the signatures on a letter are its sender's to add,
+    # and so is a new domain on every letter.
+    label = ", ".join(domains[:3]) + (", ..." if len(domains) > 3 else "")
+    if label not in seen and len(seen) >= UNSIGNED_KINDS:
+        label = "*"
+    seen[label] = seen.get(label, 0) + 1
+    if tally.get("alerted") == today:
+        mail_store.set_state(key, json.dumps({**tally, "seen": seen}))
+        return
+    # Saved before the alert is sent, so a letter read again after a failure
+    # further on does not send it twice.
+    mail_store.set_state(key, json.dumps({"since": today, "alerted": today, "seen": {}}))
+    shown = "\n".join(
+        f"• {html.escape(label) if label not in ('', '*') else _NO_LABEL[label]}: {count}"
+        for label, count in sorted(seen.items(), key=lambda item: -item[1])
+    )
+    accepted = ", ".join(SIGNERS.get(forum.site, ())) or "ни одного"
+    await notify.alert(
+        f"⚠️ <b>Почта: темы форума {html.escape(forum.site)} не приняты</b> - на письмах"
+        f" нет подписи DKIM, которую разрешает MAIL_FORUM_DKIM ({html.escape(accepted)}).\n"
+        f"Отклонено с {html.escape(str(tally.get('since', today)))}: {sum(seen.values())},"
+        f" последнее в разделе {html.escape(forum.title)}.\n\n"
+        f"Чем подписаны (dkim=pass в Authentication-Results от Gmail):\n{shown}\n\n"
+        "Если форум подписывает письма другим доменом (своим или хостинга Discourse),"
+        f" добавь его в .env: <code>MAIL_FORUM_DKIM=...,{html.escape(forum.site)}:домен</code>"
+        " и перезапусти бота. Сначала сверь с настоящим письмом форума («Показать оригинал»"
+        " в Gmail): подделку подписывают своим доменом так же. Письма - в /mail."
+    )
+
+
+def _signers_of(raw: bytes) -> list[str]:
+    """The domains Gmail saw sign a letter, off its headers alone."""
+    try:
+        msg = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(raw)
+    except Exception:
+        return []
+    return auth.signers(msg)
 
 
 async def _journal(raw: bytes, uid: int, feed: Feed, verdict: str) -> None:
@@ -1036,6 +1125,12 @@ class MailSource:
                 raise SystemExit(f"missing required env var: {name}")
         if POLL < 15:
             raise SystemExit(f"MAIL_POLL {POLL} is too eager for one mailbox")
+        # A forum with no domain would take every letter of its for a forgery.
+        if _SIGNERS_BAD:
+            raise SystemExit(f"MAIL_FORUM_DKIM: not <site>:<domain> of a watched forum: "
+                             f"{', '.join(_SIGNERS_BAD)}")
+        if missing := sorted({forum.site for forum in FORUMS} - set(SIGNERS)):
+            raise SystemExit(f"MAIL_FORUM_DKIM names no domain for {', '.join(missing)}")
 
     def reads(self) -> list[str]:
         # The forums always; LinkedIn's alerts only while they are read, so

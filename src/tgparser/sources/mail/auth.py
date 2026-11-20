@@ -22,7 +22,8 @@ from email.message import EmailMessage
 # The receiving server, whose Authentication-Results is the top one.
 AUTHSERV = "mx.google.com"
 # What a signer has to look like: a plain host name, nothing quoted around it.
-_DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+# A domain named in a setting is held to the same.
+DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
 
 
 def _results(header: str) -> list[list[str]] | None:
@@ -82,21 +83,23 @@ def _signer(word: str) -> str:
     for prop in ("header.d=", "header.i="):
         if word.startswith(prop):
             value = word[len(prop):].rpartition("@")[2]
-            return value if _DOMAIN.fullmatch(value) else ""
+            return value if DOMAIN.fullmatch(value) else ""
     return ""
 
 
-def signed_by(msg: EmailMessage, domain: str) -> bool:
-    """Whether Gmail found a valid DKIM signature by `domain`, or by a domain
-    under it, on this letter."""
+def signers(msg: EmailMessage) -> list[str]:
+    """Every domain Gmail found a valid DKIM signature by on this letter, in
+    the order it lists them, each once. Empty when there is none, and when the
+    top Authentication-Results is not Gmail's or cannot be read."""
     try:
         found = msg.get_all("Authentication-Results") or []
         top = str(found[0]).lower() if found else ""
     except (LookupError, UnicodeError, ValueError):
-        return False
+        return []
     results = _results(top)
     if not results or results[0][:1] != [AUTHSERV]:
-        return False
+        return []
+    domains: list[str] = []
     for words in results[1:]:
         if not words or not words[0].startswith("dkim="):
             # Gmail's dkim results come first; arc, spf and dmarc after them
@@ -105,7 +108,13 @@ def signed_by(msg: EmailMessage, domain: str) -> bool:
         if words[0] != "dkim=pass":
             continue
         for word in words[1:]:
-            signer = _signer(word)
-            if signer == domain or signer.endswith("." + domain):
-                return True
-    return False
+            if (signer := _signer(word)) and signer not in domains:
+                domains.append(signer)
+    return domains
+
+
+def signed_by(msg: EmailMessage, *domains: str) -> bool:
+    """Whether Gmail found a valid DKIM signature by one of `domains`, or by a
+    domain under one of them, on this letter."""
+    return any(signer == domain or signer.endswith("." + domain)
+               for signer in signers(msg) for domain in domains)

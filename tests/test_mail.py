@@ -5,6 +5,7 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import json
 import re
 import sqlite3
 import time
@@ -124,7 +125,14 @@ def test_mail_believes_a_forum_letter_only_when_the_forum_signed_it():
     before = store.stats_between(today, today).get(source, {}).get("rej:unsigned", 0)
     forged = letter(x_discourse_topic_id="100000", authentication_results=None,
                     list_archive="<https://phish.example/t/apply/100000>")
-    assert asyncio.run(handle(forged)) == ("unsigned", []), "nothing of it reaches the queue"
+    alerts = []
+
+    async def alert(text):
+        alerts.append(text)
+
+    with patched(notify, "alert", alert):
+        assert asyncio.run(handle(forged)) == ("unsigned", []), "nothing of it reaches the queue"
+    assert all("phish.example" not in text for text in alerts), "nor its link, the admins' alert"
     assert mail_store.unseen(f"{source}:100000"), "and it claims no topic"
     assert store.stats_between(today, today)[source]["rej:unsigned"] == before + 1
     row = journalled(source, "100000")
@@ -134,6 +142,93 @@ def test_mail_believes_a_forum_letter_only_when_the_forum_signed_it():
     verdict, [real] = asyncio.run(handle(letter(x_discourse_topic_id="100000")))
     assert verdict == "queued" and real.external_id == "100000", \
         "the real topic with that id is still new"
+
+
+def test_mail_forum_signing_domains_are_a_setting():
+    """A hosted forum may sign as its host's mail domain rather than its own.
+    Which domains vouch for a forum is MAIL_FORUM_DKIM, `<site>:<domain>` a
+    pair, so a wrong guess is put right without a release; and a value that
+    leaves a forum without one, or is not such pairs, stops the start."""
+    signed = "mx.google.com; dkim=pass header.i=@{} header.s=s1 header.b=abc"
+    signers, bad = mail._forum_dkim("n8n:n8n.io, n8n:Discoursemail.com,make:make.com")
+    assert (signers, bad) == ({"n8n": ("n8n.io", "discoursemail.com"), "make": ("make.com",)}, [])
+    with patched(mail, "SIGNERS", signers):
+        assert mail.examine(letter(authentication_results=signed.format("discoursemail.com")))[0] == "ok"
+        assert mail.examine(letter(authentication_results=signed.format("community.n8n.io")))[0] == "ok"
+    with patched(mail, "SIGNERS", {"n8n": ("discoursemail.com",), "make": ("make.com",)}):
+        assert mail.examine(letter())[0] == "unsigned", "a domain left out is not believed"
+
+    assert mail._forum_dkim(mail.FORUM_DKIM) == ({"n8n": ("n8n.io",), "make": ("make.com",)}, []), \
+        "today's pins are the default"
+    with patched(mail, "USER", "inbox@example.com"), patched(mail, "PASSWORD", "app-password"):
+        mail.MailSource().validate()
+        for value, why in (("n8n:n8n.io", "make"), ("n8n:n8n.io,make:make.com,skool:skool.com", "skool"),
+                           ("n8n:n8n.io,make", "make"), ("n8n:n8n.io,make:<b>", "<b>"),
+                           ("n8n:io,make:make.com", "n8n:io")):
+            with patched(mail, "SIGNERS", mail._forum_dkim(value)[0]), \
+                    patched(mail, "_SIGNERS_BAD", mail._forum_dkim(value)[1]):
+                try:
+                    mail.MailSource().validate()
+                except SystemExit as exc:
+                    assert "MAIL_FORUM_DKIM" in str(exc) and why in str(exc), (value, str(exc))
+                else:
+                    raise AssertionError(f"{value!r} must stop the start")
+
+
+def test_mail_turned_away_topics_reach_the_admins_once_a_day_per_forum():
+    """A topic turned away for its signature alone is forged, or signed by a
+    domain MAIL_FORUM_DKIM does not name, and from here the two look the same.
+    The second is the forum gone dark, so the admins hear of it: once a day per
+    forum, with how many, what Gmail saw sign them and what to change."""
+    alerts = []
+
+    async def alert(text):
+        alerts.append(text)
+
+    signed = "mx.google.com; dkim=pass header.i=@{} header.s=s1 header.b=abc"
+    for site in {forum.site for forum in mail.FORUMS}:
+        mail_store.set_state(f"unsigned:{site}", "")
+    sent = []
+
+    def handle(raw):
+        return asyncio.run(mail._handle(raw, 0, collecting(sent)))
+
+    with patched(notify, "alert", alert):
+        assert handle(letter(x_discourse_topic_id="61001",
+                             authentication_results=signed.format("discoursemail.com"))) == "unsigned"
+        assert len(alerts) == 1
+        assert "n8n · Jobs" in alerts[0] and "discoursemail.com: 1" in alerts[0], alerts[0]
+        assert "MAIL_FORUM_DKIM" in alerts[0] and "n8n:" in alerts[0], "and what to change"
+        assert "—" not in alerts[0]
+
+        assert handle(letter(x_discourse_topic_id="61002", authentication_results=None)) == "unsigned"
+        assert handle(letter(x_discourse_topic_id="61004", authentication_results=None,
+                             list_id="n8n Community | Questions <questions.community.n8n.io>",
+                             x_discourse_category="Questions")) == "unsigned"
+        assert handle(letter(in_reply_to="<topic/61001@community.n8n.io>",
+                             authentication_results=None)) == "reply"
+        assert len(alerts) == 1, "once a day for a forum, any of its sections, and a reply is no topic"
+
+        handle(letter(x_discourse_topic_id="61003", authentication_results=None,
+                      list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>"))
+        assert len(alerts) == 2 and "Make · Hire a Pro" in alerts[1]
+        assert "подписи нет: 1" in alerts[1], "a letter with no signature says so"
+
+    # The next day, as the tally sees it: today's alert is yesterday's.
+    tally = json.loads(mail_store.state("unsigned:n8n"))
+    yesterday = store.day(-1)
+    mail_store.set_state("unsigned:n8n", json.dumps({**tally, "since": yesterday, "alerted": yesterday}))
+    with patched(notify, "alert", alert):
+        handle(letter(x_discourse_topic_id="61005",
+                      authentication_results=signed.format("discoursemail.com")))
+        assert len(alerts) == 3, "and again the next day"
+        assert f"с {yesterday}: 3" in alerts[2], f"what came after the last alert counts too: {alerts[2]}"
+        assert "подписи нет: 2" in alerts[2] and "discoursemail.com: 1" in alerts[2], alerts[2]
+
+    assert sent == [], "an alert, and still nothing queued"
+    assert all(mail_store.unseen(f"mail:{key}") for key in
+               ("n8n:61001", "n8n:61002", "n8n-questions:61004", "make:61003", "n8n:61005")), \
+        "and nothing claimed"
 
 
 def test_mail_card_link_is_always_on_the_forums_own_site():

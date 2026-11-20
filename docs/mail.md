@@ -31,13 +31,37 @@ A letter goes to the models when all of this holds:
 
 | Check | Why |
 |---|---|
-| the top `Authentication-Results` is Gmail's and has `dkim=pass` for the forum's own domain (`n8n.io`, `make.com`, or one under it) | every other header is the sender's to write, `List-ID` and the forum's own included: without it anyone who can mail the box puts a link of their choosing on every matching card, and pre-claims a real topic's id for good. Read as the LinkedIn check is (`sources/mail/auth.py`). A letter without it is `unsigned`: nothing claimed, counted and journalled, a `WARNING` in the log. The domain is pinned per `Forum` (`signer`): confirm it against a real letter's header with `mailprobe.py 5 --all`, since a forum that starts signing as someone else turns every topic into `unsigned` |
-| `X-Discourse-Post-Id` present, no `In-Reply-To` | the first post of a topic; replies carry the reference, digests carry no post id |
 | `List-ID` names a watched section | `jobs.community.n8n.io`, `hire-help.hire-a-pro.community.make.com`, `questions.community.n8n.io` or `help-me-build-my-workflow.community.n8n.io`, with `X-Discourse-Category` as the fallback when the forum's host is in `Message-Id` or `List-Archive` |
+| `X-Discourse-Post-Id` present, no `In-Reply-To` | the first post of a topic; replies carry the reference, digests carry no post id |
 | subject is not an advert | `[for hire]`, `[offer]`, `for hire`, `hire me` — contractors selling themselves, not clients buying |
 | `X-Discourse-Sender` is not us | `MAIL_SELF`, default `nightloom` |
+| the top `Authentication-Results` is Gmail's and has `dkim=pass` for a domain `MAIL_FORUM_DKIM` accepts for that forum, or one under it | every other header is the sender's to write, `List-ID` and the forum's own included: without it anyone who can mail the box puts a link of their choosing on every matching card, and pre-claims a real topic's id for good. Read as the LinkedIn check is (`sources/mail/auth.py`), before the body. A letter without it is `unsigned`: nothing claimed or queued, counted and journalled, a `WARNING` in the log, and an alert to the admins (below) |
 | a question board's topic talks money | n8n `Questions` and `Help me Build my Workflow` only: an offer to pay, a budget or a sum, a hire, a freelancer (`PAID`). Most topics there are people after free advice; the rest are `unpaid`, counted and journalled |
 | `X-Discourse-Topic-Id` is new | claimed in `mail_seen`, which `prune_seen` never touches. The key names the feed too (`mail:n8n:4120`): topic ids are per forum and the boards are in the same range, so a bare id would let one board silence the other |
+
+Which domains vouch for a forum is a setting, `MAIL_FORUM_DKIM`: `<site>:<domain>`
+pairs, comma-separated, a site named once per domain it may sign as. The
+default is `n8n:n8n.io,make:make.com`, the forums' own domains, and unconfirmed:
+both are hosted Discourse, which may sign as its host's mail domain instead.
+`mailprobe.py 5 --all` shows a real letter's `Authentication-Results`. A value
+that is not such pairs, names a site that is not watched, a domain without a
+dot, or leaves a forum without a domain stops the start. Never a mail
+provider's own domain (`gmail.com`, a bulk sender's): anyone with an account
+there gets that signature too.
+
+A wrong value turns every topic of that forum into `unsigned`, so `unsigned`
+is decided only after every header check that turns a letter away for good
+(`not_a_post`, `reply`, `self_promo`, `ours`): it is a topic lost to its
+signature alone. Each one is tallied per forum (`n8n`, `make`, across its
+sections) in `mail_state` under `unsigned:<site>`, by the `dkim=pass` domains
+Gmail's own `Authentication-Results` shows on it, and the first of a day sends
+the admins the tally since the last such alert: how many, signed by what or
+not at all, the section of the last one, and the `MAIL_FORUM_DKIM` entry to add.
+Once a day per forum, never per letter. The alert names domains but never
+offers one as the fix: a forger signs with a domain of their own just as
+well, so a domain is added only after it is checked against a letter that is
+the forum's beyond doubt. The tally keeps eight signatures apart and counts
+the rest together, since what signs a letter is its sender's to choose.
 
 The subject's shape (`n8n Community: <title>`, `📣 <title> — Make Community`,
 or Discourse's bracketed `[n8n Community] [Jobs] <title>`) is used to lift the
@@ -113,7 +137,8 @@ restart. Only the first 64 KB of a letter's text are read (`BODY_MAX`; the
 stages read the first few thousand characters of a post), a `WARNING` says
 when a letter was longer, and the letter is read in a thread, so a slow one
 holds up the mailbox and nothing else. A LinkedIn letter's signature is checked
-before its body is read, and a forum letter's before anything but the List-Id.
+before its body is read, and a forum letter's before its body too, after
+only the headers that can turn it away.
 
 Memory is bounded the same way. Every letter in the folder is fetched, not
 only the forums' and LinkedIn's, and a cycle holds its batch (`MAIL_BATCH`, 50)
