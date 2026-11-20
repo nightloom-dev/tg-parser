@@ -40,7 +40,7 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
 - **Where:** `src/tgparser/delivery/billing.py:132-137` (`_status`), `:91-111` (`_call` error paths), `:292-306` (`_check_payment`: stub expiry, "never made"); `tests/test_billing.py:81` (`test_the_provider_s_answers_settle_close_or_tell_the_admins`)
 - **Category:** tests
 - **What:** Settling a payment depends on `_status` turning Heleket's `/payment/info` answer into a `payment_status`, by invoice uuid or, after a restart, by order id. No check runs that code: the settlement check replaces `billing._status` with a fake that answers `"paid_over"` whenever `row["invoice"] is None`, so its assertion "the one found by its order id too" passes without the order-id request ever being built. Coverage confirms `_status` (136-137), `_call`'s non-JSON / non-200 branches (106-110), the stub invoice's expiry after `GIVE_UP` (295-297) and the "never made" close (306) are never executed. `docs/billing.md` says how Heleket's answers are read "is from its public docs and has not been run against it yet".
-- **Scenario:** if `/payment/info` answers in any shape other than the one assumed (field name, nesting, a `state` other than 0 for a known-but-unpaid invoice), every paid invoice stays `open`, is retried every 30 s for two days, then closed `failed` with an admin alert: the first paying users pay and get no plan for up to 48 h, and each one is sorted out by hand with `/plan`.
+- **Scenario:** if `/payment/info` answers with the status under another name or deeper in `result`, `_status` reads `""`: every paid invoice stays `open`, is read every 30 s for two days, then closed `failed` with an admin alert — the first paying users pay and get no plan for up to 48 h, each sorted out by hand with `/plan`. If the call itself is refused (a signature the info endpoint checks differently, a `state` other than 0), it is R10-001: open for ever, nobody told.
 - **Evidence:** `cov_report.txt`: `billing.py 86%`, missing `106-107, 110, 136-137, ..., 295-297, 306`. The fake: `async def status(row): if row["invoice"] is None: return "paid_over"` (test_billing.py:89-94).
 - **Fix:** a contract check that feeds a recorded Heleket `/payment/info` body (paid, paid_over, cancel, wrong_amount, an unknown order id) through the real `_call` → `_status` → `check` with the fake `ClientSession` the signing check already has, asserting the request body (`uuid` vs `order_id`); checks for the stub's expiry and "never made". Before launch: one real invoice of the smallest sum end to end (create, pay, settle, plan extended), and record that answer as the fixture. Effort: S (checks) + S (live run).
 - **Confidence:** high (the gap); the defect itself is plausible — a real `/payment/info` answer would confirm or clear it.
@@ -51,7 +51,7 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
 - **What:** `__main__` is 54% covered: `until_stopped` is tested, `_wire` and `main` never run. Every check wires `notify.deliver`/`alert` by hand. A mistake in `_wire` or `main` (a renamed hook, a new `delivery.*` hook not wired, a loop added with a typo) passes the gate.
 - **Scenario:** such a commit is pushed to `main` → `deploy.sh` runs a green self-check → `systemctl restart` stops the working bot → the new process dies at startup → the script's 3-second probe turns the run red, but the old process is already gone and `Restart=always` loops; the feed and billing are down until someone pushes a fix. An unwired hook that does not crash (`delivery.source_reads`, `recent_letters`, `add_source`) is silent: a command stops working.
 - **Evidence:** `cov_report.txt`: `__main__.py 54%`, missing `25-52, 100-121`.
-- **Fix:** a check that calls `_wire` with two fake sources (one with `letters`, `add`, `drop`) and asserts every hook it is meant to set is set and callable; and one that runs `main()` with `until_stopped` patched to return, so validation, `registry.load`, `connect` and the wiring are executed. Effort: S.
+- **Fix:** a check that calls `_wire` with two fake sources (one with `letters`, `add`, `drop`) and asserts every hook it is meant to set is set and callable; and one that runs `main()` with `until_stopped` patched to return, so validation, `registry.load`, `connect` and the wiring are executed. For the deploy (R08): a `--check` mode that runs `main()`'s validation, `registry.load`, each source's `validate()` and `_wire` against the real `.env` — not `store.connect()`, whose migrations must not run beside the live process — and starts nothing, called by `deploy.sh` before `systemctl restart`, so a bad `.env` or a startup error never stops the running bot. Effort: S.
 - **Confidence:** high
 
 ### R10-004 [P2] `replay.db` is a tracked file, and the default output of `scripts/replay.py`: a replay writes real posts into it
@@ -106,6 +106,7 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
   - `src/tgparser/delivery/CLAUDE.md:82`: "their own «Отписал» (`store.marks`)" — there is no `store.marks`; it is `store.mark` / `store.marked` (and the `marks` table).
   - Admin copy in `delivery/telegram.py:2574-2589` (`cmd_add`): "Reddit отвечает не чаще раза в минуту" and "Сабреддиты проверяются раз в ~75с, так что их пачка займёт часы" — stale since Reddit is read from Arctic Shift: a check is one archive request, references go `ADD_GAP` (5 s) apart, and a 422 is retried after 30 s (reddit.md "/add checks…"; the code's own comment at :2503-2507 says so).
   - `pyproject.toml`: aiohttp is "named here because the Reddit source fetches its feed with it directly" — it is used by billing, HN, the boards and Arctic Shift.
+  - `docs/stats.md:18` links `pipeline.md#the-strict-gate`; the section is now "The two gates" (`#the-two-gates`). The only broken link or anchor among all relative links in the repo's Markdown, and none of the `docs/…md#…` references in code, `.env.example` or the CLAUDE.md files is broken.
 - **Category:** docs
 - **Fix:** the lines above. Effort: S.
 - **Confidence:** high
@@ -155,7 +156,9 @@ behaviour, its own commit, the gate green before and after; the names are what
 the code already calls these parts):
 1. `delivery/telegram.py` → `delivery/cards.py` (`render`, `_card`, `_clip`,
    `_quote`, the tiers' banners: lines 219-~1100, pure functions, no state —
-   the easiest and most valuable cut, since it is what the users see);
+   the easiest and most valuable cut, since it is what the users see: lines
+   219-1563 touch no bot, dispatcher or `ADMINS`, and of the hooks only
+   `source_titles`, twice — pass it in);
    `delivery/stats_view.py` (`render_stats`, `render_product`,
    `render_platform_stats`, `render_days`, `/stats`, the recap: ~1100-1563
    and 2096-2149); `delivery/send.py` (`deliver`, `_queue`, `_readers`,
@@ -212,6 +215,7 @@ the code already calls these parts):
   checks and duplicate names; `tests/__init__.py` refuses a database other than
   `:memory:`.
 - **Static checks**: see R10-010 — no real defect.
+- **No network**: the whole self-check passes in a network namespace with no interface (`unshare -rn`), 29 s: no check reaches a real host.
 - **Settings**: every setting the code reads (59 names, plus the dynamic
   `<PROVIDER>_BASE_URL/_API_KEY/_TIMEOUT` and `WEB3CAREER_TOKEN`) is in
   `.env.example`; the four in `.env.example` the grep did not see are those

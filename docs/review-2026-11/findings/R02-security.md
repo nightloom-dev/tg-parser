@@ -42,7 +42,7 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
 
 ### R02-002 [P1] One crafted letter freezes the whole bot for minutes to hours, and again after every restart
 - **Where:** `src/tgparser/sources/mail/adapter.py:241-247` (`_FOOTER`, `_TRAILING_RULE`, `_SCRIPTS`, `_TAGS_HTML`), `:318` (`body_text`), `:337` (`strip_footer`), `:645-654` (`_handle` calls `examine` on the event loop), `:410` (a "LinkedIn" letter's `body_text` runs before its signature is checked)
-- **Category:** security / reliability
+- **Category:** security
 - **What:** The regexes that clean a letter are quadratic on hostile input: `^\s*\[?Visit Topic` (MULTILINE) and the three other footer marks rescan all following whitespace from every line start, `(?:\n\s*-{3,}[ \t]*)+\Z` the same, and `<[^>]+>` / `<(script|style)\b.*?</\1>` rescan to the end from every `<`. `examine()` is called synchronously inside the async `_handle`, so the whole process — Telegram polling, every command, the outbox, every source — stops while it runs. The cursor moves only after the letter is handled, so a restart reads the same letter and freezes again. Nothing caps a letter's size (`BODY.PEEK[]`, Gmail takes ~25 MB).
 - **Scenario:** a letter with `From: <LinkedIn's alert sender>` and an HTML-only body of `<<<<…` (no DKIM needed: `body_text` runs before `linkedin.parse` refuses it), or a forum-looking letter (R02-001) whose body is blank lines. Measured below; the growth is ×4 per doubling, so 2 MB is ~45 min and 10 MB ~18 h of a dead bot. systemd has no watchdog, so it does not even restart.
 - **Evidence:** reproduced, `<scratch>/r5_mail_dos.py` (`examine` end to end):
@@ -67,7 +67,7 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
 
 ### R02-004 [P2] The bot runs as root with no sandboxing, and nothing sets the modes of `.env` or the database
 - **Where:** `deploy/tgparser.service.in` (no `User=`, no hardening), `scripts/deploy.sh`, `docs/operations.md#deployment`, `README.md:92` (`cp .env.example .env`)
-- **Category:** security / ops
+- **Category:** security
 - **What:** A system unit without `User=` runs as root, so the process that parses strangers' posts, letters, feeds and LLM output, and runs `uv run` from a checkout the deploy user owns, is root. No `NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `PrivateTmp`, `UMask`, `ReadWritePaths`. `.env` (bot token, `TG_SESSION` — a full login to the reading account —, `MAIL_PASS`, `HELEKET_KEY`, LLM keys) is created by `cp` with the default umask (0644, world-readable), and the database root creates (users, usernames, payments) is 0644 too; neither the script nor the doc says to `chmod 600`. `ExecStart` is the deploy user's `~/.local/bin/uv`, so the deploy user, or anything that can write in their home or the checkout, runs code as root at the next restart (the doc already notes NOPASSWD `install` is root-equivalent).
 - **Scenario:** any code execution through a parser bug (see R02-006's advisories) is root on the VPS; any other local account or compromised service on the box reads `.env` and takes over the bot and the Telegram reading account.
 - **Fix:** a dedicated system user (`User=tgparser`, `Group=tgparser`) owning only the database directory; `UMask=0077`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths=<db dir>`, `ProtectHome=read-only` (or move the checkout to `/opt`), `PrivateTmp=yes`; `chmod 600 .env` in `deploy.sh` (refuse to start when it is group/world-readable); `uv` installed system-wide or pinned by absolute root-owned path. Effort: S–M. (R08 owns the unit; noted here for the security reason.)
@@ -79,7 +79,7 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
 - **What:** `cb_pitch` takes the order id from the callback data, marks it and redraws the tapped message as that order's card, without checking that the message is a delivery of that order to this user. `cb_take` has exactly that check, with the comment "a button that names another order would redraw the message as that one"; `cb_pitch` does not. Order ids are small sequential integers.
 - **Scenario:** if a client can send callback data that is not on the message's keyboard (MTProto `messages.getBotCallbackAnswer` takes the data as bytes), a free user — or someone who only pressed /start — sends `pitch:1:1`, `pitch:2:1`, … on any bot message in their DM and reads every order in the database as it arrives: no two-hour delay, no three a day (the paid plans' whole difference), plus the doubtful (tier b) and nobody's cards, and each tap adds a «pitched» to `/stats`.
 - **Evidence:** reproduced at the bot, `<scratch>/r1_pitch.py` (real dispatcher via `helpers.Phone`): a free user with no delivery of the order presses `pitch:1:1` on their welcome screen → `edited message ids: [101]`, the screen now reads `<b>Заказ, который до тебя не дошёл</b> …` with «🔗 Открыть пост» to the post, and `store.marked` is True.
-- **Fix:** the same guard as `cb_take`: `any(d["chat_id"] == chat and d["message_id"] == message_id for d in store.list_deliveries(order_id))`, else `texts.STALE` (an admin's `/last` copies are deliveries too? if not, allow admins). Effort: S.
+- **Fix:** the same guard as `cb_take`: `any(d["chat_id"] == chat and d["message_id"] == message_id for d in store.list_deliveries(order_id))`, else `texts.STALE`; let admins through, since `/last` sends them cards through `_send` without a delivery row (`telegram.py:3120`). Effort: S.
 - **Confidence:** reproduced on the bot's side; whether Telegram's servers pass data that no button on the message carries is not confirmed (no public doc says either way). A Telethon `GetBotCallbackAnswerRequest(peer, msg_id, data=b"pitch:1:1")` against a test bot settles it; if it passes, this is P1 (access without payment).
 
 ### R02-006 [P2] Locked dependencies with published advisories: aiohttp 3.14.3 (17), certifi 2026.7.22 (compromised CA), multidict, pyasn1
@@ -100,14 +100,14 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
 
 ### R02-008 [P3] Admin commands answer in whatever chat they are typed in, user data included
 - **Where:** `src/tgparser/delivery/telegram.py:210` (`_admin_only`), `/users`, `/user`, `/plan`, `/logs`, `/last`, `/stats`
-- **Category:** security / privacy
+- **Category:** security
 - **What:** `_admin_only` checks who typed, not where. An admin who types `/user @x` or `/users` in a Team group (or any group the bot is in) has the user list — names, usernames, ids, plans, payments — posted to all its members. Admin commands are published only in admins' own chats, but typing works anywhere.
 - **Fix:** answer admin commands only in a private chat (say so in a group). Effort: S.
 - **Confidence:** high.
 
 ### R02-009 [P3] Board feeds: entity expansion just under expat's limit, and quadratic HTML regexes, on the event loop
 - **Where:** `src/tgparser/sources/boards/feeds.py:373` (`ET.fromstring`), `:132` (`_ITEM`), `:170` (`_REMOTEOK_TAG`); `src/tgparser/sources/hn/adapter.py:72-74` (`_LINK`, `_TAG`)
-- **Category:** security / reliability
+- **Category:** security
 - **What:** Expat refuses external entities and billion-laughs (checked), but an internal entity expanded at ~40× (under its 100× amplification limit) through an 8 MB feed (`MAX_BYTES`) parses: ~1 GB of memory and 21 s on the event loop. `describe`'s `<li\b[^>]*>` and HN's `<[^>]*>`/`<a\s[^>]*?href…>.*?</a>` are quadratic on runs of unclosed tags (feeds `describe` 1.9 s at 80 KB, HN `_TAG` 3.6 s at 80 KB).
 - **Scenario:** needs a hostile or compromised board host (HTTPS), or an HN comment far longer than HN normally allows; impact is a stall or an OOM restart loop on each poll.
 - **Evidence:** reproduced, `<scratch>/r6_xml.py`: billion laughs → refused; external entity → refused; `quadratic blowup (7 MB): 1 listing(s) in 21.49s, maxrss 1013 MB`. `<scratch>/r4b.py` for the regex timings.
@@ -116,14 +116,14 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
 
 ### R02-010 [P3] `replay.db` is tracked in git and is the default scratch database of `scripts/replay.py`
 - **Where:** `replay.db` (tracked since 682f60f, empty schema), `scripts/replay.py:41`, `.gitignore`
-- **Category:** security / privacy
+- **Category:** security
 - **What:** The tracked file is empty today (checked: no rows, no residual strings beyond the schema), but `replay.py` writes real captured posts and authors into it by default, and it is not in `.gitignore`, so the next `git commit -a` after a replay publishes chat content into the history.
 - **Fix:** `git rm --cached replay.db`, add `replay.db*` to `.gitignore`. Effort: S.
 - **Confidence:** high.
 
 ### R02-011 [P3] CI hardening: third-party actions by tag, default token permissions, journal lines in the Actions log
 - **Where:** `.github/workflows/test.yml` (`actions/checkout@v4`, `astral-sh/setup-uv@v6`, no `permissions:`), `scripts/deploy.sh` (failure path prints `journalctl -n 30`)
-- **Category:** security / ops
+- **Category:** security
 - **What:** `test.yml` runs two third-party actions pinned by moving tags with whatever default `GITHUB_TOKEN` scope the repo has; a hijacked tag with a write token could push to `main`, and a push to `main` is a deploy. On a failed start the last 30 journal lines (user ids, order titles, exception text) go into the Actions log. `deploy.yml` itself is good: no third-party action, host key pinned, forced command with `restrict`.
 - **Fix:** `permissions: contents: read` at the top of both workflows; pin actions by commit SHA; trim or filter the journal tail. Effort: S.
 - **Confidence:** high.
