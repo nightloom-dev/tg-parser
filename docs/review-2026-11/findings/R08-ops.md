@@ -105,7 +105,7 @@ Repros live in
 ### R08-008 [P2] `uv run` without `--frozen` in the unit, the deploy and CI: a lock that disagrees with `pyproject.toml` is re-resolved at start — as root, from PyPI — and the self-check tests the re-resolved set, not the lock
 - **Where:** `deploy/tgparser.service.in` (`ExecStart=@UV@ run python -m src.tgparser`), `scripts/deploy.sh:43` (`uv run python test_pipeline.py`), `.github/workflows/test.yml` (`uv run python test_pipeline.py`)
 - **Category:** ops
-- **What:** `uv sync --frozen` installs from the lock without checking it, but plain `uv run` checks the lock against `pyproject.toml` and re-locks and re-syncs when they differ. So a commit that edits a dependency in `pyproject.toml` without `uv lock`: CI and the VPS self-check silently resolve a new set (newest versions that day); the service's `uv run` at start does it again as root — rewriting `uv.lock` in the checkout (the next `git pull --ff-only` then refuses if upstream touches `uv.lock`) — and if PyPI is unreachable at that moment, the start fails and loops.
+- **What:** `uv sync --frozen` installs from the lock without checking it, but plain `uv run` checks the lock against `pyproject.toml` and re-locks and re-syncs when they differ. So a commit that edits a dependency in `pyproject.toml` without `uv lock`: CI and the VPS self-check silently resolve a new set (newest versions that day) and the VPS's run rewrites `uv.lock` in the checkout, so the next `git pull --ff-only` refuses once upstream touches `uv.lock`; the service's `uv run` checks again at every start, as root, and when the lock is stale and PyPI unreachable at that moment, the start fails and loops.
 - **Evidence:** in a scratch copy of `pyproject.toml` + `uv.lock` with one constraint loosened (`openai>=3.3.1` → `>=3.3.0`), `uv run --offline python -c 'print("ran")'` does not run the command; it re-resolves and fails: `Because aiogram was not found in the cache ... your project's requirements are unsatisfiable. hint: Packages were unavailable because the network was disabled.` The current lock is consistent (`uv lock --check` passes).
 - **Fix:** `ExecStart=@UV@ run --frozen --no-sync python -m src.tgparser` (or `@WORKDIR@/.venv/bin/python -m src.tgparser`, which also drops uv from the signal path); `uv sync --locked` in `deploy.sh` and in CI so a stale lock fails loudly; `uv run --frozen` for the self-check. Effort: S.
 - **Confidence:** reproduced (uv's behaviour); high (where it applies)
@@ -172,7 +172,15 @@ Repros live in
 - **Fix:** In `test_pipeline.py`, drop every variable `.env.example` names (parse it) or start from a clean environment (`HELEKET_*`, `DRY_RUN`, `SOURCES`, `MAIL_*`, `*_TOKEN` at least) before setting the fakes. Effort: S.
 - **Confidence:** reproduced
 
-### R08-017 [P3] CI actions are pinned to tags; the workflows declare no token permissions
+### R08-017 [P3] `.env` means one thing to systemd and another to the `set -a && . ./.env` every doc tells operators to run
+- **Where:** `.env.example:66` (`REDDIT_USER_AGENT=tg-parser/0.1 (+https://…)`), `:75` (`HN_THREADS=hiring freelancer`), `:92` (`BOARDS=remoteok hashtagweb3 …`), the commented multi-word `MODEL_*` chains; README:99, `docs/mail.md:105,251`, `docs/hn.md:94`, `docs/boards.md:153`, the docstrings of `scripts/llmprobe.py`, `mailprobe.py`, `dump_all.py`
+- **Category:** ops / docs
+- **What:** systemd's `EnvironmentFile` keeps an unquoted value's inner spaces and takes `(` literally; bash does neither. Sourced, a `.env` copied from the example stops at line 66 with a syntax error; with that line gone or edited, `HN_THREADS=hiring freelancer` sets nothing and tries to run a command `freelancer`, and a `MODEL_CHEAP=nim:… openrouter:… openrouter:…` chain is dropped the same way, so the command falls back to the default `gpt-4o-mini` on `LLM_BASE_URL`. `llmprobe.py` then probes chains the bot does not run, `replay.py`/`dump_all.py` read other sources than production, and the README's way to run the bot by hand runs a different configuration from the service.
+- **Evidence:** `env -i PATH=$PATH bash -c 'set -a && . ./env.sample && …'` on a copy of `.env.example`: `./env.sample: line 66: syntax error near unexpected token '('`.
+- **Fix:** Quote every value with a space or a parenthesis in `.env.example` and say so at its top (`"…"` reads the same to systemd, bash and `uv run --env-file`; checked for bash and uv). Note that `uv run --env-file .env` is no escape on its own: it rejects the unquoted line with a warning and loads **nothing** from the file. Effort: S.
+- **Confidence:** reproduced (bash); high (systemd's reading)
+
+### R08-018 [P3] CI actions are pinned to tags; the workflows declare no token permissions
 - **Where:** `.github/workflows/test.yml` (`actions/checkout@v4`, `astral-sh/setup-uv@v6`), both workflows (no `permissions:`)
 - **Category:** security (supply chain)
 - **What:** A moved tag runs new code in CI. CI holds no secrets and `deploy.yml` uses no third-party action, so the blast radius is the repo token's default permissions.

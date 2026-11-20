@@ -23,7 +23,7 @@ misspells an enumerated value, real recall/precision) — needs a key and
 - **Where:** `src/tgparser/core/llm.py:1162` (`_reason`), `:1169` (`_lets_through`), `:1179` (`_verdict`), `:1232` (`parse`); `core/pipeline.py:143` (`stage_2_outcome`)
 - **Category:** correctness
 - **What:** `parse` keeps `reject` only when it is literally one of `REJECT_REASONS`; anything else — `"Self_promo"`, `"self-promo"`, `"self promo"`, `" ad"`, `"no_task (bait)"`, `["self_promo"]`, `"spam"` — is rewritten to `None`, i.e. "no reason", and `_verdict` does not object to an unknown non-null reason. The post then goes on as an offer of work with no reason, and the verbatim quote (which a self-promo or an ad supplies easily: «Делаю сайты на Tilda») makes it tier A. The gate fails **open**. The same unnormalised read of `section` fails the other way: `"Vacancy"`, `"vacancy "`, `"вакансия"` become an order, and a vacancy with no quote is then tier B and reaches nobody.
-- **Scenario:** any model of the chain — a free NIM/OpenRouter model, or whatever a router alias such as `openrouter/free` lands on (llm.md names that alias) — writes the reason with a hyphen, a capital, a space, a list or an explanation. Every self-promo/ad/bait post it rejects that way is sent to every user of its niche. Nothing logs or counts it: the journal shows an `order`.
+- **Scenario:** any model of the chain — a free NIM/OpenRouter model, or whatever a router alias such as `openrouter/free` lands on (llm.md names that alias) — writes the reason with a hyphen, a capital, a space, a list or an explanation. Every self-promo/ad/bait post it rejects that way is sent to every user of its niche. Nothing logs or counts it, and the journal cannot show it either: `_json_call` puts the answer dict itself into `last_answer`, `parse` then rewrites it in place, so the journal's "stage 2's whole answer" (`pipeline._handle`) holds `reject: null`, `section: "order"`, the stack stringified — not what the model wrote. Nobody can find these cards afterwards by grepping the journal for odd reasons.
 - **Evidence:** `scratchpad/r05/s2parse.py` (fake provider answering a self-promo post):
   ```
   reject='self_promo'                  -> (('rejected', 'self_promo'), 'b')
@@ -34,7 +34,8 @@ misspells an enumerated value, real recall/precision) — needs a key and
   reject='spam'                        -> (('order', None), 'a')
   ```
   `scratchpad/r05/misc.py`: `section='Vacancy' -> ('order', 'b', ...)`.
-- **Fix:** normalise enumerated fields before reading them (lower-case, strip, `-`/space → `_`, first element of a list, first known key found in a longer string) for `reject`, `section`, `is_order`, `work_format`; and make `_verdict` treat a non-null `reject` that maps to no known reason as "not the object asked for" (next model), never as `None`. Add the misspellings to `tests/test_llm.py`. Effort: S.
+  `scratchpad/r05/journal_answer.py`: model wrote `reject='self-promo' section='Vacancy'`; the journal keeps `reject=None section='order' stack=["{'a': 1}"] tier='a'`.
+- **Fix:** normalise enumerated fields before reading them (lower-case, strip, `-`/space → `_`, first element of a list, first known key found in a longer string) for `reject`, `section`, `is_order`, `work_format`; and make `_verdict` treat a non-null `reject` that maps to no known reason as "not the object asked for" (next model), never as `None`. Keep a copy of the raw answer (`copy.deepcopy(data)` or the raw text) in `last_answer` so the journal shows what the model said. Add the misspellings to `tests/test_llm.py`. Effort: S.
 - **Confidence:** reproduced (code path); how often a real model writes such a variant is plausible, not measured.
 
 ### R05-002 [P2] Prompt injection: a post can forge the batch and candidate delimiters, steer the verdicts of other people's posts, and no prompt says the messages are data
@@ -180,6 +181,14 @@ misspells an enumerated value, real recall/precision) — needs a key and
 - **Evidence:** `scratchpad/r05/misc.py`.
 - **Fix:** scan with `json.JSONDecoder().raw_decode` from each `{` and take the last object that parses. Effort: S.
 - **Confidence:** reproduced.
+
+### R05-016 [P3] Development work outside the sub-niches (QA, game dev, embedded, 1С, desktop) reaches every developer, whatever they narrowed to
+- **Where:** `core/niches.py` `CATALOG` (no catch-all sub-niche), `PARSE_PROMPT` ("Development also takes QA, game dev, embedded and other engineering, with no sub-niche of their own"); `core/match.py` `_niche_fits` (`not subs` → match)
+- **Category:** ux
+- **What:** `[]` means "the sub-niche cannot be told" and is sent to every user of the niche. The prompt uses the same `[]` for work whose sub-niche *can* be told but is not in the catalog, so a 1С or game-dev order — 1С alone is a large share of Russian freelance chats — goes to a user who narrowed development to «Боты».
+- **Fix:** add a `dev` sub-niche for "other engineering" (`other`, «Другое: 1С, QA, геймдев, embedded»), offered on the screen and named by the prompt, so `[]` keeps meaning "can't tell". Effort: S.
+- **Confidence:** high.
+- **Decision:** "A post whose sub-niche cannot be told goes to every user of its niche" — the decision is about posts that cannot be told; these can.
 
 ## Checked and found sound
 - **Matching (`match.why_not`/`fits`)**: 200 000 random settings × payloads checked against an independent reading of the filter table in `pipeline.md` and `users.py` — 0 differences (`scratchpad/r05/matchprop.py`). Section, niche/sub-niche (`*`, `[]` = can't tell), budget and salary floors with `show_no_*`, work format (vacancies only), country, currency, places (incl. a repost's places, `read` empty vs a user who keeps none of the host's places) behave as documented. A user with nothing picked gets nothing (`section`); not set up, paused, stopped, banned, unreachable, a group off the Team plan → nothing; tier B, `hidden` and `niches: {}` reach nobody; odd payload shapes (`niches` as a string, `budget_usd` as a string/bool, `country` as a list, `section` as a list) never raise.

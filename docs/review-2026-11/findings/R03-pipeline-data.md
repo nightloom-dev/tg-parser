@@ -61,6 +61,14 @@ Scratch scripts: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bb
 - **Confidence:** high
 - **Decision:** pipeline.md "Reposts and duplicates" chose a day (up from 30 minutes) and the test calls a later repost fair game; this was decided for the team's own feed, before strangers judged the product by repeated cards.
 
+### R03-009 [P2] Nothing stops a second bot process on the same database: both send the outbox and both run the queue
+- **Where:** `src/tgparser/__main__.py:99-135` (`main`), `src/tgparser/core/store.py:495-506` (`connect`); the in-process guards `pipeline._publish_lock`, `pipeline._running`, `outbox.Sender.flying`
+- **Category:** reliability
+- **What:** every "sent once" and "read once" guarantee rests on state held in one process's memory: the rows in the air, the posts being parsed, the publish lock that serialises dedup with `insert_order`. A second process on the same `tgparser.db` (an operator's `uv run python -m tgparser` in the checkout while the unit runs, a second unit with the same `WorkingDirectory` via `SERVICE=`) reads the same outbox page and the same `pending` rows: users get cards twice, stage 1 and 2 are billed twice, and two processes can each store an order for one post (the hash check and the insert are atomic only within one process). Telegram's getUpdates conflict does not stop either process's outbox or pipeline.
+- **Evidence:** reproduced, `r03/two_procs.py` (two processes started a second apart on one on-disk DB, 3 orders × 20 readers owed, 50 ms fake Telegram): `cards owed: 60; messages sent: 63` (25 by A, 38 by B). With real latency and a longer overlap the share grows.
+- **Fix:** take an exclusive lock at startup — `fcntl.flock(open(DB_PATH + ".lock", "w"), LOCK_EX | LOCK_NB)` before `store.connect()`, exit with a clear message if it is held. Effort: S.
+- **Confidence:** reproduced (the trigger is an operator mistake).
+
 ### R03-005 [P3] More than 32 766 posts due past stage 1 stop the dispatcher for good
 - **Where:** `src/tgparser/core/store.py:635-650` (`due_past_stage_1` → `_posts` builds `IN (?,?,…)` over every due id), `pipeline._dispatcher`
 - **Category:** reliability
