@@ -350,7 +350,9 @@ async def check(at: float | None = None) -> None:
 
 async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
     """One open payment read back from the provider and settled, closed or
-    given up on. Why its status could not be read, if it could not."""
+    given up on. Why the status of an invoice the provider made could not be
+    read, if it could not: one whose id never got written down may be
+    unknown to it, and says nothing of the key or the endpoint."""
     if str(row["invoice"] or "").startswith(STUB) or not live():
         # A test invoice nobody pressed, or a payment of a provider since
         # switched off: nothing to ask.
@@ -370,7 +372,7 @@ async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
                 # Never made, as far as the provider can say: an order id it
                 # does not know, two days on.
                 store.payment_close(row["id"], "expired", "never made")
-        return str(exc)
+        return str(exc) if row["invoice"] else None
     if status in PAID:
         if await settle(row, status) is None:
             # Paid, and the store would not settle it: its payer is gone, or
