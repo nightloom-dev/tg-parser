@@ -263,9 +263,11 @@ uv run python test_pipeline.py test_hn.py   # one module
 
 `test_pipeline.py` is only the runner: it sets the environment up (a fake bot
 token, an in-memory database, no provider keys) before anything imports the
-project, then collects every `test_*` from the `tests/test_<area>.py` modules
-and runs them sorted by name across all of them — the order they always ran
-in, since they share one database and some read what an earlier one left.
+project, and drops every other setting `.env.example` names, so a shell that
+sourced the production `.env` neither changes what the checks see nor has the
+walk open a real Heleket invoice. Then it collects every `test_*` from the
+`tests/test_<area>.py` modules and runs them sorted by name across all of them
+— the order they always ran in, since they share one database and some read what an earlier one left.
 Shared fakes and fixtures live in `tests/helpers.py`. Two checks with the same
 name in different modules stop the run before it starts, and so does an
 `async def` check, which the runner would otherwise count as passed without
@@ -320,4 +322,5 @@ uv run python scripts/screens.py --lang en       # and as someone reading the bo
 The checks cannot tell whether a screen reads well; a person can. Read the
 file before and after a change to a text, a button or a screen. It needs no
 secrets and sends nothing: a placeholder token and its own database, forced
-whatever `.env` says.
+whatever `.env` says, and every other setting dropped the way the runner drops
+it.
