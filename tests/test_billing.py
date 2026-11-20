@@ -366,6 +366,17 @@ def test_an_invoice_shown_again_says_when_it_runs_out():
             phone.text()
 
 
+def test_support_tells_the_bot_s_own_invoice_from_a_scammer_s():
+    """The bot sells plans, so /support must not say it is free and never
+    asks for payment: it says payment is only the invoice /tariff makes, and
+    never money sent in a private message."""
+    from src.tgparser.delivery import texts_en
+
+    ru, en = texts.support_screen(["team"]), texts_en.support_screen(["team"])
+    assert "бесплатный" not in ru and "/tariff" in ru and "мошенник" in ru, ru
+    assert "is free" not in en and "/tariff" in en and "scammer" in en, en
+
+
 def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_open():
     alerts: list[str] = []
 

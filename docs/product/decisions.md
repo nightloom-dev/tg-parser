@@ -880,7 +880,9 @@ transcript again, as a user and as the owner. What that changed:
 - **The screen says these are the only accounts and that they never ask for
   money, passwords, codes or access.** — A free bot with a public username
   is what scammers pose as; saying what the real team never does is what
-  lets a user tell them apart.
+  lets a user tell them apart. Since plans are sold, it says that payment is
+  only the invoice `/tariff` makes and that the team never asks for money
+  in a private message (review R09-001).
 - **`SUPPORT_CONTACT` takes Telegram usernames only.** — Each becomes a
   link button, and an e-mail address or a typo would be a dead one; what is
   not a username is left out, and with none left the team's own are named.

@@ -1218,9 +1218,11 @@ def support_screen(handles: list[str]) -> str:
         "• you need a niche or a platform that is not here\n"
         "• you have a question or an idea\n\n"
         "Describe what happened and attach a screenshot - we'll sort it out faster.\n\n"
-        "<b>These are our only accounts.</b> The bot is free: we never ask for "
-        "payment, passwords, Telegram codes or access to your account. If someone writes "
-        "in our name and asks for any of that - it's a scammer, don't answer."
+        "<b>These are our only accounts.</b> You only ever pay with the button in /tariff "
+        "- the bot makes the invoice itself. We never ask you to send money in a private "
+        "message, and never ask for passwords, Telegram codes or access to your account. "
+        "If someone writes in our name and asks for any of that, it's a scammer - don't "
+        "answer."
     )
 
 
