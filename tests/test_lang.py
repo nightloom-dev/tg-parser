@@ -17,6 +17,7 @@ from tests import test_ux as ux
 from tests.helpers import Phone, flush, nobody, patched, set_up
 
 _CYRILLIC = re.compile("[а-яёА-ЯЁ]")
+_DASH = re.compile("[\u2014\u2013]")
 _WORD = re.compile("[а-яёА-ЯЁ]+")
 _SOURCE = pathlib.Path(texts.__file__)
 # What only the owner reads stays Russian: from the first mark to the second,
@@ -68,14 +69,11 @@ def test_every_word_a_user_reads_has_its_english():
 
 
 def test_the_english_has_no_russian_in_it():
-    """Nor a hyphen standing for a dash: the bot writes «—» in both
-    languages (tests/test_ux.py, NEVER)."""
-    source = pathlib.Path(texts_en.__file__).read_text("utf-8")
-    for n, line in enumerate(source.split("\n"), 1):
+    """Nor a long dash or a middle one: the bot writes a plain hyphen in
+    both languages (tests/test_ux.py, NEVER)."""
+    for n, line in enumerate(pathlib.Path(texts_en.__file__).read_text("utf-8").split("\n"), 1):
         assert not _CYRILLIC.search(line), f"texts_en.py:{n}: {line.strip()[:60]}"
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            assert " - " not in node.value, f"texts_en.py:{node.lineno}: {node.value[:60]}"
+        assert not _DASH.search(line), f"texts_en.py:{n}: {line.strip()[:60]}"
 
 
 def test_every_niche_and_country_is_named_in_english():
@@ -229,7 +227,7 @@ def test_every_screen_in_english_is_held_to_the_bar():
                     (shot.name, word, said)
             if shot.kind not in (ux.CARD, ux.NEWS):
                 # A card quotes its post as it was posted, dashes and all.
-                assert " - " not in said, (shot.name, "a dash is «—»", said)
+                assert not _DASH.search(said), (shot.name, said)
 
 
 def test_what_only_admins_may_is_refused_in_the_reader_s_language():

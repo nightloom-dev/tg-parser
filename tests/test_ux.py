@@ -273,7 +273,7 @@ def _first_run(w: _Walk) -> Phone:
     w.tap(a, texts.format_button("remote", False), "Формат: только удалённо")
     w.tap(a, texts.format_button("hybrid", False), "Формат: удалённо и гибрид")
     a.tap(texts.format_button("hybrid", True))
-    w.tap(a, texts.format_button("remote", True), "Формат: снят последний — снова любой",
+    w.tap(a, texts.format_button("remote", True), "Формат: снят последний - снова любой",
           "снял гибрид, затем тап по последнему отмеченному")
     a.tap(texts.format_button("remote", False))
     a.tap(texts.format_button("hybrid", False))
@@ -435,7 +435,7 @@ def _commands(w: _Walk, a: Phone) -> None:
     w.add("Приглашение подписчикам старой ленты", "приходит само, один раз", NEWS,
           texts.invitation(), account.setup_button(None))
     w.add("Меню команд Telegram", "кнопка «/» у поля ввода", ANSWER,
-          "\n".join(f"/{name} — {about}" for name, about in texts.COMMANDS))
+          "\n".join(f"/{name} - {about}" for name, about in texts.COMMANDS))
 
 
 def _cards(w: _Walk) -> Phone:
@@ -802,7 +802,8 @@ NEVER = {
     "сразу, как": "«как только»",
     "(а)": "no «отписал(а)»: a sentence built so it needs no gender",
     "...": "an ellipsis is «…»",
-    " - ": "a dash is «—»",
+    "\u2014": "a dash is a plain «-»: no long one",
+    "\u2013": "nor the middle one",
     '"': "quotes are «»",
 }
 
@@ -881,7 +882,7 @@ def test_the_owner_s_numbers_add_up():
     assert len(rows) >= 3
     for label, cards, marks, share in rows:
         cards, marks = int(cards), int(marks)
-        if share == "—":
+        if share == "-":
             assert cards < bot.MIN_BASE or marks > cards, (label, cards)
         else:
             assert cards >= bot.MIN_BASE and share == f"{round(100 * marks / cards)}%", label

@@ -349,7 +349,7 @@ def test_a_plan_is_chosen_first_and_its_term_next():
         assert phone.tap(texts.plan_button("pro")) == ""
         assert phone.labels() == [texts.buy_button("pro", m) for m in (1, 3, 12)] + [
             texts.TO_PLANS], "the plan's terms, each with its sum"
-        assert phone.labels()[:3] == ["1 месяц — $20", "3 месяца — $50", "12 месяцев — $200"]
+        assert phone.labels()[:3] == ["1 месяц - $20", "3 месяца - $50", "12 месяцев - $200"]
         assert "Pro" in phone.text() and "до 5 профилей" in phone.text().lower()
         assert phone.tap(texts.TO_PLANS) == "" and phone.labels()[0] == texts.plan_button("plus")
 
@@ -438,7 +438,7 @@ def test_a_live_provider_s_invoice_is_its_page():
             assert phone.tap(texts.buy_button("plus", 3)) == ""
         (button, back) = phone.buttons()
         assert button.text == texts.pay_button(25) and button.url == "https://pay.example/inv"
-        assert back.text == texts.BACK and "Plus на 3 месяца — $25" in phone.text()
+        assert back.text == texts.BACK and "Plus на 3 месяца - $25" in phone.text()
         (row,) = _open(8012)
         assert row["invoice"] == f"uuid-{row['id']}" and row["usd"] == 25
 

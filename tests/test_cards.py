@@ -216,7 +216,7 @@ def test_pitch_button_is_each_user_s_own():
         for data in ("pitch:424242424:1", "pitch:²:1", f"pitch:{order_id}"):
             await feed_one(tap(alice, data, 77))
             assert answers[-1] == (texts.order_gone(bot.ORDER_DAYS), True), data
-        assert texts.order_gone(7) == "Эта карточка старше 7 дней — изменить отметку уже нельзя."
+        assert texts.order_gone(7) == "Эта карточка старше 7 дней - изменить отметку уже нельзя."
         assert "старше 1 дня" in texts.order_gone(1) and "старше 21 дня" in texts.order_gone(21)
         assert "баз" not in texts.order_gone(7), "nothing of the database the reader never sees"
         await fake.session.close()
@@ -416,6 +416,19 @@ def _drawn(payload: dict, links: list[str] | None = None, text: str | None = Non
     return card
 
 
+def test_a_long_dash_of_stage_2_is_drawn_as_a_plain_one():
+    """The bot writes no long dash, so neither does what stage 2 wrote for
+    its card; the post's own words are quoted as they were posted."""
+    card = _drawn({"tier": "a", "section": "order", "niches": {"dev": []},
+                   "title": "Бот \u2014 срочно", "budget": "500\u20131000$",
+                   "description": "Нужен бот \u2014 за 2\u20133 дня.",
+                   "red_flags": ["нет ТЗ \u2014 риск"]}, text="Нужен бот \u2014 срочно!")
+    drawn, _, quoted = card.partition("<blockquote")
+    assert "\u2014" not in drawn and "\u2013" not in drawn, drawn
+    assert "Бот - срочно" in drawn and "500-1000$" in drawn and "нет ТЗ - риск" in drawn
+    assert "Нужен бот \u2014 срочно!" in quoted
+
+
 def test_an_order_card_says_what_how_much_which_niche_and_where():
     card = _drawn(CARD, ["https://reddit.com/r/forhire/1"],
                   "Hi! Need my <shop> API & tests finished by Friday.")
@@ -594,11 +607,11 @@ def test_a_card_escapes_everything_it_was_told():
 
 def test_what_only_an_admin_s_card_says():
     doubtful = _drawn(dict(CARD, tier="b", reject="vacancy"))
-    assert "Спорное — подписчикам не уходит" in doubtful and "вакансия" in doubtful, \
+    assert "Спорное - подписчикам не уходит" in doubtful and "вакансия" in doubtful, \
         "tier B says why, and /last, the one place it is drawn, why there"
     assert "Спорное" not in _drawn(CARD), "a clean order carries no banner"
     nowhere = dict(CARD, niches={})
-    assert "🧩 <i>Без ниши — никому не уходит</i>" in _drawn(nowhere, admin=True).split("\n")
+    assert "🧩 <i>Без ниши - никому не уходит</i>" in _drawn(nowhere, admin=True).split("\n")
     assert "Без ниши" not in _drawn(nowhere), "a user is never sent one to be told so"
     reposted = _drawn(CARD, [f"https://t.me/c/{i}/1" for i in range(200)])
     assert "🔁 Ещё в 199 местах" in reposted and \
@@ -689,7 +702,7 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
         asyncio.run(bot.cmd_last(admin, args("10")))
     finally:
         bot._send = saved
-    assert any("Спорное — подписчикам не уходит" in body and "Рассылка" in body
+    assert any("Спорное - подписчикам не уходит" in body and "Рассылка" in body
                for body in drawn), drawn
 
 
@@ -736,10 +749,10 @@ def test_last_says_where_each_card_went():
             asyncio.run(bot.cmd_last(Msg(user_id=7), args("4")))
         assert "📤 получили 2 · в очереди 1 · ⚠️ не доставлено 1" in drawn["Дошла до двоих"]
         assert "📭 <i>Никому не подошло</i>" in drawn["Никому не подошла"]
-        assert any("Спорное — подписчикам не уходит" in line for line in drawn["Спорная"])
+        assert any("Спорное - подписчикам не уходит" in line for line in drawn["Спорная"])
         assert not any(line.startswith(("📤", "📭")) for line in drawn["Спорная"]), \
             "a card held back on purpose says why, not that it reached nobody"
-        assert "🧩 <i>Без ниши — никому не уходит</i>" in drawn["Без ниши"]
+        assert "🧩 <i>Без ниши - никому не уходит</i>" in drawn["Без ниши"]
         assert drawn["Дошла до двоих"][1].startswith("📝 Заказ"), "under the tags"
     finally:
         store.conn().execute("DELETE FROM outbox WHERE order_id = ?", (went,))
