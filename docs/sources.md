@@ -78,7 +78,15 @@ covering disconnects. Each time the reader starts — the process, a restart
 after a crash, `/on` — every `⚡` chat is first read from its cursor up to
 now, a page at a time, and its updates wait until it is: the first update
 after a stop used to move the cursor past everything posted meanwhile, which
-the sweep, reading from the cursor, then never reached. Private invite links are always `⚡` and count against
+the sweep, reading from the cursor, then never reached. An update hands its
+post over and moves no cursor at all: a live chat's cursor is how far its
+history has been read through, which only a read of the history — the
+backlog, the sweep — knows. Moved by every update, it passed a message whose
+handler failed (`database is locked`) or whose update never came (Telethon
+returns nothing for a gap too long), and the sweep never read it. So a sweep
+reads all a live chat said since the last one, `SWEEP_PAGE` (50) messages a
+request and on while a page comes back full, the claim ledger drops what the
+updates had handed over, and its log line counts only what they missed. Private invite links are always `⚡` and count against
 `MAX_JOINS_PER_DAY`; if the account is already a member, no join happens and
 the quota is untouched.
 

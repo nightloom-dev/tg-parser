@@ -52,6 +52,9 @@ SWEEP_INTERVAL = int(os.environ.get("SWEEP_INTERVAL", "180"))
 # Between the pages of a live chat's backlog (_backlog), as between the
 # chats of a sweep: a long one is many requests in a row.
 BACKLOG_PAUSE = 1.0
+# Messages a sweep reads of a live chat in one request; it pages on while one
+# comes back full.
+SWEEP_PAGE = 50
 # Mass-joining in a short window is the classic spam signature. Sources that
 # are publicly readable never count against this — they are not joined.
 MAX_JOINS_PER_DAY = int(os.environ.get("MAX_JOINS_PER_DAY", "3"))
@@ -200,6 +203,8 @@ class TelegramSource:
         self._context: dict[int, deque[str]] = defaultdict(
             lambda: deque(maxlen=cfg.context_size + 1)
         )
+        # chat_id -> the newest message id in that window.
+        self._in_context: dict[int, int] = {}
         # The live chats not yet read up to now in this run (_backlog): their
         # updates wait until they are, see _on_new.
         self._behind: set[int] = set()
@@ -370,11 +375,18 @@ class TelegramSource:
 
     # --- reading ------------------------------------------------------------
 
-    async def _offer(self, source: sqlite3.Row, msg) -> bool:
+    async def _offer(self, source: sqlite3.Row, msg, update: bool = False) -> bool:
         """Push one message into the pipeline. True when the core had not seen it.
 
         The answer is what the poll and sweep rounds count: without it the only
         thing this adapter said about a cycle was nothing at all.
+
+        A message from an update is handed over and the cursor left where it
+        is: the cursor is how far the chat's history has been read through,
+        and only a read of the history knows that. Moved by every update, it
+        passed a message whose handler failed or whose update never came, and
+        the sweep, reading from the cursor, never read it. The sweep reads
+        what the updates handed over again, and the claim ledger drops it.
         """
         text = (msg.raw_text or "").strip()
         if not text:
@@ -384,11 +396,16 @@ class TelegramSource:
             # with it. Left in front, a hundred pictures or join notices in a
             # row — one poll's worth — held the cursor where it was for good,
             # and every message after them went unread.
-            tg_store.set_cursor(source["tg_id"], msg.id)
+            if not update:
+                tg_store.set_cursor(source["tg_id"], msg.id)
             return False
         ctx = self._context[source["tg_id"]]
         context = tuple(ctx)
-        ctx.append(text)
+        # Once a message: the sweep reads again what the updates handed over,
+        # and twice in the window, it would crowd out what came before.
+        if msg.id > self._in_context.get(source["tg_id"], 0):
+            ctx.append(text)
+            self._in_context[source["tg_id"]] = msg.id
 
         if self._sink is None:
             raise RuntimeError("_offer called before run() wired up the sink")
@@ -407,13 +424,12 @@ class TelegramSource:
                 "message_id": msg.id,
             },
         )
-        if not await self._sink(post):
-            # Already had it: as handled as a message gets, and the same run of
-            # them could otherwise hold the cursor back.
+        fresh = await self._sink(post)
+        # Had it already or not, as handled as a message gets: one it had, left
+        # in front, and the same run of them could hold the cursor back.
+        if not update:
             tg_store.set_cursor(source["tg_id"], msg.id)
-            return False
-        tg_store.set_cursor(source["tg_id"], msg.id)
-        return True
+        return fresh
 
     @staticmethod
     def _skipped(source: sqlite3.Row, msg) -> None:
@@ -591,10 +607,8 @@ class TelegramSource:
                 if not got or not ok:
                     break
                 await asyncio.sleep(BACKLOG_PAUSE)
-            # Its updates are taken from here on. The cursor is read first and
-            # nothing is awaited before the read starts, so what came while
-            # they waited is read from where the backlog ended, whatever an
-            # update moves the cursor to meanwhile.
+            # Its updates are taken from here on, and move no cursor (_offer):
+            # what came while they waited is read from where the backlog ended.
             source = self._live(tg_id)
             self._behind.discard(tg_id)
             if source is not None and ok:
@@ -615,25 +629,35 @@ class TelegramSource:
                      if row["tg_id"] == tg_id and row["mode"] == "live"), None)
 
     async def _sweep_loop(self) -> None:
-        """Safety net for live sources: covers restarts, drops and missed updates."""
+        """Safety net for live sources: covers restarts, drops and missed updates.
+
+        Updates move no cursor (_offer), so a sweep reads all a chat said
+        since the last one, the updates' posts again among it, and pages on
+        while a page comes back full: at one page a sweep, a chat busier than
+        that fell behind for good."""
         while True:
             await asyncio.sleep(SWEEP_INTERVAL)
             read = fresh = chats = failed = 0
             for source in tg_store.list_sources():
                 if source["mode"] == "live":
                     chats += 1
-                    got, new, ok = await self._catch_up(source, limit=50)
-                    read += got
-                    fresh += new
+                    while True:
+                        got, new, ok = await self._catch_up(source, limit=SWEEP_PAGE)
+                        read += got
+                        fresh += new
+                        await asyncio.sleep(1)
+                        if not ok or got < SWEEP_PAGE:
+                            break
+                        if (source := self._live(source["tg_id"])) is None:
+                            break
                     failed += not ok
-                    await asyncio.sleep(1)
             await self._tell()
             if failed < chats or not chats:
                 registry.beat(NAME)
             # The sweep exists to catch what the update stream dropped, so what
             # it finds is the interesting number: in a healthy run it is zero.
-            if read:
-                log.info("sweep: %d new of %d read across %d live chat(s)",
+            if fresh:
+                log.info("sweep: %d the updates missed, of %d read across %d live chat(s)",
                          fresh, read, chats)
 
     async def _on_new(self, event) -> None:
@@ -642,12 +666,11 @@ class TelegramSource:
         for source in tg_store.list_sources():
             if source["tg_id"] == event.chat_id and source["mode"] == "live":
                 if source["tg_id"] in self._behind:
-                    # Not read up to now yet in this run: taken now, this
-                    # message would move the cursor past everything posted
-                    # while the reader was stopped. _backlog reads it with
-                    # the rest.
+                    # Not read up to now yet in this run: _backlog reads it
+                    # with the rest, in order, so that each of them goes with
+                    # the messages before it as its context.
                     return
-                await self._offer(source, event.message)
+                await self._offer(source, event.message, update=True)
                 return
 
     # --- source management, called from bot commands ------------------------

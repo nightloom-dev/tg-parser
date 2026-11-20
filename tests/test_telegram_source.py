@@ -309,7 +309,100 @@ def test_a_live_chat_is_read_from_its_cursor_before_its_updates_are_taken():
     finally:
         tg._client, tg._sink, tg._behind = saved
         tg_store.remove_source(tg_id)
-    assert got[-1] == "352" and cursor == 352
+    # The update's post is handed over; the cursor is the history reads' to move.
+    assert got[-1] == "352" and cursor == 351
+
+
+def test_a_live_message_its_update_missed_is_read_by_the_sweep():
+    """A live chat's cursor was moved by every update, and the sweep — the
+    safety net for missed updates — read only above it. A message whose
+    handler failed, or whose update never came (Telethon gives up on a gap
+    too long and returns nothing for it), was below the cursor once the next
+    update landed, and was never read. Updates now hand their posts over and
+    leave the cursor to the history reads; the sweep reads on from it, and
+    the claim ledger drops what the updates had handed over."""
+    import sqlite3
+
+    tg_id = -1003333333333
+    tg_store.add_source(tg_id, "Live chat with a gap", "gapchat", "live", 4444)
+    tg_store.set_cursor(tg_id, 100)
+    history = [_Note(i) for i in (101, 102, 103)]
+
+    class Client:
+        def iter_messages(self, peer, min_id, reverse, limit):
+            async def gen():
+                for msg in [m for m in history if m.id > min_id][:limit]:
+                    yield msg
+            return gen()
+
+    got: list[str] = []
+    fail_once = {"101"}
+
+    async def sink(post):
+        if post.external_id in fail_once:
+            fail_once.discard(post.external_id)
+            raise sqlite3.OperationalError("database is locked")
+        if post.external_id in got:
+            return False
+        got.append(post.external_id)
+        return True
+
+    async def updates():
+        # 101's handler fails, 102 comes, and 103's update never does.
+        for msg in history[:2]:
+            # Telethon logs what a handler raises and carries on.
+            with contextlib.suppress(sqlite3.OperationalError):
+                await source._on_new(types.SimpleNamespace(chat_id=tg_id, message=msg))
+
+    source = reader.TelegramSource()
+    source._client, source._sink = Client(), sink
+    try:
+        asyncio.run(updates())
+        assert got == ["102"], got
+        asyncio.run(source._catch_up(_rows(tg_id)[tg_id], limit=50))  # what a sweep does
+        cursor = _rows(tg_id)[tg_id]["cursor"]
+    finally:
+        tg_store.remove_source(tg_id)
+    assert sorted(got) == ["101", "102", "103"], f"lost below the cursor: {got}"
+    assert cursor == 103
+
+
+def test_a_sweep_reads_a_busy_live_chat_through():
+    """With updates no longer moving the cursor, a sweep reads all a live
+    chat said since the last one, not only what the updates missed: a page
+    that comes back full is followed by the next, or a chat busier than a
+    page a sweep fell behind for good."""
+    tg_id = -1003333333334
+    tg_store.add_source(tg_id, "Busy live chat", "busychat", "live", 4445)
+    tg_store.set_cursor(tg_id, 1000)
+    history = [_Note(i) for i in range(1001, 1121)]
+    everything = tg_store.list_sources
+
+    class Client:
+        def iter_messages(self, peer, min_id, reverse, limit):
+            async def gen():
+                for msg in [m for m in history if m.id > min_id][:limit]:
+                    yield msg
+            return gen()
+
+    got: list[str] = []
+
+    async def sink(post):
+        got.append(post.external_id)
+        return True
+
+    sweeps: list[str] = []
+    source = reader.TelegramSource()
+    source._client, source._sink = Client(), sink
+    try:
+        with patched(tg_store, "list_sources",
+                     lambda: [s for s in everything() if s["tg_id"] == tg_id]), \
+                patched(registry, "beat", sweeps.append):
+            _drive(source._sweep_loop, lambda: sweeps)
+        cursor = _rows(tg_id)[tg_id]["cursor"]
+    finally:
+        tg_store.remove_source(tg_id)
+    assert len(got) == 120 and cursor == 1120, (len(got), cursor)
 
 
 def test_a_reader_that_crashes_disconnects_too():
