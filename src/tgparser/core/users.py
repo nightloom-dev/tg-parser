@@ -298,6 +298,9 @@ class Allows:
 
 
 DEFAULT_PLAN = "free"
+# The language everyone was written to before there were two: what a user has
+# until they are known to read another.
+DEFAULT_LANG = "ru"
 PLANS: dict[str, Allows] = {
     "free": Allows(profiles=1, delay=2 * 3600, daily=3),
     "plus": Allows(profiles=1),
@@ -418,6 +421,9 @@ class User:
     # When the invitation to set up went to a legacy user — or when they came
     # back on their own: either way they are not invited again.
     invited: int | None = None
+    # The language the bot writes to them in (DEFAULT_LANG, or one the bot's
+    # texts have words for); a group is written to in its owner's.
+    lang: str = DEFAULT_LANG
     # A group's feed: its id in `groups` (0 for a person), who pays for it,
     # and whether the bot is in the group and may write there — `reachable`
     # is both at once.

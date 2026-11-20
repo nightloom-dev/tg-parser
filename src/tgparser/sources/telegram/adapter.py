@@ -129,7 +129,7 @@ def _find_local(ref: str) -> sqlite3.Row | None:
 def _join_limit_msg(title: str) -> str:
     return (
         f"«{title}» читается только изнутри, а лимит вступлений на сегодня "
-        f"исчерпан ({MAX_JOINS_PER_DAY}/день). Добавь завтра — "
+        f"исчерпан ({MAX_JOINS_PER_DAY}/день). Добавь завтра - "
         f"пачка вступлений подряд и есть то, за что банят аккаунт."
     )
 
@@ -252,8 +252,8 @@ class TelegramSource:
     def legend(self) -> list[str]:
         return [
             "⚡ live (аккаунт вступил) · 🕓 опрос истории",
-            "⚠️ — нет access_hash, переподключи через /add",
-            "/add @чат — добавить, /remove с id, @username или названием — убрать",
+            "⚠️ - нет access_hash, переподключи через /add",
+            "/add @чат - добавить, /remove с id, @username или названием - убрать",
         ]
 
     # --- reading ------------------------------------------------------------
@@ -517,7 +517,7 @@ class TelegramSource:
                 # /add asking again for minutes would only say so later.
                 return "Аккаунт-читатель не подключён: Telegram выключен, и проверить чат нечем."
             return registry.Later(
-                "Аккаунт-читатель сейчас не подключён — идёт запуск или "
+                "Аккаунт-читатель сейчас не подключён - идёт запуск или "
                 "переподключение. Попробуй через минуту."
             )
         return None

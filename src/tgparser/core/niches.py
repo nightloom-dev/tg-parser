@@ -15,6 +15,7 @@ validation and the bot read it from here. Copywriting, SMM, targeting, SEO and
 marketing are not niches; stage 2 rejects them as `not_niche`.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 
@@ -144,14 +145,15 @@ def clean(raw: object) -> dict[str, list[str]]:
     }
 
 
-def tags(niches: object) -> str:
+def tags(niches: object, name: Callable[..., str] = label) -> str:
     """A card's niche line: «🎨 Дизайн: Логотипы и фирменный стиль», a niche
-    per part. Empty for a post read before niches were (an older order)."""
+    per part. Empty for a post read before niches were (an older order).
+    `name` words a niche or a sub-niche: `label`, or another language's."""
     if not isinstance(niches, dict):
         return ""
     parts = []
     for niche, subs in niches.items():
         icon = NICHES[niche].icon + " " if niche in NICHES else ""
-        named = ", ".join(label(niche, s) for s in subs or ())
-        parts.append(f"{icon}{label(niche)}" + (f": {named}" if named else ""))
+        named = ", ".join(name(niche, s) for s in subs or ())
+        parts.append(f"{icon}{name(niche)}" + (f": {named}" if named else ""))
     return " · ".join(parts)

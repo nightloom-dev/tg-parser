@@ -84,7 +84,9 @@ database and `DRY_RUN` on by themselves.
 ## Conventions
 
 - Code, comments, docs and commits are in English; everything the bot says to
-  people is in Russian.
+  its users is in Russian and in English (`delivery/texts.py`,
+  `delivery/texts_en.py` — a text is written in both), and to its admins in
+  Russian.
 - Comments explain why, in full sentences, like the code around them.
 - Commits: `feat(scope): …`, `fix(scope): …`, `refactor(scope): …` — scope is
   the area (`bot`, `reddit`, `mail`, `llm`, `pipeline`, …), the subject says

@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS users (
     legacy    INTEGER NOT NULL DEFAULT 0,  -- carried over from `subscribers`
     invited   INTEGER,                     -- invited to set up, or came on their own
     paid_until INTEGER,                    -- when the plan ends; NULL: free, or no end
-    reminded  INTEGER                      -- the paid_until its last reminder was for
+    reminded  INTEGER,                     -- the paid_until its last reminder was for
+    lang      TEXT NOT NULL DEFAULT 'ru'   -- the language the bot writes to them in
 );
 
 -- What each user wants sent, a row a profile (users.py): a section, a niche
@@ -522,6 +523,7 @@ def connect() -> sqlite3.Connection:
         ("users", "reached", "INTEGER NOT NULL DEFAULT 0"),
         ("users", "paid_until", "INTEGER"),
         ("users", "reminded", "INTEGER"),
+        ("users", "lang", "TEXT NOT NULL DEFAULT 'ru'"),
         ("payments", "group_id", "INTEGER"),
     ):
         if column not in _columns(table):
@@ -797,7 +799,7 @@ def _user(row: sqlite3.Row, profiles: list[tuple[int, users.Settings]] | None = 
         set_up=bool(row["set_up"]), reached=row["reached"], paused=bool(row["paused"]),
         stopped=bool(row["stopped"]), banned=bool(row["banned"]),
         reachable=bool(row["reachable"]), plan=row["plan"], paid_until=row["paid_until"],
-        legacy=bool(row["legacy"]), invited=row["invited"],
+        legacy=bool(row["legacy"]), invited=row["invited"], lang=row["lang"],
     )
 
 
@@ -847,15 +849,35 @@ def seen_user(user_id: int, name: str | None = None,
     return user(user_id)
 
 
-def join(user_id: int, name: str | None = None, username: str | None = None) -> users.User:
-    """/start: the user, made if they are new."""
+def join(user_id: int, name: str | None = None, username: str | None = None,
+         lang: str = users.DEFAULT_LANG) -> users.User:
+    """/start: the user, made if they are new — written to in `lang` then,
+    until they pick another."""
     at = now()
     _db.execute(
-        "INSERT OR IGNORE INTO users (user_id, name, username, joined, active, plan)"
-        " VALUES (?,?,?,?,?,?)",
-        (user_id, name, username, at, at, users.DEFAULT_PLAN),
+        "INSERT OR IGNORE INTO users (user_id, name, username, joined, active, plan, lang)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (user_id, name, username, at, at, users.DEFAULT_PLAN, lang),
     )
     return seen_user(user_id, name, username)  # type: ignore[return-value]
+
+
+def lang(user_id: int, chat_id: int = 0, new: str = users.DEFAULT_LANG) -> str:
+    """The language whoever did something is answered in: their own; for
+    someone who never pressed /start, the language of the group it was done
+    in — its owner's; and `new` for a stranger anywhere else."""
+    row = _db.execute("SELECT lang FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    if row is None and chat_id:
+        row = _db.execute("SELECT u.lang FROM groups g JOIN users u ON u.user_id = g.owner"
+                          " WHERE g.chat_id = ?", (chat_id,)).fetchone()
+    return row["lang"] if row else new
+
+
+def set_lang(user_id: int, lang: str) -> bool:
+    """The language a user is written to in from now on. True when it changed."""
+    with _db:
+        return _db.execute("UPDATE users SET lang = ? WHERE user_id = ? AND lang != ?",
+                           (lang, user_id, lang)).rowcount > 0
 
 
 def save_settings(user_id: int, settings: users.Settings, profile: int = 0) -> int:
@@ -997,7 +1019,7 @@ def _group(row: sqlite3.Row, profiles: list[tuple[int, users.Settings]] | None =
         settings=settings, profile=first, profiles=profiles, set_up=chat is not None,
         reachable=bool(row["present"] and row["can_post"]), plan=row["plan"],
         paid_until=row["paid_until"], group=row["id"], owner=row["owner"],
-        present=bool(row["present"]), can_post=bool(row["can_post"]))
+        present=bool(row["present"]), can_post=bool(row["can_post"]), lang=lang(row["owner"]))
 
 
 def _groups(rows: list[sqlite3.Row]) -> list[users.User]:

@@ -50,18 +50,22 @@ _IN = (ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatu
 
 
 def _bound(group: users.User) -> dict:
-    return billing.message(texts.group_bound_notice(group), "menu", group)
+    # To the owner, in the owner's language — a group's own (users.User.lang)
+    # — whoever added the bot there.
+    with texts.use(group.lang):
+        return billing.message(texts.group_bound_notice(group), "menu", group)
 
 
 def _moved(group: users.User) -> dict:
     """The owner's notice of what became of the bot in their group."""
-    if not group.present:
-        text = texts.group_removed_notice(group)
-    elif not group.can_post:
-        text = texts.group_muted_notice(group)
-    else:
-        text = texts.group_back_notice(group)
-    return billing.message(text, "menu", group)
+    with texts.use(group.lang):
+        if not group.present:
+            text = texts.group_removed_notice(group)
+        elif not group.can_post:
+            text = texts.group_muted_notice(group)
+        else:
+            text = texts.group_back_notice(group)
+        return billing.message(text, "menu", group)
 
 
 def flags(chat_id: int, present: bool, can_post: bool) -> users.User | None:

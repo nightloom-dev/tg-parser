@@ -27,7 +27,8 @@ The platform-neutral middle: everything between a source handing over a
 ## Modules
 
 - `models.py` — `Post`, the one shape every source produces.
-- `niches.py` — the catalog of niches and sub-niches: keys, Russian labels,
+- `niches.py` — the catalog of niches and sub-niches: keys, Russian labels
+  (the English ones are the bot's, `delivery/texts_en.py`),
   the lines stage 2's prompt lists, and `clean`, which keeps only catalog keys
   of an answer. A niche is added there and nowhere else.
 - `users.py` — a user's record and settings, in the payload's own keys and

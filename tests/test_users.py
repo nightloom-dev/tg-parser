@@ -78,7 +78,8 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         (greeting,) = phone.send("/start")
         assert "бесплатно" in greeting and "минуту" in greeting, "what it costs and takes"
         assert all(n.label.lower() in greeting for n in catalog.CATALOG), "and which niches"
-        assert phone.labels() == [texts.START] and store.user(6101).set_up is False
+        assert phone.labels() == [texts.START, texts.language_button("ru")] \
+            and store.user(6101).set_up is False
         screen = phone.last
 
         phone.tap(texts.START)
@@ -184,7 +185,7 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         phone.tap(texts.DONE)
 
         assert "Готово, лента включена" in phone.text() and "/settings" in phone.text()
-        assert "/me — твоя статистика" in phone.text(), "and where their numbers are"
+        assert "/me - твоя статистика" in phone.text(), "and where their numbers are"
         assert "Сейчас покажу" in phone.text(), "and that the last day's cards are coming"
         assert phone.edits and set(phone.edits) == {screen} and len(phone.sent) == 1, \
             "one message, edited in place all the way"
@@ -292,7 +293,7 @@ def test_only_orders_have_no_salary_and_no_format():
         assert "$20/час = $3 200" in phone.text(), "a rate is held as a month of it, and said"
         assert chosen(phone) == ["✅ Любой"], "any budget until told otherwise"
         phone.tap("$300")
-        assert "А если бюджет не указан — присылать?" in phone.text()
+        assert "А если бюджет не указан - присылать?" in phone.text()
         assert no_pay(phone) == [marked(texts.NO_BUDGET_SHOW), texts.NO_BUDGET_HIDE], \
             "both answers, the one in force marked, each naming what it is about"
         phone.tap(texts.NO_BUDGET_HIDE)
@@ -462,10 +463,12 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
         phone.send("/settings")
         menu = phone.last
         assert texts.STATUS_ON in phone.text()
-        assert phone.labels()[-3:] == [texts.STATS, texts.SUPPORT, texts.PAUSE], "the switch is the last row"
+        assert phone.labels()[-4:] == [texts.STATS, texts.SUPPORT, texts.language_button("ru"),
+                                       texts.PAUSE], "the switch is the last row"
         assert phone.tap(texts.PAUSE) == texts.PAUSED_TOAST
         assert texts.STATUS_PAUSED in phone.text() and "<b>" in texts.STATUS_PAUSED
-        assert phone.labels()[-3:] == [texts.STATS, texts.SUPPORT, texts.RESUME], "in the same place either way"
+        assert phone.labels()[-4:] == [texts.STATS, texts.SUPPORT, texts.language_button("ru"),
+                                       texts.RESUME], "in the same place either way"
         restart()
         assert state() == (True, False, False)
         assert phone.tap(texts.RESUME, menu) == texts.RESUMED_TOAST, \
@@ -541,7 +544,7 @@ def test_free_text_and_a_mistyped_command_get_told_where_things_are():
         greeting, _ = account.render(store.join(6122, "Анна"), account.WIZARD, "hi")
         for said in ("привет", "/settigns"):
             assert newcomer.send(said) == [greeting], said
-            assert newcomer.labels() == [texts.START], said
+            assert newcomer.labels() == [texts.START, texts.language_button("ru")], said
 
         # Left the setup before «Готово»: whatever they write brings its
         # summary, with what they chose — not the greeting again.
@@ -603,10 +606,10 @@ def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
                      "/status", "привет"):
             assert phone.send(said) == [texts.BANNED], said
         with patched(account, "support_team", lambda: ["help_one", "help_two"]):
-            assert phone.send("за что?") == ["Доступ к боту закрыт. Если это ошибка — "
+            assert phone.send("за что?") == ["Доступ к боту закрыт. Если это ошибка - "
                                              "напиши @help_one или @help_two."], \
                 "and whom to tell, if there is one"
-            assert phone.send("/support") == [texts.BANNED + " Если это ошибка — напиши "
+            assert phone.send("/support") == [texts.BANNED + " Если это ошибка - напиши "
                                               "@help_one или @help_two."], "support too"
         assert Phone(6130, chat_type="supergroup").send("/help") == [], \
             "nothing in a group: the refusal is theirs, not the chat's"
@@ -1243,7 +1246,7 @@ def test_help_says_what_the_bot_does_in_russian():
         assert words in text and words in greeting, words
     assert "бирж" not in text and "бирж" not in greeting
     assert "как только нахожу" in greeting and "последние сутки" in greeting, \
-        "what comes, when — a feed is read every few minutes, so no «сразу» — " \
+        "what comes, when - a feed is read every few minutes, so no «сразу» - " \
         "and what the setup ends with"
 
     # «Отписал» is a mark for oneself, and every place that names it says so
@@ -1404,10 +1407,10 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         lines = answer.split("\n")
         head = lines.index("🔎 <b>За 7 дней фильтры скрыли 8 карточек:</b>")
         assert lines[head + 1:] == [
-            "📡 источник: Reddit — 1",
-            "💰 бюджет ниже $300 — 2", "💰 бюджет не указан — 1",
-            "💵 зарплата ниже $2 000 в месяц — 1",
-            "🏠 формат работы: офис — 1", "🌍 страна или её валюта: Россия — 2",
+            "📡 источник: Reddit - 1",
+            "💰 бюджет ниже $300 - 2", "💰 бюджет не указан - 1",
+            "💵 зарплата ниже $2 000 в месяц - 1",
+            "🏠 формат работы: офис - 1", "🌍 страна или её валюта: Россия - 2",
             texts.KEPT_ASK,
         ], lines
         assert texts.SETTINGS in texts.KEPT_ASK, "each line names what is set, and where"
