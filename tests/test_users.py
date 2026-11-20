@@ -431,6 +431,31 @@ def test_every_part_of_settings_changes_only_that_part():
 
 # --- pause, resume, stop, start ----------------------------------------------
 
+def test_pause_and_stop_on_a_plan_with_an_end_say_its_days_still_run():
+    """A paid plan's days are not frozen by /pause or /stop, and a payer who
+    stops the feed is not told when it ends either: the answer says until
+    when it runs. A plan with no end date has nothing to add."""
+    from src.tgparser.delivery import texts_en
+
+    with nobody(6125):
+        set_up(6125)
+        phone = Phone(6125)
+        assert phone.send("/pause") == [texts.PAUSED], "no end date, nothing to say"
+        phone.send("/resume")
+        until = int(time.time()) + 10 * users.DAY
+        store.set_plan(6125, "plus", until)
+        user = store.user(6125)
+        line = texts.plan_runs(user)
+        assert "Plus" in line and texts._day(until) in line and "не замораживаются" in line, line
+        assert phone.send("/pause") == [texts.PAUSED + line]
+        phone.send("/resume")
+        assert phone.send("/stop") == [texts.STOPPED + line]
+        en = texts_en.plan_runs(user)
+        assert "Plus" in en and texts_en._day(until) in en and "keeps running" in en, en
+        store.set_plan(6125, "free")
+        assert texts.plan_runs(store.user(6125)) == "", "Free never ends"
+
+
 def test_pause_resume_stop_and_start_again_survive_a_restart():
     with tempfile.TemporaryDirectory() as tmp, other_database(f"{tmp}/users.db"):
         def restart() -> None:

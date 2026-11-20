@@ -1203,7 +1203,8 @@ async def cmd_pause(m: Message) -> None:
         await m.answer(texts.ALREADY_PAUSED, reply_markup=shortcuts(user))
     else:
         store.set_flag(user.id, "paused", True)
-        await m.answer(texts.PAUSED, reply_markup=shortcuts(store.user(user.id) or user))
+        await m.answer(texts.PAUSED + texts.plan_runs(user),
+                       reply_markup=shortcuts(store.user(user.id) or user))
 
 
 @router.message(Command("resume"))
@@ -1236,7 +1237,7 @@ async def cmd_stop(m: Message) -> None:
         return
     store.set_flag(user.id, "stopped", True)
     user = store.user(user.id) or user
-    await m.answer(texts.STOPPED if user.set_up else texts.STOPPED_NEW,
+    await m.answer(texts.STOPPED + texts.plan_runs(user) if user.set_up else texts.STOPPED_NEW,
                    reply_markup=shortcuts(user))
 
 

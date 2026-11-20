@@ -892,6 +892,15 @@ ALREADY_STOPPED = "I'm already sending nothing. To come back - /resume."
 STOPPED_NEW = ("⏹ OK, I'm sending nothing from now on. To come back and set up the "
                "feed - /start.")
 ALREADY_STOPPED_NEW = "I'm already sending nothing. To set up the feed - /start."
+
+
+def plan_runs(user: users.User) -> str:
+    """After /pause's or /stop's answer, for a plan with an end date: its days
+    run on. Nothing for a plan with no end."""
+    if not users.ends(user.plan) or user.paid_until is None:
+        return ""
+    return (f"\n💳 Your <b>{plan_name(user.plan)}</b> plan keeps running until "
+            f"{_day(user.paid_until)}: its days don't freeze while the feed is off.")
 NOT_SET_UP = "The feed is not set up yet - it takes a minute: tap the button below or /start."
 WELCOME_BACK = "👋 <b>Welcome back! The feed is on again.</b>"
 WELCOME_BACK_PAUSED = ("👋 <b>Welcome back! The feed is still paused</b>: it was paused "

@@ -937,6 +937,16 @@ ALREADY_STOPPED = "Я уже ничего не присылаю. Вернуть�
 # The same two for someone with no feed to come back to.
 STOPPED_NEW = "⏹ Хорошо, больше ничего не присылаю. Вернуться и настроить ленту - /start."
 ALREADY_STOPPED_NEW = "Я уже ничего не присылаю. Настроить ленту - /start."
+
+
+def plan_runs(user: users.User) -> str:
+    """After /pause's or /stop's answer, for a plan with an end date: its days
+    run on. A payer may take a pause for a freeze, and a stopped one is not
+    even told the day before it ends. Nothing for a plan with no end."""
+    if not users.ends(user.plan) or user.paid_until is None:
+        return ""
+    return (f"\n💳 Тариф <b>{plan_name(user.plan)}</b> при этом идёт до {_day(user.paid_until)}: "
+            "пока лента выключена, его дни не замораживаются.")
 NOT_SET_UP = "Лента ещё не настроена - это займёт минуту: жми кнопку ниже или /start."
 WELCOME_BACK = "👋 <b>С возвращением! Лента снова включена.</b>"
 # Back with /start, but paused from before /stop: said, with the way out.
