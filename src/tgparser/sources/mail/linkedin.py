@@ -23,6 +23,7 @@ from email.utils import parseaddr
 from typing import NamedTuple
 
 from ...core.models import Post
+from . import auth
 
 log = logging.getLogger(__name__)
 
@@ -33,9 +34,6 @@ SOURCE = "mail:li"
 # Digest and confirmation: the same body, a different head, and both carry
 # real jobs. A template outside this set is still read (see parse).
 TEMPLATES = frozenset({"email_job_alert_digest_01", "email_job_alert_confirmation_01"})
-# The receiving server, whose Authentication-Results is the top one. Every one
-# below it was written upstream, where a forger can write anything.
-AUTHSERV = "mx.google.com"
 # Lines LinkedIn adds under a job's location. Not the job's, and not the model's.
 FLAGS = frozenset({"This company is actively hiring", "Apply with resume & profile"})
 
@@ -53,9 +51,6 @@ _JOB_ID = re.compile(r"/jobs/view/(\d+)")
 # Where the alert id is, in the order it is looked for: List-Unsubscribe and
 # the confirmation's links say savedSearchId, a digest's tracking says ssid_.
 _ALERT_ID = (re.compile(r"savedSearchId=(\d+)"), re.compile(r"ssid_(\d+)"))
-_SIGNER = re.compile(r"header\.(?:i=[^\s@;]*@|d=)([^\s;()]+)")
-# A comment in a result, "(...)": free text, never a property to believe.
-_COMMENT = re.compile(r"\([^()]*\)")
 # The footer starts here: the search link, then the owner's name and headline.
 FOOTER = "See all jobs"
 
@@ -117,24 +112,10 @@ def signed(msg: EmailMessage) -> bool:
     Without this a letter with a forged From would become an order. Only the
     top Authentication-Results counts, and only if Gmail wrote it: the
     forwarding hop does not break the signature (26 letters of 26 pass), and
-    anything further down could have come with the letter.
+    anything further down could have come with the letter. How the header is
+    read is auth.signed_by's.
     """
-    try:
-        results = msg.get_all("Authentication-Results") or []
-        top = " ".join(str(results[0]).split()).lower() if results else ""
-    except (LookupError, UnicodeError, ValueError):
-        return False
-    authserv, _, rest = top.partition(";")
-    if authserv.split()[:1] != [AUTHSERV]:
-        return False
-    for result in rest.split(";"):
-        result = _COMMENT.sub(" ", result)
-        if not result.strip().startswith("dkim=pass"):
-            continue
-        for domain in _SIGNER.findall(result):
-            if domain == "linkedin.com" or domain.endswith(".linkedin.com"):
-                return True
-    return False
+    return auth.signed_by(msg, "linkedin.com")
 
 
 def _head(lines: list[str]) -> tuple[str, str, str, int]:

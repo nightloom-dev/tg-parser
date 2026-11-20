@@ -362,8 +362,11 @@ To unsubscribe from these emails, [click here](https://community.n8n.io/email/un
 
 def letter(body: str = N8N_BODY, **over) -> bytes:
     """One forum letter. Keyword names are header names with dashes spelled as
-    underscores; a None value removes that header entirely."""
+    underscores; a None value removes that header entirely. Gmail's verdict on
+    the forum's signature is on top, as Gmail prepends it, and names the forum
+    the List-Id does unless it is given."""
     headers = {
+        "Authentication-Results": "",
         "Date": "Sat, 20 Sep 2026 09:12:00 +0000",
         "From": "n8n Community <noreply@community.n8n.io>",
         "To": "nightloom@example.com",
@@ -384,6 +387,11 @@ def letter(body: str = N8N_BODY, **over) -> bytes:
             headers.pop(name, None)
         else:
             headers[name] = value
+    if headers.get("Authentication-Results") == "":
+        where = f"{headers.get('List-Id', '')} {headers.get('List-Archive', '')}"
+        signer = "community.make.com" if "make.com" in where else "community.n8n.io"
+        headers["Authentication-Results"] = (
+            f"mx.google.com; dkim=pass header.i=@{signer} header.s=s1 header.b=abc")
     raw = "\r\n".join(f"{k}: {v}" for k, v in headers.items()) + "\r\n\r\n" + body
     return raw.encode()
 

@@ -5,6 +5,8 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import json
+import re
 import sqlite3
 import time
 
@@ -90,6 +92,152 @@ def test_mail_needs_one_of_the_watched_sections():
         list_archive="<https://community.make.com/t/a-question/4242>",
     ))
     assert forum is None, "a category name alone does not say which forum"
+
+
+def test_mail_believes_a_forum_letter_only_when_the_forum_signed_it():
+    """Every header of a letter is its sender's to write, List-Id and the
+    forum's own included. One that only looks like the forum's would put a link
+    of its sender's choosing on every matching user's card, and the topic id it
+    names would silence the real topic for good (R06-001). So it is turned away
+    before anything is claimed, counted and journalled."""
+    gmail = "mx.google.com; dkim=pass header.i=@{} header.s=s1 header.b=abc"
+    for results in (
+        None,
+        gmail.format("gmail.com"),
+        gmail.format("n8n.io.evil.example"),
+        # One forum does not vouch for the other's board.
+        gmail.format("community.make.com"),
+        "mx.google.com; dkim=fail header.i=@community.n8n.io",
+        "evil.example; dkim=pass header.i=@community.n8n.io",
+    ):
+        assert mail.examine(letter(authentication_results=results)) == \
+            ("unsigned", mail.FORUMS[0], []), results
+    assert mail.examine(letter(authentication_results=gmail.format("n8n.io")))[0] == "ok", \
+        "the forum's own domain, or any under it"
+
+    async def handle(raw):
+        drain()
+        verdict = await mail._handle(raw, 0, pipeline.sink)
+        return verdict, drain()
+
+    source = mail.FORUMS[0].source
+    today = store.day()
+    before = store.stats_between(today, today).get(source, {}).get("rej:unsigned", 0)
+    forged = letter(x_discourse_topic_id="100000", authentication_results=None,
+                    list_archive="<https://phish.example/t/apply/100000>")
+    alerts = []
+
+    async def alert(text):
+        alerts.append(text)
+
+    with patched(notify, "alert", alert):
+        assert asyncio.run(handle(forged)) == ("unsigned", []), "nothing of it reaches the queue"
+    assert all("phish.example" not in text for text in alerts), "nor its link, the admins' alert"
+    assert mail_store.unseen(f"{source}:100000"), "and it claims no topic"
+    assert store.stats_between(today, today)[source]["rej:unsigned"] == before + 1
+    row = journalled(source, "100000")
+    assert (row["outcome"], row["reason"]) == ("skipped", "unsigned"), "on record, to find by eye"
+    assert "phish.example" not in row["post"]["url"]
+
+    verdict, [real] = asyncio.run(handle(letter(x_discourse_topic_id="100000")))
+    assert verdict == "queued" and real.external_id == "100000", \
+        "the real topic with that id is still new"
+
+
+def test_mail_forum_signing_domains_are_a_setting():
+    """A hosted forum may sign as its host's mail domain rather than its own.
+    Which domains vouch for a forum is MAIL_FORUM_DKIM, `<site>:<domain>` a
+    pair, so a wrong guess is put right without a release; and a value that
+    leaves a forum without one, or is not such pairs, stops the start."""
+    signed = "mx.google.com; dkim=pass header.i=@{} header.s=s1 header.b=abc"
+    signers, bad = mail._forum_dkim("n8n:n8n.io, n8n:Discoursemail.com,make:make.com")
+    assert (signers, bad) == ({"n8n": ("n8n.io", "discoursemail.com"), "make": ("make.com",)}, [])
+    with patched(mail, "SIGNERS", signers):
+        assert mail.examine(letter(authentication_results=signed.format("discoursemail.com")))[0] == "ok"
+        assert mail.examine(letter(authentication_results=signed.format("community.n8n.io")))[0] == "ok"
+    with patched(mail, "SIGNERS", {"n8n": ("discoursemail.com",), "make": ("make.com",)}):
+        assert mail.examine(letter())[0] == "unsigned", "a domain left out is not believed"
+
+    assert mail._forum_dkim(mail.FORUM_DKIM) == ({"n8n": ("n8n.io",), "make": ("make.com",)}, []), \
+        "today's pins are the default"
+    with patched(mail, "USER", "inbox@example.com"), patched(mail, "PASSWORD", "app-password"):
+        mail.MailSource().validate()
+        for value, why in (("n8n:n8n.io", "make"), ("n8n:n8n.io,make:make.com,skool:skool.com", "skool"),
+                           ("n8n:n8n.io,make", "make"), ("n8n:n8n.io,make:<b>", "<b>"),
+                           ("n8n:io,make:make.com", "n8n:io")):
+            with patched(mail, "SIGNERS", mail._forum_dkim(value)[0]), \
+                    patched(mail, "_SIGNERS_BAD", mail._forum_dkim(value)[1]):
+                try:
+                    mail.MailSource().validate()
+                except SystemExit as exc:
+                    assert "MAIL_FORUM_DKIM" in str(exc) and why in str(exc), (value, str(exc))
+                else:
+                    raise AssertionError(f"{value!r} must stop the start")
+
+
+def test_mail_turned_away_topics_reach_the_admins_once_a_day_per_forum():
+    """A topic turned away for its signature alone is forged, or signed by a
+    domain MAIL_FORUM_DKIM does not name, and from here the two look the same.
+    The second is the forum gone dark, so the admins hear of it: once a day per
+    forum, with how many, what Gmail saw sign them and what to change."""
+    alerts = []
+
+    async def alert(text):
+        alerts.append(text)
+
+    signed = "mx.google.com; dkim=pass header.i=@{} header.s=s1 header.b=abc"
+    for site in {forum.site for forum in mail.FORUMS}:
+        mail_store.set_state(f"unsigned:{site}", "")
+    sent = []
+
+    def handle(raw):
+        return asyncio.run(mail._handle(raw, 0, collecting(sent)))
+
+    with patched(notify, "alert", alert):
+        assert handle(letter(x_discourse_topic_id="61001",
+                             authentication_results=signed.format("discoursemail.com"))) == "unsigned"
+        assert len(alerts) == 1
+        assert "n8n · Jobs" in alerts[0] and "discoursemail.com: 1" in alerts[0], alerts[0]
+        assert "MAIL_FORUM_DKIM" in alerts[0] and "n8n:" in alerts[0], "and what to change"
+        assert "—" not in alerts[0]
+
+        assert handle(letter(x_discourse_topic_id="61002", authentication_results=None)) == "unsigned"
+        assert handle(letter(x_discourse_topic_id="61004", authentication_results=None,
+                             list_id="n8n Community | Questions <questions.community.n8n.io>",
+                             x_discourse_category="Questions")) == "unsigned"
+        assert handle(letter(in_reply_to="<topic/61001@community.n8n.io>",
+                             authentication_results=None)) == "reply"
+        assert len(alerts) == 1, "once a day for a forum, any of its sections, and a reply is no topic"
+
+        handle(letter(x_discourse_topic_id="61003", authentication_results=None,
+                      list_id="Make Community | Hire Help <hire-help.hire-a-pro.community.make.com>"))
+        assert len(alerts) == 2 and "Make · Hire a Pro" in alerts[1]
+        assert "подписи нет: 1" in alerts[1], "a letter with no signature says so"
+
+    # The next day, as the tally sees it: today's alert is yesterday's.
+    tally = json.loads(mail_store.state("unsigned:n8n"))
+    yesterday = store.day(-1)
+    mail_store.set_state("unsigned:n8n", json.dumps({**tally, "since": yesterday, "alerted": yesterday}))
+    with patched(notify, "alert", alert):
+        handle(letter(x_discourse_topic_id="61005",
+                      authentication_results=signed.format("discoursemail.com")))
+        assert len(alerts) == 3, "and again the next day"
+        assert f"с {yesterday}: 3" in alerts[2], f"what came after the last alert counts too: {alerts[2]}"
+        assert "подписи нет: 2" in alerts[2] and "discoursemail.com: 1" in alerts[2], alerts[2]
+
+    assert sent == [], "an alert, and still nothing queued"
+    assert all(mail_store.unseen(f"mail:{key}") for key in
+               ("n8n:61001", "n8n:61002", "n8n-questions:61004", "make:61003", "n8n:61005")), \
+        "and nothing claimed"
+
+
+def test_mail_card_link_is_always_on_the_forums_own_site():
+    """List-Archive is the sender's to write like any header. A link to another
+    host is not the topic's, whoever signed the letter."""
+    _, _, [item] = mail.examine(letter(list_archive="<https://phish.example/t/need-help/12345>"))
+    assert item.url == "https://community.n8n.io/t/12345"
+    _, _, [item] = mail.examine(letter(list_archive="<https://community.n8n.io.evil.example/t/x/12345>"))
+    assert item.url == "https://community.n8n.io/t/12345"
 
 
 def test_mail_reads_the_make_board_too():
@@ -440,7 +588,13 @@ class FakeIMAP:
             if uid in self.gone:
                 # Deleted between the search and the fetch: OK, and nothing in it.
                 return "OK", [None]
-            return "OK", [(f"1 (UID {uid} BODY[] ".encode(), self.letters[uid]), b")"]
+            # As a server answers: the size when it is asked for, and only the
+            # bytes a partial fetch (`BODY.PEEK[]<0.n>`) names.
+            raw, spec = self.letters[uid], args[1]
+            if partial := re.search(r"<0\.(\d+)>", spec):
+                raw = raw[:int(partial[1])]
+            size = f"RFC822.SIZE {len(self.letters[uid])} " if "RFC822.SIZE" in spec else ""
+            return "OK", [(f"1 (UID {uid} {size}BODY[] {{{len(raw)}}}".encode(), raw), b")"]
         raise AssertionError(command)
 
 
@@ -467,7 +621,7 @@ def test_mail_connect_is_read_only_and_reads_the_uidvalidity():
     adapter unable to notice a rebuilt mailbox."""
     conn = FakeIMAP({})
     saved_cls, saved_conn, saved_validity = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity
-    mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: conn
+    mail.imaplib.IMAP4_SSL = lambda host, port, **_: conn
     mail._conn = None
     try:
         assert mail._connect() is conn
@@ -476,6 +630,26 @@ def test_mail_connect_is_read_only_and_reads_the_uidvalidity():
         assert mail._validity == 1234567, "a validity of 0 would never re-baseline"
     finally:
         mail.imaplib.IMAP4_SSL, mail._conn, mail._validity = saved_cls, saved_conn, saved_validity
+
+
+def test_mail_connect_checks_the_servers_certificate():
+    """IMAP4_SSL without a context of its own checks no certificate at all
+    (PEP 476 made only HTTPS verify), so LOGIN and the app password would go to
+    whoever answered on imap.gmail.com:993 (R06-002)."""
+    import ssl
+
+    conn, asked = FakeIMAP({}), {}
+
+    def connect(host, port, **kw):
+        asked.update(kw)
+        return conn
+
+    with patched(mail.imaplib, "IMAP4_SSL", connect), patched(mail, "_conn", None), \
+            patched(mail, "_validity", mail._validity):
+        mail._connect()
+    context = asked.get("ssl_context")
+    assert context is not None, "the default context is the one that checks nothing"
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
 
 
 def test_mail_topic_ids_do_not_collide_between_the_two_boards():
@@ -492,6 +666,36 @@ def test_mail_topic_ids_do_not_collide_between_the_two_boards():
     assert mail_store.claim_topic(mail.topic_key(n8n)), "first board, first alert"
     assert mail_store.claim_topic(mail.topic_key(make)), \
         "the other board's topic 4120 is a different topic"
+
+
+def test_mail_fetches_at_most_a_megabyte_of_a_letter():
+    """Every letter in the folder is fetched, and one with attachments is
+    megabytes: a batch of fifty was held whole before the first was read, about
+    a gigabyte, the OOM killer's, and the same batch again after the restart
+    (R06-008). The first megabyte holds the headers and the text, which come
+    first; the rest is not fetched, and the letter is counted as cut."""
+    megabyte = 1024 * 1024
+    big = letter("We need an n8n developer for a HubSpot sync.\n\n"
+                 + "attachment " * (3 * megabyte // 11), x_discourse_topic_id="99101")
+    sent, today = [], store.day()
+    before = store.platform_stats(today, today).get("mail", {}).get("too_big", 0)
+    store._db.execute("DELETE FROM mail_state")
+    mail_store.set_state("uidvalidity", str(mail._validity))
+    mail_store.set_state("last_uid", "29")
+    store._db.commit()
+    conn = FakeIMAP({30: big, 31: letter(x_discourse_topic_id="99102")})
+    with patched(mail, "_conn", conn):
+        _, _, letters = mail._fetch_new(mail._validity, 29)
+        assert [uid for uid, _ in letters] == [30, 31]
+        assert len(letters[0][1]) <= megabyte, "no more of a letter than that is held"
+        assert mail._cut == [30]
+        mail._cut.clear()  # that read was this check's own, not a cycle's
+        asyncio.run(mail._cycle(collecting(sent)))
+    assert [p.external_id for p in sent] == ["99101", "99102"], "the cut letter is still read"
+    assert "\n\nWe need an n8n developer for a HubSpot sync." in sent[0].text
+    assert store.platform_stats(today, today)["mail"]["too_big"] == before + 1
+    assert any("больше 1 МБ" in line for line in mail.MailSource().vitals()), "/status says so"
+    assert mail_store.state("last_uid") == "31"
 
 
 def test_mail_cursor_never_passes_a_letter_it_could_not_read():
@@ -575,6 +779,7 @@ def test_mail_reads_a_letter_shaped_the_way_discourse_sends_them():
     from email.message import EmailMessage
 
     msg = EmailMessage()
+    msg["Authentication-Results"] = "mx.google.com; dkim=pass header.i=@community.n8n.io header.s=s1 header.b=abc"
     msg["From"] = "n8n Community <noreply@community.n8n.io>"
     msg["Subject"] = "[n8n Community] [Jobs] Café API sur un n8n self-hosted"
     msg["List-Id"] = "n8n Community | Jobs <jobs.community.n8n.io>"
@@ -600,12 +805,64 @@ def test_mail_reads_a_letter_shaped_the_way_discourse_sends_them():
         "the plain part, decoded, without the signature"
 
 
+def test_mail_reads_a_hostile_letter_in_linear_time():
+    """A post is its forum user's to write, and a letter anyone's. Cleaning it
+    was quadratic on a run of rules, of blank lines or of spaces, and on
+    unclosed `<script` or `<`: a few hundred KB held the whole bot for minutes,
+    and again after every restart (R06-003, R02-002). Each of these took
+    seconds at a tenth of this size."""
+    html = 'text/html; charset="UTF-8"'
+    for body, kind in (
+        ("\n---" * 50_000 + "\nx", "text/plain"),
+        ("\n " * 100_000 + "x", "text/plain"),
+        ("x\n" + " " * 200_000 + "x\n\nVisit Topic", "text/plain"),
+        ("<script " * 25_000, html),
+        ("< " * 100_000, html),
+        ("x" + " " * 200_000 + "\nx", html),
+    ):
+        raw = letter(body, content_type=kind)
+        started = time.perf_counter()
+        verdict, _, [item] = mail.examine(raw)
+        took = time.perf_counter() - started
+        assert verdict == "ok" and took < 1, (body[:12], kind, f"{took:.1f}s")
+        assert len(item.text) <= len(item.raw["title"]) + 2 + mail.BODY_MAX, \
+            "a post is bounded: the stages read its first few thousand characters"
+
+
+def test_mail_letter_is_read_off_the_event_loop():
+    """However long one letter takes, the bot answers meanwhile: cards, commands
+    and every other source run on the same loop (R06-003)."""
+    real = mail.examine
+
+    def slow(raw):
+        time.sleep(0.3)
+        return real(raw)
+
+    async def handle():
+        ticks = 0
+
+        async def tick():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        ticker = asyncio.create_task(tick())
+        await mail._handle(letter(x_discourse_topic_id="88001"), 0, collecting([]))
+        ticker.cancel()
+        return ticks
+
+    with patched(mail, "examine", slow):
+        assert asyncio.run(handle()) >= 10, "the loop ran on while the letter was read"
+
+
 def test_mail_falls_back_to_the_html_part():
     """Discourse sends both parts, but an HTML-only letter must not turn into a
     card with nothing to read."""
     from email.message import EmailMessage
 
     msg = EmailMessage()
+    msg["Authentication-Results"] = "mx.google.com; dkim=pass header.i=@community.n8n.io header.s=s1 header.b=abc"
     msg["Subject"] = "[n8n Community] [Jobs] Webhook work"
     msg["List-Id"] = "n8n Community | Jobs <jobs.community.n8n.io>"
     msg["X-Discourse-Post-Id"] = "3"
@@ -627,7 +884,7 @@ def test_mail_rebuilt_mailbox_starts_over_at_the_newest_letter():
     store._db.commit()
     saved = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity
     mail._conn = None
-    mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
+    mail.imaplib.IMAP4_SSL = lambda host, port, **_: FakeIMAP(
         {40: letter(x_discourse_topic_id="8001")}, validity=b"111"
     )
     try:
@@ -636,7 +893,7 @@ def test_mail_rebuilt_mailbox_starts_over_at_the_newest_letter():
 
         # The folder is rebuilt: same mailbox, new numbering from 1.
         mail._conn = None
-        mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
+        mail.imaplib.IMAP4_SSL = lambda host, port, **_: FakeIMAP(
             {1: letter(x_discourse_topic_id="8002")}, validity=b"222"
         )
         asyncio.run(mail._cycle(collecting(sent)))
