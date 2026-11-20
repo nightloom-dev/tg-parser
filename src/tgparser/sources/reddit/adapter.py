@@ -365,10 +365,10 @@ class RedditSource:
 
     def legend(self) -> list[str]:
         lines = [(f"Через архив Arctic Shift, опрос раз в {registry.span(INTERVAL)}. "
-                  "Добавить - /add r/имя, убрать - /remove r/имя")]
+                  "Добавить — /add r/имя, убрать — /remove r/имя")]
         if RECHECK:
             lines.append(
-                "Посты, которые Reddit скрыл - удалённые и ждущие проверки модераторов -"
+                "Посты, которые Reddit скрыл — удалённые и ждущие проверки модераторов —"
                 f" не читаются, но через {registry.span(RECHECK_AFTER)} перепроверяются:"
                 " одобренные позже приходят тогда."
             )
@@ -384,7 +384,7 @@ class RedditSource:
         now = time.time()
         warnings, head = [], f"сабреддитов {len(subs)} (лимит {MAX_SUBS})"
         if not subs:
-            head += " - добавь: /add r/имя"
+            head += " — добавь: /add r/имя"
         else:
             # The one number that says whether posts are being missed: every
             # subreddit is read at least this far.
@@ -455,7 +455,7 @@ class RedditSource:
     async def add(self, ref: str) -> str:
         sub = _subreddit_name(ref)
         if not _VALID_NAME.match(sub):
-            return (f"«{html.escape(ref)}» - не имя сабреддита. "
+            return (f"«{html.escape(ref)}» — не имя сабреддита. "
                     "Латиница, цифры и _, например: /add r/forhire")
         if sub in reddit_store.subreddits():
             return f"r/{sub} уже в списке."
@@ -481,7 +481,7 @@ class RedditSource:
         reply += f"\nПоследний пост там: «{html.escape(title[:120])}»{ago}."
         if when and time.time() - when > DORMANT:
             reply += ("\n⚠️ Новых постов там давно нет. Возможно, сабреддит закрыт или"
-                      " забанен - архив этого не различает.")
+                      " забанен — архив этого не различает.")
         return reply
 
     async def drop(self, ref: str) -> str:
@@ -489,19 +489,19 @@ class RedditSource:
         # be read, and that is exactly when removing it matters most.
         sub = _subreddit_name(ref)
         if not reddit_store.remove(sub):
-            return f"r/{html.escape(sub)} нет в списке. Что читается - в /list."
+            return f"r/{html.escape(sub)} нет в списке. Что читается — в /list."
         self._latest.pop(sub, None)
         log.info("subreddit removed: r/%s", sub)
         reply = f"Удалён r/{sub}. Его статистика остаётся в /stats."
         if not reddit_store.subreddits():
-            reply += " Сабреддитов не осталось - Reddit больше не опрашивается."
+            reply += " Сабреддитов не осталось — Reddit больше не опрашивается."
         return reply
 
     def _full(self) -> str | None:
         if len(reddit_store.subreddits()) < MAX_SUBS:
             return None
         return (
-            f"В списке уже {MAX_SUBS} сабреддитов - это потолок: каждый - отдельный запрос"
+            f"В списке уже {MAX_SUBS} сабреддитов — это потолок: каждый — отдельный запрос"
             " к архиву в каждом опросе. Сначала убери лишний: /remove r/имя."
         )
 
@@ -518,7 +518,7 @@ class RedditSource:
             # one more request inside its limit.
             return registry.Later(
                 f"Не удалось проверить r/{html.escape(sub)}: Arctic Shift просил подождать"
-                f" {registry.span(wait)}. Не добавлен - попробуй позже.", wait), None
+                f" {registry.span(wait)}. Не добавлен — попробуй позже.", wait), None
         api = Archive(user_agent=USER_AGENT, retries=0)
         try:
             async with api:
@@ -531,14 +531,14 @@ class RedditSource:
             log.warning("could not check r/%s: %s", sub, exc)
             return registry.Later(
                 f"Не удалось проверить r/{html.escape(sub)}: Arctic Shift сейчас не отвечает"
-                f" ({html.escape(exc.kind)}). Не добавлен - попробуй через пару минут.",
+                f" ({html.escape(exc.kind)}). Не добавлен — попробуй через пару минут.",
                 exc.retry_after,
             ), None
         finally:
             self._count(api)
         if newest is None:
             return (f"r/{html.escape(sub)} не добавлен: в архиве Arctic Shift нет ни одного"
-                    " его поста - такого сабреддита нет, или его не читал никто, кроме"
+                    " его поста — такого сабреддита нет, или его не читал никто, кроме"
                     " участников."), None
         return None, newest
 
@@ -893,9 +893,9 @@ class RedditSource:
             await self._tell(
                 "⚠️ <b>Reddit не дочитывается</b>\n"
                 f"Сабреддитов, прочитанных только до {_when(oldest)}"
-                f" ({registry.span(now - oldest)} назад): {len(new)} из {len(subs)} -"
+                f" ({registry.span(now - oldest)} назад): {len(new)} из {len(subs)} —"
                 f" {_names(new)}.{why}"
-                + (f" И ещё {more} - из прошлого сообщения." if more else "")
+                + (f" И ещё {more} — из прошлого сообщения." if more else "")
                 + f" Пропущенное дочитается, если чтение наладится до {_when(oldest + MAX_AGE)}:"
                 f" старше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}) посты как новые не читаются."
                 "\n\nПодробности: /status"

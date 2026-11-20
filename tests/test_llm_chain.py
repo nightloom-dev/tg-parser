@@ -480,7 +480,7 @@ def test_the_stats_say_which_model_answered_and_what_the_reserve_took():
 
     rows, total = bot.llm_usage({"llm:nim:a": 90, "llm:openrouter:b": 10,
                                  "llm-tok:nim:a": 1_200_000, "llm-reserve": 10})
-    assert rows == [("a · nim", 90, "1.2M"), ("b · openrouter", 10, "-")], rows
+    assert rows == [("a · nim", 90, "1.2M"), ("b · openrouter", 10, "—")], rows
     assert total == "всего 100 · резерв 10 (10%)", total
     assert bot.llm_usage({"llm:nim:a": 645, "llm-reserve": 1})[1] == "всего 645 · резерв 1 (<1%)", \
         "one paid answer in hundreds is not 0%"
@@ -500,8 +500,8 @@ def test_status_and_llm_show_every_model_of_a_chain():
             gate = llm._gate(FREE)
             gate.down_until, gate.error, gate.fails = time.monotonic() + 60, "429", 2
             status = "\n".join(bot.status_lines())
-            assert "🔴 stage 1, stage 2: отвечают 1 из 2 - только резерв, платно" in status, status
-            assert f"⏸ {bot._short(FREE)} - пауза до" in status, "what is down, once"
+            assert "🔴 stage 1, stage 2: отвечают 1 из 2 — только резерв, платно" in status, status
+            assert f"⏸ {bot._short(FREE)} — пауза до" in status, "what is down, once"
             assert "NIM_API_KEY задан" in status and "OPENROUTER_API_KEY НЕ ЗАДАН" in status
             assert "<mark>🔑 НЕ ЗАДАН: OPENROUTER_API_KEY</mark>" in status, "and above it all"
             assert "secret-nim-key" not in status and balanced(status)

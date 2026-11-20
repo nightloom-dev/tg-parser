@@ -17,7 +17,6 @@ from tests import test_ux as ux
 from tests.helpers import Phone, flush, nobody, patched, set_up
 
 _CYRILLIC = re.compile("[а-яёА-ЯЁ]")
-_DASH = re.compile("[\u2014\u2013]")
 _SOURCE = pathlib.Path(texts.__file__)
 # What only the owner reads stays Russian: from the first mark to the second,
 # and the language's own names after the third.
@@ -68,11 +67,14 @@ def test_every_word_a_user_reads_has_its_english():
 
 
 def test_the_english_has_no_russian_in_it():
-    """Nor a long dash or a middle one: the bot writes a plain hyphen in
-    both languages (tests/test_ux.py, NEVER)."""
-    for n, line in enumerate(pathlib.Path(texts_en.__file__).read_text("utf-8").split("\n"), 1):
+    """Nor a hyphen standing for a dash: the bot writes «—» in both
+    languages (tests/test_ux.py, NEVER)."""
+    source = pathlib.Path(texts_en.__file__).read_text("utf-8")
+    for n, line in enumerate(source.split("\n"), 1):
         assert not _CYRILLIC.search(line), f"texts_en.py:{n}: {line.strip()[:60]}"
-        assert not _DASH.search(line), f"texts_en.py:{n}: {line.strip()[:60]}"
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            assert " - " not in node.value, f"texts_en.py:{node.lineno}: {node.value[:60]}"
 
 
 def test_every_niche_and_country_is_named_in_english():
@@ -198,4 +200,4 @@ def test_every_screen_in_english_is_held_to_the_bar():
             continue
         for said in (shot.text, shot.toast or "", *shot.labels):
             assert said == russian or not _CYRILLIC.search(said), (shot.name, said)
-            assert not _DASH.search(said), (shot.name, said)
+            assert " - " not in said, (shot.name, "a dash is «—»", said)

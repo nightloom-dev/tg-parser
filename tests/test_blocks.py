@@ -555,7 +555,7 @@ def test_block_command_finds_an_author_with_no_card():
         assert store.blocked("reddit:cmdtrainer")["name"] == "u/CmdTrainer"
         assert redrawn == [card], \
             "an admin's card of theirs still on disk says so, as the button's would"
-        assert "уже в блоке - блок от Admin &amp; Co" in text
+        assert "уже в блоке — блок от Admin &amp; Co" in text
         assert balanced(text)
         text = block("@CmdFlooder telegram:55501")
         assert text.count("<code>telegram:55501</code>") == 1, "one author, one line"

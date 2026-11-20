@@ -108,8 +108,8 @@ leads back to it) or, after setup, from the menu:
 * **the budget** (with orders on): the lowest of `users.BUDGETS`, three
   buttons to a row and the one in force marked; the screen says that
   everything is counted in dollars and an hourly rate as a month of work
-  («$20/час = $3 200»); under the thresholds «Без бюджета - присылать» and
-  «Без бюджета - не присылать», a row each, the one in force marked;
+  («$20/час = $3 200»); under the thresholds «Без бюджета — присылать» and
+  «Без бюджета — не присылать», a row each, the one in force marked;
 * **the salary** a month (with vacancies on), the same way, with «Без
   зарплаты — присылать» and «… не присылать» — the screen says that nearly
   every LinkedIn listing names none, since hiding them hides those;
@@ -118,14 +118,14 @@ leads back to it) or, after setup, from the menu:
   last one off is every format again. A vacancy that names no format comes
   either way, and the screen says so;
 * **the countries and currencies** to leave out, none by default; a tap is
-  answered by name («🚫 Россия и ₽ - больше не присылаю»), since it is the
+  answered by name («🚫 Россия и ₽ — больше не присылаю»), since it is the
   one screen where a tap takes something away;
 * **the sources** («📡 Источники») to leave out, none by default, the same
-  way («🚫 Reddit - больше не присылаю», «👽 Reddit - снова присылаю»): only
+  way («🚫 Reddit — больше не присылаю», «👽 Reddit — снова присылаю»): only
   the places this host reads (`telegram._places`, from what each source
   says it reads, `registry.reads`: the mailbox brings the forums, and
   LinkedIn too unless `MAIL_LINKEDIN=0`), and the last one left is answered
-  «Нужен хотя бы один источник - сначала верни другой». A button to leave
+  «Нужен хотя бы один источник — сначала верни другой». A button to leave
   out a place not read — from a screen drawn when it was — is answered as
   a stale one and saves nothing; putting one back always works. With one
   place read there is nothing to choose: no screen, no line in the summary
@@ -144,7 +144,7 @@ A user who leaves the setup and comes back — `/start`, `/settings`, any text
 questions are answered, and the greeting before that.
 
 **`/settings`** shows whether the feed is on («🟢 Лента включена», or in bold
-«⏸ Лента на паузе - карточки не приходят», «⏹ Лента остановлена — ничего не
+«⏸ Лента на паузе — карточки не приходят», «⏹ Лента остановлена — ничего не
 приходит»), the user's settings a line a part, each opening with the icon of
 the button that changes it, the plan («💳 Тариф Plus до 25.11.2026»), and a
 menu: «🗂 Разделы», «🧩 Ниши», «💰 Бюджет»
@@ -721,7 +721,7 @@ were worth writing to. Every card carries a **📨 Отписал** button besid
 it): whoever wrote to the client presses it.
 
 * The mark is the user's own, and every place that names it says so: the
-  answer to the tap («Отмечено - видно только тебе»), `/help` (a mark for
+  answer to the tap («Отмечено — видно только тебе»), `/help` (a mark for
   yourself that the reply has gone to the client), the menu's `/me` and the
   `/me` line «📨 «Отписал»: N». Only the card tapped is redrawn, and its button
   turns into **✅ Отписал**; nobody else's card changes, and no card names

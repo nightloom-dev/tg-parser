@@ -851,7 +851,7 @@ async def _health(exc: BaseException | None) -> None:
     hint = (
         f"Проверь app-пароль и IMAP у {html.escape(USER)}"
         if mailbox
-        else "Ошибка не почтовая - письма читаются, встало что-то после. Смотри логи."
+        else "Ошибка не почтовая — письма читаются, встало что-то после. Смотри логи."
     )
     await notify.alert(
         f"🚨 <b>{'Почта не читается' if mailbox else 'Разбор почты падает'}</b>\n"
@@ -893,7 +893,7 @@ async def _li_health() -> None:
     if quiet is not None and not _li_alerted:
         await notify.alert(
             f"🚨 <b>LinkedIn: ни одного прочитанного письма</b> {registry.span(quiet)}.\n"
-            "Алерты приходят каждый день - проверь пересылку из личного Gmail"
+            "Алерты приходят каждый день — проверь пересылку из личного Gmail"
             f" в {html.escape(USER)} и /mail: письма могут приходить и отсеиваться."
         )
     _li_alerted = quiet is not None

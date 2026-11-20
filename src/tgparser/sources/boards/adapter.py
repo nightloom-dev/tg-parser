@@ -214,8 +214,8 @@ class BoardsSource:
         return lines
 
     def legend(self) -> list[str]:
-        return [f"RSS и открытые API досок, опрос раз в {registry.span(INTERVAL)}, реже -"
-                " где доска просит. Какие доски читать - BOARDS в .env"]
+        return [f"RSS и открытые API досок, опрос раз в {registry.span(INTERVAL)}, реже —"
+                " где доска просит. Какие доски читать — BOARDS в .env"]
 
     def vitals(self) -> list[str]:
         """Under the boards' line in /status: which of them read, and today's numbers."""
@@ -439,7 +439,7 @@ class BoardsSource:
         else:
             head = (f"⚠️ <b>Доска {html.escape(board.label)} не читается"
                     f" {html.escape(registry.span(lasted))}</b>")
-            hint = (f"Обычно это проходит само. Если нет - проверь, открывается ли"
+            hint = (f"Обычно это проходит само. Если нет — проверь, открывается ли"
                     f" {html.escape(board.site)}, и при необходимости убери"
                     f" <code>{html.escape(board.key)}</code> из BOARDS.")
         try:

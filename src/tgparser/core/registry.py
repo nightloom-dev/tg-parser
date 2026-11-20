@@ -189,13 +189,13 @@ async def manage(sources: list[Source], action: str, ref: str) -> str:
     if source is None:
         return (
             f"Не понимаю, чей это источник: «{html.escape(ref)}». "
-            "Форматы - в /add без аргументов."
+            "Форматы — в /add без аргументов."
         )
     reply = await getattr(source, action)(ref)
     if action == "add" and not isinstance(reply, Later) and not is_on(source.name):
         # A subreddit added to a Reddit that is switched off is added, and
         # read only once Reddit is on again: said where it would be missed.
-        reply += f"\n⏸ Источник {source.name} выключен - включить: /on {source.name}"
+        reply += f"\n⏸ Источник {source.name} выключен — включить: /on {source.name}"
     return reply
 
 

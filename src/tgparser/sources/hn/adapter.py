@@ -247,7 +247,7 @@ class HNSource:
 
     def legend(self) -> list[str]:
         return [f"Через hn.algolia.com, опрос раз в {registry.span(INTERVAL)}. Треды"
-                " находятся сами каждый месяц; какие читать - HN_THREADS в .env"]
+                " находятся сами каждый месяц; какие читать — HN_THREADS в .env"]
 
     def vitals(self) -> list[str]:
         """Under hn's line in /status: whether this month's threads are there,
@@ -452,7 +452,7 @@ class HNSource:
                 await notify.alert(
                     f"⚠️ <b>Hacker News: нет треда «{html.escape(thread.label)}» за"
                     f" {datetime.fromtimestamp(now, UTC).strftime('%m.%Y')}</b>\n"
-                    f"К {MISSING_FROM_DAY}-му числу он так и не появился - возможно, его"
+                    f"К {MISSING_FROM_DAY}-му числу он так и не появился — возможно, его"
                     " перестали вести. Пока его нет, заказов оттуда не будет.\n\n"
                     f"Если не вернётся, убери <code>{html.escape(thread.key)}</code>"
                     " из HN_THREADS."

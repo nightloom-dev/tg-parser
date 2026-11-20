@@ -187,7 +187,7 @@ models are carrying the load is the question it answers.
 message is the **product block**, the users and their cards over the period.
 A percent is written «55%» everywhere, and is said only of a base that can
 carry one: at least `MIN_BASE` (20) people or cards, and never of a part
-larger than its whole; under that the block gives the count, or «-»
+larger than its whole; under that the block gives the count, or «—»
 (`telegram._share`, `_of`). With five users a share is one person's week.
 
 * users: how many there are, and how many joined in the period;
@@ -220,7 +220,7 @@ larger than its whole; under that the block gives the count, or «-»
   in, so the niche rows can add up to more than the total, and the
   footnote says «может быть больше», since they need not. The marks are
   counted on the day of the tap, the cards on the day of delivery: the share
-  is of the period's own numbers, and «-» under `MIN_BASE` cards;
+  is of the period's own numbers, and «—» under `MIN_BASE` cards;
 * **how the cards were shared out**: what each user who was sent any got,
   listed when they are fewer than five («Карточек у каждого из получавших
   (3 чел.): 12 · 5 · 1») and the median and the most otherwise («Карточек
@@ -285,7 +285,7 @@ shapes answer the questions one table cannot:
   the bot sends it whether anyone reads it. A tap on a card's link is not
   seen by the bot at all, so the real retention lies between «заходили» and
   «лента вкл.», and the footnote says so. Shares are of those who came, from
-  `MIN_BASE` people; «-» stands where those days have not all passed for
+  `MIN_BASE` people; «—» stands where those days have not all passed for
   everyone of the week.
 
 A platform's table stops at 300 rows — every subreddit Reddit's cap allows —
