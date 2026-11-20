@@ -27,6 +27,7 @@ from src.tgparser.sources.hn import store as hn_store
 from src.tgparser.sources.mail import store as mail_store
 from src.tgparser.sources.reddit import store as reddit_store
 from src.tgparser.sources.telegram import store as tg_store
+from tests import helpers
 from tests.helpers import (
     Msg,
     Phone,
@@ -272,7 +273,7 @@ def _first_run(w: _Walk) -> Phone:
     w.tap(a, texts.format_button("remote", False), "Формат: только удалённо")
     w.tap(a, texts.format_button("hybrid", False), "Формат: удалённо и гибрид")
     a.tap(texts.format_button("hybrid", True))
-    w.tap(a, texts.format_button("remote", True), "Формат: снят последний — снова любой",
+    w.tap(a, texts.format_button("remote", True), "Формат: снят последний - снова любой",
           "снял гибрид, затем тап по последнему отмеченному")
     a.tap(texts.format_button("remote", False))
     a.tap(texts.format_button("hybrid", False))
@@ -433,7 +434,7 @@ def _commands(w: _Walk, a: Phone) -> None:
     w.add("Приглашение подписчикам старой ленты", "приходит само, один раз", NEWS,
           texts.invitation(), account.setup_button(None))
     w.add("Меню команд Telegram", "кнопка «/» у поля ввода", ANSWER,
-          "\n".join(f"/{name} — {about}" for name, about in texts.COMMANDS))
+          "\n".join(f"/{name} - {about}" for name, about in texts.COMMANDS))
 
 
 def _cards(w: _Walk) -> Phone:
@@ -532,18 +533,23 @@ def _owner(w: _Walk) -> None:
             w.add(command, f"админ пишет «{command}»", OWNER, admin.replies[before])
 
 
-_shots: list[Shot] | None = None
+_walks: dict[str, list[Shot]] = {}
 _taps = 0
 
 
-def walk() -> list[Shot]:
+def walk(lang: str = texts.DEFAULT_LANG) -> list[Shot]:
     """Every shot of the session, taken once a run: in a database of its own,
-    so that what the walk leaves behind is nobody else's to trip over."""
-    global _shots, _taps
-    if _shots is None:
+    so that what the walk leaves behind is nobody else's to trip over.
+
+    In `lang`, the language every phone's Telegram is in: the walk's own
+    words — the buttons it looks for — are read in it too, and so is whatever
+    a check reads of `texts` inside `texts.use(lang)`."""
+    global _taps
+    if lang not in _walks:
         w = _Walk()
         with tempfile.TemporaryDirectory() as tmp, other_database(f"{tmp}/ux.db"), \
-                patched(bot, "source_titles", lambda: FEEDS):
+                patched(bot, "source_titles", lambda: FEEDS), \
+                patched(helpers, "TELEGRAM_IN", lang), texts.use(lang):
             for install in (tg_store, mail_store, reddit_store, hn_store):
                 install.install()
             for hours, (payload, text, links) in enumerate(POSTS.values(), start=2):
@@ -556,8 +562,10 @@ def walk() -> list[Shot]:
             galina = _cards(w)
             _own_numbers(w, galina)
             _owner(w)
-        _shots, _taps = w.shots, w.taps
-    return _shots
+        _walks[lang] = w.shots
+        if lang == texts.DEFAULT_LANG:
+            _taps = w.taps
+    return _walks[lang]
 
 
 def _of(*kinds: str) -> list[Shot]:
@@ -571,9 +579,9 @@ def _seen(shot: Shot) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", shot.text))
 
 
-def _users_own() -> list[Shot]:
+def _users_own(lang: str = texts.DEFAULT_LANG) -> list[Shot]:
     """What a person was shown in their own chat with the bot."""
-    return [shot for shot in walk() if shot.who and shot.private and shot.kind != OWNER]
+    return [shot for shot in walk(lang) if shot.who and shot.private and shot.kind != OWNER]
 
 
 def test_the_walk_sees_every_kind_of_screen():
@@ -587,10 +595,10 @@ def test_the_walk_sees_every_kind_of_screen():
         "and somebody read the bot in every state a user can be in"
 
 
-def test_every_message_is_one_telegram_takes():
+def test_every_message_is_one_telegram_takes(lang: str = texts.DEFAULT_LANG):
     """Balanced HTML within the limit: Telegram refuses the whole message over
     one tag left open, and the person sees nothing at all."""
-    for shot in walk():
+    for shot in walk(lang):
         if shot.kind == OWNER or shot.text.startswith("<h3>"):
             continue  # rich messages, checked where they are built
         assert balanced(shot.text), (shot.name, shot.text)
@@ -603,10 +611,10 @@ def test_every_message_is_one_telegram_takes():
 ROOM = {1: 34, 2: account.WIDE, 3: 10}
 
 
-def test_a_row_of_buttons_fits_a_phone():
+def test_a_row_of_buttons_fits_a_phone(lang: str = texts.DEFAULT_LANG):
     """No label is cut off with «…», and no button says more than Telegram
     lets it carry."""
-    for shot in walk():
+    for shot in walk(lang):
         for row in shot.rows:
             assert len(row) in ROOM, (shot.name, row)
             for label in row:
@@ -616,12 +624,12 @@ def test_a_row_of_buttons_fits_a_phone():
     assert ROOM[2] == account.WIDE
 
 
-def test_no_answer_in_the_dm_is_a_dead_end():
+def test_no_answer_in_the_dm_is_a_dead_end(lang: str = texts.DEFAULT_LANG):
     """Whatever a person writes, the answer has the next step under it: the
     setup for whoever has no feed, the settings — and the feed's switch when
     it is off — for whoever has one. Two are left with a command instead: who
     said «stop» before having a feed, and who is banned."""
-    for shot in _users_own():
+    for shot in _users_own(lang):
         if shot.kind not in (SCREEN, ANSWER):
             continue
         if shot.state == BANNED:
@@ -709,10 +717,10 @@ def test_a_tap_that_leaves_the_screen_as_it_was_says_why():
         "Россия" in market.toast
 
 
-def test_a_toast_is_one_line_and_a_window_a_sentence():
+def test_a_toast_is_one_line_and_a_window_a_sentence(lang: str = texts.DEFAULT_LANG):
     """A toast is gone in two seconds: one line, no full stop — unless it is
     several sentences. What must be read is a window, and written as text."""
-    answers = [shot for shot in walk() if shot.toast]
+    answers = [shot for shot in walk(lang) if shot.toast]
     assert {shot.alert for shot in answers} == {True, False}
     for shot in answers:
         assert len(shot.toast) <= 200, shot.toast
@@ -793,7 +801,8 @@ NEVER = {
     "сразу, как": "«как только»",
     "(а)": "no «отписал(а)»: a sentence built so it needs no gender",
     "...": "an ellipsis is «…»",
-    " - ": "a dash is «—»",
+    "\u2014": "a dash is a plain «-»: no long one",
+    "\u2013": "nor the middle one",
     '"': "quotes are «»",
 }
 
@@ -872,7 +881,7 @@ def test_the_owner_s_numbers_add_up():
     assert len(rows) >= 3
     for label, cards, marks, share in rows:
         cards, marks = int(cards), int(marks)
-        if share == "—":
+        if share == "-":
             assert cards < bot.MIN_BASE or marks > cards, (label, cards)
         else:
             assert cards >= bot.MIN_BASE and share == f"{round(100 * marks / cards)}%", label

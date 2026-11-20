@@ -146,6 +146,35 @@ places_of: Callable[[dict], list[str]] = lambda payload: []
 bot_name = ""
 
 
+async def _no_menu(_: int) -> None:
+    return None
+
+
+# One chat's command menu, published in its user's language (telegram.py):
+# called when that language is not the default's, or has just changed.
+menu: Callable[[int], Awaitable[None]] = _no_menu
+
+# The languages of Telegram whose users are first written to in Russian: its
+# own and its neighbours', who read it. Everyone else starts in English.
+_READ_RUSSIAN = ("ru", "uk", "be", "kk")
+
+
+def speaks(code: str | None) -> str:
+    """The language a new user is first written to in, by the one their
+    Telegram is in (`language_code`); the default when Telegram does not
+    say. A guess, and one tap from the other: the button under the greeting
+    and in the settings."""
+    if not code:
+        return texts.DEFAULT_LANG
+    return texts.DEFAULT_LANG if code.partition("-")[0].lower() in _READ_RUSSIAN else "en"
+
+
+def _join(who: Any) -> users.User:
+    """store.join for whoever Telegram says wrote or tapped: made, if new, in
+    the language they are taken to read."""
+    return store.join(who.id, who.full_name, who.username, speaks(who.language_code))
+
+
 # --- drawing a screen --------------------------------------------------------
 
 def _data(mode: str, *parts: object) -> str:
@@ -173,6 +202,12 @@ def _button(text: str, mode: str, *parts: object,
 # Characters of a label past which it gets a row of its own: two buttons share
 # a phone's width, and a longer label is cut off with an ellipsis.
 WIDE = 16
+
+
+def _language(user: users.User, mode: str) -> InlineKeyboardButton:
+    """The button to the other language, named in that language."""
+    other = next(code for code in texts.LANGS if code != user.lang)
+    return _button(texts.language_button(user.lang), mode, "lang", other)
 
 
 def _grid(pairs: list[tuple[str, InlineKeyboardButton]], width: int = 2
@@ -377,8 +412,9 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
     if user.group and screen in ("menu", "plan"):
         return _group_screen(user, screen)
     if screen == "hi":
-        return texts.greeting(), InlineKeyboardMarkup(inline_keyboard=[[
-            _button(texts.START, WIZARD, "go", "sec", style=ButtonStyle.PRIMARY)]])
+        return texts.greeting(), InlineKeyboardMarkup(inline_keyboard=[
+            [_button(texts.START, WIZARD, "go", "sec", style=ButtonStyle.PRIMARY)],
+            [_language(user, WIZARD)]])
     if screen == "sec":
         text = _heading(user, mode, screen, texts.TITLES["sec"]) + "\n\n" + texts.sections_body()
         rows = _grid([(texts.section_button(k, False), _button(
@@ -398,9 +434,10 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         whole = subs == users.ALL
         rows = [[_button(texts.checked(texts.ALL_SUBS, whole), tag, "sub", niche.key,
                          users.ALL, 1)]]
-        rows += _grid([(texts.checked(sub.label, True), _button(
-            texts.checked(sub.label, not whole and sub.key in subs), tag, "sub", niche.key,
-            sub.key, int(whole or sub.key not in subs))) for sub in niche.subs])
+        rows += _grid([(texts.checked(texts.niche_label(niche.key, sub.key), True), _button(
+            texts.checked(texts.niche_label(niche.key, sub.key), not whole and sub.key in subs),
+            tag, "sub", niche.key, sub.key, int(whole or sub.key not in subs)))
+            for sub in niche.subs])
     elif screen == "bud":
         text = _heading(user, mode, screen, texts.TITLES["bud"]) + "\n\n" + texts.BUDGET_BODY
         rows = _grid([(texts.checked(texts.budget_button(b), True), _button(
@@ -471,7 +508,7 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         # every state: it is the last thing on the screen whichever way it
         # points, and never half a row away from a button that only looks.
         rows += [[_button(texts.STATS, EDIT, "go", "me"), _button(texts.SUPPORT, EDIT, "go", "sup")],
-                 [_switch(user)]]
+                 [_language(user, EDIT)], [_switch(user)]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "prof":
         # One profile of several: what it is, and its parts.
@@ -774,6 +811,14 @@ def _change(user: users.User, verb: str, args: list[str], data: str) -> tuple[st
     s, allow = user.settings, user.allows
     if verb == "go":
         return go(user, mode, args[0])
+    if verb == "lang" and len(args) == 1 and args[0] in texts.LANGS:
+        if user.group:
+            raise _Stale(data)
+        # From here on in that language: the answer to this very tap, and
+        # the screen it redraws.
+        store.set_lang(user.id, args[0])
+        texts.switch(args[0])
+        return (*go(user, mode, "menu" if user.set_up else "hi")[:2], texts.LANG_SET)
     if verb == "pause":
         if user.group:
             raise _Stale(data)
@@ -988,7 +1033,7 @@ async def _on_group_tap(q: CallbackQuery, group_id: int) -> None:
 @router.callback_query(F.data.startswith(PREFIX))
 async def on_tap(q: CallbackQuery) -> None:
     who = q.from_user
-    user = store.join(who.id, who.full_name, who.username)
+    user = _join(who)
     if found := _GROUP_TAP.match(q.data or ""):
         await _on_group_tap(q, int(found[1]))
         return
@@ -1004,7 +1049,9 @@ async def on_tap(q: CallbackQuery) -> None:
     await answer_tap(q, toast)
     if mode == WIZARD and (step := STEP_OF.get(screen.partition(".")[0])):
         store.setup_step(who.id, step)
-    user = store.user(who.id) or user
+    was, user = user.lang, store.user(who.id) or user
+    if user.lang != was:
+        await menu(user.id)
     if profile:
         user = user.view(profile) or user
     await _show(q, *render(user, mode, screen))
@@ -1051,7 +1098,12 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
         await m.answer(texts.OLD_TEXT_LINK)
         return
     who = m.from_user
-    user = store.join(who.id, who.full_name, who.username)
+    user = _join(who)
+    if user.lang != texts.DEFAULT_LANG:
+        # The menu beside the message box, in their language too: Telegram
+        # keeps one of a chat's own once told, and /start is where a command
+        # added since reaches it.
+        await menu(user.id)
     # Digits short of SQLite's integers: a link anyone can type is no crash.
     if (ref := command.args or "").startswith("g") and ref[1:].isascii() \
             and ref[1:].isdigit() and len(ref) <= 19:
@@ -1085,7 +1137,7 @@ async def cmd_settings(m: Message) -> None:
     user = store.user(who.id)
     if user is None or not user.set_up:
         # Nothing to change yet: the setup is what there is.
-        await _send_setup(m, store.join(who.id, who.full_name, who.username))
+        await _send_setup(m, _join(who))
         return
     await _send_screen(m, user, EDIT, "menu")
 
@@ -1197,7 +1249,7 @@ async def unknown(m: Message) -> None:
     who = m.from_user
     user = store.user(who.id)
     if user is None or not user.set_up:
-        await _send_setup(m, store.join(who.id, who.full_name, who.username))
+        await _send_setup(m, _join(who))
         return
     command = (m.text or "").startswith("/")
     await m.answer(texts.unknown(texts.feed_state(user), command),

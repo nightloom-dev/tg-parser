@@ -267,7 +267,7 @@ def test_reddit_says_once_when_subreddits_go_unread_and_when_they_are_back():
         source = reddit.RedditSource()
         asyncio.run(source._poll(archive, pipeline.sink))
         assert len(alerts) == 1 and "не дочитывается" in alerts[0], alerts
-        assert "1 из 2 — r/stalea" in alerts[0] and "staleb" not in alerts[0], alerts[0]
+        assert "1 из 2 - r/stalea" in alerts[0] and "staleb" not in alerts[0], alerts[0]
         assert "дочитается, если чтение наладится до" in alerts[0]
         assert any(line.startswith("⚠️ прочитано всё только до") for line in source.vitals())
 
@@ -280,8 +280,8 @@ def test_reddit_says_once_when_subreddits_go_unread_and_when_they_are_back():
                              (int(now - 3 * 3600),))
         store.conn().commit()
         asyncio.run(source._poll(archive, pipeline.sink))
-        assert len(alerts) == 2 and "1 из 2 — r/staleb" in alerts[1], alerts[1:]
-        assert "И ещё 1 — из прошлого сообщения" in alerts[1]
+        assert len(alerts) == 2 and "1 из 2 - r/staleb" in alerts[1], alerts[1:]
+        assert "И ещё 1 - из прошлого сообщения" in alerts[1]
 
         # Unread past REDDIT_MAX_AGE: what it missed is being lost, said now.
         store.conn().execute("UPDATE reddit_cursor SET at = ? WHERE name = 'stalea'",

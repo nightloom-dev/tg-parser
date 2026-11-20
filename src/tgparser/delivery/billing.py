@@ -158,9 +158,12 @@ def message(text: str, target: str = "plan", group: users.User | None = None) ->
 
 
 def _paid(reader: users.User) -> dict:
-    if reader.group:
-        return message(texts.team_paid_notice(reader), "menu", reader)
-    return message(texts.paid_notice(reader), "menu")
+    # In the language of whoever paid, whatever loop or tap settles it — as
+    # every notice below is in its reader's.
+    with texts.use(reader.lang):
+        if reader.group:
+            return message(texts.team_paid_notice(reader), "menu", reader)
+        return message(texts.paid_notice(reader), "menu")
 
 
 def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
@@ -239,8 +242,10 @@ async def check(at: float | None = None) -> None:
     queued = 0
     for user in store.plans_ended(int(at)):
         try:
+            with texts.use(user.lang):
+                notice = message(texts.ended_notice(user.plan))
             if user.paid_until is not None and store.end_plan(
-                    user.id, user.paid_until, message(texts.ended_notice(user.plan)), int(at)):
+                    user.id, user.paid_until, notice, int(at)):
                 log.info("user %s: %s ended, back to %s", user.id, user.plan,
                          users.DEFAULT_PLAN)
                 queued += 1
@@ -248,10 +253,12 @@ async def check(at: float | None = None) -> None:
             log.exception("user %s: plan not ended", user.id)
     for group in store.plans_ended(int(at), group=True):
         try:
+            with texts.use(group.lang):
+                notice = message(texts.group_ended_notice(group), "plan", group)
+                said = {"text": texts.GROUP_ENDED}
             if group.paid_until is not None and store.end_plan(
-                    group.group, group.paid_until,
-                    message(texts.group_ended_notice(group), "plan", group), int(at),
-                    group=True, group_body={"text": texts.GROUP_ENDED}):
+                    group.group, group.paid_until, notice, int(at),
+                    group=True, group_body=said):
                 log.info("group %s (%s): %s ended, its feed stops", group.group, group.id,
                          group.plan)
                 queued += 1
@@ -259,16 +266,19 @@ async def check(at: float | None = None) -> None:
             log.exception("group %s: plan not ended", group.group)
     for user in store.plans_ending(int(at + REMIND)):
         try:
+            with texts.use(user.lang):
+                notice = message(texts.ending_notice(user))
             if user.paid_until is not None and user.paid_until > at and store.remind(
-                    user.id, user.paid_until, message(texts.ending_notice(user))):
+                    user.id, user.paid_until, notice):
                 queued += 1
         except Exception:
             log.exception("user %s: not reminded", user.id)
     for group in store.plans_ending(int(at + REMIND), group=True):
         try:
+            with texts.use(group.lang):
+                notice = message(texts.group_ending_notice(group), "plan", group)
             if group.paid_until is not None and group.paid_until > at and store.remind(
-                    group.group, group.paid_until,
-                    message(texts.group_ending_notice(group), "plan", group), group=True):
+                    group.group, group.paid_until, notice, group=True):
                 queued += 1
         except Exception:
             log.exception("group %s: not reminded", group.group)

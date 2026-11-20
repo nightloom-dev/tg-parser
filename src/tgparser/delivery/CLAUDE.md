@@ -20,12 +20,26 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
 
 ## Before editing
 
-- **Everything the bot says is in Russian:** cards, buttons, command answers,
-  alerts, the recap, the command menu's descriptions. Code, comments and log
+- **Everything the bot says to a user is in Russian and in English**, to an
+  admin in Russian: cards, buttons, command answers, the command menu's
+  descriptions; alerts and the recap are the admins'. Code, comments and log
   lines stay in English. What a user reads — the setup and settings screens,
-  their buttons and answers, `/help`, the menu — is written in `texts.py` and
-  nowhere else, so it can be read and reworded together; niches and countries
-  are named from their catalogs, never there.
+  their buttons and answers, `/help`, the menu — is written in `texts.py`
+  (Russian) and `texts_en.py` (English, the same names) and nowhere else, so
+  it can be read and reworded together; a new text goes into both, and
+  `tests/test_lang.py` fails on one that did not. Niches and countries are
+  named from their catalogs in Russian and from `texts_en.NICHE_NAMES`,
+  `MARKET_NAMES` in English.
+- **No long dash in anything the bot says**, to a user or an admin, in
+  either language: a plain hyphen, «заказ - твой». `render` writes stage 2's
+  dashes the same way (`_hyphens`); the post's own words are quoted as
+  posted. `tests/test_ux.py` (`NEVER`) and `tests/test_lang.py` fail on one.
+- **A text is in its reader's language** ([bot.md](../../../docs/bot.md#languages-russian-and-english)).
+  Callers read `texts.NAME` and name no language: the dispatcher's middleware
+  sets it for whoever made the update. Anything written for somebody else — a
+  card, a notice queued by a loop — is drawn inside `texts.use(reader.lang)`.
+  Never `from .texts import NAME`, and never a text kept at import: either
+  fixes the language it was read in.
 - **Rich messages fall back to plain text.** `/status`, `/llm`, `/list`,
   `/blocked`, `/mail`, `/help` and every `/stats` message go through
   `_send_rich` (`sendRichMessage`); when Telegram refuses one, the same lines

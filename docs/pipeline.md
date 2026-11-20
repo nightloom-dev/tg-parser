@@ -96,7 +96,7 @@ still in order.
 Tier B, doubtful, is stored and counted (`maybe`) and sent to nobody
 (`pipeline.UNSENT_TIERS`): users judge a feed by its worst cards, and nothing
 is lost by holding these back. An admin's `/last` draws them, marked
-«🤔 Спорное — подписчикам не уходит» with why, and the journal's `card` says
+«🤔 Спорное - подписчикам не уходит» with why, and the journal's `card` says
 `held: doubtful`, so a card held back on purpose is told from one that failed
 to go.
 

@@ -314,6 +314,7 @@ walk. The rules it holds every screen to:
 
 ```bash
 uv run python scripts/screens.py -o screens.md   # the same walk, written out to read
+uv run python scripts/screens.py --lang en       # and as someone reading the bot in English
 ```
 
 The checks cannot tell whether a screen reads well; a person can. Read the

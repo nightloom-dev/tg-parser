@@ -85,7 +85,8 @@ line there, and every screen shows it.
 **Setup.** `/start` greets a new user — what the bot does and where it reads
 (`texts.READS`, said the same way in `/help`), that the first 5 days of Plus
 are free (the trial starts at the first «Готово»), that setup
-takes a minute and ends with the last day's matches — with one button. Then
+takes a minute and ends with the last day's matches — with one button, and
+the other language's under it ([Languages](#languages-russian-and-english)). Then
 three questions, a screen each, answered with buttons, the message edited in
 place, «← Назад» on every one and the heading counting «Шаг 1 из 3» to «3 из
 3» whatever is chosen: the section → the niche → its sub-niches, one tap
@@ -107,8 +108,8 @@ leads back to it) or, after setup, from the menu:
 * **the budget** (with orders on): the lowest of `users.BUDGETS`, three
   buttons to a row and the one in force marked; the screen says that
   everything is counted in dollars and an hourly rate as a month of work
-  («$20/час = $3 200»); under the thresholds «Без бюджета — присылать» and
-  «Без бюджета — не присылать», a row each, the one in force marked;
+  («$20/час = $3 200»); under the thresholds «Без бюджета - присылать» and
+  «Без бюджета - не присылать», a row each, the one in force marked;
 * **the salary** a month (with vacancies on), the same way, with «Без
   зарплаты — присылать» and «… не присылать» — the screen says that nearly
   every LinkedIn listing names none, since hiding them hides those;
@@ -117,14 +118,14 @@ leads back to it) or, after setup, from the menu:
   last one off is every format again. A vacancy that names no format comes
   either way, and the screen says so;
 * **the countries and currencies** to leave out, none by default; a tap is
-  answered by name («🚫 Россия и ₽ — больше не присылаю»), since it is the
+  answered by name («🚫 Россия и ₽ - больше не присылаю»), since it is the
   one screen where a tap takes something away;
 * **the sources** («📡 Источники») to leave out, none by default, the same
-  way («🚫 Reddit — больше не присылаю», «👽 Reddit — снова присылаю»): only
+  way («🚫 Reddit - больше не присылаю», «👽 Reddit - снова присылаю»): only
   the places this host reads (`telegram._places`, from what each source
   says it reads, `registry.reads`: the mailbox brings the forums, and
   LinkedIn too unless `MAIL_LINKEDIN=0`), and the last one left is answered
-  «Нужен хотя бы один источник — сначала верни другой». A button to leave
+  «Нужен хотя бы один источник - сначала верни другой». A button to leave
   out a place not read — from a screen drawn when it was — is answered as
   a stale one and saves nothing; putting one back always works. With one
   place read there is nothing to choose: no screen, no line in the summary
@@ -143,14 +144,14 @@ A user who leaves the setup and comes back — `/start`, `/settings`, any text
 questions are answered, and the greeting before that.
 
 **`/settings`** shows whether the feed is on («🟢 Лента включена», or in bold
-«⏸ Лента на паузе — карточки не приходят», «⏹ Лента остановлена — ничего не
+«⏸ Лента на паузе - карточки не приходят», «⏹ Лента остановлена — ничего не
 приходит»), the user's settings a line a part, each opening with the icon of
 the button that changes it, the plan («💳 Тариф Plus до 25.11.2026»), and a
 menu: «🗂 Разделы», «🧩 Ниши», «💰 Бюджет»
 (with orders on), «💵 Зарплата» and «🏠 Формат работы» (with vacancies on),
 «🌍 Страны», «📡 Источники» (when this host reads more than one place),
 then «➕ Новый профиль» and «💳 Тариф», then «📊 Статистика» — `/me`'s screen, in place — beside «🛟 Поддержка» —
-`/support`'s screen, in place — and last, a row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
+`/support`'s screen, in place — then the other language («🌐 English»), a row of its own — and last, a row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
 when the feed is paused or stopped. A part opens the same screen as the
 setup, without the step number, and «Готово» — plain, since «✅» there marks
 what is chosen — leads back to the menu: the only button under a part of one
@@ -357,6 +358,48 @@ each until one of them goes through.
 
 A non-admin running an admin command gets told so. It used to be a bare
 `return`, which from the other side is indistinguishable from a typo.
+
+## Languages: Russian and English
+
+The bot speaks two languages and each user reads one: `users.lang`, `ru` or
+`en` (`core/users.py`, `DEFAULT_LANG`). A new user is first written to in the
+language their Telegram is in (`account.speaks`): Russian for `ru`, `uk`,
+`be`, `kk` and when Telegram does not say, English for every other. Whoever
+was a user before there were two stays in Russian. The other language is one
+tap away, on a button named in that language — «🌐 English», «🌐 Русский» —
+under the greeting and in `/settings` (`u:<w|e>:lang:<code>`): the tap is
+answered, and its screen redrawn, in the new language, and the chat's command
+menu is published in it (`telegram._menu_of`, a menu of that chat's own; also
+on `/start`, which is where a command added since reaches it).
+
+**The words.** `delivery/texts.py` is the Russian and `delivery/texts_en.py`
+the English: the same names with the same signatures, for everything a user
+reads. No caller names a language. It reads `texts.NAME`, and the module
+answers from `texts_en.py` when the language in use is English and that file
+has the name, from itself otherwise (`texts._Texts`) — so the owner's view,
+the alerts and the admins' commands are Russian whatever language an admin
+reads the rest in. Niches and countries are named in English by
+`texts_en.NICHE_NAMES` and `MARKET_NAMES`, by their catalog keys.
+
+**Whose language.** `texts.use(lang)` says it. The dispatcher's outer
+middleware does for every update: the language of whoever wrote or tapped, a
+group's for someone there the bot does not know, the guess for a stranger.
+What is written for somebody else says it where it is drawn: a card for its
+viewer (`telegram._card`), and the notices of a plan paid, ending or ended, of
+the day's cards used up and of the bot's place in a group for their reader. A
+group reads its owner's language.
+
+**What stays as it is.** A card's title, description and red flags are
+written by stage 2 in Russian whatever the reader's language
+([pipeline.md](pipeline.md)), and the post's own words are quoted as posted;
+a feed's title is the owner's. English there is a change to stage 2's prompt.
+
+`tests/test_lang.py` holds the two files together: every worded name of
+`texts.py` outside the owner's sections is in `texts_en.py` with the same
+shape, no Russian is left in it, every catalog key has an English name, and
+the walk through every screen ([operations.md](operations.md#the-screens-all-of-them))
+is made once more in English and held to the rules that are not about
+Russian words. A new text is written in both files.
 
 ## The owner's view
 
@@ -678,7 +721,7 @@ were worth writing to. Every card carries a **📨 Отписал** button besid
 it): whoever wrote to the client presses it.
 
 * The mark is the user's own, and every place that names it says so: the
-  answer to the tap («Отмечено — видно только тебе»), `/help` (a mark for
+  answer to the tap («Отмечено - видно только тебе»), `/help` (a mark for
   yourself that the reply has gone to the client), the menu's `/me` and the
   `/me` line «📨 «Отписал»: N». Only the card tapped is redrawn, and its button
   turns into **✅ Отписал**; nobody else's card changes, and no card names

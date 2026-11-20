@@ -40,7 +40,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
 from statistics import median
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
@@ -138,6 +138,23 @@ def validate() -> None:
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+
+
+@dp.update.outer_middleware()
+async def _in_their_language(handler: Callable[[Any, dict], Awaitable[Any]], event: Any,
+                             data: dict) -> Any:
+    """Every update is answered in the language of whoever made it
+    (store.lang): their own, the group's for someone the bot does not know,
+    and for a stranger in a DM the one their Telegram is in. What is written
+    for somebody else — a card, a notice — names its reader's language where
+    it is drawn."""
+    who, chat = data.get("event_from_user"), data.get("event_chat")
+    lang = texts.DEFAULT_LANG if who is None else store.lang(
+        who.id, chat.id if chat else 0, account.speaks(who.language_code))
+    with texts.use(lang):
+        return await handler(event, data)
+
+
 # Before any handler: whoever writes or taps was active just now, and a banned
 # user is turned away (account.Gate).
 dp.message.outer_middleware(account.Gate())
@@ -195,7 +212,7 @@ async def _admin_only(m: Message) -> bool:
     a new operator has no way to tell "not for you" from "typo"."""
     if is_admin(m):
         return True
-    await m.answer("Эта команда только для админов. /help — что доступно всем.")
+    await m.answer("Эта команда только для админов. /help - что доступно всем.")
     return False
 
 
@@ -275,7 +292,7 @@ def _title(payload: dict) -> str:
     if not title:
         return texts.UNTITLED.get(facts.section(payload), texts.UNTITLED["order"])
     if len(title) > TITLE_CHARS:
-        title = title[:TITLE_CHARS].rsplit(" ", 1)[0].rstrip(",;:—-.") + "…"
+        title = title[:TITLE_CHARS].rsplit(" ", 1)[0].rstrip(",;:—–-.") + "…"
     return title
 
 
@@ -287,7 +304,7 @@ def _units(text: str) -> int:
 def _tags(payload: dict) -> str:
     """«💻 Разработка: Боты»: each niche the post is in, with its sub-niches
     when stage 2 could tell them."""
-    return html.escape(niches.tags(payload.get("niches")))
+    return html.escape(texts.tags(payload.get("niches")))
 
 
 # What a rate is paid per when a month of it is not what is written: the
@@ -349,7 +366,7 @@ def _gist(text: str) -> str:
             break
         out = f"{out} {sentence}".strip()
     if len(out) > GIST_CHARS:
-        out = out[:GIST_CHARS].rsplit(" ", 1)[0].rstrip(",;:—-") + "…"
+        out = out[:GIST_CHARS].rsplit(" ", 1)[0].rstrip(",;:—–-") + "…"
     return out
 
 
@@ -371,7 +388,8 @@ def _where(payload: dict) -> str:
         # every platform meet («HN · Who is hiring?»); here the line has just
         # named it.
         title = title.removeprefix(TITLE_PREFIXES.get(platform, ""))
-    named = [PLATFORM_NAMES.get(platform) if platform != "mail" or not title else None, title]
+    named = [texts.CARD_PLATFORMS.get(platform, PLATFORM_NAMES.get(platform))
+             if platform != "mail" or not title else None, title]
     parts = [html.escape(p) for p in named if p]
     where = f"{icon} {' · '.join(parts)}" if parts else ""
     at = _moment(payload.get("posted_at"))
@@ -382,7 +400,7 @@ def _zone() -> str:
     """The bot's clock as a card names it: «МСК», or «UTC+5» for any other
     RECAP_TZ — an offset is read by everyone, a zone's letters by few."""
     if config.tz().key == "Europe/Moscow":
-        return "МСК"
+        return texts.MSK
     offset = datetime.now(config.tz()).utcoffset() or timedelta()
     minutes = round(offset.total_seconds() / 60)
     hours, rest = divmod(abs(minutes), 60)
@@ -526,6 +544,19 @@ def _quote(text: str, room: int) -> str:
     return f"{head}{body}{tail}"
 
 
+_DASHES = str.maketrans("—–", "--")
+
+
+def _hyphens(value: Any) -> Any:
+    """A long dash as a plain hyphen, in a text or in each of a list's: the
+    bot writes none (tests/test_ux.py, NEVER)."""
+    if isinstance(value, str):
+        return value.translate(_DASHES)
+    if isinstance(value, list):
+        return [_hyphens(item) for item in value]
+    return value
+
+
 def render(
     payload: dict, links: list[str], text: str | None = None, *, admin: bool = False,
     ban: dict | None = None, notes: Iterable[str] = (),
@@ -540,17 +571,20 @@ def render(
     was held back, and `ban`, store.blocked() of its author. `notes` are
     escaped HTML lines /last adds under the tags."""
     e = lambda v: html.escape(str(v))  # noqa: E731
+    # What stage 2 wrote reads like the bot's own words: a plain hyphen where
+    # it put a long dash. The post's own (`text`) are quoted as posted.
+    payload = {key: _hyphens(value) for key, value in payload.items()}
     head = [f"<b>{e(_title(payload))}</b>", _what(payload), _vacancy(payload), _tags(payload)]
     if payload.get("tier") == "b":
         # Only /last draws a doubtful card (match.UNSENT_TIERS): it says why
         # the admin is seeing what nobody else was sent.
         reason = REJECT_LABELS.get(payload.get("reject"), NO_QUOTE)
-        head.append(f"🤔 <i>Спорное — подписчикам не уходит: {e(reason)}</i>")
+        head.append(f"🤔 <i>Спорное - подписчикам не уходит: {e(reason)}</i>")
     if hidden := payload.get("hidden"):
         # An order an older version stored and kept from every chat.
         head.append(f"🙈 <i>Не доставлено: {e(hidden)}</i>")
     if admin and not match.niches_of(payload):
-        head.append("🧩 <i>Без ниши — никому не уходит</i>")
+        head.append("🧩 <i>Без ниши - никому не уходит</i>")
     head += notes
     body = []
     if payload.get("title_only"):
@@ -1113,7 +1147,7 @@ def _lag_table(lag: dict[str, dict[str, int]]) -> InputRichBlockTable:
         total.update(buckets)
     known = [(f"{icon} {name}", lag[key]) for key, (icon, name) in texts.PLACES.items()
              if key in lag]
-    other = [(key or "—", lag[key]) for key in sorted(lag) if key not in texts.PLACES]
+    other = [(key or "-", lag[key]) for key in sorted(lag) if key not in texts.PLACES]
     cells = [[_cell(name, first=i == 0, header=True)
               for i, name in enumerate(("Скорость", "Карточек", *(c for c, _ in LAG_COLUMNS)))]]
     for name, buckets in [("Все", dict(total)), *known, *other]:
@@ -1131,7 +1165,7 @@ def _lag_table(lag: dict[str, dict[str, int]]) -> InputRichBlockTable:
 # five points or more, and it reads as a finding when it is one user's week.
 MIN_BASE = 20
 # In a share's place when there is none to say.
-NO_SHARE = "—"
+NO_SHARE = "-"
 
 
 def _share(part: int, whole: int) -> str:
@@ -1236,18 +1270,18 @@ def render_product(header: str, product: dict) -> list:
     if skipped:
         blocks.append(InputRichBlockParagraph(text=[
             RichTextBold(text="Пропущено: "),
-            (f"{skipped} — получатель с тех пор на паузе, остановил бота, забанен или "
+            (f"{skipped} - получатель с тех пор на паузе, остановил бота, забанен или "
              "заблокировал его"),
         ]))
     blocks.append(InputRichBlockFooter(
-        text="«Сами заходили» — писали боту или нажимали кнопку. Доля — отметки «Отписал» за "
+        text="«Сами заходили» - писали боту или нажимали кнопку. Доля - отметки «Отписал» за "
         f"эти дни к карточкам за эти же дни, от {MIN_BASE} карточек. По нишам сумма может "
         "быть больше итога: карточка идёт в каждую нишу получателя."
-        + (f" Без карточек {QUIET_DAYS} дн. — с нами дольше недели, лента сейчас включена: "
+        + (f" Без карточек {QUIET_DAYS} дн. - с нами дольше недели, лента сейчас включена: "
            "/users тихие." if product.get("quiet") else "")
-        + (" Скорость — от публикации поста до карточки, без первых карточек после "
+        + (" Скорость - от публикации поста до карточки, без первых карточек после "
            "настройки." if product.get("lag") else "")
-        + " Удержание по неделям — /stats когорты."
+        + " Удержание по неделям - /stats когорты."
     ))
     return blocks
 
@@ -1270,7 +1304,7 @@ def render_cohorts(rows: list[dict]) -> list:
         return blocks
 
     def back(row: dict, key: str) -> str:
-        return "—" if row[key] is None else _of(row[key], row["joined"])
+        return "-" if row[key] is None else _of(row[key], row["joined"])
 
     cells = [[_cell(name, first=i == 0, header=True) for i, name in enumerate(
         ("Неделя", "Пришло", "Настроили", "Заходили, 2-я нед.", "Заходили, 5-я нед.",
@@ -1279,17 +1313,17 @@ def render_cohorts(rows: list[dict]) -> list:
         if not row["joined"]:
             continue
         cells.append([
-            _cell(f"{_day(row['first'])}–{_day(row['last'])}" + (" (идёт)" if row["open"] else ""),
+            _cell(f"{_day(row['first'])}-{_day(row['last'])}" + (" (идёт)" if row["open"] else ""),
                   first=True),
             _cell(str(row["joined"])), _cell(_of(row["set_up"], row["joined"])),
             _cell(back(row, "week2")), _cell(back(row, "week5")),
             _cell(_of(row["now"], row["joined"]))])
     blocks.append(InputRichBlockTable(cells=cells, is_bordered=True, is_striped=True))
     blocks.append(InputRichBlockFooter(
-        text="Неделя — с понедельника по воскресенье. «Заходили» — писали боту или нажимали "
-        "кнопку, в том числе «Отписал», на 8–14-й и 29–35-й день (день /start — первый); "
-        "«—» — эти дни ещё не прошли. Переход по ссылке из карточки бот не видит, так что "
-        "настоящее удержание — между «заходили» и «лента вкл.». Доли — от пришедших, от "
+        text="Неделя - с понедельника по воскресенье. «Заходили» - писали боту или нажимали "
+        "кнопку, в том числе «Отписал», на 8-14-й и 29-35-й день (день /start - первый); "
+        "«-» - эти дни ещё не прошли. Переход по ссылке из карточки бот не видит, так что "
+        "настоящее удержание - между «заходили» и «лента вкл.». Доли - от пришедших, от "
         f"{MIN_BASE} человек."))
     return blocks
 
@@ -1341,9 +1375,9 @@ def _overview(
 
     blocks.append(
         InputRichBlockFooter(
-            text="Заказы и вакансии уходят подписчикам в личку, спорные — никому, "
+            text="Заказы и вакансии уходят подписчикам в личку, спорные - никому, "
             "их видно в /last. "
-            "«Отписали» — сколько раз нажали «Отписал», по дню, когда заказ пришёл."
+            "«Отписали» - сколько раз нажали «Отписал», по дню, когда заказ пришёл."
             + (f" {note}" if note else "")
         )
     )
@@ -1366,7 +1400,7 @@ def llm_usage(counters: dict[str, int]) -> tuple[list[tuple[str, int, str]], str
     tokens = {kind[8:]: n for kind, n in counters.items() if kind.startswith("llm-tok:")}
     total = sum(answers.values())
     rows = [
-        (_short(model), n, _tokens(tokens[model]) if tokens.get(model) else "—")
+        (_short(model), n, _tokens(tokens[model]) if tokens.get(model) else "-")
         for model, n in sorted(answers.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
     summary = f"всего {total}"
@@ -1568,8 +1602,9 @@ def _queue(order_id: int, readers: list[users.User]) -> int:
         allows = reader.allows
         if allows.daily is not None and not store.owed(order_id, reader.id) \
                 and store.cards_on(reader.id, at + allows.delay) >= allows.daily:
-            store.capped(reader.id, billing.message(texts.capped_notice(allows.daily)),
-                         at + allows.delay)
+            with texts.use(reader.lang):
+                notice = billing.message(texts.capped_notice(allows.daily))
+            store.capped(reader.id, notice, at + allows.delay)
             continue
         later.setdefault(allows.delay, []).append(reader.id)
     for delay, ids in later.items():
@@ -1663,19 +1698,21 @@ def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = (
     """The card of a stored order as `viewer` sees it: their own «Отписал»,
     and on an admin's card what only admins see and «Блок». A group's chat
     (a negative id) sees «Беру», or who took the order, instead. `notes`:
-    lines /last adds under the tags."""
+    lines /last adds under the tags. In the viewer's language, whoever's tap
+    or turn in the outbox draws it."""
     payload, links = json.loads(row["payload"]), json.loads(row["links"])
-    if viewer < 0:
-        held = store.taken(viewer, order_id)
-        holder = held["name"] if held else None
-        text = render(payload, links, row["text"],
-                      notes=[*notes, *([texts.taken_line(holder)] if holder else [])])
-        return text, _keyboard(order_id, payload, links, group=True, holder=holder)
-    admin = viewer in ADMINS
-    ban = _ban(payload) if admin else None
-    text = render(payload, links, row["text"], admin=admin, ban=ban, notes=notes)
-    return text, _keyboard(order_id, payload, links, marked=store.marked(order_id, viewer),
-                           admin=admin, ban=ban)
+    with texts.use(store.lang(viewer, viewer)):
+        if viewer < 0:
+            held = store.taken(viewer, order_id)
+            holder = held["name"] if held else None
+            text = render(payload, links, row["text"],
+                          notes=[*notes, *([texts.taken_line(holder)] if holder else [])])
+            return text, _keyboard(order_id, payload, links, group=True, holder=holder)
+        admin = viewer in ADMINS
+        ban = _ban(payload) if admin else None
+        text = render(payload, links, row["text"], admin=admin, ban=ban, notes=notes)
+        return text, _keyboard(order_id, payload, links,
+                               marked=store.marked(order_id, viewer), admin=admin, ban=ban)
 
 
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
@@ -1888,7 +1925,7 @@ async def _lost(row: sqlite3.Row, why: str) -> None:
     else:
         what = f"Сообщение ({html.escape(row['batch'])}) не дошло до {row['chat_id']}"
     await alert(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
-                "Счёт за день — в /status, по источникам — в /stats.")
+                "Счёт за день - в /status, по источникам - в /stats.")
 
 
 # Broadcasts whose report is being sent right now. Rows settle side by side,
@@ -2248,7 +2285,7 @@ async def cb_ban(q: CallbackQuery) -> None:
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user
     payload = json.loads(row["payload"])
     if (author := _author(payload)) is None:
-        await q.answer("Автор этого заказа неизвестен — блокировать некого.", show_alert=True)
+        await q.answer("Автор этого заказа неизвестен - блокировать некого.", show_alert=True)
         return
     if who.id not in ADMINS:
         await q.answer("Блокировать авторов могут только админы.", show_alert=True)
@@ -2261,14 +2298,14 @@ async def cb_ban(q: CallbackQuery) -> None:
                                     "by_name": who.full_name[:64], "at": store.now(),
                                     "order_id": order_id})
         answer = (f"{shown} в блоке: посты автора больше не читаются. "
-                  "Если по ошибке — «Разблокировать».")
+                  "Если по ошибке - «Разблокировать».")
     elif not wanted and ban is not None:
         changed = store.block(key, None)
         answer = f"Блок с {shown} снят: посты снова читаются."
     elif ban is None:
-        changed, answer = False, "Автор уже не в блоке — карточка обновлена."
+        changed, answer = False, "Автор уже не в блоке - карточка обновлена."
     else:
-        changed, answer = False, "Автор уже в блоке — карточка обновлена."
+        changed, answer = False, "Автор уже в блоке - карточка обновлена."
     if changed:
         log.info("%s %s by %s from order %s", "blocked" if wanted else "unblocked",
                  key, who.id, order_id)
@@ -2307,25 +2344,25 @@ dp.include_routers(billing.router, groups.router, account.router, _leftovers)
 PUBLIC_COMMANDS = texts.COMMANDS
 ADMIN_COMMANDS = (
     ("status", "живы ли источники и модели"),
-    ("list", "[telegram | reddit | hn | boards | mail] — источники и подписки"),
-    ("stats", "[дней | telegram | reddit | hn | boards | mail | ключ | дни | когорты] — что разобрано"),
-    ("llm", "[дней] — модели: кто отвечает, кто на паузе, сколько ушло в резерв"),
-    ("logs", "[сервис] — последние строки лога"),
-    ("mail", "[n] — последние письма с форумов"),
-    ("last", "[n] — перерисовать последние заказы"),
-    ("add", "@chat | r/sub … — добавить источники, можно списком"),
-    ("remove", "@chat | id | r/sub — убрать источник"),
-    ("off", "telegram | reddit | hn | boards | mail — перестать читать платформу, без деплоя"),
-    ("on", "telegram | reddit | hn | boards | mail — снова читать выключенную"),
-    ("block", "ключ | id | @юзернейм … — заблокировать автора без карточки, можно списком"),
+    ("list", "[telegram | reddit | hn | boards | mail] - источники и подписки"),
+    ("stats", "[дней | telegram | reddit | hn | boards | mail | ключ | дни | когорты] - что разобрано"),
+    ("llm", "[дней] - модели: кто отвечает, кто на паузе, сколько ушло в резерв"),
+    ("logs", "[сервис] - последние строки лога"),
+    ("mail", "[n] - последние письма с форумов"),
+    ("last", "[n] - перерисовать последние заказы"),
+    ("add", "@chat | r/sub … - добавить источники, можно списком"),
+    ("remove", "@chat | id | r/sub - убрать источник"),
+    ("off", "telegram | reddit | hn | boards | mail - перестать читать платформу, без деплоя"),
+    ("on", "telegram | reddit | hn | boards | mail - снова читать выключенную"),
+    ("block", "ключ | id | @юзернейм … - заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
-    ("unblock", "ключ | имя — разблокировать автора"),
-    ("users", "[тихие | топ] — пользователи: сколько, новые, активные, кто что выбрал"),
-    ("user", "id | @username — настройки, план и карточки пользователя"),
-    ("ban", "id | @username — закрыть пользователю доступ к боту"),
-    ("unban", "id | @username — вернуть доступ"),
-    ("plan", "id | @username | -chat id [план [дней]] — тариф: free, plus, pro; группе — team"),
-    ("broadcast", "текст — рассылка всем пользователям, сначала предпросмотр"),
+    ("unblock", "ключ | имя - разблокировать автора"),
+    ("users", "[тихие | топ] - пользователи: сколько, новые, активные, кто что выбрал"),
+    ("user", "id | @username - настройки, план и карточки пользователя"),
+    ("ban", "id | @username - закрыть пользователю доступ к боту"),
+    ("unban", "id | @username - вернуть доступ"),
+    ("plan", "id | @username | -chat id [план [дней]] - тариф: free, plus, pro; группе - team"),
+    ("broadcast", "текст - рассылка всем пользователям, сначала предпросмотр"),
 )
 
 
@@ -2333,18 +2370,18 @@ def help_text(admin: bool) -> str:
     """/help: what the bot does, its sections, the buttons on a card and the
     commands (texts.help_html), then, for an admin, theirs. Rich HTML: as
     eight paragraphs of plain text it was the one message nobody read."""
-    out = texts.help_html([_usage(c) for c in PUBLIC_COMMANDS], support_team())
+    out = texts.help_html([_usage(c) for c in texts.COMMANDS], support_team())
     if admin:
         out += "".join([
             "<h4>Для админов</h4>",
             _ul([
-                ("<b>🚫 Блок</b> на карточке — автор заказа бот или спамер: его посты "
+                ("<b>🚫 Блок</b> на карточке - автор заказа бот или спамер: его посты "
                  "больше не читаются ни в одном чате платформы, а его карточки получат "
-                 "отметку. Бота без карточек — /block, снять — «Разблокировать» на "
+                 "отметку. Бота без карточек - /block, снять - «Разблокировать» на "
                  "карточке или /unblock"),
                 ("<b>📨 Отписал</b> у каждого свой и видно только ему; /stats считает "
-                 "отметки по источникам — откуда заказы берут в работу"),
-                (f"Итоги за прошлые сутки приходят каждый день в {cfg.recap_hour}:00 — "
+                 "отметки по источникам - откуда заказы берут в работу"),
+                (f"Итоги за прошлые сутки приходят каждый день в {cfg.recap_hour}:00 - "
                  "только админам; пользователи видят свои цифры в /me"),
             ]),
             "<h4>Админ-команды</h4>",
@@ -2358,8 +2395,8 @@ def _usage(command: tuple[str, str]) -> str:
     command, where they are typed. The menu's text carries them in front of
     the description, after a dash, which in /help read as two descriptions."""
     name, about = command
-    args, sep, what = about.partition(" — ")
-    return html.escape(f"/{name} {args} — {what}" if sep else f"/{name} — {about}")
+    args, sep, what = about.partition(" - ")
+    return html.escape(f"/{name} {args} - {what}" if sep else f"/{name} - {about}")
 
 
 @dp.startup()
@@ -2371,7 +2408,6 @@ async def _publish_commands() -> None:
     chat scope — a group-wide admin list would advertise them to everyone there.
     """
     public = [BotCommand(command=n, description=d) for n, d in PUBLIC_COMMANDS]
-    everything = public + [BotCommand(command=n, description=d) for n, d in ADMIN_COMMANDS]
     try:
         await bot.set_my_commands(public, scope=BotCommandScopeAllPrivateChats())
         await bot.set_my_commands(
@@ -2382,12 +2418,37 @@ async def _publish_commands() -> None:
         # A menu is not worth failing startup over.
         log.warning("could not publish the command menu", exc_info=True)
     for user_id in ADMINS:
-        try:
-            await bot.set_my_commands(everything, scope=BotCommandScopeChat(chat_id=user_id))
-        except TelegramAPIError:
-            # An admin who has never written to the bot has no chat to scope to.
-            # One of them must not cost the others their menu.
-            log.warning("no command menu for admin %s", user_id)
+        # In the admin's own language, the admins' commands after the users'.
+        await _menu_of(user_id)
+
+
+async def _menu_of(user_id: int) -> None:
+    """One chat's own command menu: the users' commands in its user's
+    language, and for an admin theirs after them. A user who reads the
+    default language has none of their own — the menu of every private chat
+    is theirs — so one left from another language is taken away.
+
+    ponytail: a chat's menu is published when its user picks a language or
+    sends /start, never to every user at startup; a command added later
+    reaches those menus then. Publish to `users.lang != default` at startup
+    if that proves too late."""
+    lang, admin = store.lang(user_id), user_id in ADMINS
+    scope = BotCommandScopeChat(chat_id=user_id)
+    try:
+        if lang == texts.DEFAULT_LANG and not admin:
+            await bot.delete_my_commands(scope=scope)
+            return
+        with texts.use(lang):
+            commands = [*texts.COMMANDS, *(ADMIN_COMMANDS if admin else ())]
+        await bot.set_my_commands(
+            [BotCommand(command=n, description=d) for n, d in commands], scope=scope)
+    except TelegramAPIError:
+        # An admin who has never written to the bot has no chat to scope to,
+        # and a menu is worth no failure: one must not cost the others theirs.
+        log.warning("no command menu for %s", user_id)
+
+
+account.menu = _menu_of
 
 
 # Seconds between two tries at the bot's own name, while Telegram cannot say.
@@ -2479,7 +2540,7 @@ async def _add_patiently(ref: str, tries: int, m: Message | None = None) -> str:
         if wait > ADD_RETRY_GAP * sum(range(attempt, tries)):
             break
         if m is not None and attempt == 1:
-            await m.answer("Пока не вышло — повторю сам, ответ придёт в течение нескольких минут.")
+            await m.answer("Пока не вышло - повторю сам, ответ придёт в течение нескольких минут.")
         log.info("/add %s: not now, try %d of %d", ref, attempt, tries)
         await asyncio.sleep(max(ADD_RETRY_GAP * attempt, wait))
         attempt += 1
@@ -2500,19 +2561,19 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
     if not refs:
         await m.answer(
             "Использование:\n"
-            "/add @channel — Telegram: юзернейм, t.me-ссылка или приватный инвайт t.me/+hash\n"
-            "/add r/forhire — сабреддит\n"
-            "/add @a @b r/c — несколько сразу: через пробел, запятую или с новой строки\n\n"
+            "/add @channel - Telegram: юзернейм, t.me-ссылка или приватный инвайт t.me/+hash\n"
+            "/add r/forhire - сабреддит\n"
+            "/add @a @b r/c - несколько сразу: через пробел, запятую или с новой строки\n\n"
             "Почтовые форумы командами не добавляются: как читать их письма, описано "
-            "в коде, а ящик — в .env на сервере.\n"
-            "Треды Hacker News тоже: они находятся сами каждый месяц, а какие читать — "
+            "в коде, а ящик - в .env на сервере.\n"
+            "Треды Hacker News тоже: они находятся сами каждый месяц, а какие читать - "
             "HN_THREADS в .env."
         )
         return
     if len(refs) == 1:
         note = asyncio.create_task(_say_later(
             m, ADD_NOTE_AFTER,
-            "Проверяю — Reddit отвечает не чаще раза в минуту, ответ придёт в течение пары минут.",
+            "Проверяю - Reddit отвечает не чаще раза в минуту, ответ придёт в течение пары минут.",
         ))
         try:
             reply = await _add_patiently(refs[0], ADD_TRIES, m)
@@ -2521,7 +2582,7 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
         await m.answer(reply)
         return
     await m.answer(
-        f"Добавляю {len(refs)} по одному, итог — частями по {ADD_REPORT_EVERY}. "
+        f"Добавляю {len(refs)} по одному, итог - частями по {ADD_REPORT_EVERY}. "
         "Сабреддиты проверяются раз в ~75с, так что их пачка займёт часы. "
         "Что не проверилось сразу (Reddit притормаживает, читатель переподключается), "
         "повторю сам. Если бот перезапустится посреди пачки, пришли её ещё раз: "
@@ -2561,7 +2622,7 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
     if not await _admin_only(m):
         return
     if not command.args:
-        await m.answer("Использование: /remove @channel или r/sub — или id источника из /list")
+        await m.answer("Использование: /remove @channel или r/sub - или id источника из /list")
         return
     await m.answer(await drop_source(command.args.strip()))
 
@@ -2602,29 +2663,29 @@ async def _switch(m: Message, command: CommandObject, on: bool) -> None:
     if wanted not in names:
         if wanted in PLATFORM_NAMES:
             # Loaded or not is SOURCES in .env, and that takes a deploy.
-            answer = (f"Источник {wanted} на этом сервере не подключён — его включают в "
+            answer = (f"Источник {wanted} на этом сервере не подключён - его включают в "
                       "SOURCES в .env и деплоем, а не командой.")
         else:
             answer = f"Нет источника «{html.escape(wanted)}»."
-        await m.answer(f"{answer} Есть: {', '.join(names) or '—'}.")
+        await m.answer(f"{answer} Есть: {', '.join(names) or '-'}.")
         return
     label, who = _platform_label(wanted), m.from_user
     if not registry.switch(wanted, on, who.id, who.full_name[:64]):
         if on:
-            await m.answer(f"Источник {label} и так включён. Как он — /status.")
+            await m.answer(f"Источник {label} и так включён. Как он - /status.")
         else:
             await m.answer(f"Источник {label} уже выключен: {_switched_by(off[wanted])}. "
                            f"Включить: /on {wanted}")
         return
     if on:
         await m.answer(
-            f"▶️ Источник {label} включён и дочитывает пропущенное, как после перезапуска, — "
-            "насколько платформа отдаёт старое. Как идёт — /status.")
+            f"▶️ Источник {label} включён и дочитывает пропущенное, как после перезапуска, - "
+            "насколько платформа отдаёт старое. Как идёт - /status.")
         return
     answer = (f"⏸ Источник {label} выключен: оттуда ничего не читается до /on {wanted}. "
               "Что уже прочитано, дойдёт до карточек; выключение переживёт перезапуск и деплой.")
     if all(name in off or name == wanted for name in names):
-        answer += "\n⚠️ Включённых источников не осталось — бот сейчас ничего не читает."
+        answer += "\n⚠️ Включённых источников не осталось - бот сейчас ничего не читает."
     await m.answer(answer)
 
 
@@ -2636,10 +2697,10 @@ def _switches(names: list[str], off: dict[str, dict]) -> str:
     lines = ["<b>Источники</b>"]
     for name in names:
         if name in off:
-            lines.append(f"⏸ {_platform_label(name)} — выключен {_switched_by(off[name])} · "
+            lines.append(f"⏸ {_platform_label(name)} - выключен {_switched_by(off[name])} · "
                          f"<code>/on {name}</code>")
         else:
-            lines.append(f"🟢 {_platform_label(name)} — читается · <code>/off {name}</code>")
+            lines.append(f"🟢 {_platform_label(name)} - читается · <code>/off {name}</code>")
     lines += ["", ("Выключенный источник не читается, пока его не включат; это переживает "
                    "перезапуск и деплой. Тап по команде копирует её.")]
     return "\n".join(lines)
@@ -2664,7 +2725,7 @@ async def cmd_stats(m: Message, command: CommandObject) -> None:
     first, last = store.day(-(days - 1)), store.day()
     period = "за сегодня" if days == 1 else f"за {days} дн."
     note = (
-        f"Стек считается только по заказам моложе {ORDER_DAYS} дн. — счётчики живут дольше."
+        f"Стек считается только по заказам моложе {ORDER_DAYS} дн. - счётчики живут дольше."
         if days > ORDER_DAYS else ""
     )
     titles = source_titles()
@@ -2817,7 +2878,7 @@ def status_lines() -> list[str]:
     # Per chain, the way the pause is per model: the queue number above next
     # to a paused one is the backlog, not the traffic. The details are /llm's.
     chains, trouble = _chains()
-    out += ["<h4>🧠 Модели</h4>", _ul(chains), _ul(trouble), "<p>Подробно — /llm</p>"]
+    out += ["<h4>🧠 Модели</h4>", _ul(chains), _ul(trouble), "<p>Подробно - /llm</p>"]
     # Nobody set up is every card stored, counted and sent to nobody, which
     # otherwise only the log says.
     readers = len(store.active_users())
@@ -2827,7 +2888,7 @@ def status_lines() -> list[str]:
     out.append(outbox_line())
     settings = [
         f"источники: {e(', '.join(cfg.sources))}",
-        f"DRY_RUN: {'🧪 ДА — карточки не отправляются' if cfg.dry_run else 'нет'}",
+        f"DRY_RUN: {'🧪 ДА - карточки не отправляются' if cfg.dry_run else 'нет'}",
         f"итоги дня в {cfg.recap_hour}:00 ({e(cfg.recap_tz)})",
         # Values, never secrets: this message lands in a chat that outlives it.
         "ключи: " + " · ".join(f"{name} {_secret(value)}" for name, value in _secrets()),
@@ -2910,11 +2971,11 @@ def _chains() -> tuple[list[str], list[str]]:
         elif any(m in up for m in free):
             mark, note = "🟡", ""
         else:
-            mark, note = "🔴", " — только резерв, платно" if up else " — ни одна"
+            mark, note = "🔴", " - только резерв, платно" if up else " - ни одна"
         lines.append(f"{mark} {html.escape(', '.join(roles))}: отвечают {len(up)} из {len(chain)}"
                      + note)
         trouble.update({m["link"]: m for m in chain if _mark(m) != "🟢"})
-    return lines, [f"{_mark(m)} {html.escape(_short(link))} — {_model_detail(m)[0]}"
+    return lines, [f"{_mark(m)} {html.escape(_short(link))} - {_model_detail(m)[0]}"
                    for link, m in trouble.items()]
 
 
@@ -3037,7 +3098,7 @@ async def cmd_mail(m: Message, command: CommandObject) -> None:
         return
     await _answer_rich(m, f"<h3>📬 Последние письма ({len(lines)})</h3>{_ul(lines)}"
                           "<footer>✅ новая тема или алерт LinkedIn, переданы в разбор · ➖ отсеяно"
-                          " до моделей, вместо темы — причина</footer>")
+                          " до моделей, вместо темы - причина</footer>")
 
 
 @dp.message(Command("last"))
@@ -3050,7 +3111,7 @@ async def cmd_last(m: Message, command: CommandObject) -> None:
         limit = max(1, min(10, int(command.args.split()[0])))
     rows = store.last_orders(limit)
     if not rows:
-        await m.answer(f"Заказов нет — в базе они живут {ORDER_DAYS} дн.")
+        await m.answer(f"Заказов нет - в базе они живут {ORDER_DAYS} дн.")
         return
     for row in reversed(rows):  # oldest first, so the newest ends up at the bottom
         # As the admin's own card: their mark, the block, why a card nobody
@@ -3173,12 +3234,12 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
     refs = _block_refs(command.args or "")
     if not refs:
         await m.answer(
-            "Использование: /block &lt;ключ, id или юзернейм&gt; — заблокировать автора без "
+            "Использование: /block &lt;ключ, id или юзернейм&gt; - заблокировать автора без "
             "карточки, если бот видел его посты.\n"
-            "/block @spambot — Telegram-юзернейм; u/name — Reddit; ник на HN или форуме\n"
-            "/block telegram:123456789 — ключ, как в /blocked; в Telegram можно просто id\n"
-            "/block @a @b reddit:c — несколько сразу: через пробел, запятую или с новой строки; "
-            "слова без @, u/ или ключа — только через запятую или с новой строки"
+            "/block @spambot - Telegram-юзернейм; u/name - Reddit; ник на HN или форуме\n"
+            "/block telegram:123456789 - ключ, как в /blocked; в Telegram можно просто id\n"
+            "/block @a @b reddit:c - несколько сразу: через пробел, запятую или с новой строки; "
+            "слова без @, u/ или ключа - только через запятую или с новой строки"
         )
         return
     if not cfg.journal_days:
@@ -3200,7 +3261,7 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
         if exact or len(hits) == 1:
             found[ref] = (exact or hits)[0]
         elif hits:
-            lines.append(f"{shown}: так зовут нескольких авторов — укажи ключ:")
+            lines.append(f"{shown}: так зовут нескольких авторов - укажи ключ:")
             lines += [f"• <code>{html.escape(a['key'])}</code> {html.escape(a['name'] or '')}"
                       f" · постов: {a['posts']}" for a in hits[:BLOCK_CHOICES]]
             if len(hits) > BLOCK_CHOICES:
@@ -3208,7 +3269,7 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
         else:
             lines.append(f"{shown}: за {cfg.journal_days} дн. постов от такого автора нет. "
                          "По имени ищутся @юзернеймы и ники, не отображаемые имена."
-                         + (" Если это несколько авторов — раздели их запятыми."
+                         + (" Если это несколько авторов - раздели их запятыми."
                             if " " in ref else ""))
     if lines:
         lines += [f"{html.escape(ref)} → <code>{html.escape(a['key'])}</code>"
@@ -3227,7 +3288,7 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
             f"<code>{html.escape(a['key'])}</code>"
         if ban := store.blocked(a["key"]):
             by = html.escape(ban["by_name"] or str(ban["by"]))
-            line = f"{shown}: уже в блоке — блок от {by}"
+            line = f"{shown}: уже в блоке - блок от {by}"
             lines.append(line + (f" · {at}" if (at := _moment(ban["at"])) else ""))
             continue
         name = a["name"][:200] if a["name"] else None
@@ -3235,8 +3296,8 @@ async def cmd_block(m: Message, command: CommandObject) -> None:
                                "at": store.now()})
         log.info("blocked %s by %s with /block", a["key"], who.id)
         blocked.append(a["key"])
-        lines.append(f"🚫 {shown} — в блоке; постов за {cfg.journal_days} дн.: {a['posts']}.")
-    lines.append("\nСнять — /unblock &lt;ключ или имя&gt;, список — /blocked.")
+        lines.append(f"🚫 {shown} - в блоке; постов за {cfg.journal_days} дн.: {a['posts']}.")
+    lines.append("\nСнять - /unblock &lt;ключ или имя&gt;, список - /blocked.")
     for page in _pages(lines):
         await m.answer(page, link_preview_options=NO_PREVIEW)
     # After the answer: the block holds already, and a redraw is Telegram's
@@ -3270,7 +3331,7 @@ async def cmd_blocked(m: Message) -> None:
             + f"<br><code>{html.escape(r['author'])}</code>"
             for r in blocked
         ))
-    out.append("<footer>Разблокировать: /unblock &lt;ключ или имя&gt; — или кнопкой на карточке. "
+    out.append("<footer>Разблокировать: /unblock &lt;ключ или имя&gt; - или кнопкой на карточке. "
                "Тап по ключу копирует его.</footer>")
     # ponytail: one message; past ~200 authors it outgrows a rich message's 500
     # blocks and _send_rich falls back to paged plain text. Split it if that day comes.
@@ -3288,7 +3349,7 @@ async def cmd_unblock(m: Message, command: CommandObject) -> None:
         return
     wanted = (command.args or "").strip()
     if not wanted:
-        await m.answer("Использование: /unblock &lt;ключ или имя&gt; — список в /blocked.")
+        await m.answer("Использование: /unblock &lt;ключ или имя&gt; - список в /blocked.")
         return
     rows = store.list_blocked()
     # The key, then the name the block was stored under, then the id: what
@@ -3298,10 +3359,10 @@ async def cmd_unblock(m: Message, command: CommandObject) -> None:
         r for r in rows if r["name"] and _handle_of(r["name"]) == _handle_of(wanted)
     ] or [r for r in rows if _handle_of(wanted) in _ids_of(r["author"])]
     if not hits:
-        await m.answer(f"«{html.escape(wanted)}» не в блоке. Список — /blocked.")
+        await m.answer(f"«{html.escape(wanted)}» не в блоке. Список - /blocked.")
         return
     if len(hits) > 1:
-        await m.answer(f"Под «{html.escape(wanted)}» несколько авторов — "
+        await m.answer(f"Под «{html.escape(wanted)}» несколько авторов - "
                        "укажи ключ из /blocked.")
         return
     key = hits[0]["author"]
@@ -3348,7 +3409,7 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
     wanted = (command.args or "").strip().lower()
     if wanted and wanted not in described:
         await m.answer(
-            f"Нет платформы «{html.escape(wanted)}». Есть: {', '.join(described) or '—'}."
+            f"Нет платформы «{html.escape(wanted)}». Есть: {', '.join(described) or '-'}."
         )
         return
     messages, off = [], store.sources_off()
@@ -3368,7 +3429,7 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
             last = n == len(parts)
             messages.append(
                 f"<h3>{heading}{f' · {n}/{len(parts)}' if len(parts) > 1 else ''}</h3>"
-                + (_ul(part) or "<p>— пусто</p>")
+                + (_ul(part) or "<p>- пусто</p>")
                 + ("".join(f"<footer>{note}</footer>" for note in legends.get(name, []))
                    if last else "")
             )
