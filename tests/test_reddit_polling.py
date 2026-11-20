@@ -21,6 +21,7 @@ def reddit_alerts():
 
     async def catch(text):
         alerts.append(text)
+        return True
 
     with patched(notify, "alert", catch):
         yield alerts
@@ -338,6 +339,31 @@ def test_reddit_says_what_is_too_old_to_read_any_more():
         assert len(alerts) == 1 and "r/lostsub: с " in alerts[0], \
             "the cursor went past it, so it is told before the error goes up"
         drain()
+
+
+def test_reddit_keeps_a_loss_until_the_admins_have_it():
+    """The hours a subreddit lost are written down until an admin got the
+    alert that names them: with Telegram down, the next round tells them."""
+    now = time.time()
+    archive = FakeArchive([archived("k1", "keptsub", now - 60)])
+
+    async def down(text):
+        return False
+
+    def kept() -> list[str]:
+        return [row["name"] for row in reddit_store.losses()]
+
+    with subreddits("keptsub", at=int(now - 10 * 86400)):
+        reddit_store.move("keptsub", int(now - reddit.MAX_AGE - 7200))
+        source = reddit.RedditSource()
+        with patched(notify, "alert", down):
+            asyncio.run(source._poll(archive, pipeline.sink))
+        assert ids(drain()) == ["k1"]
+        assert kept() == ["keptsub"], "nobody got it: still owed"
+        with reddit_alerts() as alerts:
+            asyncio.run(source._poll(archive, pipeline.sink))
+            assert [a for a in alerts if "потеряна" in a and "r/keptsub: с " in a], alerts
+        assert kept() == [], "told, and not again"
 
 
 def test_reddit_starts_where_the_atom_reader_stopped():

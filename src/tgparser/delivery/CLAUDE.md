@@ -68,7 +68,8 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   subscribers' invitation is `store.invite_queue`, the same way. Never a
   loop of `_send` over users: it knows neither Telegram's limits nor a
   restart. **Alerts, the recap and a broadcast's report go to the admins
-  only,** and a failed alert is logged rather than raised. A user who
+  only,** and a failed alert is logged whole rather than raised: `alert`
+  says whether an admin got it, for a source that keeps what it owes. A user who
   blocked the bot is marked unreachable and counted, never alerted.
 - **A settings button carries what it offers too** (`u:<w|e|g<group>>:<verb>:<args>`),
   under 64 bytes, and nothing about a walk lives in memory: every screen is

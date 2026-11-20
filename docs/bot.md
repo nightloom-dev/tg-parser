@@ -335,7 +335,12 @@ logged, and a row queued before is logged and dropped when its turn comes.
 Everything sent to many users goes through the outbox: cards, the first
 cards after setup, a broadcast and the old subscribers' invitation. The
 commands' answers, alerts, `/last`, the daily recap and a broadcast's report
-do not: they go to one chat, or to the admins, who are a handful.
+do not: they go to one chat, or to the admins, who are a handful. An alert
+says whether at least one admin got it (`alert`, the core's `notify.alert`)
+and never raises; one that reached nobody — Telegram down, every admin's chat
+refusing it — is logged whole, and a source that owes the admins a loss keeps
+it until one did: Reddit's `reddit_lost` rows, the boards' and HN's
+`notify.Owed`, sent again with the next read.
 
 `/last` marks, under each card's tags, where it went: «📤 получили N · в
 очереди M · ⚠️ не доставлено K» — a Team group counted as one reader — or

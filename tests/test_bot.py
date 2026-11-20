@@ -27,6 +27,7 @@ from tests.helpers import (
     balanced,
     card_readers,
     forget_users,
+    patched,
     post,
     subreddits,
 )
@@ -192,6 +193,44 @@ def test_a_command_tells_a_stranger_that_it_exists():
     admin = Msg(user_id=7)
     asyncio.run(bot.cmd_status(admin))
     assert "Статус" in admin.replies[0]
+
+
+def test_an_alert_says_whether_an_admin_got_it():
+    """A source owes the admins what it lost until one of them has it, so the
+    hook says whether one did. Telegram down, a message refused, an admin who
+    blocked the bot: no, and the text goes to the log whole, since nobody
+    read it. None of it raises: the caller was already reporting trouble."""
+    import types as _types
+
+    from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+
+    async def down(*a, **kw):
+        raise TelegramNetworkError(method=None, message="Request timeout error")
+
+    async def refused(*a, **kw):
+        raise TelegramBadRequest(method=None, message="Bad Request: chat not found")
+
+    async def arrives(*a, **kw):
+        return object()
+
+    lines: list[str] = []
+    keep = logging.Handler()
+    keep.emit = lambda record: lines.append(record.getMessage())
+    saved = bot.bot
+    bot.log.addHandler(keep)
+    try:
+        for send, got in ((down, False), (refused, False), (arrives, True)):
+            bot.bot = _types.SimpleNamespace(send_message=send)
+            lines.clear()
+            assert asyncio.run(bot.alert("🚨 r/lostsub: с 01.11 12:00 по 02.11 12:00")) is got, \
+                send.__name__
+            assert any("r/lostsub: с 01.11 12:00" in line for line in lines) is not got, \
+                (send.__name__, lines)
+        with patched(cfg, "dry_run", True):
+            assert asyncio.run(bot.alert("x")) is True, "DRY_RUN's alerts go to the log, as asked"
+    finally:
+        bot.bot = saved
+        bot.log.removeHandler(keep)
 
 
 def test_help_names_every_command_and_works_in_a_group():

@@ -170,6 +170,8 @@ class HNSource:
         # Threads whose last search failed. What was found for them before is
         # still read, but nobody can say they are missing.
         self._failed: set[str] = set()
+        # Alerts no admin got — Telegram was down — sent with the next poll.
+        self._owed = notify.Owed()
 
     def validate(self) -> None:
         # Against the values this module holds, not the environment as it is
@@ -312,6 +314,8 @@ class HNSource:
         errors.clear()
 
     async def _poll(self, api: Algolia, sink: Sink) -> None:
+        # What an earlier poll could not tell, first.
+        await self._owed.tell()
         store.bump_platform(NAME, "poll")
         # Taken before the request: whatever is posted while it is on its way
         # may or may not be in the answer, so the next read starts from here.
@@ -379,21 +383,18 @@ class HNSource:
         """A stretch of comments no read will reach: the reader was stopped —
         by /off, or a source down that long — for longer than MAX_AGE, past
         which nothing is read as new. Counted, logged and alerted, once: the
-        stretch is gone either way, and nobody must take it for a quiet week."""
+        stretch is gone either way, and nobody must take it for a quiet week.
+        An alert that reaches no admin is kept and sent with the next poll; it
+        never costs the poll that noticed."""
         store.bump_platform(NAME, "gap")
         log.error("comments written %s to %s are older than HN_MAX_AGE now and not read",
                   _moment(since), _moment(until))
-        try:
-            await notify.alert(
-                "⚠️ <b>Hacker News: пропущены комментарии</b>\n"
-                f"Написанные с {_moment(since)} по {_moment(until)} UTC не прочитаны:"
-                f" источник не читался дольше HN_MAX_AGE ({MAX_AGE // 3600} ч),"
-                " а старше этого комментарии не считаются новыми."
-            )
-        except Exception:
-            # Counted and logged already; an alert that cannot be sent must
-            # not cost the poll that noticed.
-            log.exception("could not alert about the comments not read")
+        await self._owed.tell(
+            "⚠️ <b>Hacker News: пропущены комментарии</b>\n"
+            f"Написанные с {_moment(since)} по {_moment(until)} UTC не прочитаны:"
+            f" источник не читался дольше HN_MAX_AGE ({MAX_AGE // 3600} ч),"
+            " а старше этого комментарии не считаются новыми."
+        )
 
     async def _find(self, api: Algolia, now: int) -> None:
         """This month's threads and last month's, for everything HN_THREADS names.
@@ -448,19 +449,16 @@ class HNSource:
                 "no %s thread for %s — if nobody posts it any more, drop %s from HN_THREADS",
                 thread.label, month, thread.key,
             )
-            try:
-                await notify.alert(
-                    f"⚠️ <b>Hacker News: нет треда «{html.escape(thread.label)}» за"
-                    f" {datetime.fromtimestamp(now, UTC).strftime('%m.%Y')}</b>\n"
-                    f"К {MISSING_FROM_DAY}-му числу он так и не появился - возможно, его"
-                    " перестали вести. Пока его нет, заказов оттуда не будет.\n\n"
-                    f"Если не вернётся, убери <code>{html.escape(thread.key)}</code>"
-                    " из HN_THREADS."
-                )
-            except Exception:
-                # The warning is already in the log; an alert that cannot be
-                # sent must not cost the poll that noticed.
-                log.exception("could not alert about the missing thread")
+            # The month is written down as told already: one that reaches no
+            # admin is kept and sent with the next poll instead.
+            await self._owed.tell(
+                f"⚠️ <b>Hacker News: нет треда «{html.escape(thread.label)}» за"
+                f" {datetime.fromtimestamp(now, UTC).strftime('%m.%Y')}</b>\n"
+                f"К {MISSING_FROM_DAY}-му числу он так и не появился - возможно, его"
+                " перестали вести. Пока его нет, заказов оттуда не будет.\n\n"
+                f"Если не вернётся, убери <code>{html.escape(thread.key)}</code>"
+                " из HN_THREADS."
+            )
 
 
 def _moment(at: int) -> str:

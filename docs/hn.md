@@ -63,7 +63,10 @@ once, and never further: switching the source on mid-month does not replay the
 month as orders. A reader stopped longer than that — `/off`, or down — reads
 back to `HN_MAX_AGE` too, and the stretch before it is counted (`gap`, shown
 in `/status`), logged and alerted, once: nobody is to take it for a quiet
-week. Only top-level comments become posts; replies and anything HN
+week. This alert and the missing thread's are each counted once, when they
+happen; one that reaches no admin — Telegram down — is kept and sent with the
+next poll, before anything newer. It is kept in memory: a restart forgets it,
+and the log has it whole. Only top-level comments become posts; replies and anything HN
 took down (`[flagged]`, `[dead]`, `[deleted]`) are skipped. A search answers
 with 1000 hits at most and will not page past them, so a bigger answer is read
 by moving the upper bound of `created_at_i` down to the oldest hit and asking

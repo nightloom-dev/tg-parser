@@ -311,14 +311,15 @@ class FakeArchive:
 @contextlib.contextmanager
 def subreddits(*names: str, at: int = 0):
     """The subreddit list for the length of one test, put back afterwards —
-    every check shares one database — with no cursors, hidden posts or Atom
-    mark left over from another. `at` is when they were added, which is also
-    the floor a post has to be newer than."""
+    every check shares one database — with no cursors, hidden posts, Atom
+    mark or losses still owed to the admins left over from another. `at` is
+    when they were added, which is also the floor a post has to be newer than."""
     saved = reddit_store.subreddits()
     conn = store.conn()
 
     def clear():
-        for table in ("reddit_subs", "reddit_cursor", "reddit_held", "reddit_read"):
+        for table in ("reddit_subs", "reddit_cursor", "reddit_held", "reddit_read",
+                      "reddit_lost"):
             conn.execute(f"DELETE FROM {table}")
         conn.commit()
 

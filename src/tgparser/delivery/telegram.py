@@ -1686,20 +1686,29 @@ async def _answer_rich(m: Message, content: list | str) -> None:
     await _send_rich(m.chat.id, (m.message_thread_id or 0) if m.is_topic_message else 0, content)
 
 
-async def alert(text: str) -> None:
-    """Operational trouble, to the admins only — never to a user.
+async def alert(text: str) -> bool:
+    """Operational trouble, to the admins only — never to a user. Whether at
+    least one admin got it: a source keeps what it owes them, a loss and its
+    hours, until one did (notify.Owed).
 
     Delivery failures here are swallowed on purpose: an alert that cannot be
     sent must not take down the caller that was already reporting a problem.
+    One that reached nobody is logged whole, since nobody read it.
     """
     if cfg.dry_run:
         log.info("[dry-run] alert: %s", text)
-        return
+        return True
+    told = False
     for user_id in ADMINS:
         try:
-            await _send(user_id, 0, text)
+            # None: refused, or the admin blocked the bot (_send says which).
+            if await _send(user_id, 0, text) is not None:
+                told = True
         except Exception:
             log.exception("alert to %s failed", user_id)
+    if not told:
+        log.error("an alert reached no admin: %s", text)
+    return told
 
 
 def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = ()

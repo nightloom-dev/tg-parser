@@ -18,7 +18,7 @@ from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.hn import adapter as hn
 from src.tgparser.sources.hn import api as hn_api
 from src.tgparser.sources.hn import threads as hn_threads
-from tests.helpers import HN_FREELANCER, HN_HIRING, HN_ORDER, HN_STORY, drain
+from tests.helpers import HN_FREELANCER, HN_HIRING, HN_ORDER, HN_STORY, drain, patched
 
 HN_LINKED = dict(
     HN_ORDER, objectID="48361271",
@@ -103,6 +103,7 @@ def hn_alerts():
 
     async def catch(text):
         sent.append(text)
+        return True
 
     saved = notify.alert
     notify.alert = catch
@@ -586,6 +587,38 @@ def test_hn_a_stop_longer_than_max_age_is_counted_and_alerted():
     assert len(sent) == 1 and "пропущены комментарии" in sent[0], sent
     assert store.platform_stats(today, today)[hn.NAME]["gap"] == before + 1
     assert any("пропусков в чтении" in line for line in source.vitals())
+
+
+def test_hn_keeps_an_alert_until_it_arrives():
+    """The comments a stop lost, or a thread nobody posts, said while Telegram
+    is down: owed, and sent with the next poll, in the order they happened,
+    once each — and counted once, when they happened."""
+    sid = 91000361
+    api = FakeAlgolia({"freelancer": [hn_story(sid)]}, [])
+    source = hn.HNSource()
+    today = store.day()
+
+    async def down(text):
+        return False
+
+    with hn_reading("freelancer"), hn_alerts() as sent:
+        asyncio.run(source._poll(api, pipeline.sink))
+        source._asked[sid] -= hn.MAX_AGE
+        before = store.platform_stats(today, today).get(hn.NAME, {})
+        with patched(notify, "alert", down):
+            asyncio.run(source._poll(api, pipeline.sink))
+            found, source._stories = source._stories, {"freelancer": []}
+            asyncio.run(source._check_missing(hn_at(2031, 10, 6)))
+            source._stories = found
+        assert sent == []
+        asyncio.run(source._poll(api, pipeline.sink))
+        assert len(sent) == 2 and "пропущены комментарии" in sent[0] \
+            and "Freelancer?" in sent[1], sent
+        asyncio.run(source._poll(api, pipeline.sink))
+        assert len(sent) == 2, "once each"
+        after = store.platform_stats(today, today)[hn.NAME]
+        assert after["gap"] - before.get("gap", 0) == 1
+        assert after["no_thread"] - before.get("no_thread", 0) == 1
 
 
 def test_hn_one_broken_search_does_not_stop_the_others():

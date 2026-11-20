@@ -29,7 +29,9 @@ One package per platform. What a source owes the core, field by field, is in
   close what it opened (a connection, a client, a thread's hold on one), so
   the next run starts clean and nothing reads on while the platform is off.
   A source that reads past what it can reach after a long stop counts and
-  alerts what it skipped, as Reddit and HN do.
+  alerts what it skipped, as Reddit and HN do, and keeps the alert until an
+  admin got it: `notify.alert` says whether one did, and `notify.Owed` keeps
+  what reached nobody for the next read.
 
 ## Rules
 
