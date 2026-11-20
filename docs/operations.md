@@ -290,7 +290,12 @@ a message, its buttons row by row and where the links lead, the answer to a
 tap and whether it was a window, whose chat it was and the state their feed
 was in — is one `Shot`, and the checks read the list, so a rule holds for a
 screen nobody wrote a check for. A new screen or command is added to the
-walk. The rules it holds every screen to:
+walk. `walk_en()` takes the same walk again by phones whose Telegram is set
+to English, tapping the English words, without the owner's reports — and
+the rules below that are not about Russian words hold for it too, with one
+of its own: nothing in Cyrillic but what the posts and the feeds' titles
+bring, people's names, and «🇷🇺 Русский». The rules it holds every screen
+to:
 
 * a message is balanced HTML within Telegram's limit, a button's data within
   64 bytes, and a label fits its row — 16 characters two to a row, 10 three
@@ -314,6 +319,7 @@ walk. The rules it holds every screen to:
 
 ```bash
 uv run python scripts/screens.py -o screens.md   # the same walk, written out to read
+uv run python scripts/screens.py --en -o screens_en.md   # the English one
 ```
 
 The checks cannot tell whether a screen reads well; a person can. Read the

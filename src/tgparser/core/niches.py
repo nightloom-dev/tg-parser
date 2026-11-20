@@ -5,7 +5,8 @@ One place for it, platform-neutral. Stage 2's prompt lists these keys
 (`prompt_lines`), the code keeps only these keys out of its answer (`clean`),
 and the bot's settings screens and the matching walk the same `CATALOG`. A key
 is stored with every order and, later, in every user's settings, so a key
-never changes once it is out; a label is only what the bot shows and can be
+never changes once it is out; a label — in Russian, and in English (`en`) for
+the readers the bot speaks English to — is only what the bot shows and can be
 reworded at any time. Keys are unique across the whole catalog, sub-niches
 included, so a sub-niche named without its niche still says which one it is.
 
@@ -15,16 +16,21 @@ validation and the bot read it from here. Copywriting, SMM, targeting, SEO and
 marketing are not niches; stage 2 rejects them as `not_niche`.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
 class Sub:
     key: str
-    # What the bot shows, in Russian.
+    # What the bot shows, in Russian — and in English (`en`) to whoever it
+    # speaks English to.
     label: str
     # What the models are told falls under it, in English like the prompt.
     hint: str
+    en: str = field(kw_only=True)
+
+    def named(self, lang: str) -> str:
+        return self.en if lang == "en" else self.label
 
 
 @dataclass(frozen=True)
@@ -35,40 +41,57 @@ class Niche:
     # Heads the niche on a card and on a settings button.
     icon: str
     subs: tuple[Sub, ...]
+    en: str = field(kw_only=True)
+
+    def named(self, lang: str) -> str:
+        return self.en if lang == "en" else self.label
 
 
 CATALOG: tuple[Niche, ...] = (
     Niche("dev", "Разработка", "software development of any kind", "💻", (
-        Sub("frontend", "Фронтенд", "web interfaces, layout from a design (вёрстка), React, Vue"),
-        Sub("backend", "Бэкенд", "servers, APIs, databases"),
-        Sub("fullstack", "Фулстек", "a web application front to back"),
-        Sub("mobile", "Мобильные приложения", "iOS, Android, Flutter, React Native"),
-        Sub("bots", "Боты", "Telegram, WhatsApp and other chat bots"),
+        Sub("frontend", "Фронтенд", "web interfaces, layout from a design (вёрстка), React, Vue",
+            en="Frontend"),
+        Sub("backend", "Бэкенд", "servers, APIs, databases", en="Backend"),
+        Sub("fullstack", "Фулстек", "a web application front to back", en="Full-stack"),
+        Sub("mobile", "Мобильные приложения", "iOS, Android, Flutter, React Native",
+            en="Mobile apps"),
+        Sub("bots", "Боты", "Telegram, WhatsApp and other chat bots", en="Bots"),
         Sub("automation", "Автоматизация и интеграции",
-            "n8n, Make, Zapier, API and webhook glue, CRM integrations, scripts that automate work"),
+            "n8n, Make, Zapier, API and webhook glue, CRM integrations, scripts that automate work",
+            en="Automation and integrations"),
         Sub("cms", "Сайты на CMS и no-code",
-            "WordPress, Tilda, Webflow, Shopify, Bitrix and other site builders"),
-        Sub("web3", "Web3", "smart contracts, dApps, crypto"),
-        Sub("devops", "DevOps и серверы", "servers, deployment, CI/CD, cloud, administration"),
-        Sub("ai", "AI и LLM", "LLM and ChatGPT integrations, AI agents, machine learning"),
-        Sub("parsing", "Парсинг и данные", "scrapers, data collection and processing"),
-    )),
+            "WordPress, Tilda, Webflow, Shopify, Bitrix and other site builders",
+            en="CMS and no-code sites"),
+        Sub("web3", "Web3", "smart contracts, dApps, crypto", en="Web3"),
+        Sub("devops", "DevOps и серверы", "servers, deployment, CI/CD, cloud, administration",
+            en="DevOps and servers"),
+        Sub("ai", "AI и LLM", "LLM and ChatGPT integrations, AI agents, machine learning",
+            en="AI and LLM"),
+        Sub("parsing", "Парсинг и данные", "scrapers, data collection and processing",
+            en="Scraping and data"),
+    ), en="Development"),
     Niche("design", "Дизайн", "visual design", "🎨", (
-        Sub("uiux", "UI/UX и веб-дизайн", "interfaces and web design: sites, apps, Figma mockups"),
-        Sub("brand", "Логотипы и фирменный стиль", "logos, brand identity, brand books"),
+        Sub("uiux", "UI/UX и веб-дизайн", "interfaces and web design: sites, apps, Figma mockups",
+            en="UI/UX and web design"),
+        Sub("brand", "Логотипы и фирменный стиль", "logos, brand identity, brand books",
+            en="Logos and branding"),
         Sub("graphics", "Графика и визуал для соцсетей",
-            "banners, social media visuals, covers, print"),
-        Sub("presentations", "Презентации", "slide decks"),
+            "banners, social media visuals, covers, print", en="Graphics and social media"),
+        Sub("presentations", "Презентации", "slide decks", en="Presentations"),
         Sub("marketplace", "Карточки для маркетплейсов",
-            "product cards and infographics for Wildberries, Ozon and other marketplaces"),
-        Sub("illustration", "Иллюстрации", "drawings, characters, stickers"),
-    )),
+            "product cards and infographics for Wildberries, Ozon and other marketplaces",
+            en="Marketplace product cards"),
+        Sub("illustration", "Иллюстрации", "drawings, characters, stickers", en="Illustration"),
+    ), en="Design"),
     Niche("video", "Видео", "video production", "🎬", (
-        Sub("editing", "Монтаж", "cutting and editing footage, YouTube videos"),
-        Sub("shorts", "Короткие вертикальные видео", "Reels, Shorts, TikTok"),
-        Sub("motion", "Моушн-дизайн", "animated graphics, explainer animation"),
-        Sub("animation", "3D и анимация", "3D modelling and rendering, 2D and 3D animation"),
-    )),
+        Sub("editing", "Монтаж", "cutting and editing footage, YouTube videos", en="Editing"),
+        Sub("shorts", "Короткие вертикальные видео", "Reels, Shorts, TikTok",
+            en="Short vertical video"),
+        Sub("motion", "Моушн-дизайн", "animated graphics, explainer animation",
+            en="Motion design"),
+        Sub("animation", "3D и анимация", "3D modelling and rendering, 2D and 3D animation",
+            en="3D and animation"),
+    ), en="Video"),
 )
 
 NICHES: dict[str, Niche] = {n.key: n for n in CATALOG}
@@ -77,15 +100,16 @@ NICHES: dict[str, Niche] = {n.key: n for n in CATALOG}
 _OWNER: dict[str, str] = {s.key: n.key for n in CATALOG for s in n.subs}
 
 
-def label(niche: str, sub: str | None = None) -> str:
-    """The Russian label of a niche, or of one of its sub-niches; the key
-    itself for one the catalog no longer has, so an old order still draws."""
+def label(niche: str, sub: str | None = None, lang: str = "ru") -> str:
+    """The label of a niche, or of one of its sub-niches, in Russian or in
+    English (`lang`); the key itself for one the catalog no longer has, so
+    an old order still draws."""
     found = NICHES.get(niche)
     if found is None:
         return sub or niche
     if sub is None:
-        return found.label
-    return next((s.label for s in found.subs if s.key == sub), sub)
+        return found.named(lang)
+    return next((s.named(lang) for s in found.subs if s.key == sub), sub)
 
 
 def prompt_lines() -> str:
@@ -144,14 +168,15 @@ def clean(raw: object) -> dict[str, list[str]]:
     }
 
 
-def tags(niches: object) -> str:
+def tags(niches: object, lang: str = "ru") -> str:
     """A card's niche line: «🎨 Дизайн: Логотипы и фирменный стиль», a niche
-    per part. Empty for a post read before niches were (an older order)."""
+    per part, in the reader's language. Empty for a post read before niches
+    were (an older order)."""
     if not isinstance(niches, dict):
         return ""
     parts = []
     for niche, subs in niches.items():
         icon = NICHES[niche].icon + " " if niche in NICHES else ""
-        named = ", ".join(label(niche, s) for s in subs or ())
-        parts.append(f"{icon}{label(niche)}" + (f": {named}" if named else ""))
+        named = ", ".join(label(niche, s, lang) for s in subs or ())
+        parts.append(f"{icon}{label(niche, None, lang)}" + (f": {named}" if named else ""))
     return " · ".join(parts)

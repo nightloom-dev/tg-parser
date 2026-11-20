@@ -42,6 +42,11 @@ commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
 `/pause` and `/resume`, `/support` and `/help` last), a group sees
 `/settings` and `/help` (`texts.GROUP_COMMANDS`), and each id in `ADMIN_IDS` gets the users' commands and theirs in
 their own chat — so the admin commands are never advertised to a group.
+Each of the first two is published twice: in English as the default, and in
+Russian for the apps set to Russian, Ukrainian, Belarusian or Kazakh
+(`language_code`, see [Languages](#languages)). An admin's chat has the
+users' commands in the admin's own language and the admin commands, in
+Russian, after them.
 An admin who has never written to the bot has no chat to scope to; they get no
 menu until they do, which is the same reason alerts cannot reach them either.
 
@@ -49,6 +54,57 @@ Cards go to the DMs of the users who get cards (below) and whose settings the
 post matches, and into the groups on Team whose settings it matches
 ([Team](#team-a-feed-into-a-group)). With nobody set up a card is stored
 and counted and reaches no one, and the admins are told so once a day.
+
+## Languages
+
+The bot speaks Russian and English — its interface: the screens and their
+buttons, the toasts, the command answers, `/help`, the command menu, the
+notices the outbox carries and a card's frame (the section and the pay's
+words, the niche, «Budget not given», the place and «MSK», the buttons).
+What stage 2 wrote — a card's title, what is needed, the red flags — is in
+Russian whoever reads it, as is the post's own text: no model is asked
+anything more for an English reader. The owner's view — `/status`,
+`/stats`, `/users`, `/user`, the alerts, the recap, what only an admin's
+card says, the admin part of `/help` — is in Russian whoever reads it
+(`texts.OWNER_ONLY`). `/broadcast` goes out as the owner wrote it, to
+everyone.
+
+* **Which.** A user's language is `users.lang` (`User.lang`, `ru` or `en`).
+  Someone new gets the one their Telegram app is set to, as the first
+  update from them says (`users.lang_for`): Russian for `ru`, `uk`, `be`
+  and `kk`, and for an app that says nothing; English for anything else.
+  Everyone who was a user before the bot spoke English speaks Russian (the
+  column's default).
+* **The switch.** The greeting has «🇬🇧 English» under «🚀 Настроить ленту»
+  («🇷🇺 Русский» under «🚀 Set up my feed»), and the `/settings` menu has
+  it in a row of its own above the feed's switch: the other language,
+  named in itself, so whoever cannot read the screen still reads that. A
+  tap saves it, redraws the screen in it and says so in it («Language:
+  English»). Before `/start` — a command, `/support` — the bot answers in
+  the app's language.
+* **Who reads what.** Every word is taken from the words of whoever reads
+  it, `texts.of(lang)`: a screen or a toast, the person who tapped; a card,
+  its reader (`telegram._card`, drawn when its turn in the outbox comes);
+  a notice — the trial or a plan ending, a cap reached, the last day's
+  sample, a payment — its reader's, when it is queued. A Team group speaks
+  its owner's language (`groups.lang`, made with it and changed with it by
+  `store.set_lang`): its cards and «I'll take it», its notices, its
+  `/settings` and `/help`. A group's screens in the DM are drawn in the
+  language of whoever opened them — the owner or one of its admins — and
+  have no switch of their own. The old feed's invitation is in Russian:
+  its subscribers read nothing else.
+* **The menu.** Telegram picks a command menu by the app's language, not
+  the bot's: a user whose language is not the one their app's menu is in
+  — an older user with an app in English, or one who chose the other —
+  gets a menu of their own chat in theirs (`account._menu_once`,
+  `telegram._own_menu`), on their first message or tap after a start and
+  again when they switch. A chat's own list outranks every list by
+  language, so it stays theirs whatever the app says.
+* **Where.** The Russian is `delivery/texts.py`; `delivery/texts_en.py` says
+  the same in English, name for name and with the same arguments, which a
+  check holds (`tests/test_languages.py`). Niches, sub-niches and countries
+  are named in both by their catalogs (`Niche.en`, `Sub.en`, `Market.en`).
+  A new word a user reads is added to both.
 
 ## Users: setup, settings and who gets cards
 
@@ -150,7 +206,8 @@ menu: «🗂 Разделы», «🧩 Ниши», «💰 Бюджет»
 (with orders on), «💵 Зарплата» and «🏠 Формат работы» (with vacancies on),
 «🌍 Страны», «📡 Источники» (when this host reads more than one place),
 then «➕ Новый профиль» and «💳 Тариф», then «📊 Статистика» — `/me`'s screen, in place — beside «🛟 Поддержка» —
-`/support`'s screen, in place — and last, a row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
+`/support`'s screen, in place — then «🇬🇧 English», the other language
+([Languages](#languages)), and last, a row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
 when the feed is paused or stopped. A part opens the same screen as the
 setup, without the step number, and «Готово» — plain, since «✅» there marks
 what is chosen — leads back to the menu: the only button under a part of one

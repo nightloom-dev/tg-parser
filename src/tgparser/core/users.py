@@ -87,18 +87,23 @@ class Market:
 
     country: str   # ISO 3166-1 alpha-2
     currency: str  # ISO 4217
-    # What the bot shows, in Russian.
+    # What the bot shows, in Russian, and in English (`en`).
     label: str
     flag: str
     sign: str
+    en: str = field(kw_only=True)
+
+    def named(self, lang: str) -> str:
+        """The country's name in the reader's language."""
+        return self.en if lang == "en" else self.label
 
 
 # What the screens offer to leave out. Nothing is left out by default.
 MARKETS: tuple[Market, ...] = (
-    Market("RU", "RUB", "Россия", "🇷🇺", "₽"),
-    Market("BY", "BYN", "Беларусь", "🇧🇾", "Br"),
-    Market("UA", "UAH", "Украина", "🇺🇦", "₴"),
-    Market("KZ", "KZT", "Казахстан", "🇰🇿", "₸"),
+    Market("RU", "RUB", "Россия", "🇷🇺", "₽", en="Russia"),
+    Market("BY", "BYN", "Беларусь", "🇧🇾", "Br", en="Belarus"),
+    Market("UA", "UAH", "Украина", "🇺🇦", "₴", en="Ukraine"),
+    Market("KZ", "KZT", "Казахстан", "🇰🇿", "₸", en="Kazakhstan"),
 )
 _MARKET = {m.country: m for m in MARKETS}
 
@@ -378,6 +383,23 @@ DONE_STEP = len(STEPS) - 1
 
 # --- the record --------------------------------------------------------------
 
+# The languages the bot speaks, the first the one of anyone it cannot tell.
+LANGS: tuple[str, ...] = ("ru", "en")
+# The languages of Telegram's own settings whose speakers get Russian: the
+# bot's first readers are Russian-speaking freelancers of the CIS, and a
+# Ukrainian, Belarusian or Kazakh interface is one of theirs too. Anyone
+# else gets English.
+RUSSIAN_SPEAKERS = frozenset({"ru", "uk", "be", "kk"})
+
+
+def lang_for(code: str | None) -> str:
+    """The language for someone whose Telegram is in `code` (an IETF tag,
+    «en» or «pt-br», as Telegram hands it over): Russian for the CIS and for
+    a client that says nothing, English for the rest."""
+    base = (code or "").partition("-")[0].lower()
+    return "ru" if not base or base in RUSSIAN_SPEAKERS else "en"
+
+
 @dataclass
 class User:
     """One row of `users`: whoever pressed /start. The id is Telegram's, and
@@ -418,6 +440,10 @@ class User:
     # When the invitation to set up went to a legacy user — or when they came
     # back on their own: either way they are not invited again.
     invited: int | None = None
+    # The language the bot speaks to them: "ru" or "en" (LANGS). Taken from
+    # Telegram's language at their first /start, changed in /settings. A
+    # group speaks its owner's.
+    lang: str = "ru"
     # A group's feed: its id in `groups` (0 for a person), who pays for it,
     # and whether the bot is in the group and may write there — `reachable`
     # is both at once.

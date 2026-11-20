@@ -409,7 +409,10 @@ class Msg:
         import types as _types
         self.chat = _types.SimpleNamespace(id=chat_id, type=chat_type, title="Группа")
         self.from_user = _types.SimpleNamespace(id=user_id, full_name=f"User {user_id}",
-                                                username=None, is_bot=False)
+                                                username=None, is_bot=False, language_code=None)
+        # No bot behind it: what a handler would set through one (a chat's
+        # own command menu) is left unset.
+        self.bot = None
         self.message_thread_id = thread_id
         self.is_topic_message = topic
         self.replies: list[str] = []
@@ -472,14 +475,18 @@ class Phone:
     its id, so a screen is read as it stands now, and an old one can still be
     tapped the way a person scrolling up would."""
 
-    def __init__(self, user_id: int, name: str = "Анна", chat_type: str = "private"):
-        self.who = User(id=user_id, is_bot=False, first_name=name, username=f"u{user_id}")
+    def __init__(self, user_id: int, name: str = "Анна", chat_type: str = "private",
+                 lang: str | None = None):
+        # `lang`: the language their Telegram app is set to, as it names it.
+        self.who = User(id=user_id, is_bot=False, first_name=name, username=f"u{user_id}",
+                        language_code=lang)
         self.chat = Chat(id=user_id if chat_type == "private" else -user_id, type=chat_type)
         self.screens: dict[int, tuple[str, object]] = {}
         self.sent: list[str] = []      # every message the bot sent, in order
         self.toasts: list[str] = []    # every answer to a tap
         self.alerts: list[bool] = []   # whether it was a window to close, one each
         self.edits: list[int] = []     # the ids of the messages edited
+        self.menus: list[tuple] = []   # every command menu set: (chat id, commands)
         self.last = 0                  # the screen a tap lands on by default
         self.fail_edit: str | None = None
         self._ids = 100
@@ -507,6 +514,9 @@ class Phone:
                 elif kind == "AnswerCallbackQuery":
                     phone.toasts.append(method.text or "")
                     phone.alerts.append(bool(method.show_alert))
+                elif kind == "SetMyCommands":
+                    phone.menus.append((getattr(method.scope, "chat_id", None),
+                                        [(c.command, c.description) for c in method.commands]))
                 return True
 
         self.bot = FakeBot(token=os.environ["BOT_TOKEN"])

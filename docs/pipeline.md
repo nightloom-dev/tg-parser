@@ -186,8 +186,11 @@ never the currency, which is its own fact, and never the language: a foreign
 company hiring remotely, posted in Russian, is not `RU`.
 
 **The card** is drawn in one place, `telegram.render`, and read on a phone in
-two seconds: what, how much, which niche, where. In blocks, a blank line
-between them:
+two seconds: what, how much, which niche, where. Its frame — the words
+below in «» — is in its reader's language, Russian or English («📝 Gig ·
+💰 Budget not given», «… MSK»); what stage 2 wrote is Russian for
+everyone ([bot.md](bot.md#languages)). In blocks, a blank line between
+them:
 
 1. the title in bold, cut at a word with «…» past 70 characters
    (`TITLE_CHARS`); under it the line a reader decides on, the section and

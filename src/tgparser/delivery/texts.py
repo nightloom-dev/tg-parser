@@ -19,13 +19,34 @@ named from their catalogs (core/niches.py, core/users.py), never here: a niche
 added there shows up on every screen without a line changing in this file.
 The rest of the admins' texts — /status, /stats, the alerts, the lines only
 an admin's card carries — stay with the code that draws them in telegram.py.
+
+**Two languages.** This module is the Russian; texts_en.py says the same in
+English, name for name, for the readers the bot speaks English to
+(users.User.lang). `of(lang)` hands out the one to read from: a caller takes
+the words of whoever reads them — the person who tapped, the reader a card or
+a notice is for — and never these by default. The owner's view (OWNER_ONLY)
+is in Russian alone.
 """
 
 import html
 from datetime import datetime
+from types import ModuleType
 
 from ..core import config, facts, users
 from ..core import niches as catalog
+
+LANG = "ru"
+
+
+def of(lang: str | None) -> ModuleType:
+    """The words of a language: this module for Russian, texts_en for
+    English — and Russian for a code the bot does not speak, as for the
+    readers there were before it spoke two."""
+    if lang == "en":
+        from . import texts_en
+        return texts_en
+    import sys
+    return sys.modules[__name__]
 
 # --- the sections, as every screen names them --------------------------------
 
@@ -83,6 +104,11 @@ NO_SALARY_HIDE = "Без зарплаты — не присылать"
 # The parts of /settings, each changed on its own, in the menu's order.
 PARTS = {"sec": "🗂 Разделы", "nic": "🧩 Ниши", "bud": "💰 Бюджет", "sal": "💵 Зарплата",
          "fmt": "🏠 Формат работы", "mkt": "🌍 Страны", "src": "📡 Источники"}
+# The language a reader can switch to, named in itself: whoever cannot read
+# this screen still reads that. On the greeting and in the menu of /settings.
+LANG_BUTTON = "🇬🇧 English"
+# Said, in the language just chosen, over the screen redrawn in it.
+LANG_SET = "Язык: русский"
 
 
 def section_button(key: str, chosen: bool) -> str:
@@ -928,6 +954,11 @@ def per_month(usd: int) -> str:
 WORK_FORMATS = {"remote": "🏠 удалённо", "office": "🏢 офис", "hybrid": "🔀 гибрид"}
 # Over the post's own words, folded at the bottom of the card.
 ORIGINAL = "📄 <i>Текст поста:</i>"
+# The bot's clock on a card, when it is Moscow's (telegram._zone).
+MOSCOW = "МСК"
+# A platform a card names in words of its language (telegram._where); the
+# rest are named by their own names.
+CARD_PLATFORMS = {"boards": "Доски вакансий", "mail": "Почта"}
 
 
 # How many of a post's other copies a card links to; past them, a count.
@@ -1591,6 +1622,25 @@ def broadcast_report(row) -> str:
         lines.append(f"Пропущено: {row['skipped']} — с начала рассылки остановили бота, "
                      "забанены или заблокировали его")
     return "\n".join(lines)
+
+
+# What only the owner reads — the view above, and what «Блок» on a card too
+# old for it answers: in Russian alone, whatever language the owner reads the
+# rest in. texts_en has none of it; tests/test_ux.py holds every other name
+# here to have its English twin there.
+OWNER_ONLY = frozenset({
+    "USER_STATES", "USER_MOVES", "SETUP_STEPS", "LATEST_USERS", "TOP_USERS", "QUIET_USERS",
+    "USERS_USAGE", "WEEK", "who", "state", "user_link", "stopped_at", "users_html",
+    "groups_line", "groups_summary", "GROUP_MOVES", "group_moves", "quiet_html", "top_html",
+    "FITS", "reach_line", "user_html", "user_usage", "user_not_found", "ban_admin", "banned",
+    "already_banned", "unbanned", "not_banned", "PLAN_USAGE", "group_not_found",
+    "plan_wrong_kind", "plans_line", "plan_shown", "plan_unknown", "PLAN_DAYS", "plan_set",
+    "payment_alert", "invoice_not_made", "payment_trouble", "BROADCAST_CHARS",
+    "BROADCAST_USAGE", "BROADCAST_SEND", "BROADCAST_CANCEL", "BROADCAST_CANCELLED",
+    "BROADCAST_NOBODY", "BROADCAST_DRY", "BROADCAST_GONE", "BROADCAST_ADMINS",
+    "BROADCAST_STATES", "broadcast_state", "broadcast_too_long", "broadcast_preview",
+    "broadcast_queued", "broadcast_report", "BAN_GONE",
+})
 
 
 def plural(n: int, one: str, few: str, many: str) -> str:

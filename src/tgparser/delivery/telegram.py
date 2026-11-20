@@ -40,7 +40,8 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
 from statistics import median
-from typing import NamedTuple
+from types import ModuleType
+from typing import Any, NamedTuple
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
@@ -265,7 +266,7 @@ def _written_title(payload: dict) -> str:
     return " ".join(str(payload.get("title") or payload.get("role") or "").split())
 
 
-def _title(payload: dict) -> str:
+def _title(payload: dict, t: ModuleType = texts) -> str:
     """What the order is, in TITLE_CHARS at most, cut at a word with «…»; the
     section's name when stage 2 wrote none.
 
@@ -273,7 +274,7 @@ def _title(payload: dict) -> str:
     cut would leave that tag open — Telegram then takes nothing at all."""
     title = _written_title(payload)
     if not title:
-        return texts.UNTITLED.get(facts.section(payload), texts.UNTITLED["order"])
+        return t.UNTITLED.get(facts.section(payload), t.UNTITLED["order"])
     if len(title) > TITLE_CHARS:
         title = title[:TITLE_CHARS].rsplit(" ", 1)[0].rstrip(",;:—-.") + "…"
     return title
@@ -284,10 +285,10 @@ def _units(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def _tags(payload: dict) -> str:
+def _tags(payload: dict, t: ModuleType = texts) -> str:
     """«💻 Разработка: Боты»: each niche the post is in, with its sub-niches
     when stage 2 could tell them."""
-    return html.escape(niches.tags(payload.get("niches")))
+    return html.escape(niches.tags(payload.get("niches"), t.LANG))
 
 
 # What a rate is paid per when a month of it is not what is written: the
@@ -296,7 +297,7 @@ def _tags(payload: dict) -> str:
 _RATES = ("hour", "day", "week", "year")
 
 
-def _pay(payload: dict) -> str:
+def _pay(payload: dict, t: ModuleType = texts) -> str:
     """The budget or salary as written, under the section's icon, and what
     the filters read it as when that is not what is written: the dollars of
     another currency — «50 000 ₽ (≈ $550)» — and the month of a rate —
@@ -307,33 +308,33 @@ def _pay(payload: dict) -> str:
     section = facts.section(payload)
     budget = payload.get("budget")
     if not budget:
-        return "" if section == "vacancy" else texts.NO_BUDGET
-    line = f"{texts.PAY_ICONS[section]} {html.escape(str(budget))}"
+        return "" if section == "vacancy" else t.NO_BUDGET
+    line = f"{t.PAY_ICONS[section]} {html.escape(str(budget))}"
     usd, per = payload.get("budget_usd"), payload.get("budget_per")
     if not isinstance(usd, int | float) or isinstance(usd, bool) or usd <= 0:
         return line
     if per in _RATES or (section == "vacancy" and payload.get("currency") not in (None, "USD")):
         # A vacancy's dollars are a month of it whatever the unit written.
-        line += f" ({texts.per_month(round(usd))})"
+        line += f" ({t.per_month(round(usd))})"
     elif payload.get("currency") not in (None, "USD"):
-        line += f" (≈ {texts.money(round(usd))})"
+        line += f" (≈ {t.money(round(usd))})"
     return line
 
 
-def _what(payload: dict) -> str:
+def _what(payload: dict, t: ModuleType = texts) -> str:
     """The card's second line, the one a reader decides on: «📝 Заказ · 💰
     $500». The section's word is left out under a title that is that word
     already."""
-    section = texts.CARD_SECTIONS[facts.section(payload)] if _written_title(payload) else ""
-    return " · ".join(p for p in (section, _pay(payload)) if p)
+    section = t.CARD_SECTIONS[facts.section(payload)] if _written_title(payload) else ""
+    return " · ".join(p for p in (section, _pay(payload, t)) if p)
 
 
-def _vacancy(payload: dict) -> str:
+def _vacancy(payload: dict, t: ModuleType = texts) -> str:
     """A vacancy's company, format and place, as far as stage 2 read them."""
     if facts.section(payload) != "vacancy":
         return ""
     parts = [f"🏛 {html.escape(str(c))}" if (c := payload.get("company")) else "",
-             texts.WORK_FORMATS.get(str(payload.get("work_format")), ""),
+             t.WORK_FORMATS.get(str(payload.get("work_format")), ""),
              f"📍 {html.escape(str(where))}" if (where := payload.get("location")) else ""]
     return " · ".join(p for p in parts if p)
 
@@ -353,7 +354,7 @@ def _gist(text: str) -> str:
     return out
 
 
-def _where(payload: dict) -> str:
+def _where(payload: dict, t: ModuleType = texts) -> str:
     """«👽 Reddit · r/forhire · 🕐 29.09 20:28 МСК»: the platform, the feed
     and when, by the bot's clock and said so — the card is read in every
     zone. A forum's letters are named by the forum: that they came by mail
@@ -371,18 +372,20 @@ def _where(payload: dict) -> str:
         # every platform meet («HN · Who is hiring?»); here the line has just
         # named it.
         title = title.removeprefix(TITLE_PREFIXES.get(platform, ""))
-    named = [PLATFORM_NAMES.get(platform) if platform != "mail" or not title else None, title]
+    name = t.CARD_PLATFORMS.get(platform) or PLATFORM_NAMES.get(platform)
+    named = [name if platform != "mail" or not title else None, title]
     parts = [html.escape(p) for p in named if p]
     where = f"{icon} {' · '.join(parts)}" if parts else ""
     at = _moment(payload.get("posted_at"))
-    return " · ".join(p for p in (where, f"🕐 {at} {_zone()}" if at else "") if p)
+    return " · ".join(p for p in (where, f"🕐 {at} {_zone(t)}" if at else "") if p)
 
 
-def _zone() -> str:
-    """The bot's clock as a card names it: «МСК», or «UTC+5» for any other
-    RECAP_TZ — an offset is read by everyone, a zone's letters by few."""
+def _zone(t: ModuleType = texts) -> str:
+    """The bot's clock as a card names it: «МСК» («MSK» in English), or
+    «UTC+5» for any other RECAP_TZ — an offset is read by everyone, a zone's
+    letters by few."""
     if config.tz().key == "Europe/Moscow":
-        return "МСК"
+        return t.MOSCOW
     offset = datetime.now(config.tz()).utcoffset() or timedelta()
     minutes = round(offset.total_seconds() / 60)
     hours, rest = divmod(abs(minutes), 60)
@@ -408,7 +411,7 @@ def _open_link(links: list[str]) -> str:
     return next((u for u in web if not u.startswith(_PRIVATE)), web[0] if web else "")
 
 
-def _link_name(link: str) -> str:
+def _link_name(link: str, t: ModuleType = texts) -> str:
     """A copy of the post, named by where it is: «@chat», «r/forhire», «HN»,
     the site — and a chat with no public name by its title when it is one
     the bot reads, so a member knows it for theirs, or «закрытый чат»."""
@@ -420,7 +423,7 @@ def _link_name(link: str) -> str:
         if title:
             title = title.removeprefix(TITLE_PREFIXES.get("telegram", ""))
             return title if len(title) <= LINK_CHARS else title[:LINK_CHARS - 1].rstrip() + "…"
-        return texts.PRIVATE_CHAT
+        return t.PRIVATE_CHAT
     if host == "t.me" and first[0]:
         return "@" + first[0]
     if host.endswith("reddit.com") and len(first) > 1 and first[0] == "r":
@@ -500,12 +503,12 @@ def _banned(ban: dict | None) -> str:
     return line + (f" · {at}" if (at := _moment(ban.get("at"))) else "")
 
 
-def _quote(text: str, room: int) -> str:
+def _quote(text: str, room: int, t: ModuleType = texts) -> str:
     """The post's own words, folded, in at most `room` UTF-16 units of HTML:
     cut with «…» when they do not fit, and nothing when what would fit is
     too little to be worth unfolding. Cut before escaping, then measured
     again, since escaping only lengthens it."""
-    head = f"{texts.ORIGINAL}\n<blockquote expandable>"
+    head = f"{t.ORIGINAL}\n<blockquote expandable>"
     tail = "</blockquote>"
     room -= _units(head) + _units(tail)
     text = text.strip()
@@ -528,9 +531,11 @@ def _quote(text: str, room: int) -> str:
 
 def render(
     payload: dict, links: list[str], text: str | None = None, *, admin: bool = False,
-    ban: dict | None = None, notes: Iterable[str] = (),
+    ban: dict | None = None, notes: Iterable[str] = (), t: ModuleType = texts,
 ) -> str:
-    """The card, in Russian HTML within Telegram's limit: what, then the
+    """The card, in HTML within Telegram's limit and in its reader's words
+    `t` — the frame only: what stage 2 wrote is in Russian whoever reads
+    it, and what only an admin's card says is in Russian too. What, then the
     section and how much — the two lines a notification shows — a vacancy's
     company, format and place, which niche, what is needed, where it is
     from — and the post's own words (`text`, orders.text) folded at the
@@ -540,7 +545,8 @@ def render(
     was held back, and `ban`, store.blocked() of its author. `notes` are
     escaped HTML lines /last adds under the tags."""
     e = lambda v: html.escape(str(v))  # noqa: E731
-    head = [f"<b>{e(_title(payload))}</b>", _what(payload), _vacancy(payload), _tags(payload)]
+    head = [f"<b>{e(_title(payload, t))}</b>", _what(payload, t), _vacancy(payload, t),
+            _tags(payload, t)]
     if payload.get("tier") == "b":
         # Only /last draws a doubtful card (match.UNSENT_TIERS): it says why
         # the admin is seeing what nobody else was sent.
@@ -554,7 +560,7 @@ def render(
     head += notes
     body = []
     if payload.get("title_only"):
-        body.append(texts.TITLE_ONLY)
+        body.append(t.TITLE_ONLY)
     elif desc := str(payload.get("description") or "").strip():
         body.append(e(_gist(desc)))
     if stack := payload.get("stack"):
@@ -566,10 +572,10 @@ def render(
     client = str(payload.get("client") or "").strip()
     if client.casefold() == str(payload.get("company") or "").strip().casefold():
         client = ""
-    foot = [f"👤 {e(client)}" if client else "", _where(payload)]
+    foot = [f"👤 {e(client)}" if client else "", _where(payload, t)]
     opened = _open_link(links)
     if opened.startswith(_PRIVATE):
-        foot.append(texts.PRIVATE_POST)
+        foot.append(t.PRIVATE_POST)
     # The marks before the links: _clip drops lines from the end, and a card
     # with a long run of reposts must lose links before it loses its block.
     if admin:
@@ -580,11 +586,11 @@ def render(
         met: Counter[str] = Counter()
 
         def named(link: str) -> str:
-            name = _link_name(link)
+            name = _link_name(link, t)
             met[name] += 1
             return name if met[name] == 1 else f"{name} {met[name]}"
 
-        foot.append(texts.reposts(len(others), [
+        foot.append(t.reposts(len(others), [
             f'<a href="{e(u)}">{e(named(u))}</a>'
             for u in others[:texts.REPOSTS_SHOWN] if _web(u)]))
     # A blank line between the blocks, carried by the block's first line rather
@@ -603,7 +609,7 @@ def render(
             (desc := str(payload.get("description") or "").strip()):
         if _gist(desc) != " ".join(desc.split()):
             original = desc
-    if original and (quote := _quote(original, CARD_LIMIT - _units(card) - 2)):
+    if original and (quote := _quote(original, CARD_LIMIT - _units(card) - 2, t)):
         card += "\n\n" + quote
     return card
 
@@ -691,7 +697,7 @@ def _pages(lines: list[str]) -> list[str]:
 def _keyboard(
     order_id: int, payload: dict, links: list[str], *, marked: bool = False,
     admin: bool = False, ban: dict | None = None, group: bool = False,
-    holder: str | None = None,
+    holder: str | None = None, t: ModuleType = texts,
 ) -> InlineKeyboardMarkup | None:
     """The post: what a card is opened for, as a button — a thumb finds a
     button where it misses a link inside a line of text. Beside it «Отписал»,
@@ -706,17 +712,17 @@ def _keyboard(
     The link is the copy anyone can open, when there is one (_open_link)."""
     row = []
     if opened := _open_link(links):
-        row.append(InlineKeyboardButton(text=texts.POST_BUTTON, url=opened))
+        row.append(InlineKeyboardButton(text=t.POST_BUTTON, url=opened))
     rows = [row] if row else []
     if order_id and group:
         rows.append([InlineKeyboardButton(
-            text=texts.taken_button(holder) if holder else texts.TAKE_BUTTON,
+            text=t.taken_button(holder) if holder else t.TAKE_BUTTON,
             callback_data=f"{TAKE}{order_id}:{0 if holder else 1}",
             style=ButtonStyle.SUCCESS if holder else None,
         )])
     elif order_id:
         after = [InlineKeyboardButton(
-            text=texts.PITCHED_BUTTON if marked else texts.PITCH_BUTTON,
+            text=t.PITCHED_BUTTON if marked else t.PITCH_BUTTON,
             callback_data=f"{PITCH}{order_id}:{0 if marked else 1}",
             style=ButtonStyle.SUCCESS if marked else None,
         )]
@@ -1568,7 +1574,8 @@ def _queue(order_id: int, readers: list[users.User]) -> int:
         allows = reader.allows
         if allows.daily is not None and not store.owed(order_id, reader.id) \
                 and store.cards_on(reader.id, at + allows.delay) >= allows.daily:
-            store.capped(reader.id, billing.message(texts.capped_notice(allows.daily)),
+            t = texts.of(reader.lang)
+            store.capped(reader.id, billing.message(t.capped_notice(allows.daily), t=t),
                          at + allows.delay)
             continue
         later.setdefault(allows.delay, []).append(reader.id)
@@ -1658,24 +1665,28 @@ async def alert(text: str) -> None:
             log.exception("alert to %s failed", user_id)
 
 
-def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = ()
-          ) -> tuple[str, InlineKeyboardMarkup | None]:
-    """The card of a stored order as `viewer` sees it: their own «Отписал»,
-    and on an admin's card what only admins see and «Блок». A group's chat
-    (a negative id) sees «Беру», or who took the order, instead. `notes`:
-    lines /last adds under the tags."""
+def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = (),
+          lang: str | None = None) -> tuple[str, InlineKeyboardMarkup | None]:
+    """The card of a stored order as `viewer` sees it, in their language
+    (`lang`, read when not given): their own «Отписал», and on an admin's
+    card what only admins see and «Блок». A group's chat (a negative id)
+    sees «Беру», or who took the order, instead. `notes`: lines /last adds
+    under the tags."""
     payload, links = json.loads(row["payload"]), json.loads(row["links"])
+    if lang is None:
+        lang = reader.lang if (reader := store.reader(viewer)) else None
+    t = texts.of(lang)
     if viewer < 0:
         held = store.taken(viewer, order_id)
         holder = held["name"] if held else None
-        text = render(payload, links, row["text"],
-                      notes=[*notes, *([texts.taken_line(holder)] if holder else [])])
-        return text, _keyboard(order_id, payload, links, group=True, holder=holder)
+        text = render(payload, links, row["text"], t=t,
+                      notes=[*notes, *([t.taken_line(holder)] if holder else [])])
+        return text, _keyboard(order_id, payload, links, group=True, holder=holder, t=t)
     admin = viewer in ADMINS
     ban = _ban(payload) if admin else None
-    text = render(payload, links, row["text"], admin=admin, ban=ban, notes=notes)
+    text = render(payload, links, row["text"], admin=admin, ban=ban, notes=notes, t=t)
     return text, _keyboard(order_id, payload, links, marked=store.marked(order_id, viewer),
-                           admin=admin, ban=ban)
+                           admin=admin, ban=ban, t=t)
 
 
 async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
@@ -1851,7 +1862,7 @@ async def _send_row(row: sqlite3.Row) -> None:
     # is no longer theirs, however long it waited.
     if not match.wants(reader, payload, _places_of(payload), _host_places()):
         raise outbox.Skip("no longer matches their settings")
-    text, markup = _card(order_id, order, chat_id)
+    text, markup = _card(order_id, order, chat_id, lang=reader.lang)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s to %s:\n%s\n", order_id, chat_id, text)
         return
@@ -1987,11 +1998,11 @@ async def _sample(user: users.User) -> None:
     if cfg.dry_run:
         log.info("[dry-run] would send %s after setup: %s", user.id, chosen or "nothing")
         return
-    batch = f"sample:{user.id}"
+    batch, t = f"sample:{user.id}", texts.of(user.lang)
     if chosen:
-        body: dict = {"text": texts.sample_head(len(chosen), len(fits))}
+        body: dict = {"text": t.sample_head(len(chosen), len(fits))}
     else:
-        body = {"text": texts.sample_none(hidden)}
+        body = {"text": t.sample_none(hidden)}
         if buttons := account.shortcuts(user):
             body["markup"] = buttons.model_dump(mode="json", exclude_none=True)
     store.outbox_add([user.id], batch=batch, body=body)
@@ -2126,15 +2137,16 @@ async def cb_pitch(q: CallbackQuery) -> None:
     because a thumb slips; it carries what it offers, so a tap on a copy drawn
     before the last change changes nothing and redraws that copy.
     """
+    t = account.words(q.from_user)
     if q.message and q.message.chat.id < 0 and store.group_at(q.message.chat.id) is not None:
         # A group's card has «Беру», never «Отписал»: a mark drawn on it would
         # turn the card everyone reads into one person's.
-        await q.answer(texts.STALE, show_alert=True)
+        await q.answer(t.STALE, show_alert=True)
         return
     ref = _INTENT_REF.fullmatch(q.data.removeprefix(PITCH))
     row = store.get_order(int(ref[1])) if ref else None
     if row is None:
-        await q.answer(texts.order_gone(ORDER_DAYS), show_alert=True)
+        await q.answer(t.order_gone(ORDER_DAYS), show_alert=True)
         return
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user.id
     reader = store.user(who)
@@ -2143,9 +2155,9 @@ async def cb_pitch(q: CallbackQuery) -> None:
                           _place(payload))
     changed = store.mark(order_id, who, wanted, kinds)
     if changed:
-        answer = texts.PITCH_ON if wanted else texts.PITCH_OFF
+        answer = t.PITCH_ON if wanted else t.PITCH_OFF
     else:
-        answer = texts.PITCH_ALREADY_ON if wanted else texts.PITCH_ALREADY_OFF
+        answer = t.PITCH_ALREADY_ON if wanted else t.PITCH_ALREADY_OFF
     await _answer(q, answer)
     if q.message:
         try:
@@ -2168,30 +2180,32 @@ async def cb_take(q: CallbackQuery) -> None:
     """
     ref = _INTENT_REF.fullmatch((q.data or "").removeprefix(TAKE))
     chat = q.message.chat.id if q.message else 0
+    # The answer is the tapper's own, in their words; the card is the group's.
+    t = account.words(q.from_user)
     if chat >= 0 or store.group_at(chat) is None:
         # A group's button in a DM, or in a chat that has no feed.
-        await q.answer(texts.TAKE_DM if chat > 0 else texts.STALE, show_alert=True)
+        await q.answer(t.TAKE_DM if chat > 0 else t.STALE, show_alert=True)
         return
     if ref is None or store.get_order(int(ref[1])) is None:
-        await q.answer(texts.order_gone(ORDER_DAYS, texts.TAKE_GONE), show_alert=True)
+        await q.answer(t.order_gone(ORDER_DAYS, t.TAKE_GONE), show_alert=True)
         return
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user
     # The card tapped is this order's own in this group: a button that names
     # another order would redraw the message as that one.
     if not any(d["chat_id"] == chat and d["message_id"] == q.message.message_id
                for d in store.list_deliveries(order_id)):
-        await q.answer(texts.STALE, show_alert=True)
+        await q.answer(t.STALE, show_alert=True)
         return
     changed, holder = store.take(chat, order_id, who.id,
                                  who.full_name or who.username or str(who.id), wanted)
     if changed:
-        answer = texts.TAKE_ON if wanted else texts.TAKE_OFF
+        answer = t.TAKE_ON if wanted else t.TAKE_OFF
     elif holder is None:
-        answer = texts.TAKE_FREE
+        answer = t.TAKE_FREE
     elif holder["user_id"] == who.id:
-        answer = texts.TAKE_MINE
+        answer = t.TAKE_MINE
     else:
-        answer = texts.take_held(holder["name"])
+        answer = t.take_held(holder["name"])
     await _answer(q, answer, alert=holder is not None and holder["user_id"] != who.id)
     try:
         await _redraw(order_id, chat, q.message.message_id, chat)
@@ -2293,7 +2307,7 @@ async def cb_stale(q: CallbackQuery) -> None:
     """A button no handler takes: one an older version drew on cards that are
     still in the chats. Answered, so the tap does not spin until Telegram gives
     up on it; the next redraw of the card takes it away."""
-    await _answer(q, texts.STALE)
+    await _answer(q, account.words(q.from_user).STALE)
 
 
 # Anything else written in a DM — free text, a mistyped command — gets told
@@ -2303,7 +2317,8 @@ _leftovers.message.register(account.unknown, F.chat.type == ChatType.PRIVATE)
 
 dp.include_routers(billing.router, groups.router, account.router, _leftovers)
 
-# The users' commands: the settings and the feed (account.py), and /help.
+# The users' commands: the settings and the feed (account.py), and /help —
+# their names; what each says is in the reader's words (texts.COMMANDS).
 PUBLIC_COMMANDS = texts.COMMANDS
 ADMIN_COMMANDS = (
     ("status", "живы ли источники и модели"),
@@ -2329,11 +2344,12 @@ ADMIN_COMMANDS = (
 )
 
 
-def help_text(admin: bool) -> str:
+def help_text(admin: bool, t: ModuleType = texts) -> str:
     """/help: what the bot does, its sections, the buttons on a card and the
-    commands (texts.help_html), then, for an admin, theirs. Rich HTML: as
+    commands (texts.help_html), in the reader's words `t`; then, for an
+    admin, theirs — in Russian, as all the owner's view is. Rich HTML: as
     eight paragraphs of plain text it was the one message nobody read."""
-    out = texts.help_html([_usage(c) for c in PUBLIC_COMMANDS], support_team())
+    out = t.help_html([_usage(c) for c in t.COMMANDS], support_team())
     if admin:
         out += "".join([
             "<h4>Для админов</h4>",
@@ -2370,24 +2386,43 @@ async def _publish_commands() -> None:
     only way to learn a command was to be told it. Admins get their own list per
     chat scope — a group-wide admin list would advertise them to everyone there.
     """
-    public = [BotCommand(command=n, description=d) for n, d in PUBLIC_COMMANDS]
-    everything = public + [BotCommand(command=n, description=d) for n, d in ADMIN_COMMANDS]
     try:
-        await bot.set_my_commands(public, scope=BotCommandScopeAllPrivateChats())
-        await bot.set_my_commands(
-            [BotCommand(command=n, description=d) for n, d in texts.GROUP_COMMANDS],
-            scope=BotCommandScopeAllGroupChats(),
-        )
+        # English for every app's language but those users.lang_for answers
+        # in Russian, which get the Russian menu: Telegram has no list for
+        # "every language but", only a default and one list per language.
+        for code in (None, *sorted(users.RUSSIAN_SPEAKERS)):
+            t = texts.of(account.menu_lang(code))
+            for scope, commands in ((BotCommandScopeAllPrivateChats(), t.COMMANDS),
+                                    (BotCommandScopeAllGroupChats(), t.GROUP_COMMANDS)):
+                await bot.set_my_commands(
+                    [BotCommand(command=n, description=d) for n, d in commands],
+                    scope=scope, language_code=code)
     except TelegramAPIError:
         # A menu is not worth failing startup over.
         log.warning("could not publish the command menu", exc_info=True)
     for user_id in ADMINS:
         try:
-            await bot.set_my_commands(everything, scope=BotCommandScopeChat(chat_id=user_id))
+            await _own_menu(bot, store.user(user_id) or users.User(id=user_id))
         except TelegramAPIError:
             # An admin who has never written to the bot has no chat to scope to.
             # One of them must not cost the others their menu.
             log.warning("no command menu for admin %s", user_id)
+
+
+async def _own_menu(sender: Any, user: users.User) -> None:
+    """The menu of one person's chat, in their language rather than their
+    app's (account.own_menu): set when they choose the other one, and for an
+    admin, whose chat's menu has their commands too, always. A chat's own
+    list outranks every list by language, so it stays theirs whatever their
+    app is set to."""
+    commands = list(texts.of(user.lang).COMMANDS)
+    if user.id in ADMINS:
+        commands += ADMIN_COMMANDS
+    await sender.set_my_commands([BotCommand(command=n, description=d) for n, d in commands],
+                                 scope=BotCommandScopeChat(chat_id=user.id))
+
+
+account.own_menu = _own_menu
 
 
 # Seconds between two tries at the bot's own name, while Telegram cannot say.
@@ -2429,8 +2464,12 @@ async def _invite_old_subscribers() -> None:
 
 @dp.message(Command("help"))
 async def cmd_help(m: Message) -> None:
-    """Deliberately not private-only: in a group this is the only справка there is."""
-    await _answer_rich(m, help_text(is_admin(m)))
+    """Deliberately not private-only: in a group this is the only справка
+    there is — in the group's language when it has a feed, and in the
+    words of whoever asked otherwise."""
+    group = store.group_at(m.chat.id) if m.chat.type != ChatType.PRIVATE else None
+    t = texts.of(group.lang) if group is not None else account.words(m.from_user)
+    await _answer_rich(m, help_text(is_admin(m), t))
 
 
 # Between two sources of one /add: about the pace of typing them by hand. A

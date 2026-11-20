@@ -10,7 +10,8 @@ that turns a banned user away, the old subscribers' invitation — on a router
 plans ([billing.md](../../../docs/billing.md)), on a router of its own;
 `groups.py` is a Team group's chat — bound by a payment's link, the bot
 removed, muted or moved there, `/settings` in a group — on a router of its
-own; `texts.py` is every word a user reads; `outbox.py` sends whatever is owed to users out of
+own; `texts.py` is every word a user reads, and `texts_en.py` the same in
+English; `outbox.py` sends whatever is owed to users out of
 the `outbox` table, at Telegram's pace (`SEND_RATE`). The core reaches the bot only through the hooks in
 `core/notify.py` (`deliver`, `alert`), which `__main__._wire`
 fills in; nothing in `core/` imports this package. Commands,
@@ -20,12 +21,20 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
 
 ## Before editing
 
-- **Everything the bot says is in Russian:** cards, buttons, command answers,
-  alerts, the recap, the command menu's descriptions. Code, comments and log
-  lines stay in English. What a user reads — the setup and settings screens,
-  their buttons and answers, `/help`, the menu — is written in `texts.py` and
-  nowhere else, so it can be read and reworded together; niches and countries
-  are named from their catalogs, never there.
+- **The bot speaks its reader's language, Russian or English**
+  ([bot.md](../../../docs/bot.md#languages)): screens, buttons, toasts,
+  command answers, `/help`, the menu, notices and a card's frame. What a
+  user reads is written in `texts.py` and, name for name with the same
+  arguments, in `texts_en.py`, and nowhere else, so it can be read and
+  reworded together; niches and countries are named from their catalogs
+  (`label`/`en`), never there. A caller takes the words of whoever reads
+  them — `t = texts.of(user.lang)`, `account.words(who)` for whoever wrote
+  or tapped — never `texts.` by default; only a word no language changes
+  (an icon, a key) is read off `texts` directly. What stage 2 wrote stays
+  Russian; the owner's view — alerts, the recap, `/stats`, `/users`, what
+  only an admin's card says — is Russian alone (`texts.OWNER_ONLY`). Code,
+  comments and log lines stay in English. A new word goes into both files;
+  `tests/test_languages.py` fails for one the English lacks.
 - **Rich messages fall back to plain text.** `/status`, `/llm`, `/list`,
   `/blocked`, `/mail`, `/help` and every `/stats` message go through
   `_send_rich` (`sendRichMessage`); when Telegram refuses one, the same lines

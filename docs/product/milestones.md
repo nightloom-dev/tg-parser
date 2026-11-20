@@ -20,7 +20,8 @@ rules in `CLAUDE.md`.
   setting leaves `.env.example` and the docs.
 - "No post is lost silently" holds throughout, and from milestone 4 on it
   extends to delivery: a card that could not reach a user is counted.
-- Everything the bot says is in Russian; code, comments and docs in English.
+- Everything the bot says is in Russian, and in English to whoever reads it
+  ([bot.md](../bot.md#languages)); code, comments and docs in English.
 - A product question the vision does not answer: take the simplest choice in
   its spirit and add a line to [decisions.md](decisions.md).
 - Commit messages follow `feat(scope): …` / `fix(scope): …` /

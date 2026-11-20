@@ -27,17 +27,19 @@ The platform-neutral middle: everything between a source handing over a
 ## Modules
 
 - `models.py` — `Post`, the one shape every source produces.
-- `niches.py` — the catalog of niches and sub-niches: keys, Russian labels,
-  the lines stage 2's prompt lists, and `clean`, which keeps only catalog keys
-  of an answer. A niche is added there and nowhere else.
+- `niches.py` — the catalog of niches and sub-niches: keys, Russian and
+  English labels (`label`, `en`), the lines stage 2's prompt lists, and
+  `clean`, which keeps only catalog keys of an answer. A niche is added
+  there and nowhere else.
 - `users.py` — a user's record and settings, in the payload's own keys and
   codes; the budgets, salaries and countries the screens offer; the steps of
   the setup the funnel counts (`STEPS`); `allows(plan)`, the one place that
   decides what a plan allows, with the plans' prices and `extend`, what a
   payment adds to a plan ([billing.md](../../../docs/billing.md)). A reader
   is a person or a Team group, the same `User` (`group`, `owner` set for a
-  group), so the matching never asks which. The settings contract the
-  matching reads is its docstring.
+  group), so the matching never asks which. The languages the bot speaks
+  (`LANGS`) and which one someone new gets (`lang_for`) are here too. The
+  settings contract the matching reads is its docstring.
 - `match.py` — who a post goes to: each user's settings held against its
   facts, with no model asked; the posts that go to nobody whatever the
   settings (`deliverable`); what a card counts as in a user's own numbers.
