@@ -49,6 +49,10 @@ router = Router(name="billing")
 API = "https://api.heleket.com/v1"
 # Seconds an invoice can be paid in: Heleket takes 300 to 43200.
 LIFETIME = 3600
+# Percent an invoice may be underpaid by and still be paid: a wallet that sends
+# the network fee short bought the plan, and is not a `wrong_amount` for the
+# admins to sort out by hand. Heleket takes 0 to 5.
+ACCURACY = 1
 # Seconds between two reads of the open invoices and the plans ending.
 POLL = 30.0
 # An invoice still open this long after it was made is given up on, and told.
@@ -86,8 +90,11 @@ class ProviderError(Exception):
 
 async def _call(path: str, payload: dict) -> dict:
     """One signed call to Heleket: its `result`. The body is signed as the
-    very bytes sent, with no slashes escaped."""
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    very bytes sent, written the way PHP's json_encode writes them — every
+    slash escaped — so the signature holds whether the provider checks the
+    bytes or its own re-encoding of them."""
+    body = json.dumps(payload, ensure_ascii=False,
+                      separators=(",", ":")).replace("/", "\\/").encode()
     sign = hashlib.md5(base64.b64encode(body) + cfg.heleket_key.encode()).hexdigest()
     headers = {"merchant": cfg.heleket_merchant, "sign": sign,
                "Content-Type": "application/json"}
@@ -108,9 +115,13 @@ async def _create(row: sqlite3.Row) -> tuple[str, str]:
     """The provider's invoice for a payment: (its id, the page it is paid on).
     The order id carries when the row was made too, so a database started
     afresh never asks for an order id the provider has seen."""
-    result = await _call("/payment", {
-        "amount": str(row["usd"]), "currency": "USD",
-        "order_id": _order_id(row), "lifetime": LIFETIME})
+    payload = {"amount": str(row["usd"]), "currency": "USD",
+               "order_id": _order_id(row), "lifetime": LIFETIME,
+               "accuracy_payment_percent": ACCURACY}
+    if account.bot_name:
+        # Where the provider's page leads back to, paid or not: the bot.
+        payload["url_return"] = payload["url_success"] = f"https://t.me/{account.bot_name}"
+    result = await _call("/payment", payload)
     return str(result["uuid"]), str(result["url"])
 
 
@@ -159,8 +170,8 @@ def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
     test = str(row["invoice"] or "").startswith(STUB)
     pay = (InlineKeyboardButton(text=texts.TEST_PAY, callback_data=f"{TEST_PAID}{row['id']}")
            if test else InlineKeyboardButton(text=texts.pay_button(row["usd"]), url=row["url"]))
-    # Back to where it was bought: the plans, a group's plan, or Team's.
-    back = account._button(texts.TO_PLANS, account.EDIT, "go", "plan")
+    # Back to where it was bought: the plan's terms, a group's plan, or Team's.
+    back = account._button(texts.BACK, account.EDIT, "go", f"plan.{row['plan']}")
     if users.allows(row["plan"]).group:
         back = (account._button(texts.TO_PLANS, f"g{row['group_id']}", "go", "plan")
                 if row["group_id"] else account._button(texts.TO_PLANS, account.EDIT, "go", "addgroup"))
@@ -310,7 +321,7 @@ async def loop() -> None:
 
 @router.callback_query(F.data.startswith(account.BUY))
 async def on_buy(q: CallbackQuery) -> None:
-    """A plan's button on /tariff: its invoice, in place of the plans. Only
+    """A term's button on a plan's screen: its invoice, in place of the terms. Only
     what `account.offered` offers this user now is sold; with no provider,
     a user is told payment comes soon and an admin gets a test invoice."""
     user = store.user(q.from_user.id)
