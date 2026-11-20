@@ -301,20 +301,33 @@ transaction, and `delivery/outbox.py` sends them:
   from the send until Telegram's answer is written down, typically a fifth
   of a second — and one cut off in the air is sent again by the next start,
   since Telegram may have taken it. A stop — systemd's SIGTERM on a deploy or
-  a restart, Ctrl+C — is graceful (`__main__.until_stopped`): the sender
-  takes no new row and waits up to `outbox.STOP_GRACE` (10 s) for the
-  requests in the air to come back and be written down, inside the unit's
-  `TimeoutStopSec=30`, so a deploy sends nothing twice. What is still in the
+  a restart, Ctrl+C — is graceful (`__main__.serve`): the bot stops polling
+  at once, so no update is fetched (and confirmed to Telegram) that the end
+  of the process would cut off, and the taps and commands fetched before get
+  `__main__.ANSWER_GRACE` (5 s) to be answered; the sender takes no new row
+  and waits up to `outbox.STOP_GRACE` (10 s) for the requests in the air to
+  come back and be written down; and the bot's session is closed only after
+  both, inside the unit's `TimeoutStopSec=30`, so a deploy sends nothing
+  twice. (aiogram's own stop closed the session at once and cut off the
+  cards in the air, which then went again after the start.) What is still in the
   air after that — Telegram hanging — and everything in the air when the
   process dies outright (a crash, SIGKILL, the machine) is sent again: at
   `SEND_RATE` that is typically two to eight cards, at most `2 × SEND_RATE`
-  (the cap on requests in the air);
+  (the cap on requests in the air). A database that refuses to write a
+  message down after Telegram took it — a full disk, a read-only remount, a
+  lock held past its timeout — does not make it go again: the sender keeps
+  the row aside, sends nothing new while the database takes no writes, and
+  tries only the write again, after 1 s, 5 s, 30 s and then every minute
+  (`outbox.WRITE_AGAIN`); the admins are told once each time it starts
+  («База не принимает запись»). A row still kept aside at a stop is sent
+  again by the next start, like one cut off in the air;
 * "retry after N seconds" stops every send for N seconds and the message
   waits, no try counted — except a group's own, which holds only that
   group's chat, so one busy group does not stop everyone's cards. A reader who blocked the bot is marked unreachable
   at the first refusal and whatever was owed to them is dropped
-  (`delivery:skipped`), as is a card owed to someone who paused, stopped or
-  was banned since, or whose settings it no longer matches — a card is
+  (`delivery:skipped`), as is a card whose author was blocked since, or
+  one owed to someone who paused, stopped or was banned since, or whose
+  settings it no longer matches — a card is
   matched again when its turn comes (`match.wants`), so one who narrowed
   their settings is not sent what was queued under the old ones — and a
   broadcast owed to someone who stopped, was banned or blocked the bot
@@ -788,6 +801,10 @@ next to «Отписал».
   on its way is dropped the same way at each step that costs something: before
   stage 2, once a stage-2 slot is free, and after stage 2 answers — a bot's
   burst of copies, all past stage 1 together, is exactly when a block lands.
+* A card of theirs still owed in the outbox goes to nobody: it is skipped
+  when its turn comes (`delivery:skipped`), a free user's delayed copy
+  included — a scam blocked the moment its card landed reaches no one else.
+  The copies already sent stay where they are.
 * A blocked author's order is nobody's to fold into: a bot that copied a real
   order got the card first, and the client posting it after gets a card of
   their own rather than a link on the bot's.
