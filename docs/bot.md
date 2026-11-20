@@ -269,7 +269,9 @@ hours that match their settings, oldest first, under one message: how many
 их было 7» when the day had more — and what the two buttons under a card are
 for, said once, here. With none, a line saying so with «⚙️ Настройки» under
 it: that it is no fault and new ones will come, and — when their own filters
-hid some — how many, since loosening those is the way to more. A post they have or are owed
+hid some — how many, since loosening those is the way to more; otherwise, to
+loosen the filters or pick other areas if it stays quiet — never «add
+niches», which takes a second profile and so Pro. A post they have or are owed
 already, or whose author is blocked, is left out. It goes through the
 outbox, a batch of its own, so it takes turns with the orders coming in;
 under `DRY_RUN` it is logged.

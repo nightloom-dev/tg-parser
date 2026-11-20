@@ -1032,8 +1032,9 @@ def sample_none(hidden: int) -> str:
         return (f"{lead} Your filters hid {hidden} {_plural(hidden, 'card', 'cards')} "
                 "- you can loosen them in /settings. I'll send anything new "
                 "as soon as I find it.")
-    return (f"{lead} That's normal: I'll send anything new as soon as I find it. Want "
-            "more? Add niches or areas in /settings.")
+    return (f"{lead} That's normal: gigs and jobs come in waves, and I'll send anything new "
+            "as soon as I find it. If it stays quiet, loosen the filters or pick other areas "
+            "in /settings.")
 
 
 # --- /me ---------------------------------------------------------------------

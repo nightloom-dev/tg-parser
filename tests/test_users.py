@@ -431,6 +431,17 @@ def test_every_part_of_settings_changes_only_that_part():
 
 # --- pause, resume, stop, start ----------------------------------------------
 
+def test_an_empty_first_sample_advises_what_any_plan_can_do():
+    """The day before setup had nothing: the advice is what a user on one
+    profile can do - loosen the filters, pick other areas - not «add niches»,
+    which takes a second profile and so Pro."""
+    from src.tgparser.delivery import texts_en
+
+    ru, en = texts.sample_none(0), texts_en.sample_none(0)
+    assert "добавь ниши" not in ru and "смягчи фильтры" in ru and "/settings" in ru, ru
+    assert "Add niches" not in en and "loosen the filters" in en and "/settings" in en, en
+
+
 def test_pause_and_stop_on_a_plan_with_an_end_say_its_days_still_run():
     """A paid plan's days are not frozen by /pause or /stop, and a payer who
     stops the feed is not told when it ends either: the answer says until
