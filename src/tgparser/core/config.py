@@ -237,6 +237,14 @@ class Config:
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")
 
+    # --- watched from outside (delivery/heartbeat.py) ---
+    # A monitor's address the bot requests every HEARTBEAT_EVERY seconds while
+    # it is well: a healthchecks.io check's ping URL, or any service that
+    # alerts when the requests stop. Empty, nothing is requested. Whoever has
+    # it can keep the check green, so it is never logged or shown.
+    heartbeat_url = os.environ.get("HEARTBEAT_URL", "").strip()
+    heartbeat_every = float(os.environ.get("HEARTBEAT_EVERY", "300"))
+
     # Shadow mode: run the whole pipeline but log notifications instead of
     # sending them. Everything upstream of delivery is exercised for real.
     dry_run = os.environ.get("DRY_RUN", "") not in ("", "0", "false")
@@ -324,6 +332,11 @@ def validate() -> None:
         raise SystemExit(f"RECAP_HOUR must be 0-23, got {cfg.recap_hour}")
     if cfg.journal_days < 0:
         raise SystemExit(f"JOURNAL_DAYS is a number of days, 0 for none; got {cfg.journal_days}")
+    # The address itself is never repeated: it is the monitor's secret.
+    if cfg.heartbeat_url and urlsplit(cfg.heartbeat_url).scheme not in ("http", "https"):
+        raise SystemExit("HEARTBEAT_URL has to be the monitor's http(s) address")
+    if cfg.heartbeat_every < 30:
+        raise SystemExit(f"HEARTBEAT_EVERY is seconds, 30 or more; got {cfg.heartbeat_every:g}")
     tz()
     if left := removed():
         log.warning("%s no longer do anything: the features they set are gone."

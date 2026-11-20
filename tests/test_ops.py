@@ -1,4 +1,5 @@
-"""Operations: the start as the unit runs it.
+"""Operations: the start as the unit runs it, and the heartbeat a monitor
+outside the box listens for.
 
 Run through test_pipeline.py at the repo root.
 """
@@ -6,19 +7,29 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import collections.abc
 import contextlib
+import logging
+import os
 import pathlib
+import tempfile
+import time
 import types
 import typing
 from collections import Counter
 
+import aiohttp
+from aiogram.client.session.base import BaseSession
+from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.methods import GetMe
+from aiogram.types import User
+
 from src.tgparser import __main__ as entry
-from src.tgparser.core import notify, pipeline, registry, store
+from src.tgparser.core import config, notify, pipeline, registry, store
 from src.tgparser.core.config import cfg
-from src.tgparser.delivery import billing
+from src.tgparser.delivery import billing, heartbeat
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.mail import adapter as mail
 from src.tgparser.sources.telegram import adapter as reader
-from tests.helpers import patched
+from tests.helpers import other_database, patched
 
 ROOT = pathlib.Path(__file__).parent.parent
 # Every platform there is: production reads several at once, and some take a
@@ -117,3 +128,210 @@ def test_the_start_wires_every_hook_and_runs_every_loop():
         finally:
             for job in jobs:
                 job.close()
+
+
+# --- the heartbeat -----------------------------------------------------------
+
+# A monitor's ping address, as healthchecks.io hands one out: the uuid in it is
+# the secret, and must never reach a log line.
+MONITOR = "https://hc-ping.example/5f1c0b9e-heartbeat-secret"
+
+
+class _Telegram(BaseSession):
+    """The Bot API as getMe meets it: the bot, or a token revoked."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.revoked = False
+
+    async def close(self) -> None:
+        pass
+
+    async def stream_content(self, *args, **kwargs):
+        raise NotImplementedError
+
+    async def make_request(self, bot_, method, timeout=None):
+        assert isinstance(method, GetMe), f"the heartbeat only asks who the bot is: {method}"
+        if self.revoked:
+            raise TelegramUnauthorizedError(method, "Unauthorized")
+        return User(id=bot_.id, is_bot=True, first_name="Бот", username="test_bot")
+
+
+class _Monitor:
+    """aiohttp's session as the heartbeat uses it, with the monitor behind
+    it: every address asked, and an answer, a failure, or a fault of the
+    heartbeat's own (`broken`)."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.status = 200
+        self.down = False
+        self.broken = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+    def get(self, url: str):
+        self.asked.append(url)
+        if self.broken:
+            raise RuntimeError("a bug")
+        if self.down:
+            raise aiohttp.ClientConnectionError("cannot connect to host hc-ping.example")
+        return _Answer(self.status)
+
+
+class _Answer:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+
+class _Lines(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+@contextlib.contextmanager
+def _heartbeat_log():
+    """What the heartbeat logs, line by line, meanwhile."""
+    lines, logger = _Lines(), logging.getLogger(heartbeat.__name__)
+    logger.addHandler(lines)
+    try:
+        yield lines.lines
+    finally:
+        logger.removeHandler(lines)
+
+
+def test_the_heartbeat_is_heard_only_while_the_bot_is_well():
+    """Every alert goes out through the bot itself, so a dead process, a
+    wedged loop, a revoked token or a Telegram out of reach was heard of only
+    when somebody noticed the silence (R08-004). With HEARTBEAT_URL set, the
+    bot requests it every HEARTBEAT_EVERY while it is well, and the monitor
+    behind it alerts when the requests stop: not while the outbox has
+    messages due and sends nothing, a source crash-loops, or Telegram does
+    not answer the bot. The address is never logged, and the log has a line
+    when something changes, not one a beat."""
+    api, monitor = _Telegram(), _Monitor()
+    heart = heartbeat.Heartbeat(since=time.time() - 2 * heartbeat.OUTBOX_LATE)
+
+    def heard() -> bool:
+        """One beat: whether the monitor took it. Withheld, it is not asked."""
+        before = len(monitor.asked)
+        ok = asyncio.run(heart.beat(monitor))
+        assert (len(monitor.asked) > before) == (heart.withheld is None), \
+            "the monitor is asked exactly while the bot is well"
+        return ok
+
+    with tempfile.TemporaryDirectory() as tmp, other_database(os.path.join(tmp, "t.db")), \
+            patched(cfg, "heartbeat_url", MONITOR), patched(bot.bot, "session", api), \
+            patched(bot, "sender", None), patched(registry, "health", {}), \
+            _heartbeat_log() as lines:
+        # Nothing to send since the start is a quiet night, not a stuck outbox.
+        assert heard() and monitor.asked == [MONITOR]
+
+        # A message due and nothing sent since the start, for longer than
+        # anything the bot waits out on purpose: the outbox is stuck.
+        store.outbox_add([720_300], batch="heartbeat", body={"text": "x"})
+        assert not heard()
+        assert not heard(), "and stays unheard while it lasts"
+        with patched(bot, "sender", types.SimpleNamespace(sent_at=[time.time() - 5])):
+            assert heard(), "a sender that let a message go just now is well"
+        store.conn().execute("DELETE FROM outbox WHERE chat_id = 720300")
+        store.conn().commit()
+        assert heard()
+
+        # A source the supervisor alerts about: a run of crashes, no clean
+        # cycle since. Switched off with /off, or back on its feet, it is not.
+        crashing = {"fails": registry.ALERT_AFTER, "error": "ConnectionError: refused",
+                    "started_at": 0.0, "last_ok": 0.0, "restarts": 3, "alerted_at": None}
+        with patched(registry, "health", {"reddit": crashing}):
+            assert not heard()
+            store.switch_source("reddit", {"by": 7, "by_name": None, "at": store.now()})
+            assert heard(), "a source switched off is nobody's trouble"
+            store.switch_source("reddit", None)
+            crashing["error"] = None  # registry.beat: a clean cycle came back
+            assert heard()
+
+        # A revoked token, or Telegram out of reach: the bot can neither
+        # deliver nor alert, and only the silence tells.
+        api.revoked = True
+        assert not heard()
+        api.revoked = False
+        assert heard()
+
+        # The monitor down: said once, and again when it is back.
+        monitor.down = True
+        assert not heard() and not heard()
+        monitor.down = False
+        monitor.status = 404  # a check deleted at the monitor's end
+        assert not heard()
+        monitor.status = 200
+        assert heard()
+
+    said = "\n".join(lines)
+    assert MONITOR not in said and "secret" not in said, said
+    withheld = [line for line in lines if "withheld" in line]
+    assert len(withheld) == 3, withheld
+    assert "outbox" in withheld[0], withheld
+    assert "reddit" in withheld[1] and "ConnectionError" in withheld[1], withheld
+    assert "TelegramUnauthorizedError" in withheld[2], withheld
+    assert sum("did not take it" in line for line in lines) == 2, lines  # down, then 404
+
+
+def test_the_heartbeat_runs_only_when_asked_and_never_ends_the_bot():
+    """No HEARTBEAT_URL, no heartbeat: the start hands over no such loop and
+    nothing is requested. With one, the start runs it, it beats at once and
+    then every HEARTBEAT_EVERY, and a beat that fails for a reason of its own
+    is logged rather than raised into until_stopped, which would end the bot
+    over its pulse. A malformed address or a pulse faster than any monitor
+    reads stops the start, without repeating the address."""
+    def handed() -> int:
+        with _put_back(notify, bot):
+            jobs = _start(EVERY_SOURCE)
+        for job in jobs:
+            job.close()
+        return sum(job.cr_code is heartbeat.loop.__code__ for job in jobs)
+
+    assert not cfg.heartbeat_url and handed() == 0, "off unless asked for"
+    with patched(cfg, "heartbeat_url", MONITOR):
+        assert handed() == 1
+
+    monitor = _Monitor()
+    monitor.broken = True
+
+    async def well(since: float) -> None:
+        return None
+
+    async def a_while() -> None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(heartbeat.loop(), 0.2)
+
+    with patched(cfg, "heartbeat_url", MONITOR), patched(cfg, "heartbeat_every", 0.05), \
+            patched(heartbeat, "trouble", well), \
+            patched(heartbeat.aiohttp, "ClientSession", lambda **_: monitor), \
+            _heartbeat_log() as lines:
+        asyncio.run(a_while())
+    assert len(monitor.asked) >= 3, "at once, then every HEARTBEAT_EVERY"
+    assert any("a beat failed: RuntimeError" in line for line in lines), lines
+
+    for setting, value in (("heartbeat_url", "hc-ping.example/5f1c-secret"),
+                           ("heartbeat_every", 5.0)):
+        with patched(cfg, setting, value):
+            try:
+                config.validate()
+            except SystemExit as exc:
+                assert "secret" not in str(exc), exc
+            else:
+                raise AssertionError(f"{setting}={value!r} starts the bot")

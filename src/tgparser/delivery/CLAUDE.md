@@ -11,7 +11,9 @@ plans ([billing.md](../../../docs/billing.md)), on a router of its own;
 `groups.py` is a Team group's chat — bound by a payment's link, the bot
 removed, muted or moved there, `/settings` in a group — on a router of its
 own; `texts.py` is every word a user reads; `outbox.py` sends whatever is owed to users out of
-the `outbox` table, at Telegram's pace (`SEND_RATE`). The core reaches the bot only through the hooks in
+the `outbox` table, at Telegram's pace (`SEND_RATE`); `heartbeat.py` requests
+`HEARTBEAT_URL` while the bot is well, for a monitor outside the box
+([operations.md](../../../docs/operations.md#watched-from-outside)). The core reaches the bot only through the hooks in
 `core/notify.py` (`deliver`, `alert`), which `__main__._wire`
 fills in; nothing in `core/` imports this package. Commands,
 buttons, `/status` and the logs are in [bot.md](../../../docs/bot.md),

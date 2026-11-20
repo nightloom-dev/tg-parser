@@ -193,6 +193,57 @@ user `NOPASSWD` for `systemctl`, `install` and `journalctl`. `install` as root
 writes any file, so the second is root-equivalent too — it only saves the key
 from being root's.
 
+## Watched from outside
+
+Every alert and the daily recap go out through the bot itself, so the
+failures that matter most are the ones it cannot tell: the process dead or
+crash-looping, the VPS or its network down, the event loop wedged, the token
+revoked, Telegram out of reach. With `HEARTBEAT_URL` set, the bot requests
+that address every `HEARTBEAT_EVERY` seconds (300) while it is well, the
+first right after the start, and a monitor that expects the requests alerts
+its owner when they stop (`delivery/heartbeat.py`). Unset, nothing is
+requested and nothing starts.
+
+Well means, and only means:
+
+* **the loop turns** — the request is made from the bot's event loop, so a
+  dead process, a wedged loop, a box or a network that is down send none;
+* **Telegram answers the bot** — `getMe` with its token, before each request:
+  a revoked token or a Telegram out of reach is a bot that can neither deliver
+  nor alert, and only a silence can say so;
+* **the outbox moves** — with a message due, something went out in the last
+  ten minutes (`OUTBOX_LATE`): a sender that stopped, a database that refuses
+  writes, requests that hang. Nothing to send is well, however long;
+* **no source crash-loops** — none switched on is the one the supervisor
+  alerts about (`🚨 Источник … не держится`: a run of crashes and no clean
+  cycle since), so that alert is heard of even when it cannot get out.
+
+Left out on purpose: a model provider that is down holds the queue by design
+and is alerted by the bot, and a site a source reads that is down is that
+source's to report. Counted here, the monitor would go red with every outage
+elsewhere, and soon be ignored. A source not worth the alarm is switched off
+with `/off`, which ends its part in this.
+
+Setting it up on [healthchecks.io](https://healthchecks.io) (free for one
+check like this; any monitor that alerts on missing requests will do):
+
+1. Add a check with the period `HEARTBEAT_EVERY` (5 minutes) and a grace of
+   10–15 minutes — a deploy's restart, or a slow `getMe`, fits in it.
+2. Under the project's integrations, keep e-mail (on by default) and add
+   whatever else should wake somebody; not this bot, which is what is down.
+3. Put the check's ping URL into `.env` as `HEARTBEAT_URL` and restart the bot
+   (`./scripts/deploy.sh`, or `sudo systemctl restart tgparser`). The check
+   turns green at once.
+
+When no request comes within the period and the grace, the monitor marks the
+check down and alerts by every integration; it alerts again when requests come
+back. Why the bot withheld them is one log line when it starts and one when it
+ends — `heartbeat: withheld, …` and `heartbeat: the bot is well again` — in
+`/logs` or `journalctl -u tgparser | grep heartbeat`; a monitor the bot cannot
+reach is logged the same way. The address is the check's only key: whoever has
+it can keep the check green, so it is never logged or shown, and it belongs in
+`.env` alone.
+
 ## The journal
 
 The queue forgets a post the moment it has a verdict, and `stats` keeps only
