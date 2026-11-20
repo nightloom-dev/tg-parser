@@ -519,7 +519,7 @@ def test_mail_connect_is_read_only_and_reads_the_uidvalidity():
     adapter unable to notice a rebuilt mailbox."""
     conn = FakeIMAP({})
     saved_cls, saved_conn, saved_validity = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity
-    mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: conn
+    mail.imaplib.IMAP4_SSL = lambda host, port, **_: conn
     mail._conn = None
     try:
         assert mail._connect() is conn
@@ -528,6 +528,26 @@ def test_mail_connect_is_read_only_and_reads_the_uidvalidity():
         assert mail._validity == 1234567, "a validity of 0 would never re-baseline"
     finally:
         mail.imaplib.IMAP4_SSL, mail._conn, mail._validity = saved_cls, saved_conn, saved_validity
+
+
+def test_mail_connect_checks_the_servers_certificate():
+    """IMAP4_SSL without a context of its own checks no certificate at all
+    (PEP 476 made only HTTPS verify), so LOGIN and the app password would go to
+    whoever answered on imap.gmail.com:993 (R06-002)."""
+    import ssl
+
+    conn, asked = FakeIMAP({}), {}
+
+    def connect(host, port, **kw):
+        asked.update(kw)
+        return conn
+
+    with patched(mail.imaplib, "IMAP4_SSL", connect), patched(mail, "_conn", None), \
+            patched(mail, "_validity", mail._validity):
+        mail._connect()
+    context = asked.get("ssl_context")
+    assert context is not None, "the default context is the one that checks nothing"
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
 
 
 def test_mail_topic_ids_do_not_collide_between_the_two_boards():
@@ -681,7 +701,7 @@ def test_mail_rebuilt_mailbox_starts_over_at_the_newest_letter():
     store._db.commit()
     saved = mail.imaplib.IMAP4_SSL, mail._conn, mail._validity
     mail._conn = None
-    mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
+    mail.imaplib.IMAP4_SSL = lambda host, port, **_: FakeIMAP(
         {40: letter(x_discourse_topic_id="8001")}, validity=b"111"
     )
     try:
@@ -690,7 +710,7 @@ def test_mail_rebuilt_mailbox_starts_over_at_the_newest_letter():
 
         # The folder is rebuilt: same mailbox, new numbering from 1.
         mail._conn = None
-        mail.imaplib.IMAP4_SSL = lambda host, port, timeout=None: FakeIMAP(
+        mail.imaplib.IMAP4_SSL = lambda host, port, **_: FakeIMAP(
             {1: letter(x_discourse_topic_id="8002")}, validity=b"222"
         )
         asyncio.run(mail._cycle(collecting(sent)))

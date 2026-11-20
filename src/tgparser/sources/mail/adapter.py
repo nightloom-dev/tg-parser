@@ -44,6 +44,7 @@ import imaplib
 import logging
 import os
 import re
+import ssl
 import threading
 import time
 from collections import Counter
@@ -528,7 +529,11 @@ _IMAP = threading.RLock()
 
 def _connect() -> imaplib.IMAP4_SSL:
     global _validity
-    conn = imaplib.IMAP4_SSL(HOST, PORT, timeout=TIMEOUT)
+    # A context of our own, or none of the certificate is checked: imaplib's
+    # default is the unverified one (PEP 476 changed only HTTPS), and LOGIN
+    # hands the app password to whoever answers on HOST:PORT.
+    conn = imaplib.IMAP4_SSL(HOST, PORT, ssl_context=ssl.create_default_context(),
+                             timeout=TIMEOUT)
     conn.login(USER, PASSWORD)
     # EXAMINE rather than SELECT: the server itself refuses every flag change on
     # this session, so no letter here can be marked read.

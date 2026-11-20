@@ -14,7 +14,10 @@ as well. Subreddits are another matter — see [Reddit](reddit.md).
 
 Switch it on by adding `mail` to `SOURCES` and filling the `MAIL_*` block in
 `.env.example` (Gmail: IMAP enabled in settings, 2FA on, an **app password** —
-the account password will not do). It is a source like the others: not listed in
+the account password will not do). The connection checks the server's
+certificate against the system's store before that password is sent:
+`imaplib`'s own default checks none, so the adapter and `mailprobe.py` pass a
+verifying context. It is a source like the others: not listed in
 `SOURCES` it is never loaded, so a host with no mailbox still runs the Telegram
 side, and a mailbox that will not open takes down its own adapter and nothing
 else.
