@@ -1182,6 +1182,7 @@ COMMANDS = (
     ("resume", "turn the feed back on"),
     ("stop", "send nothing, not even the bot's news"),
     ("support", "support: write to a person"),
+    ("paysupport", "a question about a payment"),
     ("help", "what I can do"),
 )
 # The commands a group sees in its menu.
@@ -1214,6 +1215,7 @@ def support_screen(handles: list[str]) -> str:
         f"{team}\n\n"
         "<b>Write if</b>\n"
         "• something doesn't work or no cards come\n"
+        "• something is wrong with a payment - quote the invoice number\n"
         "• what comes is not what you need\n"
         "• you need a niche or a platform that is not here\n"
         "• you have a question or an idea\n\n"

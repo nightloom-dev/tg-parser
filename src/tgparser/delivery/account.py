@@ -1164,10 +1164,12 @@ async def cmd_me(m: Message) -> None:
     await _send_screen(m, user, EDIT, "me")
 
 
-@router.message(Command("support"))
+@router.message(Command("support", "paysupport"))
 async def cmd_support(m: Message) -> None:
     """Whom to write to, with a button for each. Not private-only, like /help:
-    a question asked in a group is answered there. It makes nobody a user."""
+    a question asked in a group is answered there. It makes nobody a user.
+    /paysupport is the same screen: Telegram's terms want a bot that sells to
+    answer it, and the screen asks a payment question for its invoice number."""
     text, markup = support(store.user(m.from_user.id), _private(m))
     await m.answer(text, reply_markup=markup)
 

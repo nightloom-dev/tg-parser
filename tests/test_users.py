@@ -669,6 +669,30 @@ def test_support_names_the_team_with_a_button_for_each_and_leads_back():
         assert all(b.url for b in group.buttons()), "with the links alone"
 
 
+def test_paysupport_is_the_support_screen_and_asks_for_the_invoice_number():
+    """Telegram's terms for bots that sell (§6.2.1) want /paysupport
+    answered: it is /support's screen, which asks a payment question to name
+    its invoice, in the menu beside /support in both languages."""
+    from src.tgparser.delivery import texts_en
+
+    with nobody(6143, 6144, 6145), patched(account, "support_team", lambda: ["x0Naezo"]):
+        set_up(6143)
+        phone = Phone(6143)
+        (support,) = phone.send("/support")
+        assert "номер счёта" in support, support
+        assert phone.send("/paysupport") == [support]
+        assert texts.SETTINGS in phone.labels(), "with the way on"
+        newcomer = Phone(6144)
+        assert newcomer.send("/paysupport") == newcomer.send("/support")
+        assert store.user(6144) is None, "and it makes nobody a user"
+        group = Phone(6145, chat_type="supergroup")
+        assert group.send("/paysupport") == group.send("/support"), "a group is answered too"
+    assert "invoice number" in texts_en.support_screen(["x0Naezo"])
+    for commands in (texts.COMMANDS, texts_en.COMMANDS):
+        names = [name for name, _ in commands]
+        assert names.index("paysupport") == names.index("support") + 1, names
+
+
 def test_the_old_subscribers_are_carried_over_and_invited_once():
     with tempfile.TemporaryDirectory() as tmp:
         path = f"{tmp}/old-feed.db"
@@ -1208,7 +1232,8 @@ def test_the_user_record_keeps_who_they_are():
 
 def test_users_see_their_commands_and_admins_theirs_too():
     names = [name for name, _ in bot.PUBLIC_COMMANDS]
-    assert names == ["start", "settings", "me", "tariff", "pause", "resume", "stop", "support", "help"], \
+    assert names == ["start", "settings", "me", "tariff", "pause", "resume", "stop", "support",
+                     "paysupport", "help"], \
         "the three that turn the feed off and on together, /help last"
     assert not set(names) & {n for n, _ in bot.ADMIN_COMMANDS}
 
