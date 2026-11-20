@@ -42,10 +42,16 @@ after it are the same command on the VPS:
 It pulls, `uv sync --frozen`s, runs the self-check, reinstalls the unit and
 `daemon-reload`s **only if the rendered unit changed**, restarts — a
 graceful stop, which lets the cards in the air land first ([the
-outbox](bot.md#users-setup-settings-and-who-gets-cards)) — and waits three seconds
-to confirm the process stayed up — a bad `.env` otherwise hides
-behind `Restart=always`. A failing self-check aborts before anything is
-restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
+outbox](bot.md#users-setup-settings-and-who-gets-cards)) — and watches the
+service for twenty seconds to confirm the process stayed up — a bad `.env`
+otherwise hides behind `Restart=always`. The unit is `active` from the fork,
+while the bot reads its settings only after some four seconds of imports and
+dies of a bad one after that, so the check waits out the import, a crash and
+the ten-second `RestartSec`, and then fails unless the service is active on
+the same process with no restart in between (`MainPID`, `NRestarts`), printing
+the journal. A crash later than that, such as a login that times out, is not
+caught. A failing self-check stops the deploy before the new commit is
+started, so a broken commit never reaches the running bot. Set `SERVICE=` to
 deploy a second instance under another unit name, or `SKIP_PULL=1` to redeploy
 the working tree as it stands without fetching.
 
@@ -57,6 +63,43 @@ missing `EnvironmentFile`, or an `ExecStart` naming a `uv` that was installed
 somewhere else, makes systemd refuse to spawn the process at all — which under
 `Restart=always` is an invisible loop of ten-second failures rather than a
 crash anybody notices.
+
+A deploy that fails after the pull — `uv sync`, the self-check, or a bot that
+did not stay up — rolls back before it exits non-zero: the checkout goes
+back to the commit the deploy found (`git reset --keep`, so a change made by
+hand on the box is kept, or the reset refuses and says so), the venv is
+synced to it again, the unit re-rendered from it, and the bot restarted onto
+it and watched the same way. Left on the rejected commit, the next restart of any kind — a
+crash under `Restart=always`, an OOM kill, a reboot — would start it, on a
+venv `uv sync` had already replaced under the running process. After a failed
+self-check the bot is restarted only if it was running, so one stopped by hand
+stays stopped. With `SKIP_PULL=1`, or nothing new pulled, there is no earlier
+commit to go back to, and the deploy only fails. The next push to `main`
+deploys again from the commit it went back to. To go back by hand to a commit
+of your choice: `git reset --keep <sha> && SKIP_PULL=1 ./scripts/deploy.sh`.
+
+The deploy is the one step that installs packages, from the lock as committed
+(`uv sync --frozen`); the self-check and the unit run on that install as it
+is (`uv run --frozen --no-sync`). A plain `uv run` checks the lock against
+`pyproject.toml` and, when they disagree, re-resolves it from PyPI — at every
+start of the service, as root, and a start without the network then fails —
+and rewrites `uv.lock` in the checkout, which the next `git pull --ff-only`
+refuses. Run anything by hand on the box with `--frozen` for the same reason.
+CI installs with `uv sync --locked`, so a `pyproject.toml` changed without
+`uv lock` is a red run before it reaches `main`.
+
+A bot that keeps failing at start — a revoked token, no network at boot, an
+exception out of a loop — is restarted with a growing pause: 10 s after the
+first crash, then about 20, 40, 80 and 150 s, then every 5 minutes for as long
+as it lasts (`RestartSteps=5`, `RestartMaxDelaySec=300`). Every 14 s it was
+thousands of connects of the reader account and mailbox logins a day, which is
+how an account gets flood-limited or a mailbox locked; now it is under three
+hundred, and the service is never given up on, so it comes back by itself
+once the cause is gone. The pause follows the unit's `NRestarts`, which a
+start by hand — every deploy is one — sets back to nought. Those two settings
+need systemd 254 or newer (`systemctl --version`); an older one logs
+`Unknown key name` for them at `daemon-reload`, ignores them, and restarts
+every ten seconds as before.
 
 The repo is private, so `git pull` asks for credentials. The script leaves that
 to git itself: run by hand, git prompts for the username and token, hides the
@@ -263,9 +306,11 @@ uv run python test_pipeline.py test_hn.py   # one module
 
 `test_pipeline.py` is only the runner: it sets the environment up (a fake bot
 token, an in-memory database, no provider keys) before anything imports the
-project, then collects every `test_*` from the `tests/test_<area>.py` modules
-and runs them sorted by name across all of them — the order they always ran
-in, since they share one database and some read what an earlier one left.
+project, and drops every other setting `.env.example` names, so a shell that
+sourced the production `.env` neither changes what the checks see nor has the
+walk open a real Heleket invoice. Then it collects every `test_*` from the
+`tests/test_<area>.py` modules and runs them sorted by name across all of them
+— the order they always ran in, since they share one database and some read what an earlier one left.
 Shared fakes and fixtures live in `tests/helpers.py`. Two checks with the same
 name in different modules stop the run before it starts, and so does an
 `async def` check, which the runner would otherwise count as passed without
@@ -320,4 +365,5 @@ uv run python scripts/screens.py --lang en       # and as someone reading the bo
 The checks cannot tell whether a screen reads well; a person can. Read the
 file before and after a change to a text, a button or a screen. It needs no
 secrets and sends nothing: a placeholder token and its own database, forced
-whatever `.env` says.
+whatever `.env` says, and every other setting dropped the way the runner drops
+it.

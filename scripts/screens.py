@@ -14,12 +14,20 @@ scratch database of its own with a placeholder bot token, and nothing is sent.
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
 # Forced, not defaulted: a shell that sourced .env carries the production
 # database and the real token, and the walk is a session with a bot that must
-# be neither.
+# be neither. Every other setting goes the way test_pipeline.py drops it:
+# Heleket's keys would have the walk open a real invoice.
+_named = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]*)=", (
+    Path(__file__).resolve().parent.parent / ".env.example").read_text(), re.M))
+for _key in [k for k in os.environ if k in _named or k.startswith("MODEL_")
+             or k.endswith(("_BASE_URL", "_API_KEY", "_TIMEOUT"))
+             or k == "TG_DUMP_SESSION"]:
+    os.environ.pop(_key)
 os.environ.update(
     TG_API_ID="1", TG_API_HASH="x", TG_SESSION="", DB_PATH=":memory:", ADMIN_IDS="7",
     BOT_TOKEN="123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", LLM_API_KEY="x",
