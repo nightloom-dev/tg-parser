@@ -177,9 +177,10 @@ def greeting() -> str:
         "👋 <b>Привет! Я ищу свежие заказы и вакансии для фрилансеров и присылаю "
         "их, как только нахожу.</b>\n\n"
         f"Читаю {READS}, отсеиваю рекламу, резюме и спам.\n\n"
-        f"Ниши: {_niche_list()}.\n"
-        f"Первые {users.TRIAL_DAYS} дней - тариф {plan_name(users.TRIAL_PLAN)} бесплатно. "
-        "Настройка займёт минуту - и сразу покажу, что нашлось за последние сутки."
+        f"Ниши: {_niche_list()}.\n\n"
+        f"🎁 Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, бесплатно: "
+        f"{_feed(users.TRIAL_PLAN)}. {_after_trial(users.TRIAL_PLAN)}.\n\n"
+        "Настройка займёт минуту - и сразу пришлю, что нашлось за последние сутки."
     )
 
 
@@ -206,8 +207,8 @@ TITLES = {
 
 def sections_body() -> str:
     lines = [f"{icon} <b>{name}</b> - {about}." for icon, name, about in SECTIONS.values()]
-    return "\n".join(lines) + ("\n\nОдин раздел на профиль. Нужны оба - это второй профиль, "
-                               f"на тарифе {plan_name('pro')}.")
+    return "\n".join(lines) + ("\n\nВыбери одно. Нужны и заказы, и вакансии - второй раздел "
+                               f"можно добавить в /settings, на тарифе {plan_name('pro')}.")
 
 
 NICHES_BODY = "Одна ниша на профиль. Направления внутри неё уточним дальше."
@@ -252,13 +253,13 @@ SUMMARY_HEAD = "<b>Почти готово! Проверь:</b>"
 # a button each under the screen.
 SUMMARY_FILTERS = ("<b>Фильтры</b> - можно настроить сейчас кнопками ниже "
                    "или потом в /settings:")
-SUMMARY_ASK = "Жми «Готово» - сразу покажу, что нашлось за последние сутки."
+SUMMARY_ASK = "Жми «Готово» - сразу пришлю, что нашлось за последние сутки."
 # Above the summary of someone who comes back to a setup they left.
 RESUME_SETUP = "👋 Продолжим: твой выбор сохранён - проверь и жми «Готово»."
 
 DONE_TEXT = (
     "🎉 <b>Готово, лента включена!</b>\n\n"
-    "Сейчас покажу, что нашлось за последние сутки, а новое пришлю, "
+    "Сейчас пришлю, что нашлось за последние сутки, а новое - "
     "как только найду.\n\n"
     "/settings - поменять настройки\n"
     "/me - твоя статистика\n"
@@ -270,7 +271,15 @@ DONE_TEXT = (
 
 def done_text(user: users.User) -> str:
     """«Готово»: the feed is on, and the plan it is on - the trial, the
-    first time."""
+    first time, called one, with that nothing is owed and what comes after.
+    «Готово» is drawn once, as the setup is first finished (store.finish_setup),
+    and nothing can be paid before it (the plans need a feed): a plan with an
+    end date is then the trial it started, or days /plan gave, free all the
+    same."""
+    if users.ends(user.plan) and user.paid_until is not None:
+        return (f"{DONE_TEXT}\n\n🎁 Пробный <b>{plan_name(user.plan)}</b> до "
+                f"{_day(user.paid_until)} - бесплатно. Платить ничего не нужно. "
+                f"{_after_trial(user.plan)}, /tariff.")
     return f"{DONE_TEXT}\n\n{plan_line(user)}"
 
 MENU_HEAD = "<b>⚙️ Настройки</b>"
@@ -559,18 +568,38 @@ def _clock(at: float, msk: str) -> str:
             + (f":{rest:02d}" if rest else ""))
 
 
-def plan_gives(plan: str) -> str:
-    """What a plan gives, in one line: the profiles, how many cards and how
-    soon."""
+def _feed(plan: str) -> str:
+    """How many cards a plan gives and how soon: «до 3 карточек в день, с
+    задержкой 2 ч»."""
     a = users.allows(plan)
-    profiles = f"{a.profiles} {plural(a.profiles, 'профиль', 'профиля', 'профилей')}"
-    if a.profiles > 1:
-        profiles = f"до {profiles}"
     cards = "все карточки" if a.daily is None else \
         f"до {a.daily} {plural(a.daily, 'карточки', 'карточек', 'карточек')} в день"
     delay = "сразу" if not a.delay else f"с задержкой {a.delay // 3600} ч"
-    where = f" - в Telegram-группу, с кнопкой «{TAKE_BUTTON}»" if a.group else ""
-    return f"{profiles}, {cards}, {delay}{where}"
+    return f"{cards}, {delay}"
+
+
+def plan_gives(plan: str) -> str:
+    """What a plan gives, in one line: the profiles, how many cards and how
+    soon."""
+    where = f" - в Telegram-группу, с кнопкой «{TAKE_BUTTON}»" if users.allows(plan).group \
+        else ""
+    return f"{_profiles(plan)}, {_feed(plan)}{where}"
+
+
+def _profiles(plan: str) -> str:
+    """How many profiles a plan has: «1 профиль», «до 5 профилей»."""
+    n = users.allows(plan).profiles
+    profiles = f"{n} {plural(n, 'профиль', 'профиля', 'профилей')}"
+    return f"до {profiles}" if n > 1 else profiles
+
+
+def _after_trial(plan: str) -> str:
+    """What comes after the trial of `plan`, said where a user meets it: the
+    feed goes on, on the default plan's terms, and what `plan` costs."""
+    price = users.PRICES.get((plan, 1))
+    return (f"Потом лента продолжит работать на {plan_name(users.DEFAULT_PLAN)}: "
+            f"{_feed(users.DEFAULT_PLAN)}"
+            + (f". {plan_name(plan)} - ${price} в месяц" if price else ""))
 
 
 def plan_line(user: users.User) -> str:
@@ -705,11 +734,11 @@ def capped_notice(daily: int) -> str:
 
 # «Беру» on a group's card.
 TAKE_BUTTON = "🙋 Беру"
-TAKE_ON = "Заказ твой - остальные это видят. Нажми ещё раз, чтобы отпустить"
+TAKE_ON = "Карточка твоя - остальные это видят. Нажми ещё раз, чтобы отпустить"
 TAKE_OFF = "Отпущено - карточка снова свободна"
 TAKE_FREE = "Карточка уже свободна - обновил"
-TAKE_MINE = "Заказ уже твой - обновил"
-TAKE_GONE = "взять его уже нельзя"
+TAKE_MINE = "Уже твоя - обновил"
+TAKE_GONE = "взять её уже нельзя"
 TAKE_DM = "«Беру» работает только в группе"
 
 
@@ -723,7 +752,7 @@ def taken_line(name: str) -> str:
 
 def take_held(name: str) -> str:
     """A tap on a card someone else took."""
-    return f"Заказ уже взят: {name[:48]}. Отпустить его может только тот, кто взял"
+    return f"Уже взяли: {name[:48]}. Отпустить может только тот, кто взял"
 
 
 TEAM_BUTTON = "👥 Team для группы"
@@ -753,8 +782,9 @@ def team_screen(has_groups: bool) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         f"<b>👥 {plan_name(plan)} - лента в Telegram-группу</b>", "",
-        f"Карточки приходят не в личку, а в группу: {plan_gives(plan)}. Кто нажал "
-        f"«{TAKE_BUTTON}» первым, тот взял заказ, - остальные видят, кто.",
+        f"Карточки приходят не в личку, а в вашу Telegram-группу: {_profiles(plan)}, "
+        f"{_feed(plan)}. Под каждой - кнопка «{TAKE_BUTTON}»: кто нажал первым, тот взял, "
+        "остальные видят, кто.",
         "Платит один человек - владелец группы, цена за группу. Твой личный тариф "
         "от этого не меняется.", "",
         f"<b>Цена:</b> {prices}", "",
@@ -895,7 +925,7 @@ GROUP_HOW = ("👋 Привет! Ленту заказов и вакансий �
              f"/tariff → «{TEAM_BUTTON}». После оплаты придёт ссылка, по которой меня "
              "добавляют в группу.")
 GROUP_BOUND = ("✅ <b>Лента подключена</b>: сюда будут приходить заказы и вакансии. "
-               f"«{TAKE_BUTTON}» на карточке - взять заказ себе: кто нажал первым, тот "
+               f"«{TAKE_BUTTON}» на карточке - взять её себе: кто нажал первым, тот "
                "взял, остальные видят, кто. Настраивают ленту владелец и админы группы - "
                "/settings.")
 GROUP_TOKEN_USED = ("Эта ссылка уже использована или неверна. Новую даёт владелец: "
@@ -937,6 +967,18 @@ ALREADY_STOPPED = "Я уже ничего не присылаю. Вернуть�
 # The same two for someone with no feed to come back to.
 STOPPED_NEW = "⏹ Хорошо, больше ничего не присылаю. Вернуться и настроить ленту - /start."
 ALREADY_STOPPED_NEW = "Я уже ничего не присылаю. Настроить ленту - /start."
+
+
+def plan_runs(user: users.User) -> str:
+    """After /pause's or /stop's answer, for a plan with an end date: its days
+    run on. A payer may take a pause for a freeze, and a stopped one is not
+    even told the day before it ends. Nothing for a plan with no end."""
+    if not users.ends(user.plan) or user.paid_until is None:
+        return ""
+    return (f"\n💳 Тариф <b>{plan_name(user.plan)}</b> при этом идёт до {_day(user.paid_until)}: "
+            "пока лента выключена, его дни не замораживаются.")
+
+
 NOT_SET_UP = "Лента ещё не настроена - это займёт минуту: жми кнопку ниже или /start."
 WELCOME_BACK = "👋 <b>С возвращением! Лента снова включена.</b>"
 # Back with /start, but paused from before /stop: said, with the way out.
@@ -985,7 +1027,8 @@ def invitation() -> str:
         f"и вакансии под твои ниши ({_niche_list()}), с фильтрами по бюджету, "
         "зарплате, формату работы и странам.\n\n"
         "Пока ты её не настроишь, ничего приходить не будет. "
-        f"Настройка займёт минуту, а первые {users.TRIAL_DAYS} дней - бесплатно."
+        f"Настройка займёт минуту, а первые {users.TRIAL_DAYS} дней - пробный "
+        f"{plan_name(users.TRIAL_PLAN)}, бесплатно."
     )
 
 
@@ -1093,11 +1136,13 @@ def sample_none(hidden: int) -> str:
     loosening them is the way to more."""
     lead = "🔎 За последние сутки под твои настройки ничего не нашлось."
     if hidden:
-        return (f"{lead} Ещё {hidden} {plural(hidden, 'карточку', 'карточки', 'карточек')} "
-                "скрыли твои фильтры - их можно смягчить в /settings. Новое пришлю, "
-                "как только найду.")
-    return (f"{lead} Это нормально: новое пришлю, как только найду. Хочешь больше - "
-            "добавь ниши или направления в /settings.")
+        return (f"🔎 За последние сутки под твои настройки ничего не прошло: {hidden} "
+                f"{plural(hidden, 'карточку', 'карточки', 'карточек')} скрыли твои фильтры - "
+                "их можно смягчить в /settings. Новое пришлю, как только найду.")
+    # Not «add niches»: a profile holds one, and a second profile is Pro's.
+    return (f"{lead} Это нормально: заказы и вакансии приходят волнами, новое пришлю, как "
+            "только найду. Если и дальше будет тихо - смягчи фильтры или выбери другие "
+            "направления в /settings.")
 
 
 # --- /me ---------------------------------------------------------------------
@@ -1663,7 +1708,7 @@ def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = Fal
 BROADCAST_CHARS = 3800
 BROADCAST_USAGE = (
     "Напиши текст сразу после команды:\n/broadcast Привет! У бота новая ниша - …\n\n"
-    "Жирный, курсив и ссылки сохранятся. Сначала покажу, как это будет выглядеть, "
+    "Жирный, курсив и ссылки сохранятся. Сначала пришлю предпросмотр, "
     "и отправлю только после «Отправить».")
 BROADCAST_SEND = "📣 Отправить"
 BROADCAST_CANCEL = "Отмена"
@@ -1735,6 +1780,7 @@ COMMANDS = (
     ("resume", "снова включить ленту"),
     ("stop", "не присылать ничего, даже новости бота"),
     ("support", "поддержка: написать человеку"),
+    ("paysupport", "вопрос об оплате"),
     ("help", "что я умею"),
 )
 # Telegram cuts a description in its menu about here.
@@ -1769,6 +1815,7 @@ def support_screen(handles: list[str]) -> str:
         f"{team}\n\n"
         "<b>Пиши, если</b>\n"
         "• что-то не работает или карточки не приходят\n"
+        "• что-то с оплатой - назови номер счёта\n"
         "• приходит не то, что нужно\n"
         "• нужна ниша или площадка, которой здесь нет\n"
         "• есть вопрос или идея\n\n"
@@ -1805,7 +1852,7 @@ def help_html(commands: list[str], team: list[str]) -> str:
             f"<b>{POST_BUTTON}</b> - заказ или вакансия там, где их опубликовали",
             (f"<b>{PITCH_BUTTON}</b> - отметка для себя, что отклик отправлен: "
              "видна только тебе, повторное нажатие её снимает"),
-            (f"<b>{TAKE_BUTTON}</b> - в группе на тарифе Team: взять заказ себе; кто "
+            (f"<b>{TAKE_BUTTON}</b> - в группе на тарифе Team: взять карточку себе; кто "
              "нажал первым, тот взял, остальные видят кто, отпустить может только он"),
         ])
         + "<h4>Команды</h4>" + _ul(commands)
@@ -1817,8 +1864,8 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
                + (f", ${users.PRICES[(p, 1)]} в месяц" if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
-        + f"<p>Первые {users.TRIAL_DAYS} дней - {plan_name(users.TRIAL_PLAN)} бесплатно. "
-        "Сменить тариф - /tariff.</p>"
+        + f"<p>Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, "
+        f"бесплатно, потом - {plan_name(users.DEFAULT_PLAN)}. Сменить тариф - /tariff.</p>"
     )
 
 

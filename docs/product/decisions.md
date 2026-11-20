@@ -1019,8 +1019,9 @@ task gave.
 - **Paying for a group is its owner's alone.** — A group's admin may change
   its feed, not spend on it; the invoice is the payer's own, as any other.
 - **«Взял: <имя>» is kept as the owner worded it**, though it reads as
-  masculine; the toasts around it («Заказ твой», «Заказ уже взят: <имя>»)
-  are worded with no gender. Change: `texts.taken_line`,
+  masculine; the toasts around it («Карточка твоя», «Уже взяли: <имя>»)
+  are worded with no gender, and say «карточка», since a group's card may
+  be a vacancy (review R09-013). Change: `texts.taken_line`,
   `texts.taken_button`.
 - **A link used in the chat of a group whose Team ended renews that
   group**, rather than making a second one for the same chat. — The chat

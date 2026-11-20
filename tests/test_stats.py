@@ -51,6 +51,10 @@ def test_every_reject_reason_reads_in_russian():
     were three niches, `vacancy` from before vacancies were a section."""
     for reason in llm.REJECT_REASONS:
         assert reason in bot.REJECT_LABELS, reason
+    # And the two the code counts on its own: no niche from any model, and a
+    # reason that is no word.
+    for reason in (llm.NO_NICHE, llm.UNKNOWN_REASON):
+        assert reason in bot.REJECT_LABELS, reason
     counters = {"rej:not_niche": 5, "rej:no_pay": 4, "rej:closed": 3, "rej:not_dev": 2,
                 "rej:vacancy": 1, "orders": 9}
     assert bot._rejects(counters) == [

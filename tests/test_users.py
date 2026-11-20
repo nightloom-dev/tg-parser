@@ -186,7 +186,7 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
 
         assert "Готово, лента включена" in phone.text() and "/settings" in phone.text()
         assert "/me - твоя статистика" in phone.text(), "and where their numbers are"
-        assert "Сейчас покажу" in phone.text(), "and that the last day's cards are coming"
+        assert "Сейчас пришлю" in phone.text(), "and that the last day's cards are coming"
         assert phone.edits and set(phone.edits) == {screen} and len(phone.sent) == 1, \
             "one message, edited in place all the way"
         user = store.user(6101)
@@ -203,6 +203,35 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         said = {"", texts.NEED_SECTION, texts.NEED_NICHE, texts.market_toast(ru, True),
                 texts.market_toast(by, True), texts.market_toast(by, False)}
         assert set(phone.toasts) <= said, phone.toasts
+
+
+def test_the_trial_is_called_one_with_its_days_and_what_comes_after():
+    """Where a user first meets the trial - the greeting, then «Готово» - it
+    is called a trial, with how long it lasts and what comes after it: Free
+    and its limits, and what Plus costs. A plan that is no trial is named as
+    it is."""
+    from src.tgparser.delivery import texts_en
+
+    price = f"${users.PRICES[(users.TRIAL_PLAN, 1)]}"
+    for t, words in ((texts, ("пробный", "Free", "до 3 карточек в день", price)),
+                     (texts_en, ("trial", "Free", "up to 3 cards a day", price))):
+        greeting = t.greeting()
+        assert f" {users.TRIAL_DAYS} " in greeting, greeting
+        for word in words:
+            assert word in greeting, (word, greeting)
+    with nobody(6103):
+        store.join(6103, "Новый")
+        store.save_settings(6103, everything())
+        assert store.finish_setup(6103, users.TRIAL_PLAN, users.TRIAL_DAYS)
+        user = store.user(6103)
+        ru, en = texts.done_text(user), texts_en.done_text(user)
+        assert "Пробный" in ru and texts._day(user.paid_until) in ru and "Free" in ru \
+            and "Платить ничего не нужно" in ru and "/tariff" in ru, ru
+        assert "trial" in en and texts_en._day(user.paid_until) in en and "Free" in en \
+            and "don't need to pay" in en and "/tariff" in en, en
+        store.set_plan(6103, "pro")
+        given = store.user(6103)
+        assert texts.done_text(given).endswith(texts.plan_line(given)), "no trial, no trial line"
 
 
 def test_a_filter_opened_from_the_summary_comes_back_to_it():
@@ -430,6 +459,73 @@ def test_every_part_of_settings_changes_only_that_part():
 
 
 # --- pause, resume, stop, start ----------------------------------------------
+
+def test_the_copy_says_what_it_means_in_both_languages():
+    """R09's wording: «Беру» on a group's card that may be a vacancy says
+    «карточка», not «заказ»; nothing found is not «ещё»; Team's screen names
+    its button once; step 1 asks before it names profiles; and the English
+    that read translated reads as English."""
+    from src.tgparser.delivery import texts_en
+
+    for text in (texts.TAKE_ON, texts.TAKE_MINE, texts.take_held("Анна"), texts.GROUP_BOUND,
+                 texts.order_gone(7, texts.TAKE_GONE)):
+        assert "Заказ" not in text and "взять заказ" not in text and " его " not in text, text
+    assert "взять заказ" not in texts.help_html([], ["x"])
+    for text in (texts_en.TAKE_ON, texts_en.TAKE_MINE, texts_en.take_held("Anna")):
+        assert "gig" not in text, text
+    assert "takes the gig" not in texts_en.GROUP_BOUND
+    assert "take the gig" not in texts_en.help_html([], ["x"])
+    assert "Ещё" not in texts.sample_none(4) and "4 карточки скрыли" in texts.sample_none(4)
+    for t in (texts, texts_en):
+        assert t.team_screen(False).count(t.TAKE_BUTTON) == 1, t.team_screen(False)
+    assert texts.sections_body().endswith("на тарифе Pro.") and "Выбери одно" in \
+        texts.sections_body() and "профиль" not in texts.sections_body()
+    assert "Pick one" in texts_en.sections_body() and "profile" not in texts_en.sections_body()
+    for text in (texts_en.STOPPED, texts_en.ALREADY_STOPPED, texts_en.STOPPED_NEW,
+                 texts_en.ALREADY_STOPPED_NEW, texts_en.NOT_SET_UP):
+        assert "sending nothing" not in text and "send /" in text, text
+    assert texts_en.BANNED == "Your access to this bot has been blocked."
+    assert "rare news" not in texts_en.PAUSED and "Released" in texts_en.TAKE_OFF
+    assert "Only the title came through" in texts_en.TITLE_ONLY
+    plans = texts_en.plans_screen(users.User(id=1), True)
+    assert "the sum" not in plans and "stays as it is" not in plans, plans
+
+
+def test_an_empty_first_sample_advises_what_any_plan_can_do():
+    """The day before setup had nothing: the advice is what a user on one
+    profile can do - loosen the filters, pick other areas - not «add niches»,
+    which takes a second profile and so Pro."""
+    from src.tgparser.delivery import texts_en
+
+    ru, en = texts.sample_none(0), texts_en.sample_none(0)
+    assert "добавь ниши" not in ru and "смягчи фильтры" in ru and "/settings" in ru, ru
+    assert "Add niches" not in en and "loosen the filters" in en and "/settings" in en, en
+
+
+def test_pause_and_stop_on_a_plan_with_an_end_say_its_days_still_run():
+    """A paid plan's days are not frozen by /pause or /stop, and a payer who
+    stops the feed is not told when it ends either: the answer says until
+    when it runs. A plan with no end date has nothing to add."""
+    from src.tgparser.delivery import texts_en
+
+    with nobody(6125):
+        set_up(6125)
+        phone = Phone(6125)
+        assert phone.send("/pause") == [texts.PAUSED], "no end date, nothing to say"
+        phone.send("/resume")
+        until = int(time.time()) + 10 * users.DAY
+        store.set_plan(6125, "plus", until)
+        user = store.user(6125)
+        line = texts.plan_runs(user)
+        assert "Plus" in line and texts._day(until) in line and "не замораживаются" in line, line
+        assert phone.send("/pause") == [texts.PAUSED + line]
+        phone.send("/resume")
+        assert phone.send("/stop") == [texts.STOPPED + line]
+        en = texts_en.plan_runs(user)
+        assert "Plus" in en and texts_en._day(until) in en and "keeps running" in en, en
+        store.set_plan(6125, "free")
+        assert texts.plan_runs(store.user(6125)) == "", "Free never ends"
+
 
 def test_pause_resume_stop_and_start_again_survive_a_restart():
     with tempfile.TemporaryDirectory() as tmp, other_database(f"{tmp}/users.db"):
@@ -667,6 +763,30 @@ def test_support_names_the_team_with_a_button_for_each_and_leads_back():
         group = Phone(6142, chat_type="supergroup")
         assert group.send("/support") == [text], "a group is answered too"
         assert all(b.url for b in group.buttons()), "with the links alone"
+
+
+def test_paysupport_is_the_support_screen_and_asks_for_the_invoice_number():
+    """Telegram's terms for bots that sell (§6.2.1) want /paysupport
+    answered: it is /support's screen, which asks a payment question to name
+    its invoice, in the menu beside /support in both languages."""
+    from src.tgparser.delivery import texts_en
+
+    with nobody(6143, 6144, 6145), patched(account, "support_team", lambda: ["x0Naezo"]):
+        set_up(6143)
+        phone = Phone(6143)
+        (support,) = phone.send("/support")
+        assert "номер счёта" in support, support
+        assert phone.send("/paysupport") == [support]
+        assert texts.SETTINGS in phone.labels(), "with the way on"
+        newcomer = Phone(6144)
+        assert newcomer.send("/paysupport") == newcomer.send("/support")
+        assert store.user(6144) is None, "and it makes nobody a user"
+        group = Phone(6145, chat_type="supergroup")
+        assert group.send("/paysupport") == group.send("/support"), "a group is answered too"
+    assert "invoice number" in texts_en.support_screen(["x0Naezo"])
+    for commands in (texts.COMMANDS, texts_en.COMMANDS):
+        names = [name for name, _ in commands]
+        assert names.index("paysupport") == names.index("support") + 1, names
 
 
 def test_the_old_subscribers_are_carried_over_and_invited_once():
@@ -1208,7 +1328,8 @@ def test_the_user_record_keeps_who_they_are():
 
 def test_users_see_their_commands_and_admins_theirs_too():
     names = [name for name, _ in bot.PUBLIC_COMMANDS]
-    assert names == ["start", "settings", "me", "tariff", "pause", "resume", "stop", "support", "help"], \
+    assert names == ["start", "settings", "me", "tariff", "pause", "resume", "stop", "support",
+                     "paysupport", "help"], \
         "the three that turn the feed off and on together, /help last"
     assert not set(names) & {n for n, _ in bot.ADMIN_COMMANDS}
 

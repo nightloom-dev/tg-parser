@@ -238,6 +238,12 @@ REJECT_LABELS = {
     "no_task": "нет задачи, только обещание денег",
     "closed": "уже закрыто: исполнителя нашли",
     "no_pay": "без оплаты: бесплатно, за отзыв, тестовое, доля",
+    # The code's own, not the prompt's (llm.NO_NICHE, llm.UNKNOWN_REASON): every
+    # model let the post through and none named a niche of the catalog, and a
+    # reason written as no word at all. Any other word a model wrote is shown
+    # as it wrote it.
+    "no_niche": "модели не назвали нишу из каталога",
+    "unknown": "причина не словом: число, true или объект",
     # What an older prompt called things, still in the counters of the days it
     # ran: `not_dev` was `not_niche` while development was the only niche, and
     # a staff vacancy was turned away before vacancies were a section.

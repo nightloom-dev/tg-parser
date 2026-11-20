@@ -197,10 +197,10 @@ def greeting() -> str:
         "👋 <b>Hi! I look for fresh gigs and jobs for freelancers and send them "
         "as soon as I find them.</b>\n\n"
         f"I read {READS} and filter out ads, CVs and spam.\n\n"
-        f"Niches: {_niche_list()}.\n"
-        f"The first {users.TRIAL_DAYS} days you get the {plan_name(users.TRIAL_PLAN)} plan "
-        f"for free. Setup takes a minute - and I'll send what I found in {_LAST_DAY} "
-        "right away."
+        f"Niches: {_niche_list()}.\n\n"
+        f"🎁 The first {users.TRIAL_DAYS} days are a free {plan_name(users.TRIAL_PLAN)} trial: "
+        f"{_feed(users.TRIAL_PLAN)}. {_after_trial(users.TRIAL_PLAN)}.\n\n"
+        f"Setup takes a minute - and I'll send what I found in {_LAST_DAY} right away."
     )
 
 
@@ -222,8 +222,8 @@ TITLES = {
 
 def sections_body() -> str:
     lines = [f"{icon} <b>{name}</b> - {about}." for icon, name, about in SECTIONS.values()]
-    return "\n".join(lines) + ("\n\nOne section per profile. Need both? That's a second "
-                               f"profile, on the {plan_name('pro')} plan.")
+    return "\n".join(lines) + ("\n\nPick one. Need both gigs and jobs? You can add the other "
+                               f"one in /settings, on the {plan_name('pro')} plan.")
 
 
 NICHES_BODY = "One niche per profile. You'll pick the areas inside it next."
@@ -275,7 +275,11 @@ DONE_TEXT = (
 
 def done_text(user: users.User) -> str:
     """“Done”: the feed is on, and the plan it is on - the trial, the first
-    time."""
+    time, called one, with that nothing is owed and what comes after."""
+    if users.ends(user.plan) and user.paid_until is not None:
+        return (f"{DONE_TEXT}\n\n🎁 Free <b>{plan_name(user.plan)}</b> trial until "
+                f"{_day(user.paid_until)}. You don't need to pay anything. "
+                f"{_after_trial(user.plan)} - /tariff.")
     return f"{DONE_TEXT}\n\n{plan_line(user)}"
 
 
@@ -522,20 +526,39 @@ def _day(at: float) -> str:
     return f"{when.day} {_MONTHS[when.month - 1]} {when.year}"
 
 
-def plan_gives(plan: str) -> str:
-    """What a plan gives, in one line: the profiles, how many cards and how
-    soon."""
+def _feed(plan: str) -> str:
+    """How many cards a plan gives and how soon: “up to 3 cards a day,
+    delayed by 2 hours”."""
     a = users.allows(plan)
-    profiles = f"{a.profiles} {_plural(a.profiles, 'profile', 'profiles')}"
-    if a.profiles > 1:
-        profiles = f"up to {profiles}"
     cards = "all cards" if a.daily is None else \
         f"up to {a.daily} {_plural(a.daily, 'card', 'cards')} a day"
     hours = a.delay // 3600
     delay = "right away" if not a.delay else \
         f"delayed by {hours} {_plural(hours, 'hour', 'hours')}"
-    where = f" - into a Telegram group, with the “{TAKE_BUTTON}” button" if a.group else ""
-    return f"{profiles}, {cards}, {delay}{where}"
+    return f"{cards}, {delay}"
+
+
+def plan_gives(plan: str) -> str:
+    """What a plan gives, in one line: the profiles, how many cards and how
+    soon."""
+    where = f" - into a Telegram group, with the “{TAKE_BUTTON}” button" \
+        if users.allows(plan).group else ""
+    return f"{_profiles(plan)}, {_feed(plan)}{where}"
+
+
+def _profiles(plan: str) -> str:
+    """How many profiles a plan has: “1 profile”, “up to 5 profiles”."""
+    n = users.allows(plan).profiles
+    profiles = f"{n} {_plural(n, 'profile', 'profiles')}"
+    return f"up to {profiles}" if n > 1 else profiles
+
+
+def _after_trial(plan: str) -> str:
+    """What comes after the trial of `plan`, said where a user meets it."""
+    price = users.PRICES.get((plan, 1))
+    return (f"After that the feed keeps running on {plan_name(users.DEFAULT_PLAN)}: "
+            f"{_feed(users.DEFAULT_PLAN)}"
+            + (f". {plan_name(plan)} is ${price} a month" if price else ""))
 
 
 def plan_line(user: users.User) -> str:
@@ -560,8 +583,9 @@ def plans_screen(user: users.User, offers: bool) -> str:
         lines.append(f"<b>{plan_name(key)}</b> - {plan_gives(key)}{cost}")
     lines += ["", "A profile is a section (gigs or jobs), a niche and filters."]
     if offers:
-        lines.append("Pick a plan with a button below - the term and the sum come next.")
-    lines.append(f"A feed for a group - “{TEAM_BUTTON}”: your own plan stays as it is.")
+        lines.append("Pick a plan below - you'll choose the term and see the price next.")
+    lines.append(f"For a team's group chat, see “{TEAM_BUTTON}” - it doesn't change your "
+                 "own plan.")
     return "\n".join(lines)
 
 
@@ -662,10 +686,10 @@ def capped_notice(daily: int) -> str:
 # “Mine” on a group's card.
 TAKE_BUTTON = "🙋 Mine"
 # One sentence, where the Russian has two with no stop after them.
-TAKE_ON = "The gig is yours and the others see it - tap again to let it go"
-TAKE_OFF = "Let go - the card is free again"
+TAKE_ON = "It's yours and the others see it - tap again to let it go"
+TAKE_OFF = "Released - the card is free again"
 TAKE_FREE = "The card is already free - updated"
-TAKE_MINE = "The gig is already yours - updated"
+TAKE_MINE = "Already yours - updated"
 TAKE_GONE = "it can no longer be taken"
 TAKE_DM = "“Mine” works only in a group"
 
@@ -680,7 +704,7 @@ def taken_line(name: str) -> str:
 
 def take_held(name: str) -> str:
     """A tap on a card someone else took: a window, so sentences in full."""
-    return f"This gig is already taken: {name[:48]}. Only the one who took it can let it go."
+    return f"Already taken by {name[:48]}. Only the one who took it can let it go."
 
 
 TEAM_BUTTON = "👥 Team for groups"
@@ -705,8 +729,9 @@ def team_screen(has_groups: bool) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         f"<b>👥 {plan_name(plan)} - a feed into a Telegram group</b>", "",
-        f"Cards come to a group instead of your private chat: {plan_gives(plan)}. Whoever "
-        f"taps “{TAKE_BUTTON}” first takes the gig - the others see who.",
+        f"Cards go to your Telegram group instead of your private chat: {_profiles(plan)}, "
+        f"{_feed(plan)}. Each has a “{TAKE_BUTTON}” button: whoever taps first takes it, "
+        "and the others see who.",
         "One person pays - the group's owner; the price is per group. Your own plan "
         "stays as it is.", "",
         f"<b>Price:</b> {prices}", "",
@@ -850,7 +875,7 @@ GROUP_HOW = ("👋 Hi! A feed of gigs and jobs for a group is connected in a pri
              f"with me: /tariff → “{TEAM_BUTTON}”. After the payment you get a link that "
              "adds me to the group.")
 GROUP_BOUND = ("✅ <b>The feed is connected</b>: gigs and jobs will come here. "
-               f"“{TAKE_BUTTON}” on a card takes the gig: whoever taps first takes it, "
+               f"“{TAKE_BUTTON}” on a card takes it: whoever taps first takes it, "
                "and the others see who. The owner and the group's admins set the feed up - "
                "/settings.")
 GROUP_TOKEN_USED = ("This link has been used already or is wrong. The owner gets a new one: "
@@ -874,10 +899,10 @@ def group_who(group: users.User, owner: users.User | None) -> str:
 # --- answers to the commands -------------------------------------------------
 
 # “paused” is said of a pause alone and “stopped” of a stop alone, and a stop
-# is “sending nothing” in each of its four answers.
+# is “not sending you anything” in each of its four answers.
 PAUSED = ("⏸ <b>The feed is paused</b>: no cards are coming, your settings are kept. What "
           "I find during the pause won't come later.\n"
-          "The bot's rare news will still come; to get nothing at all - /stop.\n"
+          "You'll still get the occasional announcement; to get nothing at all, send /stop.\n"
           "To turn it on - /resume.")
 ALREADY_PAUSED = "The feed is already paused. To turn it on - /resume."
 PAUSE_WHEN_STOPPED = ("⏹ The feed is already stopped - nothing is coming. "
@@ -885,21 +910,34 @@ PAUSE_WHEN_STOPPED = ("⏹ The feed is already stopped - nothing is coming. "
 RESUMED = ("▶️ <b>The feed is back on</b> - I'm sending new gigs and jobs that fit your "
            "settings.")
 ALREADY_ON = "The feed is already on. To change the settings - /settings."
-STOPPED = ("⏹ OK, I'm sending nothing from now on - neither cards nor the bot's news. "
-           "Your settings are kept; to come back - /resume.")
-ALREADY_STOPPED = "I'm already sending nothing. To come back - /resume."
+STOPPED = ("⏹ OK, I won't send you anything else - no cards, no announcements. "
+           "Your settings are saved; to come back, send /resume.")
+ALREADY_STOPPED = "I've already stopped sending you anything. To come back, send /resume."
 # The same two for someone with no feed to come back to.
-STOPPED_NEW = ("⏹ OK, I'm sending nothing from now on. To come back and set up the "
-               "feed - /start.")
-ALREADY_STOPPED_NEW = "I'm already sending nothing. To set up the feed - /start."
-NOT_SET_UP = "The feed is not set up yet - it takes a minute: tap the button below or /start."
+STOPPED_NEW = ("⏹ OK, I won't send you anything else. To come back and set up the "
+               "feed, send /start.")
+ALREADY_STOPPED_NEW = ("I've already stopped sending you anything. To set up the feed, "
+                       "send /start.")
+
+
+def plan_runs(user: users.User) -> str:
+    """After /pause's or /stop's answer, for a plan with an end date: its days
+    run on. Nothing for a plan with no end."""
+    if not users.ends(user.plan) or user.paid_until is None:
+        return ""
+    return (f"\n💳 Your <b>{plan_name(user.plan)}</b> plan keeps running until "
+            f"{_day(user.paid_until)}: its days don't freeze while the feed is off.")
+
+
+NOT_SET_UP = ("The feed is not set up yet - it takes a minute: tap the button below or "
+              "send /start.")
 WELCOME_BACK = "👋 <b>Welcome back! The feed is on again.</b>"
 WELCOME_BACK_PAUSED = ("👋 <b>Welcome back! The feed is still paused</b>: it was paused "
                        f"before /stop. To turn it on - the “{RESUME}” button below.")
 DM_ONLY = "This works in a private chat - write /start to me there. /help - what I can do."
 OLD_TEXT_LINK = ("This link no longer works: I don't send the post's text separately any "
                  f"more. Open the post with the “{POST_BUTTON}” button on the card.")
-BANNED = "Access to the bot is closed."
+BANNED = "Your access to this bot has been blocked."
 
 
 def banned_notice(team: list[str]) -> str:
@@ -934,7 +972,8 @@ def invitation() -> str:
         f"and jobs for your niches ({_niche_list()}), with filters by budget, "
         "salary, work format and country.\n\n"
         "Until you set it up, nothing will come. "
-        f"Setup takes a minute, and the first {users.TRIAL_DAYS} days are free."
+        f"Setup takes a minute, and the first {users.TRIAL_DAYS} days are a free "
+        f"{plan_name(users.TRIAL_PLAN)} trial."
     )
 
 
@@ -976,7 +1015,7 @@ def reposts(more: int, links_html: list[str]) -> str:
 # "Closed", since a "private chat" is the reader's own with the bot.
 PRIVATE_CHAT = "closed chat"
 PRIVATE_POST = "🔒 <i>A closed chat: the post opens only if you are a member</i>"
-TITLE_ONLY = "📭 <i>This is only the title - the description is behind the button below</i>"
+TITLE_ONLY = "📭 <i>Only the title came through - open the post for the full description</i>"
 PITCH_BUTTON = "📨 Applied"
 PITCHED_BUTTON = "✅ Applied"
 
@@ -1023,8 +1062,9 @@ def sample_none(hidden: int) -> str:
         return (f"{lead} Your filters hid {hidden} {_plural(hidden, 'card', 'cards')} "
                 "- you can loosen them in /settings. I'll send anything new "
                 "as soon as I find it.")
-    return (f"{lead} That's normal: I'll send anything new as soon as I find it. Want "
-            "more? Add niches or areas in /settings.")
+    return (f"{lead} That's normal: gigs and jobs come in waves, and I'll send anything new "
+            "as soon as I find it. If it stays quiet, loosen the filters or pick other areas "
+            "in /settings.")
 
 
 # --- /me ---------------------------------------------------------------------
@@ -1182,6 +1222,7 @@ COMMANDS = (
     ("resume", "turn the feed back on"),
     ("stop", "send nothing, not even the bot's news"),
     ("support", "support: write to a person"),
+    ("paysupport", "a question about a payment"),
     ("help", "what I can do"),
 )
 # The commands a group sees in its menu.
@@ -1214,6 +1255,7 @@ def support_screen(handles: list[str]) -> str:
         f"{team}\n\n"
         "<b>Write if</b>\n"
         "• something doesn't work or no cards come\n"
+        "• something is wrong with a payment - quote the invoice number\n"
         "• what comes is not what you need\n"
         "• you need a niche or a platform that is not here\n"
         "• you have a question or an idea\n\n"
@@ -1250,7 +1292,7 @@ def help_html(commands: list[str], team: list[str]) -> str:
             f"<b>{POST_BUTTON}</b> - the gig or job where it was posted",
             (f"<b>{PITCH_BUTTON}</b> - a mark for yourself that you have applied: "
              "only you see it, and a second tap removes it"),
-            (f"<b>{TAKE_BUTTON}</b> - in a group on the Team plan: take the gig; whoever "
+            (f"<b>{TAKE_BUTTON}</b> - in a group on the Team plan: take the card; whoever "
              "taps first takes it, the others see who, and only the taker can let it go"),
         ])
         + "<h4>Commands</h4>" + _ul(commands)
@@ -1262,8 +1304,8 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
                + (f", ${users.PRICES[(p, 1)]} a month" if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
-        + f"<p>The first {users.TRIAL_DAYS} days - {plan_name(users.TRIAL_PLAN)} for free. "
-        "To change the plan - /tariff.</p>"
+        + f"<p>The first {users.TRIAL_DAYS} days are a free {plan_name(users.TRIAL_PLAN)} "
+        f"trial, then {plan_name(users.DEFAULT_PLAN)}. To change the plan - /tariff.</p>"
     )
 
 

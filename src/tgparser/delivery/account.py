@@ -1164,10 +1164,12 @@ async def cmd_me(m: Message) -> None:
     await _send_screen(m, user, EDIT, "me")
 
 
-@router.message(Command("support"))
+@router.message(Command("support", "paysupport"))
 async def cmd_support(m: Message) -> None:
     """Whom to write to, with a button for each. Not private-only, like /help:
-    a question asked in a group is answered there. It makes nobody a user."""
+    a question asked in a group is answered there. It makes nobody a user.
+    /paysupport is the same screen: Telegram's terms want a bot that sells to
+    answer it, and the screen asks a payment question for its invoice number."""
     text, markup = support(store.user(m.from_user.id), _private(m))
     await m.answer(text, reply_markup=markup)
 
@@ -1201,7 +1203,8 @@ async def cmd_pause(m: Message) -> None:
         await m.answer(texts.ALREADY_PAUSED, reply_markup=shortcuts(user))
     else:
         store.set_flag(user.id, "paused", True)
-        await m.answer(texts.PAUSED, reply_markup=shortcuts(store.user(user.id) or user))
+        await m.answer(texts.PAUSED + texts.plan_runs(user),
+                       reply_markup=shortcuts(store.user(user.id) or user))
 
 
 @router.message(Command("resume"))
@@ -1234,7 +1237,7 @@ async def cmd_stop(m: Message) -> None:
         return
     store.set_flag(user.id, "stopped", True)
     user = store.user(user.id) or user
-    await m.answer(texts.STOPPED if user.set_up else texts.STOPPED_NEW,
+    await m.answer(texts.STOPPED + texts.plan_runs(user) if user.set_up else texts.STOPPED_NEW,
                    reply_markup=shortcuts(user))
 
 

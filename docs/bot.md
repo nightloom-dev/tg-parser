@@ -10,9 +10,9 @@
 | `/start <token>` | group | anyone | sent by Telegram when the bot is added by a Team payment's link: binds the group to that payment and says so; with no token or one used up, how a feed is connected — or, in a group bound already, that it is (see [Team](#team-a-feed-into-a-group)) |
 | `/settings` | group | anyone | who sets the group's feed up — its owner and its admins — with a button to its settings in the DM; in a group with no feed, how one is connected |
 | `/me` | DM | anyone | their own numbers: the cards that came and their own «Отписал» («📨 Отклики») today, in the last 7 and 30 days and in all, a line a range; the last week by section, niche and where they came from; what their own filters kept from them this week; and before any of it that the feed is paused or stopped, if it is, with the button that turns it on; «⚙️ Настройки» under it (see [stats.md](stats.md)) |
-| `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already |
-| `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place |
-| `/support` | anywhere | anyone | whom to write to — the team by name (`SUPPORT_CONTACT`, the team's own @x0Naezo and @unwinned when unset), a «Написать @…» button that opens each one's chat, what to write about, and that these are the only accounts, that payment is only the invoice `/tariff` makes, and that they never ask for money in a private message, passwords, codes or access; under it, in the DM, «⚙️ Настройки» once set up and «🚀 Настроить ленту» before. The same screen as «🛟 Поддержка» in `/settings`. It makes nobody a user |
+| `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already. On a plan with an end date the answer adds that the plan runs on until that day, its days not frozen (`texts.plan_runs`) |
+| `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place. On a plan with an end date the answer says until when it runs, as `/pause`'s does: a stopped user is not sent the reminder the day before it ends |
+| `/support`, `/paysupport` | anywhere | anyone | whom to write to — the team by name (`SUPPORT_CONTACT`, the team's own @x0Naezo and @unwinned when unset), a «Написать @…» button that opens each one's chat, what to write about — a payment, with its invoice number — and that these are the only accounts, that payment is only the invoice `/tariff` makes, and that they never ask for money in a private message, passwords, codes or access; under it, in the DM, «⚙️ Настройки» once set up and «🚀 Настроить ленту» before. The same screen as «🛟 Поддержка» in `/settings`. `/paysupport` is the same command: Telegram's terms for bots that sell (§6.2.1 of the Bot Developer Terms) want it answered. It makes nobody a user |
 | `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (the support team, and `/support`), the plans; plus the admin part if you are one |
 | `/status` | DM | admin | are the sources and the models alive, what is the queue, what is configured |
 | `/llm [days]` | DM | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
@@ -39,7 +39,7 @@
 The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the users'
 commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
-`/pause` and `/resume`, `/support` and `/help` last), a group sees
+`/pause` and `/resume`, `/support`, `/paysupport` and `/help` last), a group sees
 `/settings` and `/help` (`texts.GROUP_COMMANDS`), and each id in `ADMIN_IDS` gets the users' commands and theirs in
 their own chat — so the admin commands are never advertised to a group.
 Nor do they work in one: an admin is often in a customer's Team group, for
@@ -88,8 +88,9 @@ niches from the catalog (`core/niches.py`); a new one is a
 line there, and every screen shows it.
 
 **Setup.** `/start` greets a new user — what the bot does and where it reads
-(`texts.READS`, said the same way in `/help`), that the first 5 days of Plus
-are free (the trial starts at the first «Готово»), that setup
+(`texts.READS`, said the same way in `/help`), that the first 5 days are a
+free Plus trial (it starts at the first «Готово») and what comes after it —
+Free and its limits, and what Plus costs a month — that setup
 takes a minute and ends with the last day's matches — with one button, and
 the other language's under it ([Languages](#languages-russian-and-english)). Then
 three questions, a screen each, answered with buttons, the message edited in
@@ -269,7 +270,9 @@ hours that match their settings, oldest first, under one message: how many
 их было 7» when the day had more — and what the two buttons under a card are
 for, said once, here. With none, a line saying so with «⚙️ Настройки» under
 it: that it is no fault and new ones will come, and — when their own filters
-hid some — how many, since loosening those is the way to more. A post they have or are owed
+hid some — how many, since loosening those is the way to more; otherwise, to
+loosen the filters or pick other areas if it stays quiet — never «add
+niches», which takes a second profile and so Pro. A post they have or are owed
 already, or whose author is blocked, is left out. It goes through the
 outbox, a batch of its own, so it takes turns with the orders coming in;
 under `DRY_RUN` it is logged.
@@ -727,7 +730,8 @@ order. The first tap takes it — one row per card and group in `takes`,
 and the card, which everyone in the group sees, is redrawn with «✋ Взял:
 <имя>» under its tags and on its button. A tap by anyone else is told who has
 it, in a window; the one who took it lets it go with the same button, and
-the card is free again. The button carries what it offers (`take:<id>:1` to
+the card is free again. What a tap is told says «карточка», never «заказ»: a
+group's feed may be vacancies. The button carries what it offers (`take:<id>:1` to
 take, `:0` to let go): a tap on a copy drawn before the last change redraws
 it. Kept: who, when, which card, which group. Counted `took` in the group's
 own numbers on the day it was taken, and taken off again when it is let go
