@@ -959,6 +959,48 @@ def test_the_places_screen_takes_only_what_this_host_reads():
             assert not bot._spread([user])[2]["places"]
 
 
+def test_every_order_does_not_parse_every_reader_s_settings_again():
+    """Every order's fan-out reads every reader who gets cards
+    (store.active_users), and parsing each profile's settings afresh was two
+    thirds of it: a third of a second a post at 10k users, on the loop that
+    sends the cards (R11-002). A profile whose settings are as they were is
+    not parsed again; one saved since, added or deleted is read as it is."""
+    first, second = 6166, 6167
+    parsed: list[str] = []
+    parse = vars(users.Settings)["from_json"]
+
+    def counted(cls, text):
+        parsed.append(text)
+        return parse.__func__(cls, text)
+
+    with nobody(first, second), patched(users.Settings, "from_json", classmethod(counted)):
+        set_up(first)
+        set_up(second, dataclasses.replace(everything(), min_budget_usd=300))
+        mine = [u for u in store.active_users() if u.id in (first, second)]
+        assert [u.settings.min_budget_usd for u in mine] == [0, 300]
+        parsed.clear()
+        again = {u.id: u for u in store.active_users()}
+        assert not parsed, f"{len(parsed)} profile(s) parsed again"
+        assert again[second].settings.min_budget_usd == 300
+
+        store.save_settings(second, dataclasses.replace(everything(), min_budget_usd=900))
+        extra = store.add_profile(first, dataclasses.replace(everything(), sections=["vacancy"]),
+                                  5)
+        again = {u.id: u for u in store.active_users()}
+        assert len(parsed) == 2, parsed
+        assert again[second].settings.min_budget_usd == 900, "saved since: read as it is"
+        assert [s.sections for _, s in again[first].profiles] == [
+            ["order", "vacancy"], ["vacancy"]]
+        assert store.drop_profile(first, extra)
+        again = {u.id: u for u in store.active_users()}
+        assert [s.sections for _, s in again[first].profiles] == [["order", "vacancy"]]
+        assert extra not in store._parsed, "a profile gone is forgotten"
+        assert store.user(second).settings is not again[second].settings, \
+            "a user read on their own is theirs to change"
+    # patched() put back the method it read; the class gets its own back.
+    users.Settings.from_json = parse
+
+
 def test_a_user_who_blocked_the_bot_is_marked_unreachable_and_counted():
     """Telegram refusing a DM marks its user unreachable, counted for the
     owner's numbers rather than alerted one by one; their next message makes
