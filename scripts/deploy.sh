@@ -53,15 +53,29 @@ if ! cmp -s "$RENDERED" "$UNIT"; then
     echo "unit reinstalled for $ROOT"
 fi
 
+# A bad .env or a missing key kills the process seconds after start, and
+# Restart=always would hide that behind a service that looks like it launched.
+# The unit is active from the fork, but the bot reads its settings only after
+# ~4 s of imports (longer on a small VPS) and logs in later still, so the check
+# waits out a whole restart cycle (RestartSec=10) and then asks whether the
+# process it started is the one still running, not only whether one is.
+stays_up() {
+    local pid restarts
+    pid="$(systemctl show -p MainPID --value "$SERVICE")"
+    restarts="$(systemctl show -p NRestarts --value "$SERVICE")"
+    sleep 20
+    if systemctl is-active --quiet "$SERVICE" \
+        && [ "$(systemctl show -p MainPID --value "$SERVICE")" = "$pid" ] \
+        && [ "$(systemctl show -p NRestarts --value "$SERVICE")" = "$restarts" ]; then
+        return 0
+    fi
+    echo "$SERVICE did not stay up on $(git rev-parse --short HEAD):" >&2
+    sudo journalctl -u "$SERVICE" -n 30 --no-pager >&2
+    return 1
+}
+
 sudo systemctl restart "$SERVICE"
 sudo systemctl enable --quiet "$SERVICE"
 
-# A bad .env or a missing key kills the process seconds after start, and
-# Restart=always would hide that behind a service that looks like it launched.
-sleep 3
-if ! systemctl is-active --quiet "$SERVICE"; then
-    echo "$SERVICE did not stay up:" >&2
-    sudo journalctl -u "$SERVICE" -n 30 --no-pager >&2
-    exit 1
-fi
+stays_up || exit 1
 echo "$SERVICE up on $(git rev-parse --short HEAD)"

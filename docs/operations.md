@@ -42,9 +42,15 @@ after it are the same command on the VPS:
 It pulls, `uv sync --frozen`s, runs the self-check, reinstalls the unit and
 `daemon-reload`s **only if the rendered unit changed**, restarts — a
 graceful stop, which lets the cards in the air land first ([the
-outbox](bot.md#users-setup-settings-and-who-gets-cards)) — and waits three seconds
-to confirm the process stayed up — a bad `.env` otherwise hides
-behind `Restart=always`. A failing self-check aborts before anything is
+outbox](bot.md#users-setup-settings-and-who-gets-cards)) — and watches the
+service for twenty seconds to confirm the process stayed up — a bad `.env`
+otherwise hides behind `Restart=always`. The unit is `active` from the fork,
+while the bot reads its settings only after some four seconds of imports and
+dies of a bad one after that, so the check waits out the import, a crash and
+the ten-second `RestartSec`, and then fails unless the service is active on
+the same process with no restart in between (`MainPID`, `NRestarts`), printing
+the journal. A crash later than that, such as a login that times out, is not
+caught. A failing self-check aborts before anything is
 restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
 deploy a second instance under another unit name, or `SKIP_PULL=1` to redeploy
 the working tree as it stands without fetching.
