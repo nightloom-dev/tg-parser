@@ -1,0 +1,228 @@
+# Plans, profiles and paying
+
+What a user pays for, what each plan allows, how a payment becomes a plan, and
+what happens when one ends. The code is `core/users.py` (the plans and their
+prices), `core/store.py` (the `profiles` and `payments` tables, `pay`,
+`end_plan`), `delivery/billing.py` (the provider, the loop, the buttons that
+buy), `delivery/account.py` (`/tariff` and the profile screens),
+`delivery/groups.py` (a Team group's chat) and `telegram._queue` (the
+default plan's limits).
+
+## The plans
+
+| Plan | Profiles | Cards | Price |
+|---|---|---|---|
+| `free` | 1 | at most 3 a day, each 2 hours late | $0 |
+| `plus` | 1 | every one, at once | $10 a month, $25 for 3, $100 for 12 |
+| `pro` | up to 5 | every one, at once | $20 a month, $50 for 3, $200 for 12 |
+| `team` | up to 5 | every one, at once, into a Telegram group | $49 a month, $129 for 3, $490 for 12, per group |
+
+Every plan has every filter. What a plan allows is `users.PLANS` — an
+`Allows` of `profiles`, `filters`, `delay` (seconds), `daily` (cards a day,
+`None` for no limit) and `group` (a group's plan, not a person's) — read
+through `users.allows(plan)` and nowhere else;
+a plan nobody knows is `free`'s. The prices are `users.PRICES`, keyed by
+(plan, months), and a term's days `users.TERMS` (30, 90, 365). A new plan is
+a line in each and a name in `texts.PLAN_NAMES`; a few lines of `texts.py`
+name Plus and Pro by name (where more profiles are, what an upgrade
+recounts) and are read again then. The self-check
+holds every module but `users.py` to never comparing a plan's name;
+`users.ends(plan)` says whether a plan runs out — all but the default one.
+
+**The trial.** A user who presses «Готово» for the first time gets `plus` for
+5 days (`users.TRIAL_PLAN`, `TRIAL_DAYS`, `store.finish_setup`): from that
+press, not from `/start`, so a setup left half-done does not eat it. Only
+`set_up` going from 0 to 1 starts it, and only on the default plan with no
+end, so it never comes twice. Users who were set up before plans existed —
+the team — get none: give them a plan with `/plan` (below).
+
+## Profiles
+
+A profile is one section (orders or vacancies), one niche with its
+sub-niches, and the filters: what used to be a user's whole settings. The
+`profiles` table holds them, a JSON `Settings` each; `users.settings` is
+no longer read: at every start `store._settings_to_profiles` makes a
+non-empty one the first profile of a user who has none yet, and leaves the
+column as it was, so a rollback to the version before still finds it (with
+the settings of the day of the deploy). A profile kept from before has both
+sections and every niche it had, all marked, and still works: a tap on a
+marked one takes it off, as it did then, and one not chosen is picked alone
+— the toast names the niches that went.
+
+A user is matched on their first N profiles, oldest first, where N is what
+their plan allows (`User.active_profiles`): a post reaches them when any of
+those fits (`match.why_not_user`, which reports the reason of the profile
+that came closest when none does). The rest are kept and shown, marked
+«⏸ Профиль не действует» with the plan that would match them
+(`User.frozen`), so a Pro user who drops to Plus loses nothing they set up.
+What a card counts under in their own numbers is the union of the active
+profiles' sections and niches (`User.wanted`).
+
+**The screens.** With one profile `/settings` is the menu it always was, its
+parts a tap away, plus «➕ Новый профиль» and «💳 Тариф». With several, the
+menu lists them, a button each, and a profile opens its own screen — its
+summary, its parts, «🗑 Удалить профиль» (with a confirmation; the last one
+cannot be deleted). «➕» past what the plan allows opens the plans with a
+line that says how many profiles Pro has. A new profile asks the section,
+then the niche — one tap each — and lands on its sub-niches; one that would
+repeat a profile the user has opens that one instead.
+
+The callback data carries the profile: `u:e.17:bud:300` is profile 17's
+budget, and `u:e:…` with no id is the first profile — every button drawn
+before profiles existed still works. A button of a deleted profile is
+answered «Этого профиля уже нет» and the menu.
+
+## The default plan's limits
+
+Applied when a card is queued (`telegram._queue`), not when it is sent:
+
+* **the delay** — the card's outbox row gets `not_before = now + delay`, so
+  the sender holds it; the speed of the feed in `/stats` leaves such cards
+  out, since their lag is the plan's, not the feed's.
+* **the daily cap** — `store.cards_on` counts the cards sent and owed on the
+  day the new one would arrive (a card held past midnight counts against the
+  day it arrives, once); a card past `daily` is not queued, counted
+  `capped` in the user's numbers, and the first one of a day — the day it
+  would have arrived — queues one line that says so («на сегодня они
+  кончились… На Plus — всё и сразу»), after the delay like the cards before
+  it. A card owed already is not counted twice.
+
+A payment lifts both at once: `store.pay` moves the user's held cards to
+now and drops the cap's line if it has not gone yet.
+
+## Paying
+
+`/tariff` (or «💳 Тариф» in the menu) shows the plan the user is on, what
+each plan gives and costs, and a button per (plan, term) on offer
+(`account.offered`): every one but those cheaper a month than the plan
+running, whose days would only become fewer days of it — and nothing to a
+user whose plan has no end. A button is `pay:buy:<plan>:<months>`, checked
+against what is on offer when tapped.
+
+The tap opens an invoice (`billing.open_invoice`): a `payments` row first,
+then the provider is asked for an invoice whose order id is
+`tgparser-<row id>-<row time>`, so neither a retry nor a database started
+afresh asks for one twice; a second tap on the same plan and term within the
+invoice's hour shows the same invoice again. The screen shows what it is for
+and a button to the provider's page. A provider that refuses closes the row `failed`, tells
+the admins and answers the tap «Не получилось выставить счёт».
+
+**The provider** is Heleket, a crypto gateway: `POST /v1/payment` makes an
+invoice and `POST /v1/payment/info` reads it, each signed
+`md5(base64(body) + key)` with the merchant id in a header. `HELEKET_MERCHANT`
+and `HELEKET_KEY` are the two settings; how its answers are read is from its
+public docs and has not been run against it yet.
+
+**Settling.** The bot polls Telegram and has no public address, so there is
+no webhook: every 30 seconds `billing.check` reads every open invoice back.
+Paid (`paid`, `paid_over`) — `store.pay`, in one transaction, marks it paid,
+extends the plan, releases the held cards and queues the message that says
+so; only an open invoice is paid, so a status read twice extends nothing
+twice. The admins are told of every payment. Not paid (`fail`, `cancel`,
+`system_fail`) — closed `expired`, quietly. Money that moved with no plan
+of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), or an
+invoice still open after two days — closed `failed`, and the admins told its
+number: sorting it out is theirs, with `/plan`. A status that cannot be read
+is tried again on the next pass. A payment whose invoice id never got
+written down — a restart between asking and writing — is read by its order
+id, and closed only when the provider still does not know it two days on.
+One payment or user that fails is logged and left for the next pass; the
+rest of the pass goes on.
+
+**What a payment buys** (`users.extend`): the term is added to what is left
+of the plan running — the same plan's days as they are, another's at the
+ratio of their monthly prices (ten days of Plus are five of Pro), so an
+upgrade mid-term loses nothing and the trial's days count as Plus's. The
+default plan, an end gone by, and a plan with no end carry nothing. A
+cheaper plan never replaces a dearer one still running — an invoice opened
+before an upgrade and paid after it — its days are added to the dearer
+plan's at the same ratio.
+
+## Team: a group's plan
+
+Team is Pro for a Telegram group: up to five profiles, every card at once and
+with no limit, sent into the group instead of a DM, with «🙋 Беру» on each
+card ([bot.md](bot.md#team-a-feed-into-a-group)). One person pays — the
+group's owner — and the price is per group. There is no trial.
+
+**A group is a reader of its own.** The `groups` table holds it: its
+`chat_id` (empty until the bot is added), `owner`, `title`, `plan`,
+`paid_until`, `reminded`, the `token` of the link that adds the bot, and
+`present` / `can_post` — whether the bot is in the chat and may write there.
+`store.group` and the rest read it as a `users.User` with `group` set to the
+row's id, `owner` to the owner's, and `id` to the chat id, so matching
+(`core/match.py`), the outbox and the screens take it as they take a person
+and never ask which it is. Its profiles are rows of `profiles` under its chat
+id (negative, as Telegram gives groups). Why a table of its own and not rows
+of `users` is in [decisions.md](product/decisions.md#team-a-feed-into-a-group).
+
+**Buying.** `/tariff` has «👥 Team для группы» under the person's own plans;
+it shows what Team is, how it is connected and a button per term,
+`pay:grp:0:team:<months>` — a new group. A group's own screen renews it with
+`pay:grp:<group id>:team:<months>`, which only its owner can pay — an
+invoice is opened and settled for its owner alone (`store.pay` checks it). The
+invoice is the person's as any other: `payments.group_id` names the group,
+NULL for a new one. When it is paid, `store.pay` extends the group's plan —
+never the owner's own, which a Team payment neither reads nor changes — or,
+for a new one, makes the group with a one-time token and writes its id back
+to the payment, so a status read twice still makes one group. The owner is
+told with a button to `t.me/<bot>?startgroup=<token>`; Telegram adds the bot
+to the group they pick and sends `/start <token>` there, which binds the
+chat (`store.group_bind`): the token is used up, the owner's first profile is
+copied as the group's, and the owner is told. As many groups as are paid
+for, each on its own term. A group whose Team ends before the bot is added
+loses its link — it would bind a feed that sends nothing — and gets it back
+with a renewal. A link used in the chat of a group whose Team ended renews
+that group instead: the payment moves to it, the group just made is gone,
+and the chat keeps one group, with its profile and numbers. A group given
+Team with no end (`/plan`) has nothing on offer, and an old price button
+for it is refused.
+
+**A group's end** is a person's: the same pass moves a group whose
+`paid_until` has come back to the default plan — a group on it gets no
+cards (`User.gets_cards`) — and tells the owner with a button to renew, and
+the group that its feed stopped; a group whose Team ends within a day has its
+owner reminded once. The person's own plan is apart, and ends on its own.
+
+## A plan's end
+
+The same pass moves every user whose `paid_until` has come back to the
+default plan (`store.end_plan`) and queues the line that says so with the
+button to the plans; a user whose plan ends within a day is reminded once
+(`store.remind`, `users.reminded` holding the end it was for — a renewal
+moves the end, and the new one is reminded of again). Both are in the
+transaction that writes them, and an end moved meanwhile is left alone.
+
+## The stub
+
+With `HELEKET_MERCHANT` or `HELEKET_KEY` unset there is no provider: a user's
+tap on a plan is answered «Оплата скоро появится» (with `SUPPORT_CONTACT`,
+when set), and an admin's opens a test invoice (`stub-<id>`) whose «✅
+Оплачено (тест)» settles it down the path a real payment takes — the plan
+extended, the message queued, the admins told. Only the admin whose invoice
+it is can press it. A test invoice nobody pressed is closed after two days.
+
+## The admins
+
+`/plan <id|@username> [plan] [days]` shows a user's plan and when it ends, or
+sets it: with days, it ends then; without, never — the team's own plan. A
+group's is `/plan <chat id> [plan] [days]` — the chat id is negative, and in
+`/user` of its owner. A group's plan goes to a group and a person's to a
+person; the default plan to either, which stops a group's feed.
+Setting the default plan clears any end. A plan with no delay sends at once
+what the one before it held back, as a payment does. A plan given with an
+end is extended by a payment like any other; one given with no end has
+nothing on offer in `/tariff`.
+
+## Not done yet
+
+* **The AI features** — the plan's line is ready for them.
+* **A group's forum topics.** A group with topics gets its cards in the
+  general one; a topic of its own for the feed is for later.
+* **Choosing which profiles stay active** when a plan allows fewer — the
+  oldest are, for now.
+* **Payments in `/stats`** — the admins get an alert for each, and the
+  `payments` table has them all.
+* **Telegram Stars.** Telegram's terms ask bots to sell digital goods and
+  services for Stars. A crypto gateway for a subscription may draw a
+  complaint; Stars would be the answer if it does.

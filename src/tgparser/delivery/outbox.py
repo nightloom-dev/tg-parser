@@ -7,7 +7,8 @@ everyone it matches — five hundred users are five hundred messages — so it i
 queued, one row per user, before anything is sent, and sent from here:
 
   rate      at most `rate` (SEND_RATE, 25) messages in any second, spaced
-            evenly, and never two in one chat less than PER_CHAT apart;
+            evenly, and never two in one chat less than PER_CHAT apart — in
+            a group's chat, PER_GROUP;
   turns     cards before anything else, and the orders take turns
             (store.outbox_due), so a second order is not held back; the
             page read off the queue holds one row per chat, so a hundred
@@ -44,6 +45,9 @@ log = logging.getLogger(__name__)
 
 # Telegram's own limit in one chat, in seconds between two messages.
 PER_CHAT = 1.0
+# And in a group's: about twenty messages a minute. A group's chat id is
+# negative, a person's positive (store.reader).
+PER_GROUP = 3.0
 # Seconds before each try again of a message the network or Telegram failed;
 # after the last, it is given up on. About an hour in all: long enough for an
 # outage of Telegram's, short enough that a card still means something.
@@ -89,11 +93,11 @@ class Sender:
 
     def __init__(
         self, send: Callable[[object], Awaitable[None]], *, rate: float,
-        clock: Clock | None = None, per_chat: float = PER_CHAT,
+        clock: Clock | None = None, per_chat: float = PER_CHAT, per_group: float = PER_GROUP,
         lost: Callable[[object, str], Awaitable[None]] | None = None,
         settled: Callable[[object], Awaitable[None]] | None = None,
     ) -> None:
-        self.send, self.rate, self.per_chat = send, rate, per_chat
+        self.send, self.rate, self.per_chat, self.per_group = send, rate, per_chat, per_group
         self.on_lost, self.on_settled = lost, settled
         self.clock = clock or Clock()
         self.stir = asyncio.Event()
@@ -122,20 +126,24 @@ class Sender:
             slot = max(slot, self.sent_at[0] + 1.0)
         return max(slot, self.hold)
 
+    def _gap(self, chat: int) -> float:
+        """The least time between two messages in this chat."""
+        return self.per_group if chat < 0 else self.per_chat
+
     def _pick(self, now: float):
         """The first row of the page whose chat may be written to now."""
         for i, row in enumerate(self.page):
             chat = row["chat_id"]
             if row["id"] in self.flying or chat in self.busy:
                 continue
-            if now - self.last.get(chat, -self.per_chat) >= self.per_chat:
+            if chat not in self.last or now - self.last[chat] >= self._gap(chat):
                 return self.page.pop(i)
         return None
 
     def _idle(self, now: float) -> float:
         """How long nothing can go: until a chat on the page may be written to
         again, or a row comes due. A send that ends wakes the sender anyway."""
-        moments = [self.last[c] + self.per_chat for c in {r["chat_id"] for r in self.page}
+        moments = [self.last[c] + self._gap(c) for c in {r["chat_id"] for r in self.page}
                    if c in self.last and c not in self.busy]
         if (due := store.outbox_next(now)) is not None:
             moments.append(due)
@@ -209,11 +217,17 @@ class Sender:
             log.info("outbox: %s for %s skipped: %s", _what(row), chat, exc)
         except TelegramRetryAfter as exc:
             # Telegram's flood control is the bot's, not the chat's: nothing
-            # goes until it says. No try is counted against the row.
+            # goes until it says. No try is counted against the row. A group's
+            # chat has a limit of its own, which a busy group reaches alone:
+            # that one chat waits, and every DM's cards go on.
             until = self.clock.now() + exc.retry_after + 1
-            self.hold = max(self.hold, until)
+            if chat < 0:
+                self.last[chat] = until
+            else:
+                self.hold = max(self.hold, until)
             store.outbox_retry(row["id"], until, f"retry after {exc.retry_after}s", tried=False)
-            log.warning("throttled by Telegram: nothing is sent for %ss", exc.retry_after)
+            log.warning("throttled by Telegram%s: nothing is sent for %ss",
+                        f" in group {chat}" if chat < 0 else "", exc.retry_after)
         except TelegramForbiddenError:
             self._unreachable(chat)
         except TelegramBadRequest as exc:
@@ -250,7 +264,9 @@ class Sender:
         first refusal, counted once, and nothing more queued for them is
         sent. Counted, not alerted — with many users, an alert each would
         bury the ones that matter."""
-        if store.set_flag(chat, "reachable", False):  # counted there, once
+        # A group's chat is marked by the bot's own send (telegram._post_to);
+        # here its rows are only dropped, never taken for a person's.
+        if chat > 0 and store.set_flag(chat, "reachable", False):  # counted there, once
             log.info("user %s blocked the bot: nothing is sent to them now", chat)
         dropped = store.outbox_skip(chat)
         self.page = [row for row in self.page if row["chat_id"] != chat]

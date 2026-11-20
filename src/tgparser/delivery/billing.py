@@ -1,0 +1,378 @@
+"""Paying for a plan: the invoice a /tariff button opens, the provider that
+takes the money (Heleket), and the loop that settles what was paid, reminds a
+user the day before their plan ends and moves them back to the default plan
+once it has (docs/billing.md). A group's plan — Team — the same way: bought
+by the group's owner, for the group or for a new one, and its end stops the
+group's feed and is told to the owner and to the group.
+
+**The provider.** Heleket (doc.heleket.com), a crypto gateway: an invoice is
+asked for with POST /v1/payment and read back with POST /v1/payment/info,
+each signed md5(base64(body) + key). With HELEKET_MERCHANT and HELEKET_KEY
+empty, billing is a stub: a user is told payment comes soon, and an admin
+gets a test invoice whose button settles it down the very path a real
+payment takes.
+
+**Nothing paid is lost.** An invoice is a row in `payments` before the
+provider is asked, and it is read back every POLL seconds until the provider
+says it is paid — then `store.pay` extends the plan and queues the message
+that says so in one transaction, once — or that it never will be. An invoice
+the provider settles neither way within GIVE_UP, and one where money moved
+and no plan came of it (an underpayment, a refund, a hold), is told to the
+admins by its number.
+
+Polled, not a webhook: the bot polls Telegram, and there is no public address
+for the provider to call back. An open invoice is a call every half minute,
+and there are few.
+"""
+
+import asyncio
+import base64
+import hashlib
+import json
+import logging
+import sqlite3
+import time
+from collections.abc import Awaitable, Callable
+
+import aiohttp
+from aiogram import F, Router
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+
+from ..core import store, users
+from ..core.config import cfg
+from . import account, texts
+
+log = logging.getLogger(__name__)
+
+router = Router(name="billing")
+
+API = "https://api.heleket.com/v1"
+# Seconds an invoice can be paid in: Heleket takes 300 to 43200.
+LIFETIME = 3600
+# Seconds between two reads of the open invoices and the plans ending.
+POLL = 30.0
+# An invoice still open this long after it was made is given up on, and told.
+GIVE_UP = 2 * users.DAY
+# How long before a plan ends its user is reminded.
+REMIND = users.DAY
+# Heleket's payment_status values, by what they mean here.
+PAID = frozenset({"paid", "paid_over"})
+UNPAID = frozenset({"fail", "cancel", "system_fail"})
+# Money moved and no plan comes of it by itself: the admins sort it out.
+TROUBLE = frozenset({"wrong_amount", "refund_paid", "refund_fail", "locked"})
+# A test invoice's id: `stub-<payment id>`, settled by an admin's button.
+STUB = "stub-"
+TEST_PAID = "pay:ok:"
+
+
+async def _no_alert(text: str) -> None:
+    return None
+
+
+# The bot's hooks (telegram.py fills them in): the admins' alert, and the
+# outbox's sender woken for what was queued.
+alert: Callable[[str], Awaitable[None]] = _no_alert
+poke: Callable[[], None] = lambda: None
+
+
+def live() -> bool:
+    """Whether a real provider takes the money, or the stub stands in."""
+    return bool(cfg.heleket_merchant and cfg.heleket_key)
+
+
+class ProviderError(Exception):
+    """Heleket refused a call or answered something else than a result."""
+
+
+async def _call(path: str, payload: dict) -> dict:
+    """One signed call to Heleket: its `result`. The body is signed as the
+    very bytes sent, with no slashes escaped."""
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    sign = hashlib.md5(base64.b64encode(body) + cfg.heleket_key.encode()).hexdigest()
+    headers = {"merchant": cfg.heleket_merchant, "sign": sign,
+               "Content-Type": "application/json"}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        async with session.post(API + path, data=body, headers=headers) as resp:
+            status, text = resp.status, await resp.text()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if status != 200 or not isinstance(data, dict) or data.get("state") != 0 \
+            or not isinstance(data.get("result"), dict):
+        raise ProviderError(f"{path}: HTTP {status}: {text[:200]}")
+    return data["result"]
+
+
+async def _create(row: sqlite3.Row) -> tuple[str, str]:
+    """The provider's invoice for a payment: (its id, the page it is paid on).
+    The order id carries when the row was made too, so a database started
+    afresh never asks for an order id the provider has seen."""
+    result = await _call("/payment", {
+        "amount": str(row["usd"]), "currency": "USD",
+        "order_id": _order_id(row), "lifetime": LIFETIME})
+    return str(result["uuid"]), str(result["url"])
+
+
+def _order_id(row: sqlite3.Row) -> str:
+    return f"tgparser-{row['id']}-{row['at']}"
+
+
+async def _status(row: sqlite3.Row) -> str:
+    """The provider's word on a payment: by its invoice, or — for one whose
+    invoice id never got written down, a restart between the two — by the
+    order id it was asked for with, which the provider knows it by too."""
+    ref = {"uuid": row["invoice"]} if row["invoice"] else {"order_id": _order_id(row)}
+    return str((await _call("/payment/info", ref)).get("payment_status") or "")
+
+
+# --- messages ----------------------------------------------------------------
+
+def message(text: str, target: str = "plan", group: users.User | None = None) -> dict:
+    """An outbox body: `text`, and the button to `target` — the plans, or
+    the settings; of `group`, when given: its plan, or its menu, with the
+    link that adds the bot to it while it is not added."""
+    if group is None:
+        label = texts.TARIFF if target == "plan" else texts.SETTINGS
+        rows = [[account._button(label, account.EDIT, "go", target)]]
+    else:
+        label = texts.GROUP_RENEW if target == "plan" else texts.GROUP_OPEN
+        rows = [[account._button(label, account._edit(group), "go", target)]]
+        if not group.set_up and (token := store.group_token(group.group)) and account.bot_name:
+            rows.insert(0, [InlineKeyboardButton(
+                text=texts.GROUP_ADD,
+                url=f"https://t.me/{account.bot_name}?startgroup={token}")])
+    markup = InlineKeyboardMarkup(inline_keyboard=rows)
+    return {"text": text, "markup": markup.model_dump(mode="json", exclude_none=True)}
+
+
+def _paid(reader: users.User) -> dict:
+    if reader.group:
+        return message(texts.team_paid_notice(reader), "menu", reader)
+    return message(texts.paid_notice(reader), "menu")
+
+
+def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
+    """An invoice as its screen: what it is for, and the button that pays
+    it — the provider's page, or for a test invoice the button that settles
+    it."""
+    test = str(row["invoice"] or "").startswith(STUB)
+    pay = (InlineKeyboardButton(text=texts.TEST_PAY, callback_data=f"{TEST_PAID}{row['id']}")
+           if test else InlineKeyboardButton(text=texts.pay_button(row["usd"]), url=row["url"]))
+    # Back to where it was bought: the plans, a group's plan, or Team's.
+    back = account._button(texts.TO_PLANS, account.EDIT, "go", "plan")
+    if users.allows(row["plan"]).group:
+        back = (account._button(texts.TO_PLANS, f"g{row['group_id']}", "go", "plan")
+                if row["group_id"] else account._button(texts.TO_PLANS, account.EDIT, "go", "addgroup"))
+    rows = [[pay], [back]]
+    return (texts.invoice_text(row["plan"], row["months"], row["usd"], test),
+            InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+# --- an invoice, opened and settled --------------------------------------------
+
+async def open_invoice(user: users.User, plan: str, months: int, group: int | None = None
+                       ) -> sqlite3.Row | None:
+    """A payment for `months` of `plan`, written down and then asked of the
+    provider — a test invoice under the stub. A group's plan is for the
+    group `group`, or with None a new one. None when the provider would not
+    make one: closed `failed`, and the admins told."""
+    # A second tap within an invoice's life shows the same one again.
+    if (waiting := store.payment_waiting(user.id, plan, months,
+                                         int(time.time()) - LIFETIME + 300, group)) is not None:
+        return waiting
+    payment_id = store.payment_open(user.id, plan, months, users.PRICES[(plan, months)], group)
+    if not live():
+        store.payment_invoice(payment_id, f"{STUB}{payment_id}", None)
+        return store.payment(payment_id)
+    row = store.payment(payment_id)
+    try:
+        invoice, url = await _create(row)
+    except Exception as exc:
+        log.warning("invoice #%s for %s not made: %s", payment_id, user.id, exc)
+        store.payment_close(payment_id, "failed", str(exc))
+        await alert(texts.invoice_not_made(payment_id, str(exc)))
+        return None
+    store.payment_invoice(payment_id, invoice, url)
+    log.info("invoice #%s for %s: %s for %s month(s), $%s", payment_id, user.id, plan,
+             months, row["usd"])
+    return store.payment(payment_id)
+
+
+async def settle(row: sqlite3.Row, detail: str) -> users.User | None:
+    """A payment the provider says is paid: the plan extended and the user
+    told (store.pay), the admins told. The user, or the group it was for;
+    None when it was settled already."""
+    user = store.pay(row["id"], _paid, detail)
+    if user is None:
+        return None
+    poke()
+    log.info("payment #%s of %s settled (%s): %s until %s%s", row["id"], row["user_id"], detail,
+             user.plan, user.paid_until, f", group {user.group}" if user.group else "")
+    await alert(texts.payment_alert(user, row["plan"], row["months"], row["usd"], row["id"]))
+    return user
+
+
+async def check(at: float | None = None) -> None:
+    """One pass: every open invoice read back and settled, closed or given
+    up on; then the plans that ended moved back to the default, and the ones
+    ending within REMIND reminded of it once."""
+    at = time.time() if at is None else at
+    # One payment or user that fails is logged and left for the next pass;
+    # it never stops the rest of this one.
+    for row in store.open_payments():
+        try:
+            await _check_payment(row, at)
+        except Exception:
+            log.exception("invoice #%s not checked", row["id"])
+    queued = 0
+    for user in store.plans_ended(int(at)):
+        try:
+            if user.paid_until is not None and store.end_plan(
+                    user.id, user.paid_until, message(texts.ended_notice(user.plan)), int(at)):
+                log.info("user %s: %s ended, back to %s", user.id, user.plan,
+                         users.DEFAULT_PLAN)
+                queued += 1
+        except Exception:
+            log.exception("user %s: plan not ended", user.id)
+    for group in store.plans_ended(int(at), group=True):
+        try:
+            if group.paid_until is not None and store.end_plan(
+                    group.group, group.paid_until,
+                    message(texts.group_ended_notice(group), "plan", group), int(at),
+                    group=True, group_body={"text": texts.GROUP_ENDED}):
+                log.info("group %s (%s): %s ended, its feed stops", group.group, group.id,
+                         group.plan)
+                queued += 1
+        except Exception:
+            log.exception("group %s: plan not ended", group.group)
+    for user in store.plans_ending(int(at + REMIND)):
+        try:
+            if user.paid_until is not None and user.paid_until > at and store.remind(
+                    user.id, user.paid_until, message(texts.ending_notice(user))):
+                queued += 1
+        except Exception:
+            log.exception("user %s: not reminded", user.id)
+    for group in store.plans_ending(int(at + REMIND), group=True):
+        try:
+            if group.paid_until is not None and group.paid_until > at and store.remind(
+                    group.group, group.paid_until,
+                    message(texts.group_ending_notice(group), "plan", group), group=True):
+                queued += 1
+        except Exception:
+            log.exception("group %s: not reminded", group.group)
+    if queued:
+        poke()
+
+
+async def _check_payment(row: sqlite3.Row, at: float) -> None:
+    """One open payment read back from the provider and settled, closed or
+    given up on."""
+    if str(row["invoice"] or "").startswith(STUB) or not live():
+        # A test invoice nobody pressed, or a payment of a provider since
+        # switched off: nothing to ask.
+        if at - row["at"] > GIVE_UP:
+            store.payment_close(row["id"], "expired", "never paid")
+        return
+    try:
+        status = await _status(row)
+    except Exception as exc:
+        log.warning("invoice #%s not read: %s", row["id"], exc)
+        if row["invoice"] or at - row["at"] <= GIVE_UP:
+            return
+        # Never made, as far as the provider can say: an order id it does not
+        # know, two days on.
+        status = "never made"
+    if status in PAID:
+        await settle(row, status)
+    elif status in UNPAID or status == "never made":
+        store.payment_close(row["id"], "expired", status)
+    elif (status in TROUBLE or at - row["at"] > GIVE_UP) \
+            and store.payment_close(row["id"], "failed", status):
+        log.warning("invoice #%s of %s closed as %s", row["id"], row["user_id"], status)
+        await alert(texts.payment_trouble(row["id"], row["user_id"], status))
+
+
+async def loop() -> None:
+    """`check`, every POLL seconds for as long as the bot runs."""
+    log.info("billing: %s", "Heleket" if live() else "stub (HELEKET_MERCHANT, HELEKET_KEY unset)")
+    while True:
+        try:
+            await check()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("billing: a pass failed")
+        await asyncio.sleep(POLL)
+
+
+# --- the buttons -------------------------------------------------------------
+
+@router.callback_query(F.data.startswith(account.BUY))
+async def on_buy(q: CallbackQuery) -> None:
+    """A plan's button on /tariff: its invoice, in place of the plans. Only
+    what `account.offered` offers this user now is sold; with no provider,
+    a user is told payment comes soon and an admin gets a test invoice."""
+    user = store.user(q.from_user.id)
+    plan, _, months = (q.data or "").removeprefix(account.BUY).partition(":")
+    if user is None or not user.set_up or not (months.isascii() and months.isdigit()) \
+            or (plan, int(months)) not in account.offered(user):
+        await account.answer_tap(q, texts.NO_OFFER, alert=True)
+        return
+    if not live() and user.id not in account.ADMINS:
+        await account.answer_tap(q, texts.pay_soon(account.support_contact()), alert=True)
+        return
+    row = await open_invoice(user, plan, int(months))
+    if row is None:
+        await account.answer_tap(q, texts.INVOICE_FAILED, alert=True)
+        return
+    await account.answer_tap(q)
+    await account._show(q, *invoice_screen(row))
+
+
+@router.callback_query(F.data.startswith(account.TEAM_BUY))
+async def on_team(q: CallbackQuery) -> None:
+    """A term of Team: its invoice, for the group the button names — its
+    owner's to pay — or for a new group (0), which the payment makes."""
+    user = store.user(q.from_user.id)
+    ref, _, rest = (q.data or "").removeprefix(account.TEAM_BUY).partition(":")
+    plan, _, months = rest.partition(":")
+    group = (store.group(int(ref)) if ref.isascii() and ref.isdigit() and ref != "0"
+             and len(ref) <= 18 else None)
+    if user is None or not user.set_up or not (months.isascii() and months.isdigit()) \
+            or (plan, int(months)) not in account.group_offers() or (ref != "0" and group is None):
+        await account.answer_tap(q, texts.NO_OFFER, alert=True)
+        return
+    if group is not None and group.owner != user.id:
+        await account.answer_tap(q, texts.GROUP_PAY_OWNER, alert=True)
+        return
+    if group is not None and (plan, int(months)) not in account.group_offered(group):
+        await account.answer_tap(q, texts.NO_OFFER, alert=True)
+        return
+    if not live() and user.id not in account.ADMINS:
+        await account.answer_tap(q, texts.pay_soon(account.support_contact()), alert=True)
+        return
+    row = await open_invoice(user, plan, int(months), group.group if group else None)
+    if row is None:
+        await account.answer_tap(q, texts.INVOICE_FAILED, alert=True)
+        return
+    await account.answer_tap(q)
+    await account._show(q, *invoice_screen(row))
+
+
+@router.callback_query(F.data.startswith(TEST_PAID))
+async def on_test_paid(q: CallbackQuery) -> None:
+    """A test invoice's button: an admin's own, under the stub — settled as
+    a real payment is, and the plans shown as they stand after it."""
+    ref = (q.data or "").removeprefix(TEST_PAID)
+    row = store.payment(int(ref)) if ref.isascii() and ref.isdigit() and len(ref) <= 18 else None
+    if row is None or row["user_id"] != q.from_user.id or q.from_user.id not in account.ADMINS \
+            or not str(row["invoice"] or "").startswith(STUB):
+        await account.answer_tap(q, texts.INVOICE_GONE, alert=True)
+        return
+    paid = await settle(row, "test")
+    await account.answer_tap(q, "" if paid else texts.INVOICE_GONE)
+    if paid is not None and paid.group:
+        await account._show(q, *account.render(paid, account.EDIT, "menu"))
+    elif user := store.user(q.from_user.id):
+        await account._show(q, *account.render(user, account.EDIT, "plan"))

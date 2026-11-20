@@ -31,6 +31,7 @@ from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
     MATCHED,
     ORDER,
+    READER_PLAN,
     FakeClock,
     Msg,
     Phone,
@@ -81,12 +82,13 @@ def _user(user_id: int, joined_day: int, *, name: str, username: str | None = No
     start, _ = store.day_span(store.day(-joined_day), store.day(-joined_day))
     at = int(start) + (user_id % 10 if joined_day == 0 else 3600)
     db = store.conn()
-    db.execute("INSERT INTO users (user_id, name, username, joined, active, settings, plan)"
-               " VALUES (?,?,?,?,?,?,'free')",
-               (user_id, name, username, at, at, (settings or users.Settings()).to_json()))
+    db.execute("INSERT INTO users (user_id, name, username, joined, active, plan)"
+               " VALUES (?,?,?,?,?,'free')", (user_id, name, username, at, at))
     for flag, on in flags.items():
         db.execute(f"UPDATE users SET {flag} = ? WHERE user_id = ?", (int(on), user_id))
     db.commit()
+    if settings is not None:
+        store.save_settings(user_id, settings)
 
 
 def _days(user_id: int, ago: int, **kinds: int) -> None:
@@ -708,17 +710,29 @@ def test_plan_sets_only_a_plan_there_is():
         set_up(target)
         assert admin.send("/plan") == [texts.PLAN_USAGE]
         (refused,) = admin.send("/plan 9301 gold")
-        assert refused == texts.plan_unknown("gold") and "Планы: free." in refused, refused
-        assert store.user(target).plan == "free", "and nothing changed"
+        assert refused == texts.plan_unknown("gold") and "Планы: free, plus, pro, team." in refused, \
+            refused
+        assert store.user(target).plan == READER_PLAN, "and nothing changed"
         assert "Не нашёл" in admin.send("/plan 9302 free")[0]
         assert admin.send("/plan 9301") == [texts.plan_shown(store.user(target))]
-        assert "и так план" in admin.send("/plan 9301 free")[0]
-        # A second plan, once it exists in users.PLANS, is a line there and
+        assert "и так план" in admin.send(f"/plan 9301 {READER_PLAN}")[0]
+        # A plan given for a term ends then; the default one never does.
+        (answer,) = admin.send("/plan 9301 plus 30")
+        assert answer.startswith("✅ План") and store.user(target).plan == "plus"
+        assert abs(store.user(target).paid_until - store.now() - 30 * users.DAY) < 60
+        assert admin.send("/plan 9301 plus 0") == [texts.PLAN_DAYS]
+        assert admin.send("/plan 9301 plus 30 days") == [texts.PLAN_DAYS]
+        admin.send("/plan 9301 free 30")
+        assert store.user(target).plan == "free" and store.user(target).paid_until is None
+        # A group's plan is a group's: given by its chat id, never to a person.
+        assert admin.send("/plan 9301 team 30") == [texts.plan_wrong_kind(store.user(target))]
+        assert store.user(target).plan == "free"
+        # Another plan, once it exists in users.PLANS, is a line there and
         # nothing else.
-        with patched(users, "PLANS", dict(users.PLANS, pro=users.Allows())):
-            (answer,) = admin.send("/plan 9301 PRO")
-            assert answer.startswith("✅ План") and store.user(target).plan == "pro"
-            assert "Планы: free, pro." in admin.send("/plan 9301")[0]
+        with patched(users, "PLANS", dict(users.PLANS, agency=users.Allows())):
+            (answer,) = admin.send("/plan 9301 AGENCY")
+            assert answer.startswith("✅ План") and store.user(target).plan == "agency"
+            assert "Планы: free, plus, pro, team, agency." in admin.send("/plan 9301")[0]
         assert store.user(target).allows == users.allows("free"), \
             "a plan the code no longer knows allows what free does"
 
@@ -752,10 +766,12 @@ def _readers(first: int, n: int, set_up_too: int) -> list[int]:
     every card, the rest not set up: written in one go."""
     ids = list(range(first, first + n))
     store.conn().executemany(
-        "INSERT INTO users (user_id, name, joined, active, settings, set_up, plan)"
-        " VALUES (?,?,?,?,?,?,'free')",
-        [(i, f"Reader {i}", store.now(), store.now(), everything().to_json(),
-          int(k < set_up_too)) for k, i in enumerate(ids)])
+        "INSERT INTO users (user_id, name, joined, active, set_up, plan) VALUES (?,?,?,?,?,?)",
+        [(i, f"Reader {i}", store.now(), store.now(), int(k < set_up_too), READER_PLAN)
+         for k, i in enumerate(ids)])
+    store.conn().executemany(
+        "INSERT INTO profiles (user_id, settings, at) VALUES (?,?,?)",
+        [(i, everything().to_json(), store.now()) for i in ids])
     store.conn().commit()
     return ids
 

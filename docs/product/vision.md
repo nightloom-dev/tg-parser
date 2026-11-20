@@ -15,7 +15,8 @@ owner are in [decisions.md](decisions.md); the work is cut into
 
 * **Solo freelancers**, Russian-speaking, from the CIS, who take clients both
   in the CIS and abroad. One person, one or two niches, answering clients
-  themselves. Studios and teams are not the target: there are no shared feeds.
+  themselves. Studios and teams are not the first target; a small team that
+  shares one feed buys Team, a feed into its Telegram group (below).
 * **People looking for a staff job** in the same niches. Vacancies come up one
   and a half to two times as often as orders, and many users want them, so
   they are a section of their own, not a by-product.
@@ -47,8 +48,8 @@ The rule that no site whose terms forbid scripts is read stays.
 
 ## What a user gets
 
-* **Two sections, «Заказы» and «Вакансии».** The user turns on either or
-  both. An order is work for a set result or term — a project, fixed price,
+* **Two sections, «Заказы» and «Вакансии».** Each profile is one of them,
+  with one niche; a Pro user keeps up to five profiles. An order is work for a set result or term — a project, fixed price,
   hourly, a contract. A vacancy is a hire onto the employer's staff.
 * **Niches and sub-niches**, chosen with buttons from the catalog. Nothing is
   typed: there is no free-text profile.
@@ -80,16 +81,15 @@ What a user does **not** get, on purpose:
   user costs more than the product can carry;
 * no drafted reply to the client;
 * no language filter: orders in any language arrive;
-* no web cabinet or Mini App: everything happens in the chat with the bot;
-* no team or group feeds.
+* no web cabinet or Mini App: everything happens in the chat with the bot.
 
 ## The user's path
 
-1. **/start.** A short greeting: what the bot does, that it is free, and that
-   setting it up takes a minute.
+1. **/start.** A short greeting: what the bot does, that the first five days
+   of Plus are free, and that setting it up takes a minute.
 2. **Setup**, three questions, one per screen, each answered with buttons
-   and with a way back: sections → niches → sub-niches → a summary to
-   confirm. The filters — budget, salary and work format, countries and
+   and with a way back: the section → the niche → its sub-niches → a
+   summary to confirm. The filters — budget, salary and work format, countries and
    currencies to leave out — are answered by their defaults and changed from
    the summary or later, so the first cards are seven taps from /start.
 3. **Right after setup** the user sees what the bot would have sent them over
@@ -131,11 +131,22 @@ statistics, the alerts. On top of that:
   delivered per niche, the share marked «Отписал». The daily recap goes to the
   owner and admins only, never to users.
 
-## Ready for a subscription later
+## The subscription
 
-Everything is free now. Each user still has a plan — "free" for everyone — and
-one place in the product decides what a plan allows, so the paid plan is a
-change in that one place plus a way to pay, not a rework. No payments yet.
+Three plans: Free (one profile, three cards a day, two hours late), Plus (one
+profile, everything at once, $10 a month) and Pro (up to five profiles, $20),
+cheaper for three and twelve months; a new user gets Plus for five days. A
+profile is a section, a niche and the filters. Paid in crypto through Heleket.
+One place in the product decides what a plan allows. How it works is in
+[billing.md](../billing.md); AI features come later.
+
+**Team** (decided with the owner on 2026-11-20) is Pro for a Telegram group:
+up to five profiles, every card at once and with no limit, sent into the
+group, at $49 a month per group, paid by the group's owner. A group's card
+has «Беру»: the first to tap it takes the order, everyone in the group sees
+who, and only they can let it go. Bought in `/tariff`, bound to the group by
+a one-time link, set up from the owner's DM by the owner and the group's
+admins.
 
 ## Scale and reliability
 

@@ -400,14 +400,16 @@ async def _complete(order_id: int, payload: dict, post: Post) -> None:
 
 
 def _carded(post: Post, order_id: int, held: str | None = None) -> None:
-    """Where the card went, to the journal: the DMs that have it or are owed
-    it in the outbox (and the group topics, for a card an older version sent
-    there). `held` says why it was sent to nobody on purpose. None of either,
-    no `held` and no DRY_RUN is a card nobody saw. Never raises."""
+    """Where the card went, to the journal: the readers — DMs and Team
+    groups — that have it or are owed it in the outbox (and the group
+    topics, for a card an older version sent there). `held` says why it was
+    sent to nobody on purpose. None of either, no `held` and no DRY_RUN is a
+    card nobody saw. Never raises."""
     try:
         chats = [r["chat_id"] for r in store.list_deliveries(order_id)]
         reach = store.reach(order_id)
-        card = {"topics": sum(c < 0 for c in chats), "dms": reach["sent"] + reach["queued"]}
+        card = {"topics": sum(c < 0 and store.group_at(c) is None for c in chats),
+                "dms": reach["sent"] + reach["queued"]}
         if held:
             card["held"] = held
         if cfg.dry_run:

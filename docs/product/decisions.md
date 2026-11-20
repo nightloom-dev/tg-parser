@@ -35,6 +35,8 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   — Better a card slightly off than an order nobody sees.
 - **No group or topic feeds** (`/bind` goes). — The product replaces the team
   feed; an admin who wants everything picks every niche in their own settings.
+  (A paid group feed came back on 2026-11-20 as Team: see
+  [Team](#team-a-feed-into-a-group). Topic feeds are still out.)
 - **Existing DM subscribers get one message inviting them to set up**, and
   nothing until they do. — The old feed was tuned to the team's profile, which
   no longer exists.
@@ -262,7 +264,9 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   able to lock themselves out; `/ban` is the owner's own command (M5).
 - **M3: a plan decides which sections, how many niches and whether the
   budget and country filters are offered** (`users.Allows`); `free` allows
-  all of it and is the only plan. A plan name the code does not know is
+  all of it and is the only plan. *(Replaced by [Plans and paying for
+  them](#plans-and-paying-for-them): a plan now decides how many profiles,
+  how late and how many cards a day.)* A plan name the code does not know is
   treated as `free`. — The smallest set of levers a paid plan could pull
   without the screens changing; what it costs is M5's and later.
 - **M3: the daily recap goes to every user who gets cards**, as it went to
@@ -864,3 +868,151 @@ transcript again, as a user and as the owner. What that changed:
   would otherwise never see a post reposted where they read. The repost's
   source is kept on the order (`also_from`), and the bot queues the card
   for the users only that place lets through; nobody gets it twice.
+
+## Plans and paying for them
+
+The owner set the plans, the prices, the trial and Free's limits on
+2026-11-20; what follows is how the rest was decided.
+
+- **A profile is one section and one niche, with its own filters.** — The
+  owner's examples ("orders in code only", "work in video editing only";
+  Pro as "two lines of work and three of orders") are each one of both, and
+  five such profiles are what Pro's limit counts. Sections and niches are
+  picked with one tap on every screen now. A profile kept from before has
+  both sections and every niche it had, and works as it did; a tap on one
+  of its marks takes that one off, as it did before. Change: let a
+  profile hold several niches again in `users.set_niche` and the niche
+  screen.
+- **Past the plan's profiles, the oldest are matched and the rest kept.** —
+  A Pro user who drops to Plus loses no setup, and the screens say which
+  profiles are not active. Change: a choice of which one stays active.
+- **The trial starts at the first «Готово»,** not at `/start`, and never
+  twice. — Five days of a feed that is not set up are five days lost. Users
+  set up before plans existed — the team — get no trial and need `/plan`.
+- **Free's cards wait in the outbox with a `not_before`; past three a day
+  they are not queued.** — Nothing about the order changes, and a payment
+  lifts both at once by moving the held cards to now. The first card over
+  the cap queues one line a day that says so. Change: `users.PLANS`.
+- **A payment carries over what is left of the plan running**, at the ratio
+  of the monthly prices for another plan, so an upgrade mid-term loses
+  nothing; a plan cheaper than the one running is not sold. Change:
+  `users.extend` and `account.offered`.
+- **The provider is polled every 30 seconds, not called back.** — The bot
+  has no public address; a webhook would need one. An open invoice is one
+  request a pass. Change: a webhook once the bot sits behind HTTPS.
+- **Without a provider, users are told payment comes soon and admins get a
+  test invoice** that settles down the real path. — The flow can be tried
+  end to end before there are Heleket keys; nobody can pay for nothing.
+- **Money that moved with no plan of it is the admins'**: an underpayment,
+  a refund, a hold, an invoice open for two days — closed and alerted by
+  number, sorted out with `/plan`. No automatic partial credit.
+- **The old `users.settings` column is left in place** after it is moved
+  into a first profile. — A rollback of the code alone then still finds
+  every user's settings; nothing reads the column now.
+- **/me and /user name no threshold when several profiles are matched.** —
+  The reason a post was kept back is some profile's, and naming the first
+  profile's budget would be wrong as often as right.
+- **One reminder, a day before the end.** — Change: `billing.REMIND`, or a
+  second one in `billing.check`.
+
+## Team: a feed into a group
+
+The owner decided on 2026-11-20: a Team plan of up to five profiles,
+everything Pro has, cards at once and with no limit, into a Telegram group;
+one person — the group's owner — pays, per group; «Беру» on a group's card,
+the first tap takes it, the card says who to everyone, the others are told
+who, and the one who took it can let it go. What follows was decided
+without the owner, the questions asked first answered by the defaults the
+task gave.
+
+**The questions, and the defaults taken:**
+
+- **The price is $49 a month, $129 for three, $490 for twelve, per group.**
+  — Change: `users.PRICES`.
+- **No trial.** — A group is bought by someone who already knows the feed
+  from their own DM. Change: a `team` trial in `store.pay`, as
+  `finish_setup` gives Plus.
+- **The group's owner and its admins set its feed up**, the admins checked
+  with Telegram's `getChatMember` at every tap. — A team lead who is an
+  admin should not have to ask the payer for every niche; asking at the tap
+  means an admin who stepped down can no longer. Change:
+  `account.may_edit` — the owner alone is one line.
+- **As many groups per owner as are paid for, each on its own term.** — A
+  studio with two teams buys two. Change: a cap in `billing.on_team`.
+- **Only the one who took a card can let it go.** — Anyone else letting it
+  go would undo a colleague's claim behind their back. Change:
+  `store.take`.
+- **No forum topics:** a group with topics gets its cards in the general
+  one. — Postponed: it needs a thread id on every send and a screen to pick
+  the topic. Change: a `thread_id` on `groups` and `_post_to`.
+
+**How it was built:**
+
+- **A table of groups, not groups as rows of `users`.** The two compared:
+
+  | | `groups` table (taken) | rows of `users` with a negative id |
+  |---|---|---|
+  | Matching, the outbox, the screens | take a `users.User` either way: `store._group` makes one with `group` and `owner` set | take the row as it is |
+  | What a group has that a person has not | an owner, a one-time token, a title, `present` / `can_post`, a row before the bot is in the chat (no chat id yet) | columns of `users` that mean nothing for a person, and a placeholder id until the bot is added |
+  | What a person has that a group has not | nothing to ignore | setup steps, pause, stop, ban, trial, `/me`, the funnel, the cohorts — every one of them would have to skip groups |
+  | Every count of users (`/users`, `/stats`, the recap, a broadcast) | untouched | each needs `user_id > 0`, and a forgotten one counts groups as people or broadcasts into them |
+  | A plan's end, a payment | `_PLAN_ROWS` picks the table — one more branch | the same code as a person's |
+
+  The second is shorter for the plan's end and wrong in every place that
+  counts people; a group is not a person who stopped or paused. What both
+  share — the profiles, the outbox, the deliveries, a reader's own numbers
+  — is keyed by chat id, which keeps the two apart by its sign. Change: a
+  migration of `groups` into `users`, and `user_id > 0` wherever people are
+  counted.
+- **A group's first profile is a copy of its owner's first**, made when the
+  bot is added. — The feed starts at once, and the owner changes it from
+  their DM; an empty group would have nothing to show for the first hour.
+- **«Беру» is counted in the group's own numbers** (`user_days` under its
+  chat id, `took`), not its owner's. — Whoever pressed it, it is the group's
+  card; the owner's numbers are what they read themselves. Let go, it is
+  taken off the day it was taken, so the count is the cards taken and held.
+  Change: `store.take`.
+- **The people's numbers read `user_id > 0` only**, and the groups' are a
+  line of their own in `/users` and `/stats`. — A group's hundred cards a
+  day would make the median user look flooded.
+- **A group has no pause, `/me` or «Мои группы» of its own**; its feed is
+  turned off by the bot being removed, or by Team ending. — Nobody asked
+  for one, and every one of them is a screen to keep. Change: `_PERSON_ONLY`
+  in `account.py`.
+- **Being added without a link, the bot says how in the group after
+  `GREET_AFTER` (5 s)**, unless the link's own `/start` bound it meanwhile.
+  — Telegram tells of the bot being added before the link's `/start` comes;
+  answering at once would tell a group that is binding to go and pay.
+- **A group's chat is sent no faster than one message in three seconds**
+  (`outbox.PER_GROUP`). — Telegram's limit in a group is about twenty a
+  minute; the outbox's one a second would be throttled in any busy group.
+- **A group the bot was removed from is marked at the first refusal**, as a
+  person who blocked the bot is, and its queue dropped; the owner is told
+  in the DM, never alerted to the admins. A group made a supergroup moves
+  in one transaction everywhere its chat id is kept.
+- **`/plan` gives a group's plan to a group only**, by its chat id, and a
+  person's to a person; the default plan to either. — Team on a person
+  would send their cards nowhere; Pro on a group would be its owner's
+  money on the wrong row.
+- **Paying for a group is its owner's alone.** — A group's admin may change
+  its feed, not spend on it; the invoice is the payer's own, as any other.
+- **«Взял: <имя>» is kept as the owner worded it**, though it reads as
+  masculine; the toasts around it («Заказ твой», «Заказ уже взят: <имя>»)
+  are worded with no gender. Change: `texts.taken_line`,
+  `texts.taken_button`.
+- **A link used in the chat of a group whose Team ended renews that
+  group**, rather than making a second one for the same chat. — The chat
+  keeps its profile, its numbers and the «Беру» on its cards; two groups on
+  one chat would split them. In the chat of a group still on Team it binds
+  nothing. Change: `store.group_bind`.
+- **Rights given back to a whole group are read from `/settings` in it.**
+  — Telegram sends no `my_chat_member` when a group's own permissions
+  change, only the bot's, so a group muted that way would stay marked
+  muted for good; the owner's notice asks for `/settings` there, and the
+  bot answering in it is the proof. Change: `groups._wrote`.
+- **A group's "retry after" holds that group's chat alone.** — A busy group
+  throttled by Telegram is its own limit, not the bot's; holding everyone
+  for it would slow every DM. Change: `outbox.Sender`'s 429 branch.
+- **«Отписал» tapped in a group is refused.** — A group's card has «Беру»
+  instead; a mark redrawn on it would turn the card everyone reads into
+  one person's. Change: `telegram.cb_pitch`.

@@ -564,10 +564,17 @@ def nobody(*user_ids: int):
         forget_users(*user_ids)
 
 
+# The plan of a user set up by hand: every card, at once and with no limit a
+# day — what a check about anything but the plans wants. The default plan
+# holds cards back (users.PLANS), and the plans' own checks set it.
+READER_PLAN = "pro"
+
+
 def set_up(user_id: int, settings: users.Settings | None = None) -> None:
     store.join(user_id, "Готовый")
     store.save_settings(user_id, settings or everything())
     store.set_flag(user_id, "set_up", True)
+    store.set_plan(user_id, READER_PLAN)
 
 
 def everything() -> users.Settings:
@@ -589,6 +596,8 @@ def forget_users(*user_ids: int) -> None:
     """Users gone from the shared database, as if they never pressed /start:
     nothing is owed to them either."""
     store.conn().executemany("DELETE FROM users WHERE user_id = ?", [(u,) for u in user_ids])
+    store.conn().executemany("DELETE FROM profiles WHERE user_id = ?", [(u,) for u in user_ids])
+    store.conn().executemany("DELETE FROM payments WHERE user_id = ?", [(u,) for u in user_ids])
     store.conn().executemany("DELETE FROM outbox WHERE chat_id = ?", [(u,) for u in user_ids])
     store.conn().commit()
 
@@ -601,6 +610,7 @@ def card_readers(*user_ids: int):
         store.join(user_id, f"Reader {user_id}")
         store.save_settings(user_id, everything())
         store.set_flag(user_id, "set_up", True)
+        store.set_plan(user_id, READER_PLAN)
     try:
         yield
     finally:

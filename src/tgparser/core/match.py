@@ -1,12 +1,12 @@
-"""Who a post is for: each user's settings held against what was read out of
-the post, with no model asked.
+"""Who a post is for: each user's profiles held against what was read out of
+the post, with no model asked. A post goes to a user when one of the profiles
+their plan has them matched on asks for it (`users.User.active_profiles`).
 
 Platform-neutral, like the settings and the facts it compares. The payload's
 keys are `facts.py`'s docstring, the settings' are `users.py`'s, and both use
 the same keys and codes, so the comparison is direct:
 
-  section     the post's `section` is one of the user's `sections` (and of
-              what their plan allows)
+  section     the post's `section` is one of the profile's `sections`
   niche       some niche of the post is one of the user's, and for it the
               user takes the whole niche ("*"), or the post names no
               sub-niche of it (`[]`: it could not be told), or the two share
@@ -31,8 +31,9 @@ the same keys and codes, so the comparison is direct:
 
 The place, the budget, the salary, the format and the country filters apply
 only when the user's plan has them (`users.allows`). `why_not` names the first of these
-a post fails, in the order above, for the user's own numbers (/me says what
-their filters kept from them); `fits` is that there is none. Whether anything
+a post fails, in the order above, for one profile, and `why_not_user` for
+all of a user's (/me says what their filters kept from them); `fits` is that
+there is none. Whether anything
 is sent to the user at all — set up, not paused, stopped, banned or
 unreachable — is `User.gets_cards`, and `wants` asks it first.
 
@@ -90,25 +91,24 @@ FILTERS = ("place", "budget", "no_budget", "salary", "no_salary", "format", "cou
 
 
 def why_not(settings: users.Settings, payload: dict,
-            allows: users.Allows | None = None, places: Collection[str] = ()) -> str | None:
-    """The first filter of `settings` the post fails — SECTION, NICHE or one
-    of FILTERS — on a plan that allows `allows` (the default plan's when
-    None), for a post that came from `places`; None when it is one of those
-    they ask for. Pure: the user's state and the post's tier are `wants`' and
-    `deliverable`'s."""
+            allows: users.Allows | None = None, places: Collection[str] = (),
+            read: Collection[str] = ()) -> str | None:
+    """The first filter of `settings`, one profile, the post fails — SECTION,
+    NICHE or one of FILTERS — on a plan that allows `allows` (the default
+    plan's when None), for a post that came from `places` on a host that
+    reads `read`; None when it is one of those they ask for. Pure: the
+    user's state and the post's tier are `wants`' and `deliverable`'s."""
     allows = allows or users.allows(None)
     section = facts.section(payload)
-    if section not in settings.sections or section not in allows.sections:
+    if section not in settings.sections:
         return SECTION
-    chosen = list(settings.niches)
-    if allows.niches is not None:
-        chosen = chosen[:allows.niches]
     if not any(_niche_fits(settings.niches[n], subs)
-               for n, subs in niches_of(payload).items() if n in chosen):
+               for n, subs in niches_of(payload).items() if n in settings.niches):
         return NICHE
     if not allows.filters:
         return None
-    if places and set(places) <= set(settings.exclude_places):
+    kept = set(read) - set(settings.exclude_places) if read else {None}
+    if places and kept and set(places) <= set(settings.exclude_places):
         return "place"
     usd = _dollars(payload)
     if section == "order":
@@ -131,15 +131,33 @@ def why_not(settings: users.Settings, payload: dict,
 
 
 def fits(settings: users.Settings, payload: dict, allows: users.Allows | None = None,
-         places: Collection[str] = ()) -> bool:
+         places: Collection[str] = (), read: Collection[str] = ()) -> bool:
     """Whether a post from `places` is one of those `settings` ask for."""
-    return why_not(settings, payload, allows, places) is None
+    return why_not(settings, payload, allows, places, read) is None
 
 
-def wants(user: users.User, payload: dict, places: Collection[str] = ()) -> bool:
+# The reasons in the order why_not tries them: the further one got, the
+# closer the post came to being sent.
+_ORDER = (SECTION, NICHE, *FILTERS)
+
+
+def why_not_user(user: users.User, payload: dict, places: Collection[str] = (),
+                 read: Collection[str] = ()) -> str | None:
+    """`why_not` for a user's matched profiles at once: None when one of
+    them takes the post, and otherwise the reason of the one it came
+    closest with — a budget under one profile's minimum says more than the
+    section of another."""
+    reasons = [why_not(s, payload, user.allows, places, read) for s in user.active_profiles]
+    if not reasons or None in reasons:
+        return None if reasons else SECTION
+    return max(reasons, key=lambda r: _ORDER.index(r) if r in _ORDER else -1)
+
+
+def wants(user: users.User, payload: dict, places: Collection[str] = (),
+          read: Collection[str] = ()) -> bool:
     """Whether the card of this post, from `places`, goes to this user."""
     return (user.gets_cards and deliverable(payload)
-            and fits(user.settings, payload, user.allows, places))
+            and why_not_user(user, payload, places, read) is None)
 
 
 def counted(settings: users.Settings, payload: dict, what: str, place: str = "") -> list[str]:
