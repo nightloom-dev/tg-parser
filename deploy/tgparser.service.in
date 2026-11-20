@@ -16,6 +16,15 @@ ExecStart=@UV@ run --frozen --no-sync python -m src.tgparser
 Environment=HOME=@HOME@
 Restart=always
 RestartSec=10
+# A start that keeps failing (a revoked token, no network at boot, an exception
+# out of a loop) connects the reader account and logs in to the mailbox again
+# each time, and every 14 s that is thousands of logins a day. So each restart
+# in a row waits longer, from 10 s to 5 minutes over five restarts, and none is
+# ever the last: the bot comes back by itself once the cause is gone. Needs
+# systemd 254; an older one warns about these two lines, ignores them, and
+# restarts every 10 s as before.
+RestartSteps=5
+RestartMaxDelaySec=300
 # A stop lets the cards in the air come back and be written down, for up to
 # outbox.STOP_GRACE (10 s), so a deploy sends nobody a card twice; past this,
 # systemd kills the process and those cards are sent again after the start.

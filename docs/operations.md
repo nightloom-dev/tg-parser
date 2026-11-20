@@ -79,6 +79,19 @@ refuses. Run anything by hand on the box with `--frozen` for the same reason.
 CI installs with `uv sync --locked`, so a `pyproject.toml` changed without
 `uv lock` is a red run before it reaches `main`.
 
+A bot that keeps failing at start — a revoked token, no network at boot, an
+exception out of a loop — is restarted with a growing pause: 10 s after the
+first crash, then about 20, 40, 80 and 150 s, then every 5 minutes for as long
+as it lasts (`RestartSteps=5`, `RestartMaxDelaySec=300`). Every 14 s it was
+thousands of connects of the reader account and mailbox logins a day, which is
+how an account gets flood-limited or a mailbox locked; now it is under three
+hundred, and the service is never given up on, so it comes back by itself
+once the cause is gone. The pause follows the unit's `NRestarts`, which a
+start by hand — every deploy is one — sets back to nought. Those two settings
+need systemd 254 or newer (`systemctl --version`); an older one logs
+`Unknown key name` for them at `daemon-reload`, ignores them, and restarts
+every ten seconds as before.
+
 Those three paths are rendered rather than written into the repo because each
 one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
 that is not there resolves the default relative `DB_PATH` beside a database that
