@@ -299,7 +299,7 @@ async def _collapse(post: Post, text_hash: str) -> bool:
     same text from another author of the platform, which is another post
     when its contact is whoever wrote it."""
     async with _publish_lock:
-        existing = store.order_by_hash(text_hash, cfg.dedup_window, FOLDS_INTO["a"],
+        existing = store.order_by_hash(text_hash, cfg.dedup_hash_window, FOLDS_INTO["a"],
                                        post.author_key)
         links = _fold(existing, post) if existing is not None else None
     if existing is None:

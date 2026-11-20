@@ -731,11 +731,10 @@ async def prune_loop() -> None:
 
 def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     claims = _db.execute("DELETE FROM seen WHERE at < ?", (now() - max_age,)).rowcount
-    # Orders have to outlive the dedup window, or a repost that lands just
-    # inside it would find nothing left to collapse into.
-    orders = _db.execute(
-        "DELETE FROM orders WHERE created_at < ?", (now() - max(max_age, cfg.dedup_window),)
-    ).rowcount
+    # Orders have to outlive both dedup windows, or a repost that lands just
+    # inside one would find nothing left to collapse into.
+    keep = max(max_age, cfg.dedup_window, cfg.dedup_hash_window)
+    orders = _db.execute("DELETE FROM orders WHERE created_at < ?", (now() - keep,)).rowcount
     sent = _db.execute(
         "DELETE FROM deliveries WHERE order_id NOT IN (SELECT id FROM orders)"
     ).rowcount

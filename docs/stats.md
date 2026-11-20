@@ -304,7 +304,7 @@ claimed atomically per day, so restarting inside the recap hour cannot resend it
 
 Counters are keyed by day and never pruned (a handful of rows per source per day),
 unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week
-— or after `DEDUP_WINDOW`, if that is set longer, because dedup cannot match
+— or after `DEDUP_WINDOW` or `DEDUP_HASH_WINDOW`, if either is set longer, because dedup cannot match
 against an order that is no longer there. That horizon also means the top-stack
 line in a long `/stats` range only reflects orders still on disk.
 

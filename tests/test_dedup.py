@@ -77,10 +77,55 @@ def test_dedup_window_outlives_the_old_half_hour():
     assert dedup.find_duplicate(norm, text_hash) == oid, "40 minutes on, still the same order"
     assert dedup.find_duplicate(norm) == oid, "and the fuzzy path agrees"
 
-    # Past the window it is fair game again — otherwise a monthly repost of a
-    # standing offer could never be picked up a second time.
+    # Past a day only the same words are still the same order, a chat's daily
+    # bump; past the hash window they are fair game again — otherwise a
+    # monthly repost of a standing offer could never be picked up a second time.
     _age(oid, cfg.dedup_window)
+    assert dedup.find_duplicate(norm) != oid, "the fuzzy pass looks back a day"
+    assert dedup.find_duplicate(norm, text_hash) == oid, "the exact words, a week"
+    _age(oid, cfg.dedup_hash_window)
     assert dedup.find_duplicate(norm, text_hash) is None
+
+
+def test_a_post_bumped_every_morning_is_one_card():
+    """R03-004: freelance chats are bumped daily, the same words each morning.
+    The window was a day to the minute, so a bump a few minutes later than
+    the day before was a new order, and every user got the same card again
+    each day. The exact hash is one indexed probe however far back it looks,
+    and looks back a week: a standing offer reposted monthly is still read
+    anew."""
+    text = "Нужен лендинг на Tilda для автосервиса, 6 блоков, бюджет 15к. Пишите в лс"
+    fields = {"title": "Лендинг на Tilda для автосервиса", "stack": ["Tilda"],
+              "description": gibberish(9303, 16)}
+    parsed, cards = [], []
+
+    async def parse(context, candidate, about="", title_only=False):
+        parsed.append(candidate)
+        return dict(fields, **MATCHED, reject=None, is_order=True)
+
+    async def deliver(order_id, payload, links):
+        cards.append(order_id)
+
+    saved = llm.parse, notify.deliver
+    llm.parse, notify.deliver = parse, deliver
+    try:
+        for day in range(3):
+            if cards:
+                # The next morning, a few minutes later than the day before.
+                _age(cards[0], cfg.dedup_window + 300)
+            asyncio.run(pipeline._handle(Post(
+                source=reader.source_key(-1084), external_id=f"bump{day}", text=text,
+                url=f"https://t.me/c/1/{900 + day}", author="@autoservice", author_id="501")))
+        assert len(cards) == 1 and len(parsed) == 1, "a bump each morning is one card, read once"
+        assert len(json.loads(store.get_order(cards[0])["links"])) == 3, "with each bump's link"
+        _age(cards[0], cfg.dedup_hash_window)
+        assert store.order_by_hash(dedup.fingerprint(text), cfg.dedup_hash_window) is None, \
+            "past the hash window it is fair game again"
+    finally:
+        llm.parse, notify.deliver = saved
+        store.conn().executemany("UPDATE orders SET text_hash = NULL, norm = 'x' WHERE id = ?",
+                                 [(i,) for i in cards])
+        store.conn().commit()
 
 
 def test_overlap_prefilter_is_what_actually_separates_orders():

@@ -112,7 +112,8 @@ def match(norm: str, text_hash: str = "", client: str | None = None,
 
     Cheapest signal first:
       1. the message hash — an exact repost, whatever the parse made of it,
-         unless two people of one platform wrote it;
+         unless two people of one platform wrote it; over DEDUP_HASH_WINDOW,
+         a week, since a daily bump of the same words is the same order;
       2. stemmed word overlap, which is what actually rejects an unrelated order.
          SequenceMatcher's own quick_ratio cannot: it compares character counts,
          and two unrelated Russian texts of similar length score around 0.7 on
@@ -134,7 +135,8 @@ def match(norm: str, text_hash: str = "", client: str | None = None,
     """
     facts = facts or {}
     author = (facts.get("author") or {}).get("key")
-    hit = store.order_by_hash(text_hash, cfg.dedup_window, tiers, author) if text_hash else None
+    hit = store.order_by_hash(text_hash, cfg.dedup_hash_window, tiers, author) \
+        if text_hash else None
     if hit is not None:
         return hit, "hash", 1.0
     who = client_key(client)

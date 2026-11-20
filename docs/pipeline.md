@@ -278,7 +278,14 @@ The same order shows up more than once: copied between chats, bumped the next
 morning, or — the case that used to slip through — deleted and posted again a
 few hours later. A reposted message carries a new id and a new link, so nothing
 upstream recognises it, and `DEDUP_WINDOW` used to forget it after 30 minutes.
-It is a day now, and the matching runs in four passes, cheapest first:
+It is a day now, and a week (`DEDUP_HASH_WINDOW`) for the same words posted
+again: freelance chats are bumped every morning, and a day to the minute let
+a bump a few minutes later than the day before through as a new order, the
+same card to every user each day. The hash is one indexed lookup however far
+back it looks, where the fuzzy passes scan; a standing offer reposted monthly
+is still read anew. The price: a user who set up after the first card is not
+sent it on a bump either, since a fold reaches only who the repost rule below
+adds. The matching runs in four passes, cheapest first:
 
 | Pass | Catches | Cost |
 |---|---|---|
