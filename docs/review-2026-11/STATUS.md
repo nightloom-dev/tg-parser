@@ -17,7 +17,7 @@
 | R01 | Биллинг и деньги | готово | 1 | 2 | [R01](findings/R01-billing.md) |
 | R02 | Безопасность и права | идёт | | | |
 | R03 | Целостность пайплайна и данных | готово | 0 | 2 | [R03](findings/R03-pipeline-data.md) |
-| R04 | Бот и Telegram API | идёт | | | |
+| R04 | Бот и Telegram API | готово | 0 | 1 | [R04](findings/R04-bot-telegram.md) |
 | R05 | LLM-гейты и матчинг | готово | 0 | 1 | [R05](findings/R05-llm-matching.md) |
 | R06 | Источники: Telegram и почта | готово | 0 | 4 | [R06](findings/R06-telegram-mail.md) |
 | R07 | Источники: Reddit, HN, боарды | готово | 0 | 2 | [R07](findings/R07-reddit-hn-boards.md) |
