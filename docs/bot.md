@@ -88,8 +88,9 @@ niches from the catalog (`core/niches.py`); a new one is a
 line there, and every screen shows it.
 
 **Setup.** `/start` greets a new user — what the bot does and where it reads
-(`texts.READS`, said the same way in `/help`), that the first 5 days of Plus
-are free (the trial starts at the first «Готово»), that setup
+(`texts.READS`, said the same way in `/help`), that the first 5 days are a
+free Plus trial (it starts at the first «Готово») and what comes after it —
+Free and its limits, and what Plus costs a month — that setup
 takes a minute and ends with the last day's matches — with one button, and
 the other language's under it ([Languages](#languages-russian-and-english)). Then
 three questions, a screen each, answered with buttons, the message edited in

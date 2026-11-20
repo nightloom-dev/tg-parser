@@ -205,6 +205,35 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         assert set(phone.toasts) <= said, phone.toasts
 
 
+def test_the_trial_is_called_one_with_its_days_and_what_comes_after():
+    """Where a user first meets the trial - the greeting, then «Готово» - it
+    is called a trial, with how long it lasts and what comes after it: Free
+    and its limits, and what Plus costs. A plan that is no trial is named as
+    it is."""
+    from src.tgparser.delivery import texts_en
+
+    price = f"${users.PRICES[(users.TRIAL_PLAN, 1)]}"
+    for t, words in ((texts, ("пробный", "Free", "до 3 карточек в день", price)),
+                     (texts_en, ("trial", "Free", "up to 3 cards a day", price))):
+        greeting = t.greeting()
+        assert f" {users.TRIAL_DAYS} " in greeting, greeting
+        for word in words:
+            assert word in greeting, (word, greeting)
+    with nobody(6103):
+        store.join(6103, "Новый")
+        store.save_settings(6103, everything())
+        assert store.finish_setup(6103, users.TRIAL_PLAN, users.TRIAL_DAYS)
+        user = store.user(6103)
+        ru, en = texts.done_text(user), texts_en.done_text(user)
+        assert "Пробный" in ru and texts._day(user.paid_until) in ru and "Free" in ru \
+            and "Платить ничего не нужно" in ru and "/tariff" in ru, ru
+        assert "trial" in en and texts_en._day(user.paid_until) in en and "Free" in en \
+            and "don't need to pay" in en and "/tariff" in en, en
+        store.set_plan(6103, "pro")
+        given = store.user(6103)
+        assert texts.done_text(given).endswith(texts.plan_line(given)), "no trial, no trial line"
+
+
 def test_a_filter_opened_from_the_summary_comes_back_to_it():
     """The summary offers each filter as a button; one changed there comes
     back to the summary, which still waits for «Готово» — and a button of an

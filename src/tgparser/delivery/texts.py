@@ -177,8 +177,9 @@ def greeting() -> str:
         "👋 <b>Привет! Я ищу свежие заказы и вакансии для фрилансеров и присылаю "
         "их, как только нахожу.</b>\n\n"
         f"Читаю {READS}, отсеиваю рекламу, резюме и спам.\n\n"
-        f"Ниши: {_niche_list()}.\n"
-        f"Первые {users.TRIAL_DAYS} дней - тариф {plan_name(users.TRIAL_PLAN)} бесплатно. "
+        f"Ниши: {_niche_list()}.\n\n"
+        f"🎁 Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, бесплатно: "
+        f"{_feed(users.TRIAL_PLAN)}. {_after_trial(users.TRIAL_PLAN)}.\n\n"
         "Настройка займёт минуту - и сразу покажу, что нашлось за последние сутки."
     )
 
@@ -270,7 +271,15 @@ DONE_TEXT = (
 
 def done_text(user: users.User) -> str:
     """«Готово»: the feed is on, and the plan it is on - the trial, the
-    first time."""
+    first time, called one, with that nothing is owed and what comes after.
+    «Готово» is drawn once, as the setup is first finished (store.finish_setup),
+    and nothing can be paid before it (the plans need a feed): a plan with an
+    end date is then the trial it started, or days /plan gave, free all the
+    same."""
+    if users.ends(user.plan) and user.paid_until is not None:
+        return (f"{DONE_TEXT}\n\n🎁 Пробный <b>{plan_name(user.plan)}</b> до "
+                f"{_day(user.paid_until)} - бесплатно. Платить ничего не нужно. "
+                f"{_after_trial(user.plan)}, /tariff.")
     return f"{DONE_TEXT}\n\n{plan_line(user)}"
 
 MENU_HEAD = "<b>⚙️ Настройки</b>"
@@ -559,6 +568,16 @@ def _clock(at: float, msk: str) -> str:
             + (f":{rest:02d}" if rest else ""))
 
 
+def _feed(plan: str) -> str:
+    """How many cards a plan gives and how soon: «до 3 карточек в день, с
+    задержкой 2 ч»."""
+    a = users.allows(plan)
+    cards = "все карточки" if a.daily is None else \
+        f"до {a.daily} {plural(a.daily, 'карточки', 'карточек', 'карточек')} в день"
+    delay = "сразу" if not a.delay else f"с задержкой {a.delay // 3600} ч"
+    return f"{cards}, {delay}"
+
+
 def plan_gives(plan: str) -> str:
     """What a plan gives, in one line: the profiles, how many cards and how
     soon."""
@@ -566,11 +585,17 @@ def plan_gives(plan: str) -> str:
     profiles = f"{a.profiles} {plural(a.profiles, 'профиль', 'профиля', 'профилей')}"
     if a.profiles > 1:
         profiles = f"до {profiles}"
-    cards = "все карточки" if a.daily is None else \
-        f"до {a.daily} {plural(a.daily, 'карточки', 'карточек', 'карточек')} в день"
-    delay = "сразу" if not a.delay else f"с задержкой {a.delay // 3600} ч"
     where = f" - в Telegram-группу, с кнопкой «{TAKE_BUTTON}»" if a.group else ""
-    return f"{profiles}, {cards}, {delay}{where}"
+    return f"{profiles}, {_feed(plan)}{where}"
+
+
+def _after_trial(plan: str) -> str:
+    """What comes after the trial of `plan`, said where a user meets it: the
+    feed goes on, on the default plan's terms, and what `plan` costs."""
+    price = users.PRICES.get((plan, 1))
+    return (f"Потом лента продолжит работать на {plan_name(users.DEFAULT_PLAN)}: "
+            f"{_feed(users.DEFAULT_PLAN)}"
+            + (f". {plan_name(plan)} - ${price} в месяц" if price else ""))
 
 
 def plan_line(user: users.User) -> str:
@@ -995,7 +1020,8 @@ def invitation() -> str:
         f"и вакансии под твои ниши ({_niche_list()}), с фильтрами по бюджету, "
         "зарплате, формату работы и странам.\n\n"
         "Пока ты её не настроишь, ничего приходить не будет. "
-        f"Настройка займёт минуту, а первые {users.TRIAL_DAYS} дней - бесплатно."
+        f"Настройка займёт минуту, а первые {users.TRIAL_DAYS} дней - пробный "
+        f"{plan_name(users.TRIAL_PLAN)}, бесплатно."
     )
 
 
@@ -1831,8 +1857,8 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
                + (f", ${users.PRICES[(p, 1)]} в месяц" if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
-        + f"<p>Первые {users.TRIAL_DAYS} дней - {plan_name(users.TRIAL_PLAN)} бесплатно. "
-        "Сменить тариф - /tariff.</p>"
+        + f"<p>Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, "
+        f"бесплатно, потом - {plan_name(users.DEFAULT_PLAN)}. Сменить тариф - /tariff.</p>"
     )
 
 

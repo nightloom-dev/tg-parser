@@ -36,6 +36,17 @@ press, not from `/start`, so a setup left half-done does not eat it. Only
 end, so it never comes twice. Users who were set up before plans existed —
 the team — get none: give them a plan with `/plan` (below).
 
+It is called a trial where a user meets it, with how long it lasts and what
+comes after: the greeting («🎁 Первые 5 дней - пробный Plus, бесплатно: …
+Потом лента продолжит работать на Free: … Plus - $10 в месяц.»), the old
+subscribers' invitation and `/help`; and «Готово» says «🎁 Пробный Plus до
+<дата> - бесплатно. Платить ничего не нужно.» with the same after it, in
+place of the plan line. «Готово» is drawn once and nothing can be paid
+before it, so a plan with an end date there is the trial (or days `/plan`
+gave, free all the same). Past «Готово» the plan line, the day-before
+reminder and the end notice name Plus as any Plus: there is no trial flag
+to tell them apart.
+
 ## Profiles
 
 A profile is one section (orders or vacancies), one niche with its

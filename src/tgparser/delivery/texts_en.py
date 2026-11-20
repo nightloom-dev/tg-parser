@@ -197,10 +197,10 @@ def greeting() -> str:
         "👋 <b>Hi! I look for fresh gigs and jobs for freelancers and send them "
         "as soon as I find them.</b>\n\n"
         f"I read {READS} and filter out ads, CVs and spam.\n\n"
-        f"Niches: {_niche_list()}.\n"
-        f"The first {users.TRIAL_DAYS} days you get the {plan_name(users.TRIAL_PLAN)} plan "
-        f"for free. Setup takes a minute - and I'll send what I found in {_LAST_DAY} "
-        "right away."
+        f"Niches: {_niche_list()}.\n\n"
+        f"🎁 The first {users.TRIAL_DAYS} days are a free {plan_name(users.TRIAL_PLAN)} trial: "
+        f"{_feed(users.TRIAL_PLAN)}. {_after_trial(users.TRIAL_PLAN)}.\n\n"
+        f"Setup takes a minute - and I'll send what I found in {_LAST_DAY} right away."
     )
 
 
@@ -275,7 +275,11 @@ DONE_TEXT = (
 
 def done_text(user: users.User) -> str:
     """“Done”: the feed is on, and the plan it is on - the trial, the first
-    time."""
+    time, called one, with that nothing is owed and what comes after."""
+    if users.ends(user.plan) and user.paid_until is not None:
+        return (f"{DONE_TEXT}\n\n🎁 Free <b>{plan_name(user.plan)}</b> trial until "
+                f"{_day(user.paid_until)}. You don't need to pay anything. "
+                f"{_after_trial(user.plan)} - /tariff.")
     return f"{DONE_TEXT}\n\n{plan_line(user)}"
 
 
@@ -522,6 +526,18 @@ def _day(at: float) -> str:
     return f"{when.day} {_MONTHS[when.month - 1]} {when.year}"
 
 
+def _feed(plan: str) -> str:
+    """How many cards a plan gives and how soon: “up to 3 cards a day,
+    delayed by 2 hours”."""
+    a = users.allows(plan)
+    cards = "all cards" if a.daily is None else \
+        f"up to {a.daily} {_plural(a.daily, 'card', 'cards')} a day"
+    hours = a.delay // 3600
+    delay = "right away" if not a.delay else \
+        f"delayed by {hours} {_plural(hours, 'hour', 'hours')}"
+    return f"{cards}, {delay}"
+
+
 def plan_gives(plan: str) -> str:
     """What a plan gives, in one line: the profiles, how many cards and how
     soon."""
@@ -529,13 +545,16 @@ def plan_gives(plan: str) -> str:
     profiles = f"{a.profiles} {_plural(a.profiles, 'profile', 'profiles')}"
     if a.profiles > 1:
         profiles = f"up to {profiles}"
-    cards = "all cards" if a.daily is None else \
-        f"up to {a.daily} {_plural(a.daily, 'card', 'cards')} a day"
-    hours = a.delay // 3600
-    delay = "right away" if not a.delay else \
-        f"delayed by {hours} {_plural(hours, 'hour', 'hours')}"
     where = f" - into a Telegram group, with the “{TAKE_BUTTON}” button" if a.group else ""
-    return f"{profiles}, {cards}, {delay}{where}"
+    return f"{profiles}, {_feed(plan)}{where}"
+
+
+def _after_trial(plan: str) -> str:
+    """What comes after the trial of `plan`, said where a user meets it."""
+    price = users.PRICES.get((plan, 1))
+    return (f"After that the feed keeps running on {plan_name(users.DEFAULT_PLAN)}: "
+            f"{_feed(users.DEFAULT_PLAN)}"
+            + (f". {plan_name(plan)} is ${price} a month" if price else ""))
 
 
 def plan_line(user: users.User) -> str:
@@ -943,7 +962,8 @@ def invitation() -> str:
         f"and jobs for your niches ({_niche_list()}), with filters by budget, "
         "salary, work format and country.\n\n"
         "Until you set it up, nothing will come. "
-        f"Setup takes a minute, and the first {users.TRIAL_DAYS} days are free."
+        f"Setup takes a minute, and the first {users.TRIAL_DAYS} days are a free "
+        f"{plan_name(users.TRIAL_PLAN)} trial."
     )
 
 
@@ -1274,8 +1294,8 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
                + (f", ${users.PRICES[(p, 1)]} a month" if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
-        + f"<p>The first {users.TRIAL_DAYS} days - {plan_name(users.TRIAL_PLAN)} for free. "
-        "To change the plan - /tariff.</p>"
+        + f"<p>The first {users.TRIAL_DAYS} days are a free {plan_name(users.TRIAL_PLAN)} "
+        f"trial, then {plan_name(users.DEFAULT_PLAN)}. To change the plan - /tariff.</p>"
     )
 
 
