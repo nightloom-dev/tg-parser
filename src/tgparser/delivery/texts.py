@@ -33,7 +33,7 @@ import types
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ..core import config, facts, users
 from ..core import niches as catalog
@@ -546,6 +546,19 @@ def _day(at: float) -> str:
     return f"{datetime.fromtimestamp(at, config.tz()):%d.%m.%Y}"
 
 
+def _clock(at: float, msk: str) -> str:
+    """«14:35 МСК»: a time in RECAP_TZ, its zone named as a card names it
+    (telegram._zone) - Moscow's as `msk`, in the reader's language, and any
+    other by its offset."""
+    when = datetime.fromtimestamp(at, config.tz())
+    if config.tz().key == "Europe/Moscow":
+        return f"{when:%H:%M} {msk}"
+    minutes = round((when.utcoffset() or timedelta()).total_seconds() / 60)
+    hours, rest = divmod(abs(minutes), 60)
+    return (f"{when:%H:%M} UTC{'+' if minutes >= 0 else '−'}{hours}"
+            + (f":{rest:02d}" if rest else ""))
+
+
 def plan_gives(plan: str) -> str:
     """What a plan gives, in one line: the profiles, how many cards and how
     soon."""
@@ -615,13 +628,21 @@ def buy_button(plan: str, months: int) -> str:
     return f"{_term(months)} - ${users.PRICES[(plan, months)]}"
 
 
-def invoice_text(plan: str, months: int, usd: int, test: bool = False) -> str:
-    head = f"🧾 <b>Счёт: {plan_name(plan)} на {buy_button(plan, months)}</b>"
+def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float,
+                 test: bool = False) -> str:
+    """An invoice, by its number - what support finds it by - and until
+    when it can be paid: shown again, it may have minutes left. An exchange
+    takes its withdrawal fee out of the sum sent, and what arrives short
+    buys nothing by itself: said before it is paid, not after."""
+    head = f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {buy_button(plan, months)}</b>"
     if test:
         return (f"{head}\n\n🧪 Оплата ещё не подключена - это тестовый счёт. Кнопка ниже "
                 "проводит его так, будто деньги пришли.")
-    return (f"{head}\n\nОплата криптовалютой по кнопке ниже, счёт действует час. Как только "
-            "платёж подтвердится, тариф включится сам и я напишу.")
+    return (f"{head}\n\nОплата криптовалютой по кнопке ниже, счёт действует до "
+            f"{_clock(until, MSK)}. Переведи "
+            "сумму целиком, а комиссию биржи за вывод добавь сверху: если придёт меньше, "
+            "тариф сам не включится. Как только платёж подтвердится, тариф включится и я "
+            "напишу.\n\nЧто-то пошло не так - напиши в /support и назови номер счёта.")
 
 
 def pay_button(usd: int) -> str:
@@ -639,8 +660,26 @@ def pay_soon(team: list[str]) -> str:
 
 
 def paid_notice(user: users.User) -> str:
+    """A payment settled. A pause from before a /stop the payment lifted is
+    still the user's, and said, with the button that lifts it."""
     return (f"✅ <b>Оплата получена!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
-            + ("\nДобавить профили - /settings." if user.allows.profiles > 1 else ""))
+            + ("\nДобавить профили - /settings." if user.allows.profiles > 1 else "")
+            + (f"\n\n⏸ Лента пока на паузе - включить кнопкой «{RESUME}» ниже."
+               if user.paused else ""))
+
+
+def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
+    """To whoever paid: money came on their invoice and no plan of it -
+    short of the sum (`wrong_amount`), held or returned by the provider, or
+    paid and not settled. The admins are told too (payment_trouble), and the
+    number is what support finds it by."""
+    why = {"wrong_amount": f"Пришло меньше ${usd}: скорее всего, биржа вычла из суммы свою "
+                           "комиссию за вывод.\n\n",
+           "paid": "", "paid_over": ""}.get(
+        status, "Платёжный сервис задержал платёж или вернул его.\n\n")
+    return (f"⚠️ <b>Оплата по счёту №{payment_id} пришла, но тариф сам не включился.</b>\n\n"
+            f"{why}Мы уже знаем и разберёмся. Чтобы было быстрее, напиши в /support и назови "
+            f"номер счёта - №{payment_id}.")
 
 
 def ending_notice(user: users.User) -> str:
@@ -1573,10 +1612,14 @@ def plan_set(user: users.User, changed: bool) -> str:
     return f"✅ План {who(user)}: <b>{html.escape(user.plan)}</b>{_plan_term(user)}."
 
 
-def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int) -> str:
-    """To the admins: a plan paid for."""
+def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int,
+                  late: bool = False) -> str:
+    """To the admins: a plan paid for - `late`, after its invoice ran out and
+    was closed unpaid."""
     return (f"💳 Оплата: {who(user)} ({user.id}) - {plan_name(plan)} на {months} мес., "
-            f"${usd}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}.")
+            f"${usd}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}."
+            + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан, "
+               "пользователю написано." if late else ""))
 
 
 def invoice_not_made(payment_id: int, error: str) -> str:
@@ -1584,11 +1627,33 @@ def invoice_not_made(payment_id: int, error: str) -> str:
     return f"⚠️ Heleket не выставил счёт #{payment_id}: {html.escape(error)}"
 
 
-def payment_trouble(payment_id: int, user_id: int, status: str) -> str:
-    """To the admins: money moved on an invoice, and no plan came of it."""
+def payments_unread(count: int, minutes: int, error: str) -> str:
+    """To the admins: the open invoices' statuses have not been read for a
+    while - a key or an endpoint, since nothing settles meanwhile."""
+    invoices = plural(count, "открытого счёта", "открытых счетов", "открытых счетов")
+    return (f"⚠️ Heleket уже {minutes} мин не отдаёт статус {count} {invoices}: "
+            f"{html.escape(error[:300])}\nПока так, оплаты не засчитываются - проверь "
+            "HELEKET_MERCHANT, HELEKET_KEY и кабинет Heleket. Счёт, который не прочитается "
+            "двое суток, закроется, и о нём придёт отдельное сообщение.")
+
+
+def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = False) -> str:
+    """To the admins: money moved on an invoice, and no plan came of it -
+    paid, and refused by the store when its payer is gone or the group it
+    renews is someone else's now - and whether the payer was told so
+    (payment_trouble_notice)."""
+    if status in ("paid", "paid_over"):
+        return (f"⚠️ Счёт #{payment_id} пользователя {user_id} оплачен («{html.escape(status)}»), "
+                "но тариф не выдан: этого пользователя больше нет, или группа, которую он "
+                f"продлевал, теперь чужая. Посмотри /user {user_id} и выдай тариф через /plan "
+                "(группе - /plan с id её чата) или верни оплату в кабинете Heleket."
+                + (" Пользователю написано, что тариф не включился и что писать в /support с "
+                   "номером счёта." if told else ""))
     return (f"⚠️ Счёт #{payment_id} пользователя {user_id}: статус «{html.escape(status)}» - "
             "тариф не продлён. Разберись в кабинете Heleket и, если надо, выдай тариф "
-            "через /plan.")
+            "через /plan."
+            + (" Пользователю написано, что тариф не включился и что писать в /support с "
+               "номером счёта." if told else ""))
 
 
 # --- /broadcast ----------------------------------------------------------------
@@ -1708,8 +1773,11 @@ def support_screen(handles: list[str]) -> str:
         "• нужна ниша или площадка, которой здесь нет\n"
         "• есть вопрос или идея\n\n"
         "Опиши, что случилось, и приложи скриншот - так разберёмся быстрее.\n\n"
-        "<b>Это наши единственные аккаунты.</b> Бот бесплатный: мы не просим "
-        "оплату, пароли, коды из Telegram и доступ к аккаунту. Если кто-то пишет "
+        # The bot sells plans: what tells its own invoice from a scammer's is
+        # where it comes from, not that nobody asks for money.
+        "<b>Это наши единственные аккаунты.</b> Платят только кнопкой в /tariff - бот "
+        "сам выставляет счёт. Мы никогда не просим перевести деньги в личку и не "
+        "спрашиваем пароли, коды из Telegram и доступ к аккаунту. Если кто-то пишет "
         "от нашего имени и просит такое - это мошенник, не отвечай ему."
     )
 

@@ -107,9 +107,16 @@ The tap opens an invoice (`billing.open_invoice`): a `payments` row first,
 then the provider is asked for an invoice whose order id is
 `tgparser-<row id>-<row time>`, so neither a retry nor a database started
 afresh asks for one twice; a second tap on the same plan and term within the
-invoice's hour shows the same invoice again. The screen shows what it is for
-— the plan, the term and the sum — a button to the provider's page, and one
-back to the plan's terms. A provider that refuses closes the row `failed`, tells
+invoice's hour (up to five minutes before its end) shows the same invoice
+again. The screen shows what it is for — its number (the row's id, what
+`/support` and the admins' alerts find it by), the plan, the term and the
+sum — until when it can be paid («до 14:35 МСК», the row's time plus the
+hour, in `RECAP_TZ`: shown again, it may have minutes left, and the row is
+written before the provider is asked, so it never reads later than the
+provider's end), that the whole sum has to arrive, the
+exchange's withdrawal fee on top, and to write to `/support` with the number
+if something goes wrong; a button to the provider's page, and one back to
+the plan's terms. A provider that refuses closes the row `failed`, tells
 the admins and answers the tap «Не получилось выставить счёт».
 
 **The provider** is Heleket, a crypto gateway: `POST /v1/payment` makes an
@@ -130,15 +137,45 @@ Paid (`paid`, `paid_over`) — `store.pay`, in one transaction, marks it paid,
 extends the plan, releases the held cards and queues the message that says
 so; only an open invoice is paid, so a status read twice extends nothing
 twice. The admins are told of every payment. Not paid (`fail`, `cancel`,
-`system_fail`) — closed `expired`, quietly. Money that moved with no plan
-of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), or an
+`system_fail`) — closed `expired`, quietly, and read again every ten minutes
+(`LATE_POLL`) until two days after it was made: Heleket's FAQ says an
+invoice that expires while its payment waits for the network's
+confirmations turns `paid` once they come, and its staff may mark one paid
+by hand. Paid then, it is settled as any other — the plan, the payer told —
+and the admins are told it came after the invoice expired; money that moved
+on it and bought nothing goes to them as below. Money that moved with no plan
+of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), a paid
+invoice `store.pay` refuses (its payer is gone, or the group it renews is
+someone else's since — read again, it would be refused again), or an
 invoice still open after two days — closed `failed`, and the admins told its
-number: sorting it out is theirs, with `/plan`. A status that cannot be read
-is tried again on the next pass. A payment whose invoice id never got
+number: sorting it out is theirs, with `/plan`. When money moved, whoever
+paid is told too, in the same transaction and in their language: that the
+payment came and the plan did not — less than the sum, most likely an
+exchange's fee taken out of it, or held or returned by the provider — that
+the team knows, and to write to `/support` with the invoice's number
+(`texts.payment_trouble_notice`, with a button to support); the admins'
+alert says they were told. An invoice merely never settled is the admins'
+alone: it may never have been paid. A status that cannot be read
+is tried again on the next pass; when some open invoice's read has failed in
+every pass for ten minutes (`UNREAD`) — a revoked key or a broken endpoint,
+with which nothing settles — the admins are told once, with how many failed
+and why, and told again only after a pass that read them all. An invoice
+still unread two days after it was made is closed `failed` and told by its
+number, as one never settled is: whether it was paid is for the admins to
+see in Heleket's cabinet. A payment whose invoice id never got
 written down — a restart between asking and writing — is read by its order
 id, and closed only when the provider still does not know it two days on.
 One payment or user that fails is logged and left for the next pass; the
 rest of the pass goes on.
+
+**A payer who had stopped the bot** (`/stop`, which holds every message)
+still hears of the payment, in the transaction that queues it
+(`store._hears`). Paid for their own plan, the stop is lifted, as «Готово»
+and `/start` lift it: paying asks for the feed. A pause from before the stop
+stays theirs to lift, and «Оплата получена» says so with «▶️ Включить ленту»
+above its button. Paid for a group's plan, or money that bought nothing
+(above), the stop becomes a pause instead: the notice — and a new group's
+link — reaches them, and their own cards stay off as they asked.
 
 **What a payment buys** (`users.extend`): the term is added to what is left
 of the plan running — the same plan's days as they are, another's at the

@@ -12,7 +12,7 @@ from src.tgparser.core import match, store, users
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, billing, texts
 from src.tgparser.delivery import telegram as bot
-from tests.helpers import MATCHED, Phone, nobody, patched, set_up
+from tests.helpers import MATCHED, Phone, flush, nobody, patched, set_up
 
 DAY = users.DAY
 ADMIN = 7
@@ -123,7 +123,7 @@ def test_the_provider_s_answers_settle_close_or_tell_the_admins():
         assert len(alerts) == 4 and store.user(8002).paid_until == until, "nothing twice"
 
         # A payment the store cannot settle is logged; the pass goes on.
-        def broken(*_):
+        def broken(*_, **__):
             raise RuntimeError("disk full")
 
         fresh = store.payment_open(8002, "plus", 1, 10)
@@ -133,6 +133,248 @@ def test_the_provider_s_answers_settle_close_or_tell_the_admins():
             asyncio.run(billing.check())
         assert store.payment(fresh)["status"] == "open" and store.user(8002).plan == "free", \
             "the plan still ended in the pass a payment failed in"
+
+
+def test_a_payment_confirmed_after_its_invoice_expired_still_buys_the_plan():
+    """Heleket's FAQ: an invoice that expires while its payment waits for the
+    network's confirmations turns `paid` once they come. The invoice closed
+    on `cancel` is read again for a while and settled then; one older than
+    that is left alone."""
+    alerts: list[str] = []
+    read: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    statuses = {"late": "cancel", "old": "paid"}
+
+    async def status(row) -> str:
+        read.append(row["invoice"])
+        return statuses[row["invoice"]]
+
+    with nobody(8017), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_status", status), patched(billing, "alert", told):
+        set_up(8017)
+        store.set_plan(8017, "free")
+        now = store.now()
+        late = store.payment_open(8017, "plus", 1, 10)
+        store.payment_invoice(late, "late", "https://pay.example")
+        old = store.payment_open(8017, "plus", 1, 10)
+        store.payment_invoice(old, "old", "https://pay.example")
+        store.conn().execute("UPDATE payments SET at = ?, status = 'expired' WHERE id = ?",
+                             (now - billing.GIVE_UP - 1, old))
+        store.conn().commit()
+
+        asyncio.run(billing.check(now))
+        assert store.payment(late)["status"] == "expired" and not alerts and not _said(8017), \
+            "an invoice that ran out is closed quietly"
+
+        statuses["late"] = "paid"
+        asyncio.run(billing.check(now + 3600))
+        assert store.payment(late)["status"] == "paid" and store.user(8017).plan == "plus", \
+            "paid after it expired: the plan all the same"
+        assert [t for t in _said(8017) if "Оплата получена" in t], "the payer is told"
+        assert len(alerts) == 1 and f"#{late}" in alerts[0] and "истёк" in alerts[0], \
+            "and the admins, that it came late"
+        assert "old" not in read and store.payment(old)["status"] == "expired", \
+            "read again for a while, not for ever"
+
+
+def test_money_that_bought_no_plan_is_told_to_whoever_paid_it():
+    """Paying $10 from an exchange that takes its fee out of the sum lands
+    short: the invoice is closed for the admins to sort out, and the payer
+    is told too, in their language, with the number to quote to support,
+    which the invoice's own screen shows."""
+    from src.tgparser.delivery import texts_en
+
+    async def told(text: str) -> None:
+        pass
+
+    statuses = {"short": "wrong_amount", "held": "locked"}
+
+    async def status(row) -> str:
+        return statuses[row["invoice"]]
+
+    with nobody(8018, 8019), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            patched(billing, "alert", told), patched(billing, "poke", lambda: None):
+        for who in (8018, 8019):
+            set_up(who)
+            store.set_plan(who, "free")
+        store.set_lang(8019, "en")
+        short = store.payment_open(8018, "plus", 1, 10)
+        store.payment_invoice(short, "short", "https://pay.example")
+        held = store.payment_open(8019, "plus", 1, 10)
+        store.payment_invoice(held, "held", "https://pay.example")
+        assert f"№{short}" in billing.invoice_screen(store.payment(short))[0], \
+            "the invoice says its number"
+
+        asyncio.run(billing.check())
+        asyncio.run(billing.check())
+        assert store.payment(short)["status"] == store.payment(held)["status"] == "failed"
+        assert store.user(8018).plan == store.user(8019).plan == "free"
+        (ru,) = _said(8018)
+        assert f"№{short}" in ru and "/support" in ru and "меньше $10" in ru, ru
+        (en,) = _said(8019)
+        assert en == texts_en.payment_trouble_notice(held, 10, "locked") and f"#{held}" in en
+
+
+def test_an_invoice_whose_status_cannot_be_read_is_told_and_given_up_on():
+    """A revoked key or a broken info endpoint: every read fails, and no
+    invoice of its own would say so. The admins are told once while it
+    lasts, and an invoice still unread two days on is closed and told by its
+    number, as one the provider never settled is."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        raise billing.ProviderError('/payment/info: HTTP 401: {"state":1}')
+
+    with nobody(8020), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_status", status), patched(billing, "alert", told), \
+            patched(billing, "_unread", {"since": None, "told": False}):
+        set_up(8020)
+        store.set_plan(8020, "free")
+        payment = store.payment_open(8020, "plus", 1, 10)
+        store.payment_invoice(payment, "unreadable", "https://pay.example")
+        now = store.now()
+        for minutes in (0, 1, 5, 30, 60, 600):
+            asyncio.run(billing.check(now + minutes * 60))
+        assert len(alerts) == 1 and "HTTP 401" in alerts[0], "told once, while it lasts"
+        assert store.payment(payment)["status"] == "open", "and read on meanwhile"
+
+        asyncio.run(billing.check(now + billing.GIVE_UP + 60))
+        assert store.payment(payment)["status"] == "failed", "given up on two days on"
+        assert len(alerts) == 2 and f"#{payment}" in alerts[1] and "HTTP 401" in alerts[1]
+        assert not _said(8020), "an invoice nobody can say was paid is the admins' alone"
+
+
+def test_a_payer_who_had_stopped_the_bot_hears_of_the_payment():
+    """/stop, then a payment from /settings. Paying for their own plan asks
+    for the feed, as «Готово» does: the stop is lifted and «Оплата получена»
+    comes; a pause from before the stop stays theirs to lift, one tap on the
+    notice. A Team payment asks for the group's feed, not their own: the
+    stop becomes a pause, so the notice and its link reach them and their
+    own cards stay off."""
+    from tests import test_team as team
+
+    plain, paused, owner = 8021, 8022, 8023
+    with team._team(plain, paused, owner), patched(cfg, "dry_run", False), \
+            patched(billing, "poke", lambda: None):
+        for who in (plain, paused, owner):
+            set_up(who)
+            store.set_plan(who, "free")
+            store.set_flag(who, "stopped", True)
+        store.set_flag(paused, "paused", True)
+        for who in (plain, paused):
+            store.pay(store.payment_open(who, "plus", 1, 10), billing._paid, "paid")
+        store.pay(store.payment_open(owner, "team", 1, users.PRICES[("team", 1)]),
+                  billing._paid, "paid")
+        took = {chat: (text, markup) for chat, text, markup in flush()
+                if chat in (plain, paused, owner)}
+        assert set(took) == {plain, paused, owner}, "every payer hears of it"
+        assert all("Оплата получена" in text for text, _ in took.values())
+        assert store.user(plain).gets_cards, "their own plan: the feed is back"
+
+        user = store.user(paused)
+        assert user.paused and not user.stopped and not user.gets_cards
+        (switch,) = [b for row in took[paused][1].inline_keyboard for b in row
+                     if b.text == texts.RESUME]
+        assert texts.RESUME in took[paused][0] and texts.RESUME not in took[plain][0]
+        Phone(paused).press(switch.callback_data)
+        assert store.user(paused).gets_cards, "one tap turns it on"
+
+        user = store.user(owner)
+        assert not user.stopped and user.paused and not user.gets_cards, \
+            "a group's plan bought: their own cards stay off"
+        assert texts.GROUP_ADD in [b.text for row in took[owner][1].inline_keyboard for b in row]
+
+        # Money that bought nothing is told the same way, and turns no feed on.
+        store.set_flag(plain, "stopped", True)
+        short = store.payment_open(plain, "plus", 1, 10)
+        assert store.payment_close(short, "failed", "wrong_amount", notice={"text": "short"})
+        user = store.user(plain)
+        assert user.takes_messages and not user.gets_cards
+
+
+def test_a_paid_invoice_the_store_will_not_settle_is_closed_and_told():
+    """A group's renewal paid after the group became someone else's: a
+    group's term is its owner's to buy, and store.pay refuses it. Closed and
+    told - the admins with what to do, the payer with the number - rather
+    than read every half minute for ever."""
+    from tests import test_team as team
+
+    alerts: list[str] = []
+    read: list[int] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        read.append(row["id"])
+        return "paid"
+
+    payer, other = 8024, 8025
+    with team._team(payer, other), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            patched(billing, "alert", told), patched(billing, "poke", lambda: None):
+        set_up(payer)
+        set_up(other)
+        group = store.pay(store.payment_open(other, "team", 1, users.PRICES[("team", 1)]),
+                          lambda g: {"text": "оплачено"}, "test")
+        renewal = store.payment_open(payer, "team", 1, users.PRICES[("team", 1)], group.group)
+        store.payment_invoice(renewal, "renewal", "https://pay.example")
+        for _ in range(3):
+            asyncio.run(billing.check())
+        assert read.count(renewal) == 1 and store.payment(renewal)["status"] == "failed", \
+            "closed, not read for ever"
+        assert store.group(group.group).owner == other
+        (alert,) = alerts
+        assert f"#{renewal}" in alert and "/plan" in alert and "Heleket" in alert, alert
+        assert [t for t in _said(payer) if f"№{renewal}" in t], "the payer is told"
+
+
+def test_an_invoice_shown_again_says_when_it_runs_out():
+    """A second tap within an invoice's life shows the same one again, maybe
+    with minutes left: it says until when it can be paid, not «an hour»."""
+    from datetime import datetime
+
+    from src.tgparser.core import config
+
+    async def made(row) -> tuple[str, str]:
+        return f"uuid-{row['id']}", "https://pay.example/inv"
+
+    with nobody(8026), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_create", made):
+        set_up(8026)
+        store.set_plan(8026, "free")
+        phone = Phone(8026)
+        phone.send("/tariff")
+        phone.tap(texts.plan_button("plus"))
+        phone.tap(texts.buy_button("plus", 1))
+        (row,) = _open(8026)
+        opened = row["at"] - 50 * 60
+        store.conn().execute("UPDATE payments SET at = ? WHERE id = ?", (opened, row["id"]))
+        store.conn().commit()
+        phone.tap(texts.BACK)
+        phone.tap(texts.buy_button("plus", 1))
+        assert [r["id"] for r in _open(8026)] == [row["id"]], "the same invoice"
+        end = datetime.fromtimestamp(opened + billing.LIFETIME, config.tz())
+        assert f"до {end:%H:%M}" in phone.text() and "действует час" not in phone.text(), \
+            phone.text()
+
+
+def test_support_tells_the_bot_s_own_invoice_from_a_scammer_s():
+    """The bot sells plans, so /support must not say it is free and never
+    asks for payment: it says payment is only the invoice /tariff makes, and
+    never money sent in a private message."""
+    from src.tgparser.delivery import texts_en
+
+    ru, en = texts.support_screen(["team"]), texts_en.support_screen(["team"])
+    assert "бесплатный" not in ru and "/tariff" in ru and "мошенник" in ru, ru
+    assert "is free" not in en and "/tariff" in en and "scammer" in en, en
 
 
 def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_open():
