@@ -13,9 +13,9 @@ polling loop and httpx2's request logging in `.venv`. Every setting read
 anywhere in `src/` and `scripts/` was listed and checked against
 `.env.example`.
 
-Not covered: what the self-check does on a VPS without outbound network (does
-any check reach the network?); DB growth over months and `VACUUM` (R03/R11);
-the VPS itself (disk size, journald config, distro) — not in the repo.
+Not covered: DB growth over months and `VACUUM` (R03/R11); memory growth
+(R11); the VPS itself (disk size, journald config, distro, whether the deploy
+user is root) — not in the repo.
 
 Repros live in
 `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205c/scratchpad/r08/`
@@ -36,7 +36,7 @@ Repros live in
   60 s (fake clock) with a full disk: 181 sends of ONE card -> {810001: 61, 810002: 60, 810003: 60}
   after the disk is freed, store says: {'sent': 0, 'queued': 3, 'lost': 0}
   ```
-  and 362 × `sqlite3.OperationalError: database or disk is full`, all from un-retrieved tasks.
+  and 362 × `sqlite3.OperationalError: database or disk is full`, all from un-retrieved tasks. The only alert that might arrive meanwhile is indirect: `pipeline.sink` raises out of `store.admit`, a polling source that gets it crashes, and the supervisor reports it after two crashes — while the outbox goes on.
 - **Fix:** Make the outbox stop when it cannot write: (a) keep, per process, the ids of rows sent but not recorded and never pick them again (cheap, closes the loop); (b) when the post-send write or `outbox_retry` raises, hold the whole sender (`self.hold = now + 60`), log once and alert (alerts go out through `_send`, which needs no write); (c) optionally a pre-send write (`outbox SET sending = now`) so a database that takes no writes sends nothing at all. Add a check in `tests/test_outbox.py` with `PRAGMA query_only=1` as the fault. Effort: S–M.
 - **Confidence:** reproduced
 - Note: impact is P0-class ("sent many times to many people"); rated P1 only because the trigger is an environmental fault. The orchestrator may want to raise it, since nothing on the box would catch the fault before users do.
@@ -164,7 +164,15 @@ Repros live in
 - **Fix:** `datetime.fromtimestamp(at, config.tz())`. Effort: S.
 - **Confidence:** high
 
-### R08-016 [P3] CI actions are pinned to tags; the workflows declare no token permissions
+### R08-016 [P3] The self-check reads the shell's environment: from a shell that sourced the prod `.env`, it fails good commits and sends a real, signed invoice request to Heleket
+- **Where:** `test_pipeline.py:17-24` (pops only `MODEL_*`, `*_BASE_URL`, `*_API_KEY`, `*_TIMEOUT`); README "Setup" (`set -a && . ./.env && set +a && uv run python -m src.tgparser`); `scripts/deploy.sh:43`
+- **Category:** tests / ops
+- **What:** The runner clears the provider keys but leaves every other setting the shell carries. `HELEKET_MERCHANT`/`HELEKET_KEY` turn billing live (`billing.live()`), and the UX walk then opens an invoice against `api.heleket.com` with them; `DRY_RUN`, `SOURCES` change what the checks see. A deploy by hand from a shell that ran the README's line is red on a good commit — and has made a real invoice in the production merchant account first.
+- **Evidence:** each run in a network namespace with no network (`unshare -n`), plain environment otherwise: the full self-check passes offline in 35 s; with `HELEKET_MERCHANT=m HELEKET_KEY=k` it logs `invoice #1 for 880001 not made: Cannot connect to host api.heleket.com:443 … [Temporary failure in name resolution]` (user 880001 is `tests/test_ux.py`'s ANNA) and fails `test_ux`'s `assert len(still) >= 5`; with `DRY_RUN=1` it fails `assert admin.sent[-1] == texts.BROADCAST_NOBODY`; with `SOURCES="telegram reddit hn boards mail"` a stats check fails on the order of its headings. `MAIL_*`, `WEB3CAREER_TOKEN`, `SEND_RATE`, `SUPPORT_CONTACT`, `JOURNAL_DAYS` pass and reach nothing.
+- **Fix:** In `test_pipeline.py`, drop every variable `.env.example` names (parse it) or start from a clean environment (`HELEKET_*`, `DRY_RUN`, `SOURCES`, `MAIL_*`, `*_TOKEN` at least) before setting the fakes. Effort: S.
+- **Confidence:** reproduced
+
+### R08-017 [P3] CI actions are pinned to tags; the workflows declare no token permissions
 - **Where:** `.github/workflows/test.yml` (`actions/checkout@v4`, `astral-sh/setup-uv@v6`), both workflows (no `permissions:`)
 - **Category:** security (supply chain)
 - **What:** A moved tag runs new code in CI. CI holds no secrets and `deploy.yml` uses no third-party action, so the blast radius is the repo token's default permissions.
@@ -177,7 +185,7 @@ Repros live in
 - **Fail-fast validation:** `config.validate` (chains, empty `SOURCES`, `RECAP_HOUR`, `JOURNAL_DAYS`, `RECAP_TZ`, removed settings warned not fatal), `telegram.validate` (`BOT_TOKEN`, non-empty `ADMIN_IDS`, `SEND_RATE` 1–30), `registry.load` (unknown/duplicate source, a malformed value at an adapter's import turned into a named `SystemExit`). A malformed number in core settings raises a `ValueError` traceback at import, which still stops the start (only the message is worse). The defaults are safe for production: `DRY_RUN` off, `ADMIN_IDS` required, `DB_PATH` relative to the `WorkingDirectory` the unit renders.
 - **Graceful stop:** `until_stopped` cancels every job once (a second SIGTERM from uv's forwarding is ignored), the outbox lands what is in the air for `STOP_GRACE` 10 s, and `TimeoutStopSec=30` covers it; `KillMode=control-group` and `systemctl restart`'s stop-then-start mean a restart never overlaps the old process. Covered by `test_sigterm_stops_the_bot_once_the_cards_in_the_air_landed`.
 - **The process survives its parts:** `supervise` never raises and backs off 5 s → 300 s with a crash alert after two; `pipeline.run`, `outbox_loop`, `billing.loop`, `recap_loop`, `prune_loop` all catch and continue; only `start_polling` (`bot.me()` at start) and startup can end the process.
-- **Self-check on the VPS** does not touch production: `test_pipeline.py` forces `DB_PATH=:memory:`, a fake token and empty provider keys before any import; `deploy.sh` does not source `.env`; the checks that need a file use `tempfile` directories; Heleket and mail are faked by the checks.
+- **Self-check on the VPS** does not touch production when run by the Actions deploy: `test_pipeline.py` forces `DB_PATH=:memory:`, a fake token and empty provider keys before any import; `deploy.sh` does not source `.env`; the checks that need a file use `tempfile` directories; the whole run passes with no network at all (`unshare -n`, 35 s), so a VPS with a flaky uplink does not fail deploys. (A shell that sourced `.env` is the exception: R08-016.)
 - **Secrets in logs:** `logs.py` keeps tokens and letters out by rule; the web3.career token is scrubbed from every exception and redirect (`boards/feeds.scrub`); `/status` names secrets without values; log lines about users carry ids, not names. (One caveat for R02: httpx2 logs every model request's full URL at INFO — harmless unless a provider's `BASE_URL` carries a key in its query, which `Provider.shown_url` anticipates for `/status` but the library log does not.)
 - **Deploy workflow:** the runner's key is pinned by `command=…,restrict` to `deploy.sh`, `VPS_KNOWN_HOSTS` pins the host key, no third-party action touches secrets, `concurrency: deploy` without cancel-in-progress never cuts a deploy halfway.
 - **Time zones:** day buckets, the recap clock and cards use `config.tz()` (`RECAP_TZ`, default Europe/Moscow, no DST); the VPS's own zone matters only for the three displays in R08-015.

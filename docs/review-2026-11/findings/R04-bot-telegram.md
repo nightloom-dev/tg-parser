@@ -77,6 +77,59 @@ Scope covered: (in progress) `delivery/telegram.py`, `delivery/outbox.py`,
   a second. Effort: S.
 - **Confidence:** reproduced
 
+### R04-003 [P3] A group admin's two quick taps on the group's settings: the first is lost
+- **Where:** `src/tgparser/delivery/account.py:997-1031` (`_on_group_tap`)
+- **Category:** correctness
+- **What:** `_on_group_tap` reads the group (`store.group(group_id)`), then
+  awaits `may_edit` — a `getChatMember` round trip for anyone but the owner —
+  and only then `apply`s the tap to the group *as read before the await*.
+  `apply` saves the whole profile (`store.save_settings`), so of two taps
+  whose awaits overlap, the second overwrites the first. The person's own
+  `on_tap` has no await before `apply` ("No await in here") and is safe; the
+  owner's path returns from `may_edit` without suspending and is safe too.
+- **Scenario:** a team lead who is an admin (not the payer) ticks two
+  sub-niches of the group's profile in quick succession → only the last one
+  is kept; the redrawn screen shows one tick, and they tap again. The same
+  for any pair of filter taps.
+- **Evidence:** repro `r04/group_race.py` (getChatMember answered in 0.2 s,
+  two `u:g1.3:sub:design:<sub>:1` taps fed at once):
+  ```
+  group 1 profile 3 subs before: {'design': '*'}
+  taps: ['u:g1.3:sub:design:uiux:1', 'u:g1.3:sub:design:brand:1']
+  subs after two taps: {'design': ['brand']} (both were tapped on)
+  ```
+- **Fix:** re-read the group after `may_edit` returns (`group = store.group(group_id)`
+  just before `apply`), keeping `apply` free of awaits. Effort: S.
+- **Confidence:** reproduced
+
+### R04-004 [P3] Two taps on a plan's term while the provider is slow open two invoices, and the tap is answered only after the provider
+- **Where:** `src/tgparser/delivery/billing.py:180-207` (`open_invoice`), `:333-352` (`on_buy`, `on_team`)
+- **Category:** ux
+- **What:** the "a second tap shows the same one again" guard
+  (`store.payment_waiting`) only finds an invoice whose provider id is written
+  (`invoice IS NOT NULL`), which happens after `await _create(row)`. Two taps
+  whose `_create` overlap each open a payment row and a Heleket invoice. And
+  the tap is answered (`answer_tap`) only after Heleket answers (up to the
+  30 s timeout), so the button spins meanwhile — which is what invites the
+  second tap; past Telegram's callback window the answer is refused as "query
+  is too old" (caught and logged).
+- **Scenario:** Heleket takes a few seconds; the user taps «1 месяц» twice →
+  two open invoices for the same plan, two provider calls every 30 s until
+  each is paid or cancelled; the screen shows whichever edit landed last. No
+  money is lost (a second payment extends the plan), but it is a confusing
+  first payment.
+- **Evidence:** repro `r04/double_buy.py` (provider patched to answer in 1 s,
+  two callback updates fed at once):
+  ```
+  button: pay:buy:plus:1
+  provider asked for 2 invoice(s); open payments: [{'id': 1, ..., 'status': 'open', 'invoice': 'uuid-1'},
+   {'id': 2, ..., 'status': 'open', 'invoice': 'uuid-2'}]
+  ```
+- **Fix:** answer the tap first (`answer_tap(q)` before `open_invoice`), and
+  let `payment_waiting` find an open row with no invoice yet (made in the last
+  minute) and show «счёт готовится» instead of asking again. Effort: S.
+- **Confidence:** reproduced
+
 ## Checked and found sound
 
 ## Questions for the owner
