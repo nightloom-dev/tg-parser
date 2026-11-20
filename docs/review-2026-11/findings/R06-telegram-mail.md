@@ -1,9 +1,17 @@
 # R06 — Sources: Telegram over MTProto, and the mailbox
 
-Scope covered: (in progress) `sources/mail/adapter.py`, `sources/mail/linkedin.py`,
-`sources/mail/store.py`, `sources/telegram/adapter.py`, `sources/telegram/store.py`,
-`scripts/login.py`, `scripts/mailprobe.py`, `scripts/capture.py`, `docs/sources.md`,
-`docs/mail.md`. Not covered: (filled in at the end).
+Scope covered: read in full — `sources/telegram/adapter.py`, `sources/telegram/store.py`,
+`scripts/login.py`, `sources/mail/adapter.py`, `sources/mail/linkedin.py`,
+`sources/mail/store.py`, `scripts/mailprobe.py`, `scripts/capture.py`, `docs/sources.md`,
+`docs/mail.md`; the parts of `core/registry.py` (supervise, alerts), `core/logs.py`,
+`scripts/replay.py` (dump), `scripts/dump_all.py` (session guard, mail part),
+`deploy/tgparser.service.in`, `delivery/telegram.py` (`/add`, `_open_link`) that my
+scope touches; Telethon 1.44's `start()`, `get_me()`, update loop and message box.
+Tests grepped, not read whole: `tests/test_telegram_source.py`, `tests/test_mail.py`,
+`tests/test_linkedin.py`. Not covered: `docs/linkedin-alerts-plan.md` beyond its
+header table; live behaviour of Gmail (whether it echoes a quoted envelope sender,
+whether a forged forum letter lands in INBOX rather than spam) and of Telegram
+(AUTH_KEY_DUPLICATED, flood thresholds) — nothing was sent to either.
 
 Repro scripts are in the reviewer's scratch directory
 `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205c/scratchpad/r06/`
@@ -192,6 +200,29 @@ Repro scripts are in the reviewer's scratch directory
 
 ## Checked and found sound
 
+- **The mailbox is read-only.** Grepped the adapter, `mailprobe.py` and `dump_all.py` for `STORE`, `EXPUNGE`, `CLOSE`, `COPY`, `MOVE`, `APPEND`, flag changes and `.select(`: the only commands sent are `LOGIN`, `EXAMINE` (`select(..., readonly=True)`, which imaplib sends as `EXAMINE`), `UID SEARCH`, `UID FETCH (BODY.PEEK[])`, `NOOP` and `LOGOUT`. `_close` and both scripts log out and never `CLOSE`. A test asserts the read-only open.
+- **The mail cursor never walks past a letter:** it moves per letter after `_handle`; a refused `FETCH` stops the cycle and is bounded by `MAIL_RETRIES`; `UIDVALIDITY` is read from the `EXAMINE` response and a missing one fails instead of re-baselining; an empty inbox baselines at 0 so the first letter is delivered; the `n:*` range quirk is filtered.
+- **Topic and role claims are written after the sink**, `unseen` before it, so a failing sink loses nothing and a second read finds the sink's own claim (`dupe`), as documented.
+- **Charsets, quoted-printable, RFC 2047 subjects, HTML-only and attachment letters** parse: `_get` and `body_text` catch `LookupError`/`UnicodeError` and salvage bytes; `get_body` skips attachments; an unparsable letter is `unparsable`, not a crash. (Their cost is R06-003 and R06-008.)
+- **LinkedIn trust, apart from R06-011:** only the top `Authentication-Results`, only when its authserv-id is `mx.google.com` (which Gmail prepends, so a sender's own copy sits below it); comments dropped; the signer must be `linkedin.com` or end in `.linkedin.com` (`linkedin.com.evil.com` and `evillinkedin.com` fail); an unsigned letter queues nothing and its alert id is not believed; card links are rebuilt from the job id, so a letter's tracked or tokenised links never reach a card, the journal or the models; the footer with the owner's name is cut before parsing; the `Manage alerts:` login link is dropped. A DKIM-replayed genuine alert can only bring real LinkedIn jobs with `linkedin.com` links.
+- **The Telegram session never reaches a log, an alert or `/status`:** it is read from the environment only, passed to `StringSession`, never printed (outside `scripts/login.py`, run locally, whose whole output it is); supervisor alerts carry `type: message` of Telethon errors, which name the request, not the key; `logs.py` keeps only the first line of a message. `validate()` refuses to start without it.
+- **Telegram restarts and catch-up:** the client is disconnected however `run` ends; on each start `_backlog` reads every live chat from its cursor page by page before taking its updates; poll chats catch up 100 a round; the cursor moves past media and service messages (`raw_text` is `None` for them, handled); `access_hash` is stored, so peers resolve after a restart, and an unresolvable one is skipped, not fatal; `FloodWaitError` ≤ 120 s is slept by Telethon, longer ones per chat; a `TaskGroup` cancels all loops when one fails; a disconnect raises so the supervisor restarts cleanly; `SOURCES=telegram,telegram` is refused; `dump_all.py` refuses to share the bot's session.
+- **Albums and captions:** a caption is `raw_text` of its message; the album's other pictures are journalled as `no_text` with the album id, so a captionless brief is countable.
+- **`/add` and `/remove` are admin-only** (`_admin_only`), paced 5 s apart in a list, answer while the reader is offline, and `/remove` works locally for a chat that can no longer be resolved; only membership-requiring chats are joined (but see R06-009, R06-014).
+- **The rest of the process survives a Telegram failure:** each source runs under `registry.supervise`; a dead Telegram account takes down its adapter only (but see R06-005 for what the alert says).
+
 ## Questions for the owner
 
+- **Who knows the mailbox address?** R06-001 and R06-003 need it; if it was ever used to write to anyone, or the forum staff can see it, treat R06-001 as a launch blocker. A fresh address used only for the subscriptions buys time, not safety.
+- **Is the reader a dedicated account and number, or the owner's personal Telegram?** A ban (R06-004/R06-005) then costs the owner their own account, not only the feed. Is there a spare session or a second account ready to switch to?
+- **How much RAM does the VPS have?** It decides whether R06-008 is an OOM loop or only a spike.
+- **Should edits and deletions follow a card (R06-012)?** Product call.
+- **What does a real n8n/Make forum letter's `Authentication-Results` say** (`scripts/mailprobe.py 5 --all`)? The `d=` there is what R06-001's fix pins per forum.
+
 ## Noticed outside my scope
+
+- R08: no single-instance lock in `__main__`, and `docs/operations.md:49` suggests `SERVICE=` for a second instance, whose rendered unit reads the same `.env` (same `BOT_TOKEN`, `DB_PATH`, `TG_SESSION`) — see R06-006.
+- R05: every letter that passes the forum headers is a stage-1 call, up to `MAIL_BATCH`=50 a minute; there is no per-feed rate cap on what a source may queue, so a hostile mailbox is a provider bill (R06-001).
+- R10: `tests/helpers.letter` builds forum letters with no `Authentication-Results` and the tests expect `ok`, so the suite encodes R06-001; fixing it means a Gmail header in the helper. No test covers a slow or huge letter, a chat failing every poll, or a handler exception in `_on_new`.
+- R02: the card's «Открыть пост» accepts any `http(s)` URL a source hands over (`delivery/telegram.py:_open_link`); a host allow-list per source family would have limited R06-001 to text.
+- R12: `replay.py dump` captures carry chat users' handles and messages (R06-016).

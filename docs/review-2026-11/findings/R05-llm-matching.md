@@ -114,8 +114,8 @@ misspells an enumerated value, real recall/precision) — needs a key and
   | | calls/day | tokens/call (in + out) | on the reserve (gpt-4o-mini / gpt-4o list prices) |
   |---|---|---|---|
   | stage 1 | ~2 000 (≈ 1.2 posts/call) | ~650 prompt + ~300 posts + ~10 | ~2 M tok ≈ $0.3/day |
-  | stage 2 | ~600 | ~2 300 prompt + 300–1 200 post + 0–3 000 context + ~400 out | ≈ $0.015–0.02/call ≈ $9–12/day ≈ $300/month |
-  The money is in stage 2 on the paid reserve; stage 1's problem is request count: OpenRouter's `:free` models allow 50 requests a day (1 000 with ≥ $10 credit) and NIM about 40 a minute, so at one request per post the free links of `MODEL_CHEAP` are exhausted by mid-morning and the reserve carries the rest (alerted after 30 min, `LLM_FALLBACK_ALERT_AFTER`). Expensive paths on top: R05-009 (≈ 90 calls for a post that never gets a niche), a stage-1 batch that cannot be read three times going to stage 2 whole (`classify`), the 6 untruncated context messages (R05-012), and thinking models' hidden tokens when a paid reasoning model is in a chain.
+  | stage 2 | ~600 | ~2 300 prompt + 300–1 200 post + 0–3 000 context + ~400 out | ≈ $0.012–0.02/call ≈ $7–12/day ≈ $200–350/month |
+  (Prompt sizes measured: `CLASSIFY_PROMPT` 2 514 characters, `PARSE_PROMPT` 9 372, `scratchpad/r05/sizes.py`; tokens at ~4 characters each for English, ~3 for Russian.) The money is in stage 2 on the paid reserve; stage 1's problem is request count: OpenRouter's `:free` models allow about 50 requests a day (1 000 with ≥ $10 of credit) and NIM about 40 a minute, per their published limits (check with `llmprobe.py --burst`), so at one request per post the free links of `MODEL_CHEAP` are exhausted by mid-morning and the reserve carries the rest (alerted after 30 min, `LLM_FALLBACK_ALERT_AFTER`). Expensive paths on top: R05-009 (≈ 90 calls for a post that never gets a niche), a stage-1 batch that cannot be read three times going to stage 2 whole (`classify`), the 6 untruncated context messages (R05-012), and thinking models' hidden tokens when a paid reasoning model is in a chain.
 - **Fix:** close a batch on size or on `CLASSIFY_WAIT` measured from the *last* arrival with a cap (e.g. wait up to 60 s for 20), which costs at most a minute of latency; or `CLASSIFY_WAIT=60` in production. Measure: `/stats` already counts `llm:<model>` requests and `cheap` posts — their ratio is the real batch size. Effort: S.
 - **Confidence:** reproduced (batching); the cost figures are estimates.
 
@@ -190,6 +190,21 @@ misspells an enumerated value, real recall/precision) — needs a key and
 - **Confidence:** high.
 - **Decision:** "A post whose sub-niche cannot be told goes to every user of its niche" — the decision is about posts that cannot be told; these can.
 
+### R05-017 [P3] A one-word quote of the work under eight letters makes a real order doubtful, and it reaches nobody
+- **Where:** `core/llm.py:284` (`tier`: `if len(quote) < 8: return "b"`)
+- **Category:** correctness
+- **What:** the prompt defines `evidence` as the thing to build or the tool to use — «логотип», «лендинг», «парсер», «монтаж», "Reels", "Figma", "n8n" all qualify — and sets no minimum length, but the code sends any quote under eight characters to tier B, while "WordPress" (nine) is tier A. A short order («Нужен логотип, 5к») whose model quotes the one word is held back from every user.
+- **Evidence:** `scratchpad/r05/shortquote.py`: `'логотип' -> b`, `'лендинг' -> b`, `'n8n' -> b`, `'Figma' -> b`, `'WordPress' -> a`, `'логотип для пекарни' -> a`.
+- **Fix:** ask for "a fragment of two words or more where the post has one" in the prompt, and in `tier` accept a shorter quote when it is a whole word of the post that is not a role name (or lower the bar to five letters). Effort: S.
+- **Confidence:** reproduced (code path); how often a model quotes one word is not measured — `eval.py`'s `tier b` count would show it.
+
+### R05-018 [P3] Stage 1's list of niches is hand-written, so a niche added to the catalog is turned away before stage 2 sees it
+- **Where:** `core/llm.py` `CLASSIFY_PROMPT` (the "The niches:" paragraph and "Everything else is no"); `core/niches.py` module docstring ("Nothing else has to know: the prompt, the validation and the bot read it from here")
+- **Category:** maintainability / correctness
+- **What:** only `PARSE_PROMPT` is built from the catalog (`niches.prompt_lines()`); stage 1 names development, design and video in prose and says no to everything else. Today the two agree (checked line by line), but the catalog's own docstring promises that appending a `Niche` is all it takes — done that way, every post of the new niche gets a stage-1 "no" (final, journalled as `stage1`) and the niche stays empty with no error anywhere.
+- **Fix:** build stage 1's niche paragraph from `CATALOG` (labels and hints), or assert in `tests/test_niches.py` that every niche's key words appear in `CLASSIFY_PROMPT`; fix the docstring meanwhile. Effort: S.
+- **Confidence:** high.
+
 ## Checked and found sound
 - **Matching (`match.why_not`/`fits`)**: 200 000 random settings × payloads checked against an independent reading of the filter table in `pipeline.md` and `users.py` — 0 differences (`scratchpad/r05/matchprop.py`). Section, niche/sub-niche (`*`, `[]` = can't tell), budget and salary floors with `show_no_*`, work format (vacancies only), country, currency, places (incl. a repost's places, `read` empty vs a user who keeps none of the host's places) behave as documented. A user with nothing picked gets nothing (`section`); not set up, paused, stopped, banned, unreachable, a group off the Team plan → nothing; tier B, `hidden` and `niches: {}` reach nobody; odd payload shapes (`niches` as a string, `budget_usd` as a string/bool, `country` as a list, `section` as a list) never raise.
 - **Stage-1 answer parsing**: ids are a set, so reordering, duplicates and out-of-range or negative ids cannot shift one post's verdict onto another; a single non-integer id rejects the whole answer and it is retried; `true`/`false` ids are refused; a missing `ids` key is retried, not read as "none".
@@ -208,4 +223,5 @@ misspells an enumerated value, real recall/precision) — needs a key and
 
 ## Noticed outside my scope
 - R02: `pipeline._handle` lets the model's `client` field override the post's real author on the card (`payload["client"] = payload.get("client") or post.author`); an injected handle is shown as the client.
+- R12: every post, including those from closed Telegram chats the account is a member of, is sent to whichever provider the chain picks — free NIM/OpenRouter models whose upstream providers may log or train on prompts. Worth a line in the privacy policy, or keep closed chats' posts off free models.
 - R10: `tests/helpers.stage_1_answers_all` counts `"### "` in the user message, so a test post containing that string would be miscounted (test-only).
