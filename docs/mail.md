@@ -182,7 +182,7 @@ is: the role is folded across letters by `mail_seen` already.
 
 | Check | Verdict when it fails |
 |---|---|
-| top `Authentication-Results` is Gmail's (`mx.google.com`) and has `dkim=pass` for `linkedin.com` or a subdomain — without it a forged `From` would become an order | `li_unsigned`: nothing queued, its alert id not believed |
+| top `Authentication-Results` is Gmail's (`mx.google.com`) and has `dkim=pass` for `linkedin.com` or a subdomain — without it a forged `From` would become an order. The header is parsed, not searched: Gmail copies the envelope sender into it, so comments and quoted strings are set aside, a header that does not balance is not believed, and only the `dkim` results Gmail writes first are read (`sources/mail/auth.py`) | `li_unsigned`: nothing queued, its alert id not believed |
 | at least one job block in the letter | `li_empty` for a known template (the format changed — a `WARNING`), `li_template` for an unknown one |
 
 A block of anything but the three lines — a banner above the title, a new flag,

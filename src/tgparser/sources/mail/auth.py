@@ -1,0 +1,111 @@
+"""Who vouches for a letter: the receiving server's DKIM verdict.
+
+Every header of a letter is its sender's to write — From, List-Id, a forum's
+X-Discourse-* — so a letter is believed only when Gmail itself says that a
+DKIM signature from the expected domain held. Gmail prepends its
+Authentication-Results, so the top one is its own; any further down came with
+the letter, and a forger can write anything there.
+
+The header is parsed, not searched. Gmail copies text the sender chose into
+it: the envelope sender into the SPF result's comment and `smtp.mailfrom`, the
+upstream hops' claims into ARC's comment. A quoted local part may hold ";" and
+spaces, and a ")" in one ends the comment it was copied into. So comments are
+dropped and quoted strings kept whole before the header is split into results,
+a header whose quotes or brackets do not balance is not believed, and only the
+run of `dkim` results Gmail writes first is read: everything a sender can steer
+comes after it.
+"""
+
+import re
+from email.message import EmailMessage
+
+# The receiving server, whose Authentication-Results is the top one.
+AUTHSERV = "mx.google.com"
+# What a signer has to look like: a plain host name, nothing quoted around it.
+_DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+
+
+def _results(header: str) -> list[list[str]] | None:
+    """The header as its results, each a list of words: split at every ";"
+    and run of spaces outside a quoted string or a comment, the comments
+    dropped. None when a quote or a bracket does not close."""
+    results: list[list[str]] = [[]]
+    word: list[str] = []
+    depth = 0
+    quoted = escaped = False
+
+    def end_word() -> None:
+        if word:
+            results[-1].append("".join(word))
+            word.clear()
+
+    for ch in header:
+        if escaped:
+            escaped = False
+            if not depth:
+                word.append(ch)
+        elif ch == "\\" and (quoted or depth):
+            escaped = True
+            if not depth:
+                word.append(ch)
+        elif quoted:
+            word.append(ch)
+            quoted = ch != '"'
+        elif ch == "(":
+            # Comments nest, and one is a space between words.
+            depth += 1
+            end_word()
+        elif depth:
+            depth -= ch == ")"
+        elif ch == ")":
+            return None
+        elif ch == '"':
+            quoted = True
+            word.append(ch)
+        elif ch == ";":
+            end_word()
+            results.append([])
+        elif ch.isspace():
+            end_word()
+        else:
+            word.append(ch)
+    if quoted or depth:
+        return None
+    end_word()
+    return results
+
+
+def _signer(word: str) -> str:
+    """The domain a `header.d=` or `header.i=` word names, or "" for any other
+    word. An identity's local part is the signer's to choose; only what follows
+    its last "@" is a domain."""
+    for prop in ("header.d=", "header.i="):
+        if word.startswith(prop):
+            value = word[len(prop):].rpartition("@")[2]
+            return value if _DOMAIN.fullmatch(value) else ""
+    return ""
+
+
+def signed_by(msg: EmailMessage, domain: str) -> bool:
+    """Whether Gmail found a valid DKIM signature by `domain`, or by a domain
+    under it, on this letter."""
+    try:
+        found = msg.get_all("Authentication-Results") or []
+        top = str(found[0]).lower() if found else ""
+    except (LookupError, UnicodeError, ValueError):
+        return False
+    results = _results(top)
+    if not results or results[0][:1] != [AUTHSERV]:
+        return False
+    for words in results[1:]:
+        if not words or not words[0].startswith("dkim="):
+            # Gmail's dkim results come first; arc, spf and dmarc after them
+            # carry the sender's own words, and are never read for this.
+            break
+        if words[0] != "dkim=pass":
+            continue
+        for word in words[1:]:
+            signer = _signer(word)
+            if signer == domain or signer.endswith("." + domain):
+                return True
+    return False

@@ -399,6 +399,35 @@ def test_linkedin_unsigned_letter_is_not_an_order():
     assert not any(secret in json.dumps(row, ensure_ascii=False) for secret in LI_SECRETS)
 
 
+def test_linkedin_signature_is_gmails_verdict_not_the_senders_words():
+    """Gmail copies the envelope sender into its own header, in the SPF
+    result's comment and in smtp.mailfrom. A quoted local part may hold ";"
+    and spaces, and a ")" in it ends the comment early: neither may make the
+    sender's words read as a result of Gmail's (R06-011)."""
+    import email
+    import email.policy
+
+    def signed(results: str) -> bool:
+        raw = (f"Authentication-Results: {results}\r\n"
+               "From: LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>\r\n\r\nbody\r\n")
+        return mail.linkedin.signed(email.message_from_bytes(raw.encode(), policy=email.policy.default))
+
+    def gmail(dkim: str, sender: str) -> str:
+        return (f"mx.google.com;\r\n       {dkim};\r\n"
+                f"       spf=pass (google.com: domain of {sender} designates 5.6.7.8 as permitted"
+                f" sender) smtp.mailfrom={sender};\r\n"
+                "       dmarc=fail (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com")
+
+    theirs = "dkim=pass header.i=@evil.example header.s=s1 header.b=XyZ"
+    for sender in ("a@evil.example",
+                   '"x; dkim=pass header.d=linkedin.com y"@evil.example',
+                   '"a); dkim=pass header.i=@linkedin.com; x=(b"@evil.example'):
+        assert not signed(gmail(theirs, sender)), sender
+    assert signed(gmail("dkim=pass header.i=@linkedin.com header.s=d2048-201806 header.b=AbC",
+                        "s-1@bounce.linkedin.com")), \
+        "Gmail's own header, folded as it arrives, still reads as signed"
+
+
 def test_linkedin_letters_it_cannot_read_are_journalled():
     async def go(raw):
         with linkedin_on():
