@@ -278,12 +278,20 @@ The same order shows up more than once: copied between chats, bumped the next
 morning, or — the case that used to slip through — deleted and posted again a
 few hours later. A reposted message carries a new id and a new link, so nothing
 upstream recognises it, and `DEDUP_WINDOW` used to forget it after 30 minutes.
-It is a day now, and the matching runs in three passes, cheapest first:
+It is a day now, and a week (`DEDUP_HASH_WINDOW`) for the same words posted
+again: freelance chats are bumped every morning, and a day to the minute let
+a bump a few minutes later than the day before through as a new order, the
+same card to every user each day. The hash is one indexed lookup however far
+back it looks, where the fuzzy passes scan; a standing offer reposted monthly
+is still read anew. The price: a user who set up after the first card is not
+sent it on a bump either, since a fold reaches only who the repost rule below
+adds. The matching runs in four passes, cheapest first:
 
 | Pass | Catches | Cost |
 |---|---|---|
-| `text_hash` of the message | a verbatim repost, incl. deleted-and-resent | one indexed lookup, **before** stage 2 |
+| `text_hash` of the message | a verbatim repost, incl. deleted-and-resent, unless two people of one platform posted it | one indexed lookup, **before** stage 2 |
 | stemmed word overlap | throws out everything unrelated | a set intersection per candidate |
+| client, pay, company | keeps apart two orders the retelling cannot tell apart | three comparisons per candidate |
 | `SequenceMatcher` on the parsed fields | a repost that was reworded | full ratio, only on what survived |
 
 Which orders a new one may be folded into goes by tier
@@ -320,7 +328,28 @@ of orders cost ~2 ms instead of ~150 ms.
 
 The last pass takes `DEDUP_RATIO_CLIENT` (0.6) instead of `DEDUP_RATIO` (0.72)
 when both orders name the same client: one person reposting their own task
-rewrites more of it than a copy-paste between two chats does.
+rewrites more of it than a copy-paste between two chats does. `DEDUP_RATIO`
+is for the rest: one of the two names no client, or the names may be one
+written two ways.
+
+Two orders that read alike are still two when what the retelling leaves out
+tells them apart (`dedup.apart`). Stage 2 retells every order in one shape,
+what to do and what to hand over, and the client, the pay and a vacancy's
+company are not in it: two clients asking for a logo on the same day, one for
+a coffee shop and one for a bakery, read as one repost, 0.8 to 0.9 alike, and
+the second order used to be folded into the first and reach nobody. So the
+fuzzy pass folds neither two clients whose names cannot be one (`@kate` and
+`@ivan`, where `@kate` and `t.me/kate`, `Acme` and `Acme Inc.` may be one), nor
+two sums (`budget_usd`), nor two employers. Each counts only when both orders
+name it: a repost that leaves out the budget is still the repost. A miss goes
+the safe way, a repost that names its client another way is a second card,
+never an order lost. The hash pass, before stage 2 has read any of this, keeps
+apart the same words from two authors of one platform (`Post.author_key`):
+«пишите в лс» is a different person each time. A channel's own post names no
+author, and two platforms' ids cannot be compared, so a channel's copy and the
+same post on Reddit and on a forum are still folded by the hash.
+`tests/test_dedup.py` holds both sides: the review's pairs of two clients'
+orders that were folded, and the reposts that must stay one card.
 
 A repost never re-sends a card, and reaches nobody a second time. It is
 appended to the original's link list and counted (`dupes`), where it came

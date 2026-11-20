@@ -295,9 +295,12 @@ async def _collapse(post: Post, text_hash: str) -> bool:
     elsewhere, with other context around them, may read as a clean order
     this time, and folded into a vacancy's card or a doubtful one it would
     reach the wrong people or nobody. A repost of either costs one stage-2
-    read and is folded after it, by its own tier (dedup.match)."""
+    read and is folded after it, by its own tier (dedup.match). So does the
+    same text from another author of the platform, which is another post
+    when its contact is whoever wrote it."""
     async with _publish_lock:
-        existing = store.order_by_hash(text_hash, cfg.dedup_window, FOLDS_INTO["a"])
+        existing = store.order_by_hash(text_hash, cfg.dedup_hash_window, FOLDS_INTO["a"],
+                                       post.author_key)
         links = _fold(existing, post) if existing is not None else None
     if existing is None:
         return False
@@ -341,7 +344,8 @@ async def _publish(payload: dict, post: Post, text_hash: str) -> None:
         norm = ""
     async with _publish_lock:
         tier = str(payload.get("tier") or "a")
-        found = dedup.match(norm, text_hash, payload.get("client"), FOLDS_INTO.get(tier, (tier,)))
+        found = dedup.match(norm, text_hash, payload.get("client"), FOLDS_INTO.get(tier, (tier,)),
+                            payload)
         existing = found[0] if found else None
         if found is not None:
             links = _fold(existing, post)
