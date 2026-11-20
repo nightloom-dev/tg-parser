@@ -1135,17 +1135,17 @@ def contacts(handles: list[str]) -> str:
 
 
 def support_button(handle: str) -> str:
-    return f"💬 Написать @{handle}"
+    return f"Написать @{handle}"
 
 
 def support_screen(handles: list[str]) -> str:
     """/support and «🛟 Поддержка» in the settings: who answers — people, by
     name — what to write about, and how to tell them from someone posing as
     them. The buttons under it open each one's chat."""
-    team = "\n".join(f"👤 @{html.escape(h)}" for h in handles)
+    team = "\n".join(f"@{html.escape(h)}" for h in handles)
     return (
-        "<b>🛟 Поддержка</b>\n\n"
-        "Отвечают живые люди из команды бота, не автоответчик:\n"
+        "<b>Поддержка</b>\n\n"
+        "Команда бота:\n"
         f"{team}\n\n"
         "<b>Пиши, если</b>\n"
         "• что-то не работает или карточки не приходят\n"
@@ -1153,7 +1153,7 @@ def support_screen(handles: list[str]) -> str:
         "• нужна ниша или площадка, которой здесь нет\n"
         "• есть вопрос или идея\n\n"
         "Опиши, что случилось, и приложи скриншот — так разберёмся быстрее.\n\n"
-        "🔒 <b>Это наши единственные аккаунты.</b> Бот бесплатный: мы не просим "
+        "<b>Это наши единственные аккаунты.</b> Бот бесплатный: мы не просим "
         "оплату, пароли, коды из Telegram и доступ к аккаунту. Если кто-то пишет "
         "от нашего имени и просит такое — это мошенник, не отвечай ему."
     )
