@@ -140,7 +140,9 @@ confirmations turns `paid` once they come, and its staff may mark one paid
 by hand. Paid then, it is settled as any other — the plan, the payer told —
 and the admins are told it came after the invoice expired; money that moved
 on it and bought nothing goes to them as below. Money that moved with no plan
-of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), or an
+of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), a paid
+invoice `store.pay` refuses (its payer is gone, or the group it renews is
+someone else's since — read again, it would be refused again), or an
 invoice still open after two days — closed `failed`, and the admins told its
 number: sorting it out is theirs, with `/plan`. When money moved, whoever
 paid is told too, in the same transaction and in their language: that the

@@ -1623,7 +1623,16 @@ def payments_unread(count: int, minutes: int, error: str) -> str:
 
 def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = False) -> str:
     """To the admins: money moved on an invoice, and no plan came of it -
-    and whether the payer was told so (payment_trouble_notice)."""
+    paid, and refused by the store when its payer is gone or the group it
+    renews is someone else's now - and whether the payer was told so
+    (payment_trouble_notice)."""
+    if status in ("paid", "paid_over"):
+        return (f"⚠️ Счёт #{payment_id} пользователя {user_id} оплачен («{html.escape(status)}»), "
+                "но тариф не выдан: этого пользователя больше нет, или группа, которую он "
+                f"продлевал, теперь чужая. Посмотри /user {user_id} и выдай тариф через /plan "
+                "(группе - /plan с id её чата) или верни оплату в кабинете Heleket."
+                + (" Пользователю написано, что тариф не включился и что писать в /support с "
+                   "номером счёта." if told else ""))
     return (f"⚠️ Счёт #{payment_id} пользователя {user_id}: статус «{html.escape(status)}» - "
             "тариф не продлён. Разберись в кабинете Heleket и, если надо, выдай тариф "
             "через /plan."

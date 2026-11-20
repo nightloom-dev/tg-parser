@@ -368,7 +368,11 @@ async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
                 store.payment_close(row["id"], "expired", "never made")
         return str(exc)
     if status in PAID:
-        await settle(row, status)
+        if await settle(row, status) is None:
+            # Paid, and the store would not settle it: its payer is gone, or
+            # the group it renews is someone else's now. Read again, it would
+            # be refused again, every pass for ever.
+            await _trouble(row, status)
     elif status in UNPAID:
         store.payment_close(row["id"], "expired", status)
     elif status in TROUBLE or at - row["at"] > GIVE_UP:
@@ -403,7 +407,8 @@ async def _check_late(row: sqlite3.Row) -> None:
         return
     status = await _status(row)
     if status in PAID:
-        await settle(row, status, late=True)
+        if await settle(row, status, late=True) is None:
+            await _trouble(row, status, late=True)
     elif status in TROUBLE:
         await _trouble(row, status, late=True)
 

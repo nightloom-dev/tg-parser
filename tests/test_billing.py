@@ -299,6 +299,43 @@ def test_a_payer_who_had_stopped_the_bot_hears_of_the_payment():
         assert user.takes_messages and not user.gets_cards
 
 
+def test_a_paid_invoice_the_store_will_not_settle_is_closed_and_told():
+    """A group's renewal paid after the group became someone else's: a
+    group's term is its owner's to buy, and store.pay refuses it. Closed and
+    told - the admins with what to do, the payer with the number - rather
+    than read every half minute for ever."""
+    from tests import test_team as team
+
+    alerts: list[str] = []
+    read: list[int] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        read.append(row["id"])
+        return "paid"
+
+    payer, other = 8024, 8025
+    with team._team(payer, other), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            patched(billing, "alert", told), patched(billing, "poke", lambda: None):
+        set_up(payer)
+        set_up(other)
+        group = store.pay(store.payment_open(other, "team", 1, users.PRICES[("team", 1)]),
+                          lambda g: {"text": "оплачено"}, "test")
+        renewal = store.payment_open(payer, "team", 1, users.PRICES[("team", 1)], group.group)
+        store.payment_invoice(renewal, "renewal", "https://pay.example")
+        for _ in range(3):
+            asyncio.run(billing.check())
+        assert read.count(renewal) == 1 and store.payment(renewal)["status"] == "failed", \
+            "closed, not read for ever"
+        assert store.group(group.group).owner == other
+        (alert,) = alerts
+        assert f"#{renewal}" in alert and "/plan" in alert and "Heleket" in alert, alert
+        assert [t for t in _said(payer) if f"№{renewal}" in t], "the payer is told"
+
+
 def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_open():
     alerts: list[str] = []
 
