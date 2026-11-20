@@ -55,6 +55,20 @@ restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
 deploy a second instance under another unit name, or `SKIP_PULL=1` to redeploy
 the working tree as it stands without fetching.
 
+A deploy that fails after the pull — the self-check, or a bot that did not
+stay up — rolls back before it exits non-zero: the checkout goes back to the
+commit the deploy found (`git reset --keep`, so a change made by hand on the
+box is kept, or the reset refuses and says so), the venv is synced to it
+again, the unit re-rendered from it, and the bot restarted onto it and watched
+the same way. Left on the rejected commit, the next restart of any kind — a
+crash under `Restart=always`, an OOM kill, a reboot — would start it, on a
+venv `uv sync` had already replaced under the running process. After a failed
+self-check the bot is restarted only if it was running, so one stopped by hand
+stays stopped. With `SKIP_PULL=1`, or nothing new pulled, there is no earlier
+commit to go back to, and the deploy only fails. The next push to `main`
+deploys again from the commit it went back to. To go back by hand to a commit
+of your choice: `git reset --keep <sha> && SKIP_PULL=1 ./scripts/deploy.sh`.
+
 Those three paths are rendered rather than written into the repo because each
 one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
 that is not there resolves the default relative `DB_PATH` beside a database that

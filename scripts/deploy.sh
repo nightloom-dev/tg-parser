@@ -7,6 +7,8 @@
 # It also installs the unit on a first run, so there is nothing to copy by hand.
 # Idempotent — re-running it with nothing new just restarts the service.
 # SKIP_PULL=1 redeploys the working tree as it stands, without fetching.
+# A deploy that fails after the pull puts the checkout back on the commit it
+# found, and exits non-zero saying so.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -25,6 +27,10 @@ UV="$(command -v uv || true)"
 [ -n "$UV" ] || { echo "uv is not on PATH" >&2; exit 1; }
 [ -f "$ROOT/.env" ] || { echo "no .env in $ROOT — copy .env.example and fill it in" >&2; exit 1; }
 
+# What the running bot was deployed from, as far as this checkout knows: where
+# a deploy that fails puts it back.
+BEFORE="$(git rev-parse HEAD)"
+
 # The token is typed in here, at every run, and stored nowhere. Git's own prompt
 # does that already and hides the input, so there is nothing to implement — but
 # under the Actions deploy there is no terminal to type into, and a prompt would
@@ -37,21 +43,19 @@ else
 fi
 uv sync --frozen
 
-# Never restart into a broken build. The self-check runs against DB_PATH=:memory:
-# and a fake bot token, so it touches nothing the live process owns.
-uv run python test_pipeline.py
-
 # daemon-reload is only meaningful when the unit itself changed, so the unit
 # lives in the repo and this is the one place that installs it.
 RENDERED="$(mktemp)"
 trap 'rm -f "$RENDERED"' EXIT
-sed -e "s|@WORKDIR@|$ROOT|g" -e "s|@UV@|$UV|g" -e "s|@HOME@|$HOME|g" \
-    deploy/tgparser.service.in > "$RENDERED"
-if ! cmp -s "$RENDERED" "$UNIT"; then
-    sudo install -m 644 "$RENDERED" "$UNIT"
-    sudo systemctl daemon-reload
-    echo "unit reinstalled for $ROOT"
-fi
+install_unit() {
+    sed -e "s|@WORKDIR@|$ROOT|g" -e "s|@UV@|$UV|g" -e "s|@HOME@|$HOME|g" \
+        deploy/tgparser.service.in > "$RENDERED"
+    if ! cmp -s "$RENDERED" "$UNIT"; then
+        sudo install -m 644 "$RENDERED" "$UNIT"
+        sudo systemctl daemon-reload
+        echo "unit reinstalled for $ROOT"
+    fi
+}
 
 # A bad .env or a missing key kills the process seconds after start, and
 # Restart=always would hide that behind a service that looks like it launched.
@@ -74,8 +78,48 @@ stays_up() {
     return 1
 }
 
+# A deploy that failed after the pull must not leave the rejected commit on
+# disk: the live process keeps its code in memory, but the next restart of any
+# kind (Restart=always, an OOM kill, a reboot) runs what is there, on the venv
+# uv sync replaced. So the checkout, the venv and the unit go back to the
+# commit the deploy found, and the bot is restarted onto it: always after the
+# deploy's own restart ($1 = restart), and after a failed self-check only if
+# it is running, so that a bot somebody stopped stays stopped.
+roll_back() {
+    if [ "$(git rev-parse HEAD)" = "$BEFORE" ]; then
+        echo "nothing to roll back to: the deploy found the checkout on $(git rev-parse --short HEAD)" >&2
+        return
+    fi
+    echo "rolling back to $(git rev-parse --short "$BEFORE")" >&2
+    # --keep rather than --hard: a change made by hand in the working tree is
+    # kept, and the reset refuses rather than overwrite one.
+    if ! { git reset --quiet --keep "$BEFORE" && uv sync --frozen; }; then
+        echo "the rollback failed: the checkout is on $(git rev-parse --short HEAD), and the next restart of $SERVICE runs it" >&2
+        return
+    fi
+    install_unit
+    if [ "${1:-}" = restart ] || systemctl is-active --quiet "$SERVICE"; then
+        sudo systemctl restart "$SERVICE"
+        if stays_up; then
+            echo "$SERVICE is back up on $(git rev-parse --short HEAD)" >&2
+        fi
+    fi
+}
+
+# Never restart into a broken build. The self-check runs against DB_PATH=:memory:
+# and a fake bot token, so it touches nothing the live process owns.
+if ! uv run python test_pipeline.py; then
+    echo "the self-check failed on $(git rev-parse --short HEAD): not deployed" >&2
+    roll_back
+    exit 1
+fi
+
+install_unit
 sudo systemctl restart "$SERVICE"
 sudo systemctl enable --quiet "$SERVICE"
 
-stays_up || exit 1
+if ! stays_up; then
+    roll_back restart
+    exit 1
+fi
 echo "$SERVICE up on $(git rev-parse --short HEAD)"
