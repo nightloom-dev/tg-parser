@@ -1798,10 +1798,14 @@ _FOLDABLE = (" AND json_extract(payload, '$.hidden') IS NULL"
 
 def recent_orders(window: int, limit: int = 600, tiers: tuple[str, ...] | None = None
                   ) -> list[sqlite3.Row]:
-    """Dedup candidates, newest first — the most likely match is the most recent."""
+    """Dedup candidates, newest first — the most likely match is the most recent.
+    With the facts the retelling leaves out, which tell two of them apart
+    (dedup.apart): the client, the pay in dollars and a vacancy's company."""
     side, args = _side(tiers)
     return _db.execute(
-        f"SELECT id, norm, client FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}{side}"
+        "SELECT id, norm, client, json_extract(payload, '$.budget_usd') AS pay,"
+        " json_extract(payload, '$.company') AS company"
+        f" FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}{side}"
         f"{_FOLDABLE} ORDER BY id DESC LIMIT ?",
         (now() - window, *args, limit),
     ).fetchall()
@@ -1822,13 +1826,24 @@ def owed(order_id: int, chat_id: int) -> bool:
         (order_id, chat_id)).fetchone() is not None
 
 
-def order_by_hash(text_hash: str, window: int, tiers: tuple[str, ...] | None = None
-                  ) -> int | None:
+def order_by_hash(text_hash: str, window: int, tiers: tuple[str, ...] | None = None,
+                  author: str | None = None) -> int | None:
     """The order this exact message already produced, if it is still in window
-    and its author is not blocked."""
+    and its author is not blocked.
+
+    Not one by another `author` (Post.author_key) of the same platform: the
+    same words from two people are two posts when the contact is whoever
+    wrote them («пишите в лс»). An order whose author is not known, or is
+    of another platform, whose ids say nothing of this one's, still is."""
     if not text_hash:
         return None
     side, args = _side(tiers)
+    if author:
+        platform = author.split(":", 1)[0] + ":"
+        side += (" AND (json_extract(payload, '$.author.key') IS NULL"
+                 " OR json_extract(payload, '$.author.key') = ?"
+                 " OR substr(json_extract(payload, '$.author.key'), 1, ?) <> ?)")
+        args = (*args, author, len(platform), platform)
     row = _db.execute(
         f"SELECT id FROM orders WHERE text_hash=? AND created_at > ? AND {_NOT_BLOCKED}{side}"
         f"{_FOLDABLE} ORDER BY id DESC LIMIT 1",
