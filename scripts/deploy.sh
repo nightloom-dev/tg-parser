@@ -41,7 +41,6 @@ else
     if [ -t 0 ]; then export GIT_TERMINAL_PROMPT=1; else export GIT_TERMINAL_PROMPT=0; fi
     git pull --ff-only
 fi
-uv sync --frozen
 
 # daemon-reload is only meaningful when the unit itself changed, so the unit
 # lives in the repo and this is the one place that installs it.
@@ -94,7 +93,7 @@ roll_back() {
     # --keep rather than --hard: a change made by hand in the working tree is
     # kept, and the reset refuses rather than overwrite one.
     if ! { git reset --quiet --keep "$BEFORE" && uv sync --frozen; }; then
-        echo "the rollback failed: the checkout is on $(git rev-parse --short HEAD), and the next restart of $SERVICE runs it" >&2
+        echo "the rollback did not finish: the next restart of $SERVICE runs the checkout on $(git rev-parse --short HEAD), on a venv that may not match it" >&2
         return
     fi
     install_unit
@@ -105,6 +104,14 @@ roll_back() {
         fi
     fi
 }
+
+# An install that fails half-way (the network, the disk) leaves a venv that is
+# neither commit's, under the new one; it goes back the same way.
+if ! uv sync --frozen; then
+    echo "uv sync failed on $(git rev-parse --short HEAD): not deployed" >&2
+    roll_back
+    exit 1
+fi
 
 # Never restart into a broken build. The self-check runs against DB_PATH=:memory:
 # and a fake bot token, so it touches nothing the live process owns. It runs,

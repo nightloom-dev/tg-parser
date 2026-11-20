@@ -55,8 +55,8 @@ restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
 deploy a second instance under another unit name, or `SKIP_PULL=1` to redeploy
 the working tree as it stands without fetching.
 
-A deploy that fails after the pull — the self-check, or a bot that did not
-stay up — rolls back before it exits non-zero: the checkout goes back to the
+A deploy that fails after the pull — `uv sync`, the self-check, or a bot that
+did not stay up — rolls back before it exits non-zero: the checkout goes back to the
 commit the deploy found (`git reset --keep`, so a change made by hand on the
 box is kept, or the reset refuses and says so), the venv is synced to it
 again, the unit re-rendered from it, and the bot restarted onto it and watched
