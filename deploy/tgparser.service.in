@@ -8,7 +8,10 @@ After=network-online.target
 [Service]
 WorkingDirectory=@WORKDIR@
 EnvironmentFile=@WORKDIR@/.env
-ExecStart=@UV@ run python -m src.tgparser
+# What scripts/deploy.sh synced and tested, as it is: a plain `uv run` checks the
+# lock at every start and re-resolves it from PyPI, as root, when it disagrees
+# with pyproject.toml, and a start without the network then fails.
+ExecStart=@UV@ run --frozen --no-sync python -m src.tgparser
 # uv wants a home for its cache, and a system unit inherits none.
 Environment=HOME=@HOME@
 Restart=always

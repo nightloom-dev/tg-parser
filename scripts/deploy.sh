@@ -107,8 +107,11 @@ roll_back() {
 }
 
 # Never restart into a broken build. The self-check runs against DB_PATH=:memory:
-# and a fake bot token, so it touches nothing the live process owns.
-if ! uv run python test_pipeline.py; then
+# and a fake bot token, so it touches nothing the live process owns. It runs,
+# as the unit does, on exactly what uv sync installed: a plain `uv run` would
+# re-resolve a lock that disagrees with pyproject.toml, test that set instead,
+# and rewrite uv.lock in the checkout, which the next pull then refuses.
+if ! uv run --frozen --no-sync python test_pipeline.py; then
     echo "the self-check failed on $(git rev-parse --short HEAD): not deployed" >&2
     roll_back
     exit 1

@@ -69,6 +69,16 @@ commit to go back to, and the deploy only fails. The next push to `main`
 deploys again from the commit it went back to. To go back by hand to a commit
 of your choice: `git reset --keep <sha> && SKIP_PULL=1 ./scripts/deploy.sh`.
 
+The deploy is the one step that installs packages, from the lock as committed
+(`uv sync --frozen`); the self-check and the unit run on that install as it
+is (`uv run --frozen --no-sync`). A plain `uv run` checks the lock against
+`pyproject.toml` and, when they disagree, re-resolves it from PyPI — at every
+start of the service, as root, and a start without the network then fails —
+and rewrites `uv.lock` in the checkout, which the next `git pull --ff-only`
+refuses. Run anything by hand on the box with `--frozen` for the same reason.
+CI installs with `uv sync --locked`, so a `pyproject.toml` changed without
+`uv lock` is a red run before it reaches `main`.
+
 Those three paths are rendered rather than written into the repo because each
 one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
 that is not there resolves the default relative `DB_PATH` beside a database that
