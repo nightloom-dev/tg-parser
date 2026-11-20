@@ -247,18 +247,31 @@ SELF_PROMO = re.compile(r"\[for hire\]|\[offer\]|\bfor hire\b|\bhire me\b", re.I
 _TAGS = re.compile(r"^(?:\s*\[[^\]]*\])+")
 # Where the forum's own signature starts. Everything below it is the same three
 # lines on every letter, and they are the same noise to a model as to a person.
+# A post and a letter are untrusted text, so every pattern that cleans one is
+# linear in it, here and below: `[ \t]*` and not `\s*` after `^`, which ran on
+# through every blank line below each line start, quadratic in a run of them.
 _FOOTER = (
-    re.compile(r"^\s*\[?Visit Topic\]?", re.MULTILINE | re.IGNORECASE),
-    re.compile(r"^\s*To respond,? reply to this email", re.MULTILINE | re.IGNORECASE),
-    re.compile(r"^\s*To unsubscribe from these emails", re.MULTILINE | re.IGNORECASE),
-    re.compile(r"^\s*Previous Replies\s*$", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^[ \t]*\[?Visit Topic\]?", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^[ \t]*To respond,? reply to this email", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^[ \t]*To unsubscribe from these emails", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^[ \t]*Previous Replies[ \t]*$", re.MULTILINE | re.IGNORECASE),
 )
-_TRAILING_RULE = re.compile(r"(?:\n\s*-{3,}[ \t]*)+\Z")
 # Only for the HTML fallback in body_text: Discourse mail is plain enough that
-# dropping the tags leaves readable text.
-_SCRIPTS = re.compile(r"<(script|style)\b.*?</\1>", re.IGNORECASE | re.DOTALL)
-_TAGS_HTML = re.compile(r"<[^>]+>")
+# dropping the tags leaves readable text. A script or a style is found by its
+# opening and then its end, as boards/feeds.py does, not by
+# `<(script|style)\b.*?</\1>`, which rescanned the rest of the text from every
+# one left open; and a tag is `[^<>]`, so a bare "<" ends at the next one
+# instead of scanning to the end of the text.
+_CODE = re.compile(r"<(script|style)\b", re.IGNORECASE)
+_CODE_END = {"script": re.compile(r"</script\s*>", re.IGNORECASE),
+             "style": re.compile(r"</style\s*>", re.IGNORECASE)}
+_TAGS_HTML = re.compile(r"<[^<>]*>")
 _URL = re.compile(r"https?://[^\s<>\]]+")
+# The most of a letter's text that is read, in characters. A forum post is a
+# few KB and a LinkedIn digest about ten, and the stages read the first few
+# thousand characters of a post; past this it is no post, and every step that
+# cleans it costs in proportion to it.
+BODY_MAX = 64 * 1024
 
 
 # --- reading one letter ------------------------------------------------------
@@ -341,21 +354,54 @@ def body_text(msg: EmailMessage) -> str:
     except (LookupError, UnicodeError, KeyError):
         # Unknown or mislabelled charset: take the bytes and salvage what decodes.
         text = (part.get_payload(decode=True) or b"").decode("utf-8", errors="replace")
+    if len(text) > BODY_MAX:
+        log.warning("letter text of %d characters, only the first %d read", len(text), BODY_MAX)
+        text = text[:BODY_MAX]
     if part.get_content_type() == "text/html":
         log.warning("no text/plain part, falling back to the HTML one")
-        text = html.unescape(_TAGS_HTML.sub(" ", _SCRIPTS.sub(" ", text)))
-        text = re.sub(r"[ \t]*\n\s*\n\s*", "\n\n", text)
+        text = html.unescape(_TAGS_HTML.sub(" ", _drop_code(text)))
+        # A paragraph a line and a blank line between, out of whatever the
+        # markup's breaks left. By the line: a pattern that starts with a run
+        # of spaces is tried from each of them, quadratic in a long one.
+        lines = [line.strip() for line in text.split("\n")]
+        text = "\n".join(line for at, line in enumerate(lines) if line or (at and lines[at - 1]))
     return text
 
 
+def _drop_code(markup: str) -> str:
+    """The markup without its scripts and styles."""
+    out, pos = [], 0
+    while opened := _CODE.search(markup, pos):
+        out.append(markup[pos:opened.start()])
+        closed = _CODE_END[opened.group(1).lower()].search(markup, opened.end())
+        if closed is None:
+            # Never closed: the rest of it is the script.
+            return " ".join(out)
+        pos = closed.end()
+    out.append(markup[pos:])
+    return " ".join(out)
+
+
+def _is_rule(line: str) -> bool:
+    line = line.strip()
+    return len(line) >= 3 and not line.strip("-")
+
+
 def strip_footer(text: str) -> str:
-    """Drop the forum's signature block, which is identical on every letter."""
+    """Drop the forum's signature block, which is identical on every letter,
+    and the rules of dashes left above it."""
     cut = len(text)
     for mark in _FOOTER:
         if m := mark.search(text):
             cut = min(cut, m.start())
-    body = text[:cut].rstrip()
-    return _TRAILING_RULE.sub("", body).rstrip()
+    # By the line, not `(?:\n\s*-{3,})+\Z`: that was tried again from every
+    # line of a long run of rules that did not end the text.
+    lines = text[:cut].rstrip().split("\n")
+    while len(lines) > 1 and _is_rule(lines[-1]):
+        lines.pop()
+        while len(lines) > 1 and not lines[-1].strip():
+            lines.pop()
+    return "\n".join(lines).rstrip()
 
 
 def paid_text(subject: str, msg: EmailMessage) -> str:
@@ -438,6 +484,13 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
             # Not read, and not a stranger either: counted apart, or a day of
             # alerts would pass for new mail from somewhere nobody watches.
             return "li_off", None, []
+        if not linkedin.signed(msg):
+            # Before the body is read: a From is anyone's to write, and the
+            # body is where a hostile letter spends the time. Its alert id and
+            # its numbers are not believed either, so it counts under SOURCE.
+            log.warning("LinkedIn letter (%s) without LinkedIn's signature, not read",
+                        _get(msg, "X-LinkedIn-Template"))
+            return "li_unsigned", linkedin.Alert(""), []
         verdict, alert, jobs = linkedin.parse(msg, body_text(msg))
         if verdict != "ok":
             return verdict, alert, []
@@ -688,7 +741,9 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
     global _last_letter, _last_lag
     _last_letter = time.time()
     store.bump_platform(NAME, "letters")
-    verdict, feed, posts = examine(raw)
+    # In a thread: however long one letter takes to read, the bot, the outbox
+    # and every other source go on meanwhile. examine() touches no database.
+    verdict, feed, posts = await asyncio.to_thread(examine, raw)
     if feed is None:
         # Everything else in the inbox: password resets, digests, people writing
         # to the address. Not counted against a forum, because it is not theirs
@@ -734,7 +789,7 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
         # A letter with nothing else in it is journalled for its verdict below.
         store.bump(feed.source, "rej:li_block", alert.dropped)
         if posts:
-            _journal(raw, uid, feed, "li_block")
+            await _journal(raw, uid, feed, "li_block")
     if not posts:
         # Every verdict, not only self_promo: "forty letters, two orders" is a
         # question /stats can only answer if it can say the other thirty-eight
@@ -742,7 +797,7 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
         # advertising in a Telegram chat does.
         store.bump(feed.source, f"rej:{verdict}")
         if verdict in JOURNALLED:
-            _journal(raw, uid, feed, verdict)
+            await _journal(raw, uid, feed, verdict)
         return verdict
     queued = 0
     for post in posts:
@@ -793,19 +848,26 @@ JOURNALLED = frozenset({"self_promo", "unpaid", "no_topic", "unsigned",
 LI_LAST, LI_SINCE = "li_last", "li_since"
 
 
-def _journal(raw: bytes, uid: int, feed: Feed, verdict: str) -> None:
+async def _journal(raw: bytes, uid: int, feed: Feed, verdict: str) -> None:
+    # The letter is read again in a thread, as examine() reads it; the write is
+    # the loop's, where the database is.
+    post, note = await asyncio.to_thread(_skipped, raw, uid, feed)
+    if post is not None:
+        pipeline.skipped(post, verdict, note)
+
+
+def _skipped(raw: bytes, uid: int, feed: Feed) -> tuple[Post | None, str | None]:
+    """A letter that was turned away, as the journal keeps it, and its note."""
     try:
         msg = email.message_from_bytes(raw, policy=email.policy.default)
         subject = _get(msg, "Subject")
         if isinstance(feed, Forum):
             topic_id = _get(msg, H_TOPIC) or _get(msg, "Message-Id") or f"uid:{uid}"
-            post, note = _post(msg, feed, subject, _get(msg, H_SENDER), topic_id), subject
-        else:
-            post, note = _li_skipped(msg, feed, subject, uid), _get(msg, "X-LinkedIn-Template")
+            return _post(msg, feed, subject, _get(msg, H_SENDER), topic_id), subject
+        return _li_skipped(msg, feed, subject, uid), _get(msg, "X-LinkedIn-Template")
     except Exception:
         log.warning("letter %s: could not be read for the journal", uid, exc_info=True)
-        return
-    pipeline.skipped(post, verdict, note)
+        return None, None
 
 
 def _li_skipped(msg: EmailMessage, feed: linkedin.Alert, subject: str, uid: int) -> Post:

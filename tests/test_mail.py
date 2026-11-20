@@ -673,6 +673,57 @@ def test_mail_reads_a_letter_shaped_the_way_discourse_sends_them():
         "the plain part, decoded, without the signature"
 
 
+def test_mail_reads_a_hostile_letter_in_linear_time():
+    """A post is its forum user's to write, and a letter anyone's. Cleaning it
+    was quadratic on a run of rules, of blank lines or of spaces, and on
+    unclosed `<script` or `<`: a few hundred KB held the whole bot for minutes,
+    and again after every restart (R06-003, R02-002). Each of these took
+    seconds at a tenth of this size."""
+    html = 'text/html; charset="UTF-8"'
+    for body, kind in (
+        ("\n---" * 50_000 + "\nx", "text/plain"),
+        ("\n " * 100_000 + "x", "text/plain"),
+        ("x\n" + " " * 200_000 + "x\n\nVisit Topic", "text/plain"),
+        ("<script " * 25_000, html),
+        ("< " * 100_000, html),
+        ("x" + " " * 200_000 + "\nx", html),
+    ):
+        raw = letter(body, content_type=kind)
+        started = time.perf_counter()
+        verdict, _, [item] = mail.examine(raw)
+        took = time.perf_counter() - started
+        assert verdict == "ok" and took < 1, (body[:12], kind, f"{took:.1f}s")
+        assert len(item.text) <= len(item.raw["title"]) + 2 + mail.BODY_MAX, \
+            "a post is bounded: the stages read its first few thousand characters"
+
+
+def test_mail_letter_is_read_off_the_event_loop():
+    """However long one letter takes, the bot answers meanwhile: cards, commands
+    and every other source run on the same loop (R06-003)."""
+    real = mail.examine
+
+    def slow(raw):
+        time.sleep(0.3)
+        return real(raw)
+
+    async def handle():
+        ticks = 0
+
+        async def tick():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        ticker = asyncio.create_task(tick())
+        await mail._handle(letter(x_discourse_topic_id="88001"), 0, collecting([]))
+        ticker.cancel()
+        return ticks
+
+    with patched(mail, "examine", slow):
+        assert asyncio.run(handle()) >= 10, "the loop ran on while the letter was read"
+
+
 def test_mail_falls_back_to_the_html_part():
     """Discourse sends both parts, but an HTML-only letter must not turn into a
     card with nothing to read."""

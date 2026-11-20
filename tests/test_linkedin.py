@@ -21,6 +21,7 @@ from tests.helpers import (
     collecting,
     drain,
     gibberish,
+    patched,
     journalled,
     post,
     provider,
@@ -397,6 +398,18 @@ def test_linkedin_unsigned_letter_is_not_an_order():
     assert (row["outcome"], row["reason"]) == ("skipped", "li_unsigned")
     assert "ElevenLabs" in row["post"]["text"], "the jobs it carried, to find it by"
     assert not any(secret in json.dumps(row, ensure_ascii=False) for secret in LI_SECRETS)
+
+
+def test_linkedin_body_is_not_read_before_the_signature_is_checked():
+    """A From is anyone's to write. The body of a letter that only says it is
+    LinkedIn's is not read to decide what it is: that is where a hostile one
+    spends the time (R06-003, R02-002)."""
+    def unread(msg):
+        raise AssertionError("the body was read before the signature was checked")
+
+    with linkedin_on(), patched(mail, "body_text", unread):
+        verdict, alert, posts = mail.examine(li_letter(signed=False))
+    assert (verdict, alert.source, posts) == ("li_unsigned", "mail:li", [])
 
 
 def test_linkedin_signature_is_gmails_verdict_not_the_senders_words():

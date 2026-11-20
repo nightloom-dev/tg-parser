@@ -104,6 +104,17 @@ failed cycles, repeated every `MAIL_ALERT_EVERY` seconds — and the alert says
 whether it was the mailbox or something after it, so a full disk does not send
 anyone looking at their app password.
 
+A letter is anyone's to write and a post its author's, so reading one costs
+time in proportion to it and no more, and never the bot's. Every pattern that
+cleans a letter is linear in it: the old ones were quadratic on a run of rules,
+blank lines or spaces and on unclosed `<script` or `<`, and one letter of a
+megabyte held the whole process for most of an hour, again after every
+restart. Only the first 64 KB of a letter's text are read (`BODY_MAX`; the
+stages read the first few thousand characters of a post), a `WARNING` says
+when a letter was longer, and the letter is read in a thread, so a slow one
+holds up the mailbox and nothing else. A LinkedIn letter's signature is checked
+before its body is read, and a forum letter's before anything but the List-Id.
+
 Before trusting the filter against a real inbox, dump one:
 
 ```bash
