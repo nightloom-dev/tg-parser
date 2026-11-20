@@ -21,20 +21,46 @@ CREATE TABLE IF NOT EXISTS sources (
     -- entity cache, and StringSession is read from env and never written back,
     -- so that cache is empty after every restart. Keeping the hash here makes
     -- this table self-sufficient. NULL only for rows written before this column.
-    access_hash INTEGER
+    access_hash INTEGER,
+    -- A chat that kicked or banned the account fails every read for good,
+    -- and was a log line a round and nothing else. Reads failed in a row, the
+    -- last one's error class, since when, and whether the admins were told.
+    fails         INTEGER NOT NULL DEFAULT 0,
+    error         TEXT,
+    failing_since INTEGER,
+    alerted       INTEGER NOT NULL DEFAULT 0
+);
+
+-- Every join the account asked Telegram for, written before it is sent: what
+-- the quota of joins a day counts. Counted from the list instead, a chat
+-- removed again gave its join back and a join whose read then failed was
+-- never counted, though both were joins to Telegram. Never deleted by /remove.
+CREATE TABLE IF NOT EXISTS tg_joins (
+    at    INTEGER NOT NULL,
+    title TEXT NOT NULL
 );
 """
+
+# The columns added after the table first shipped, as ALTER TABLE declares them.
+_ADDED = {
+    "access_hash": "INTEGER",
+    "fails": "INTEGER NOT NULL DEFAULT 0",
+    "error": "TEXT",
+    "failing_since": "INTEGER",
+    "alerted": "INTEGER NOT NULL DEFAULT 0",
+}
 
 
 def install() -> None:
     store.apply_schema(SCHEMA)
     # CREATE TABLE IF NOT EXISTS never adds a column to a table that already
-    # exists, so a database from before the hash was stored needs saying out loud.
+    # exists, so a database from before one was added needs saying out loud.
     db = store.conn()
     columns = {r["name"] for r in db.execute("PRAGMA table_info(sources)")}
-    if "access_hash" not in columns:
-        db.execute("ALTER TABLE sources ADD COLUMN access_hash INTEGER")
-        db.commit()
+    for name, declared in _ADDED.items():
+        if name not in columns:
+            db.execute(f"ALTER TABLE sources ADD COLUMN {name} {declared}")
+    db.commit()
 
 
 def add_source(
@@ -68,10 +94,17 @@ def list_sources() -> list[sqlite3.Row]:
     return store.conn().execute("SELECT * FROM sources ORDER BY title").fetchall()
 
 
+def joined(title: str) -> None:
+    """A join about to be asked for, whatever comes of it."""
+    db = store.conn()
+    db.execute("INSERT INTO tg_joins (at, title) VALUES (?,?)", (store.now(), title))
+    db.commit()
+
+
 def joins_today() -> int:
+    """Joins asked for in the last 24 hours."""
     row = store.conn().execute(
-        "SELECT COUNT(*) c FROM sources WHERE mode='live' AND added_at > ?",
-        (store.now() - 86400,),
+        "SELECT COUNT(*) c FROM tg_joins WHERE at > ?", (store.now() - 86400,)
     ).fetchone()
     return int(row["c"])
 
@@ -79,4 +112,57 @@ def joins_today() -> int:
 def set_cursor(tg_id: int, msg_id: int) -> None:
     db = store.conn()
     db.execute("UPDATE sources SET cursor=? WHERE tg_id=? AND cursor<?", (msg_id, tg_id, msg_id))
+    db.commit()
+
+
+def read_failed(tg_id: int, error: str) -> sqlite3.Row | None:
+    """One more failed read of a chat; its row as it stands after it."""
+    db = store.conn()
+    db.execute(
+        "UPDATE sources SET fails = fails + 1, error = ?,"
+        " failing_since = COALESCE(failing_since, ?) WHERE tg_id = ?",
+        (error, store.now(), tg_id),
+    )
+    db.commit()
+    return db.execute("SELECT * FROM sources WHERE tg_id=?", (tg_id,)).fetchone()
+
+
+def read_ok(tg_id: int) -> sqlite3.Row | None:
+    """A clean read: the chat's run of failures, if it had one, is over.
+    Its row as it was before, or None when it had not failed."""
+    db = store.conn()
+    row = db.execute("SELECT * FROM sources WHERE tg_id=? AND fails>0", (tg_id,)).fetchone()
+    if row is not None:
+        db.execute(
+            "UPDATE sources SET fails=0, error=NULL, failing_since=NULL, alerted=0"
+            " WHERE tg_id=?", (tg_id,),
+        )
+        db.commit()
+    return row
+
+
+def failing(at_least: int) -> list[sqlite3.Row]:
+    """The chats whose last `at_least` reads or more all failed."""
+    return store.conn().execute(
+        "SELECT * FROM sources WHERE fails >= ? ORDER BY title", (at_least,)
+    ).fetchall()
+
+
+def mark_alerted(tg_ids: list[int]) -> None:
+    db = store.conn()
+    db.executemany("UPDATE sources SET alerted=1 WHERE tg_id=?", [(i,) for i in tg_ids])
+    db.commit()
+
+
+def move_source(old_id: int, new_id: int, access_hash: int | None) -> None:
+    """A basic group that became a supergroup goes on under the supergroup's
+    id, read from its start: its message ids begin again at one. When the
+    supergroup was on the list already, the old row is only dropped."""
+    db = store.conn()
+    db.execute(
+        "UPDATE OR IGNORE sources SET tg_id=?, access_hash=?, cursor=0, fails=0,"
+        " error=NULL, failing_since=NULL, alerted=0 WHERE tg_id=?",
+        (new_id, access_hash, old_id),
+    )
+    db.execute("DELETE FROM sources WHERE tg_id=?", (old_id,))
     db.commit()
