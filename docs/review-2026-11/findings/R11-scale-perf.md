@@ -34,6 +34,14 @@ group per 250 users with 1–5 profiles. About 70 % of all users get cards.
 Machine: the review container (one core used, local disk). Times are
 wall-clock of synchronous code, i.e. time the single event loop is blocked.
 
+To rerun (from the repo root, `S=<the scratch dir above>`):
+`PYTHONPATH=. uv run python $S/fanout.py 10000 50` · `$S/drain_sim.py 10000 burst 50`
+· `$S/drain_sim.py 10000 twenty 1 [allpaid]` · `$S/drain_real.py 40 25` (after
+fanout 10000) · `$S/llm_burst.py 500 2 10 [deliver]` · `$S/seed_reports.py`
+then `$S/reports.py`, `$S/prof_stats.py`, `$S/ud_index.py` (needs a copy named
+`prune.sqlite`, made by `$S/prune.py`) · `$S/me_spam.py 7000 5` ·
+`$S/thrash.py 20 0` · `$S/outbox_q.py`.
+
 ### Fan-out of one post: matching and queuing (`fanout.py`)
 
 | users (active) | `active_users()` | match | `_queue` | **total, loop blocked** | readers matched (median / max) |
@@ -112,6 +120,28 @@ EXPLAIN QUERY PLAN — full scans that matter:
 | `orders_by(author)` («Блок» redraw), `authors_seen` | `SCAN orders` / scan of `journal` with `json_extract` | orders / journal |
 | `prune_seen` deliveries | `SCAN deliveries` (60 ms at 1M) | deliveries |
 | `find_user` by username, `audience`, `plans_ending` | `SCAN users` | users (fine at 10k) |
+
+### The event loop: the longest synchronous calls, and what they hold up
+
+The bot is one process and one asyncio loop (`__main__.until_stopped`:
+polling, recap, outbox, billing, pipeline, prune, every source). SQLite is
+called inline (`store.py` docstring: "every write is a handful of
+microseconds at this volume"). While any of these runs, no card is sent
+(25 a second lost per second blocked; the sender does not catch up), no
+update from polling is handled (taps and payments answered late), no LLM
+answer is read, and Telethon's connection is not served.
+
+| call (who triggers it) | 1k users | 10k users | grows with | becomes a problem |
+|---|---|---|---|---|
+| fan-out of each order, `deliver` (every order) | 22 ms | 325 ms (max 0.5–1.9 s) | users | ~10k users, in bursts (R11-002) |
+| `/me`, «Мои цифры» (any user, unlimited) | 37–145 ms at 2k–7k orders kept | same | orders kept a week | any scale, when repeated (R11-001) |
+| `/stats`, the recap (admins, daily) | 86 ms (90 days) | 1.1 s (90 days) → ~3 s (a year, extrapolated) | users × days of history | ~10k users after months (R11-004) |
+| `/stats 30` / `90` | 0.39 / 0.43 s (7k orders) | 4.0 / 5.6 s (100k orders) | + orders kept | 10k users (R11-004) |
+| `/users` (admins) | 43 ms | 0.65 s | users, history | 10k users |
+| `/block <name>` (admins) | 0.32 s at 20k journal rows | 6.0 s at 300k journal rows | posts read × 14 days | a busy feed (R11-005) |
+| `outbox_due` (every page, every poke) | <10 ms | 75 ms (41k rows) – 715 ms (400k) | queue length | a long queue (R11-006) |
+| `prune_seen` (hourly) | — | 0.13–0.4 s at 1M deliveries | deliveries | not before ~10M |
+| sample after setup (each new user) | 13 ms + match (7k orders a week) | 106–471 ms (1k–100k orders a week) | orders a day | fine |
 
 Memory (tracemalloc): `active_users()` at 10k is 15 MB, transient, per post;
 `order_payloads` for `/stats 7` at 100k orders peaks at 319 MB and
