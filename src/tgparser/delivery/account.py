@@ -146,17 +146,50 @@ places_of: Callable[[dict], list[str]] = lambda payload: []
 bot_name = ""
 
 
-async def _no_menu(_: int) -> None:
+async def _no_menu(user_id: int, code: str | None = None) -> None:
     return None
 
 
-# One chat's command menu, published in its user's language (telegram.py):
-# called when that language is not the default's, or has just changed.
-menu: Callable[[int], Awaitable[None]] = _no_menu
+# One chat's own command menu (telegram._menu_of): published in its user's
+# language when that is not the language of the menu their Telegram app,
+# set to `code`, is shown — or taken away when it is, so the menu by language
+# is theirs again.
+menu: Callable[[int, str | None], Awaitable[None]] = _no_menu
+# Whose chat's menu has been seen to since the bot started: once each, after
+# their first message or tap of a run, and again when they switch.
+_menus: set[int] = set()
 
 # The languages of Telegram whose users are first written to in Russian: its
 # own and its neighbours', who read it. Everyone else starts in English.
-_READ_RUSSIAN = ("ru", "uk", "be", "kk")
+READ_RUSSIAN = ("ru", "uk", "be", "kk")
+
+
+def menu_lang(code: str | None) -> str:
+    """The language of the command menu Telegram shows an app set to `code`
+    (telegram._publish_commands): Russian for the languages first written to
+    in Russian, English for every other — and for an app that says none,
+    which is shown the default list. Unlike `speaks`, which writes to that one
+    in Russian: it is the menu by language an older user may not read."""
+    return "ru" if (code or "").partition("-")[0].lower() in READ_RUSSIAN else "en"
+
+
+async def menu_once(user_id: int, code: str | None) -> None:
+    """Their chat's own menu seen to, once a run, after the first update of
+    theirs: published when their language is not their app's menu's — an
+    older user whose app is in English or says nothing, someone who chose
+    the other language — and taken away from an English reader whose app's
+    menu is English, who may have one from before the default list was
+    English; a command added since reaches both. Nothing for someone who is
+    not a user: the menu by language is theirs."""
+    if user_id in _menus or (user := store.user(user_id)) is None:
+        return
+    _menus.add(user_id)
+    if user.lang != menu_lang(code) or user.lang != texts.DEFAULT_LANG:
+        try:
+            await menu(user_id, code)
+        except Exception:
+            # The menu is a convenience: whatever was asked is answered.
+            log.exception("command menu of %s not seen to", user_id)
 
 
 def speaks(code: str | None) -> str:
@@ -166,7 +199,7 @@ def speaks(code: str | None) -> str:
     and in the settings."""
     if not code:
         return texts.DEFAULT_LANG
-    return texts.DEFAULT_LANG if code.partition("-")[0].lower() in _READ_RUSSIAN else "en"
+    return texts.DEFAULT_LANG if code.partition("-")[0].lower() in READ_RUSSIAN else "en"
 
 
 def _join(who: Any) -> users.User:
@@ -1051,7 +1084,8 @@ async def on_tap(q: CallbackQuery) -> None:
         store.setup_step(who.id, step)
     was, user = user.lang, store.user(who.id) or user
     if user.lang != was:
-        await menu(user.id)
+        _menus.add(user.id)
+        await menu(user.id, who.language_code)
     if profile:
         user = user.view(profile) or user
     await _show(q, *render(user, mode, screen))
@@ -1099,11 +1133,6 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
         return
     who = m.from_user
     user = _join(who)
-    if user.lang != texts.DEFAULT_LANG:
-        # The menu beside the message box, in their language too: Telegram
-        # keeps one of a chat's own once told, and /start is where a command
-        # added since reaches it.
-        await menu(user.id)
     # Digits short of SQLite's integers: a link anyone can type is no crash.
     if (ref := command.args or "").startswith("g") and ref[1:].isascii() \
             and ref[1:].isdigit() and len(ref) <= 19:
@@ -1263,7 +1292,8 @@ class Gate(BaseMiddleware):
     they are a user, was active just now and is reachable again. A banned one
     gets the short refusal — to a tap, and to anything they write in the DM,
     with whom to write to if it is a mistake — and nothing else happens.
-    Nothing is said in a group: the refusal is theirs, not the chat's."""
+    Nothing is said in a group: the refusal is theirs, not the chat's. Once
+    a run, the command menu of everyone else's chat is seen to (menu_once)."""
 
     async def __call__(self, handler: Callable[[Any, dict], Awaitable[Any]],
                        event: Any, data: dict) -> Any:
@@ -1278,7 +1308,12 @@ class Gate(BaseMiddleware):
                 name = (event.text or "").partition(" ")[0].partition("@")[0]
                 if name.startswith("/") and name[1:].lower() in _COUNTED:
                     store.count_command(name[1:].lower())
-            return await handler(event, data)
+            answered = await handler(event, data)
+            # After the handler: the answer waits for no menu, and someone
+            # this very update made a user — a tap, /settings, a word, not
+            # only /start — gets theirs.
+            await menu_once(who.id, who.language_code)
+            return answered
         if isinstance(event, CallbackQuery):
             # A window to close, not a line that is gone in a second: it is
             # the only answer this tap will ever get.

@@ -24,7 +24,7 @@ from aiogram.exceptions import TelegramForbiddenError
 from src.tgparser.core import facts, match, registry, store, users
 from src.tgparser.core import niches as catalog
 from src.tgparser.core.config import cfg
-from src.tgparser.delivery import account, texts
+from src.tgparser.delivery import account, texts, texts_en
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
     MATCHED,
@@ -1212,17 +1212,24 @@ def test_users_see_their_commands_and_admins_theirs_too():
         "the three that turn the feed off and on together, /help last"
     assert not set(names) & {n for n, _ in bot.ADMIN_COMMANDS}
 
-    published = {}
+    published, about = {}, {}
 
-    async def set_my_commands(commands, scope=None):
-        published[type(scope).__name__ + str(getattr(scope, "chat_id", ""))] = \
-            [c.command for c in commands]
+    async def set_my_commands(commands, scope=None, language_code=None):
+        key = type(scope).__name__ + str(getattr(scope, "chat_id", "")) + (language_code or "")
+        published[key] = [c.command for c in commands]
+        about[key] = [c.description for c in commands]
 
     import types as _types
     with patched(bot, "bot", _types.SimpleNamespace(set_my_commands=set_my_commands)):
         asyncio.run(bot._publish_commands())
-    assert published["BotCommandScopeAllPrivateChats"] == names
-    assert published["BotCommandScopeAllGroupChats"] == ["settings", "help"]
+    for code in ("", "ru", "uk", "be", "kk"):
+        assert published["BotCommandScopeAllPrivateChats" + code] == names, code
+        assert published["BotCommandScopeAllGroupChats" + code] == ["settings", "help"], code
+    # The default list is English, for every app's language but those first
+    # written to in Russian; theirs is Russian.
+    assert about["BotCommandScopeAllPrivateChats"] == [d for _, d in texts_en.COMMANDS]
+    assert about["BotCommandScopeAllPrivateChatsuk"] == [d for _, d in vars(texts)["COMMANDS"]]
+    assert about["BotCommandScopeAllGroupChats"] == [d for _, d in texts_en.GROUP_COMMANDS]
     assert published["BotCommandScopeChat7"] == names + [n for n, _ in bot.ADMIN_COMMANDS]
 
 

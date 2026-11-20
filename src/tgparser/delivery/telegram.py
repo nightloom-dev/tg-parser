@@ -2394,13 +2394,20 @@ async def _publish_commands() -> None:
     only way to learn a command was to be told it. Admins get their own list per
     chat scope — a group-wide admin list would advertise them to everyone there.
     """
-    public = [BotCommand(command=n, description=d) for n, d in PUBLIC_COMMANDS]
     try:
-        await bot.set_my_commands(public, scope=BotCommandScopeAllPrivateChats())
-        await bot.set_my_commands(
-            [BotCommand(command=n, description=d) for n, d in texts.GROUP_COMMANDS],
-            scope=BotCommandScopeAllGroupChats(),
-        )
+        # English for every app's language but those first written to in
+        # Russian, which get the Russian list: Telegram has no list for
+        # "every language but", only a default and one per language. A user
+        # whose language is not their app's menu's gets a menu of their own
+        # chat (account.menu_once).
+        for code in (None, *sorted(account.READ_RUSSIAN)):
+            with texts.use(account.menu_lang(code)):
+                lists = ((BotCommandScopeAllPrivateChats(), texts.COMMANDS),
+                         (BotCommandScopeAllGroupChats(), texts.GROUP_COMMANDS))
+            for scope, commands in lists:
+                await bot.set_my_commands(
+                    [BotCommand(command=n, description=d) for n, d in commands],
+                    scope=scope, language_code=code)
     except TelegramAPIError:
         # A menu is not worth failing startup over.
         log.warning("could not publish the command menu", exc_info=True)
@@ -2409,20 +2416,16 @@ async def _publish_commands() -> None:
         await _menu_of(user_id)
 
 
-async def _menu_of(user_id: int) -> None:
+async def _menu_of(user_id: int, code: str | None = None) -> None:
     """One chat's own command menu: the users' commands in its user's
-    language, and for an admin theirs after them. A user who reads the
-    default language has none of their own — the menu of every private chat
-    is theirs — so one left from another language is taken away.
-
-    ponytail: a chat's menu is published when its user picks a language or
-    sends /start, never to every user at startup; a command added later
-    reaches those menus then. Publish to `users.lang != default` at startup
-    if that proves too late."""
+    language, and for an admin theirs after them. A user whose language is
+    the one their app, set to `code`, is shown the menu in has none of their
+    own — the menu by language is theirs, and a command added later reaches
+    it — so one left from before is taken away (account.menu_once)."""
     lang, admin = store.lang(user_id), user_id in ADMINS
     scope = BotCommandScopeChat(chat_id=user_id)
     try:
-        if lang == texts.DEFAULT_LANG and not admin:
+        if not admin and lang == account.menu_lang(code):
             await bot.delete_my_commands(scope=scope)
             return
         with texts.use(lang):

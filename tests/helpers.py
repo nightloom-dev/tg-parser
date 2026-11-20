@@ -492,6 +492,9 @@ class Phone:
         self.edits: list[int] = []     # the ids of the messages edited
         self.last = 0                  # the screen a tap lands on by default
         self.fail_edit: str | None = None
+        # Every command menu of a chat set, (chat id, [(command, about)]), or
+        # taken away, (chat id, None).
+        self.menus: list[tuple] = []
         self._ids = 100
         phone = self
 
@@ -517,6 +520,12 @@ class Phone:
                 elif kind == "AnswerCallbackQuery":
                     phone.toasts.append(method.text or "")
                     phone.alerts.append(bool(method.show_alert))
+                elif kind == "SetMyCommands":
+                    phone.menus.append((getattr(method.scope, "chat_id", None),
+                                        [(c.command, c.description) for c in method.commands]))
+                elif kind == "DeleteMyCommands":
+                    # A chat's own menu taken away: None for its commands.
+                    phone.menus.append((getattr(method.scope, "chat_id", None), None))
                 return True
 
         self.bot = FakeBot(token=os.environ["BOT_TOKEN"])

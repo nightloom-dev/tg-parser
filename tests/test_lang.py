@@ -103,12 +103,13 @@ def test_a_new_user_is_written_to_in_the_language_of_their_telegram():
 def test_a_tap_switches_the_language_there_and_then():
     menus: list[tuple[int, str]] = []
 
-    async def published(user_id: int) -> None:
+    async def published(user_id: int, code: str | None = None) -> None:
         menus.append((user_id, store.user(user_id).lang))
 
     with nobody(9304), patched(account, "menu", published):
         set_up(9304)
-        phone = Phone(9304)
+        # An app in Russian: the menu by language is theirs until they switch.
+        phone = Phone(9304, lang="ru")
         phone.send("/settings")
         assert vars(texts)["MENU_HEAD"] in phone.text()
         assert phone.tap(texts.language_button("ru")) == texts_en.LANG_SET, \
@@ -218,3 +219,44 @@ def test_what_only_admins_may_is_refused_in_the_reader_s_language():
             "an order no longer kept is the admins' to hear of"
         assert store.blocked("telegram:9311") is None
         assert Phone(9312, lang="ru").send("/status") == [vars(texts)["ADMIN_ONLY"]]
+
+
+def test_the_command_menu_is_their_language_whatever_their_app_s():
+    """The menu by language is English but for apps in Russian, Ukrainian,
+    Belarusian or Kazakh. Whoever reads the other gets a menu of their own
+    chat, once a run, after their first message or tap — whichever update
+    made them a user — and loses it once the two are the same again, so a
+    command added later reaches them."""
+    ids = range(9313, 9320)
+    with nobody(*ids):
+        account._menus.difference_update(ids)
+        ru, en = vars(texts)["COMMANDS"], texts_en.COMMANDS
+        older = Phone(9313, lang="en")
+        store.join(9313, "Old")
+        set_up(9313)
+        older.send("/me")
+        older.send("/pause")
+        assert older.menus == [(9313, list(ru))], "an older user, in Russian, once a run"
+        silent = Phone(9314)
+        silent.send("/me")
+        silent.tap(vars(texts)["START"])
+        assert store.user(9314).lang == "ru" and silent.menus == [(9314, list(ru))], \
+            "someone new whose app names no language, made a user by a tap"
+        same = Phone(9315, lang="uk")
+        same.send("/start")
+        assert same.menus == [], "an app in Ukrainian is shown the Russian menu already"
+
+        english = Phone(9316, lang="en")
+        english.send("/start")
+        assert english.menus == [(9316, None)], \
+            "one from before the default list was English is taken away"
+        english.send("/settings")
+        english.tap(texts.language_button("en"))
+        assert store.user(9316).lang == "ru" and english.menus[-1] == (9316, list(ru))
+        english.send("/settings")
+        english.tap(texts.language_button("ru"))
+        assert store.user(9316).lang == "en" and english.menus[-1] == (9316, None), \
+            "back to their app's language: their chat's own menu is gone"
+        assert account.menu_lang(None) == "en" and account.speaks(None) == "ru", \
+            "an app that says nothing is written to in Russian under the English menu"
+        assert en != ru

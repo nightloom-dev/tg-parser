@@ -368,9 +368,23 @@ language their Telegram is in (`account.speaks`): Russian for `ru`, `uk`,
 was a user before there were two stays in Russian. The other language is one
 tap away, on a button named in that language — «🌐 English», «🌐 Русский» —
 under the greeting and in `/settings` (`u:<w|e>:lang:<code>`): the tap is
-answered, and its screen redrawn, in the new language, and the chat's command
-menu is published in it (`telegram._menu_of`, a menu of that chat's own; also
-on `/start`, which is where a command added since reaches it).
+answered, and its screen redrawn, in the new language.
+
+**The command menu.** Telegram picks the menu by the app's language, not the
+bot's: the default list is English, and apps in `ru`, `uk`, `be` and `kk`
+get the Russian one (`telegram._publish_commands`, `account.menu_lang`; an
+app that says no language is shown the default, though it is written to in
+Russian). Whoever reads the other language than their app's menu — an older
+user whose app is in English or says nothing, someone who switched — gets a
+menu of their chat's own in theirs (`telegram._menu_of`), which outranks
+every list by language: once a run, after their first message or tap,
+whichever update made them a user (`account.menu_once`, from the `Gate`),
+and again when they switch. Once their language is their app's menu's
+again, that menu of their own is taken away, so the list by language — which
+a command added later reaches — is theirs; an English reader whose app is in
+English loses one left from when the default list was Russian the same way.
+An admin's chat always has its own, with the admin commands after the
+users'.
 
 **The words.** `delivery/texts.py` is the Russian and `delivery/texts_en.py`
 the English: the same names with the same signatures, for everything a user
