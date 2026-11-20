@@ -107,9 +107,13 @@ The tap opens an invoice (`billing.open_invoice`): a `payments` row first,
 then the provider is asked for an invoice whose order id is
 `tgparser-<row id>-<row time>`, so neither a retry nor a database started
 afresh asks for one twice; a second tap on the same plan and term within the
-invoice's hour shows the same invoice again. The screen shows what it is for
-— its number (the row's id, what `/support` and the admins' alerts find it
-by), the plan, the term and the sum — that the whole sum has to arrive, the
+invoice's hour (up to five minutes before its end) shows the same invoice
+again. The screen shows what it is for — its number (the row's id, what
+`/support` and the admins' alerts find it by), the plan, the term and the
+sum — until when it can be paid («до 14:35 МСК», the row's time plus the
+hour, in `RECAP_TZ`: shown again, it may have minutes left, and the row is
+written before the provider is asked, so it never reads later than the
+provider's end), that the whole sum has to arrive, the
 exchange's withdrawal fee on top, and to write to `/support` with the number
 if something goes wrong; a button to the provider's page, and one back to
 the plan's terms. A provider that refuses closes the row `failed`, tells

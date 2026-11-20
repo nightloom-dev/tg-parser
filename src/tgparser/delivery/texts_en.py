@@ -39,6 +39,7 @@ from .texts import (  # noqa: F401 - the public ones are read through this modul
     SAMPLE_HOURS,
     STOPPED_STATE,
     _applies,
+    _clock,
     _group_terms,
     _ul,
     checked,
@@ -591,13 +592,14 @@ def buy_button(plan: str, months: int) -> str:
     return f"{_term(months)} - ${users.PRICES[(plan, months)]}"
 
 
-def invoice_text(plan: str, months: int, usd: int, payment_id: int, test: bool = False) -> str:
+def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float,
+                 test: bool = False) -> str:
     head = f"🧾 <b>Invoice #{payment_id}: {plan_name(plan)} for {buy_button(plan, months)}</b>"
     if test:
         return (f"{head}\n\n🧪 Payment is not connected yet - this is a test invoice. The "
                 "button below settles it as if the money had come.")
-    return (f"{head}\n\nPay in crypto with the button below; the invoice is valid for an "
-            "hour. Send the whole sum and add the exchange's withdrawal fee on top: if less "
+    return (f"{head}\n\nPay in crypto with the button below; the invoice is valid until "
+            f"{_clock(until, MSK)}. Send the whole sum and add the exchange's withdrawal fee on top: if less "
             "arrives, the plan won't turn on by itself. As soon as the payment is confirmed, "
             "the plan turns on and I'll write to you.\n\nIf something went wrong, write to "
             "/support and quote the invoice number.")

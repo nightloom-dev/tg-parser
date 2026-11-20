@@ -33,7 +33,7 @@ import types
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ..core import config, facts, users
 from ..core import niches as catalog
@@ -546,6 +546,19 @@ def _day(at: float) -> str:
     return f"{datetime.fromtimestamp(at, config.tz()):%d.%m.%Y}"
 
 
+def _clock(at: float, msk: str) -> str:
+    """«14:35 МСК»: a time in RECAP_TZ, its zone named as a card names it
+    (telegram._zone) - Moscow's as `msk`, in the reader's language, and any
+    other by its offset."""
+    when = datetime.fromtimestamp(at, config.tz())
+    if config.tz().key == "Europe/Moscow":
+        return f"{when:%H:%M} {msk}"
+    minutes = round((when.utcoffset() or timedelta()).total_seconds() / 60)
+    hours, rest = divmod(abs(minutes), 60)
+    return (f"{when:%H:%M} UTC{'+' if minutes >= 0 else '−'}{hours}"
+            + (f":{rest:02d}" if rest else ""))
+
+
 def plan_gives(plan: str) -> str:
     """What a plan gives, in one line: the profiles, how many cards and how
     soon."""
@@ -615,15 +628,18 @@ def buy_button(plan: str, months: int) -> str:
     return f"{_term(months)} - ${users.PRICES[(plan, months)]}"
 
 
-def invoice_text(plan: str, months: int, usd: int, payment_id: int, test: bool = False) -> str:
-    """An invoice, by its number - what support finds it by. An exchange
+def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float,
+                 test: bool = False) -> str:
+    """An invoice, by its number - what support finds it by - and until
+    when it can be paid: shown again, it may have minutes left. An exchange
     takes its withdrawal fee out of the sum sent, and what arrives short
     buys nothing by itself: said before it is paid, not after."""
     head = f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {buy_button(plan, months)}</b>"
     if test:
         return (f"{head}\n\n🧪 Оплата ещё не подключена - это тестовый счёт. Кнопка ниже "
                 "проводит его так, будто деньги пришли.")
-    return (f"{head}\n\nОплата криптовалютой по кнопке ниже, счёт действует час. Переведи "
+    return (f"{head}\n\nОплата криптовалютой по кнопке ниже, счёт действует до "
+            f"{_clock(until, MSK)}. Переведи "
             "сумму целиком, а комиссию биржи за вывод добавь сверху: если придёт меньше, "
             "тариф сам не включится. Как только платёж подтвердится, тариф включится и я "
             "напишу.\n\nЧто-то пошло не так - напиши в /support и назови номер счёта.")

@@ -203,7 +203,11 @@ def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
         back = (account._button(texts.TO_PLANS, f"g{row['group_id']}", "go", "plan")
                 if row["group_id"] else account._button(texts.TO_PLANS, account.EDIT, "go", "addgroup"))
     rows = [[pay], [back]]
-    return (texts.invoice_text(row["plan"], row["months"], row["usd"], row["id"], test),
+    # Until when it can be paid: shown again within its life, it may have
+    # minutes left. The row is written before the provider is asked, so its
+    # end is never later than the provider's.
+    return (texts.invoice_text(row["plan"], row["months"], row["usd"], row["id"],
+                               row["at"] + LIFETIME, test),
             InlineKeyboardMarkup(inline_keyboard=rows))
 
 

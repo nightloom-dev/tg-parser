@@ -336,6 +336,36 @@ def test_a_paid_invoice_the_store_will_not_settle_is_closed_and_told():
         assert [t for t in _said(payer) if f"№{renewal}" in t], "the payer is told"
 
 
+def test_an_invoice_shown_again_says_when_it_runs_out():
+    """A second tap within an invoice's life shows the same one again, maybe
+    with minutes left: it says until when it can be paid, not «an hour»."""
+    from datetime import datetime
+
+    from src.tgparser.core import config
+
+    async def made(row) -> tuple[str, str]:
+        return f"uuid-{row['id']}", "https://pay.example/inv"
+
+    with nobody(8026), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_create", made):
+        set_up(8026)
+        store.set_plan(8026, "free")
+        phone = Phone(8026)
+        phone.send("/tariff")
+        phone.tap(texts.plan_button("plus"))
+        phone.tap(texts.buy_button("plus", 1))
+        (row,) = _open(8026)
+        opened = row["at"] - 50 * 60
+        store.conn().execute("UPDATE payments SET at = ? WHERE id = ?", (opened, row["id"]))
+        store.conn().commit()
+        phone.tap(texts.BACK)
+        phone.tap(texts.buy_button("plus", 1))
+        assert [r["id"] for r in _open(8026)] == [row["id"]], "the same invoice"
+        end = datetime.fromtimestamp(opened + billing.LIFETIME, config.tz())
+        assert f"до {end:%H:%M}" in phone.text() and "действует час" not in phone.text(), \
+            phone.text()
+
+
 def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_open():
     alerts: list[str] = []
 
