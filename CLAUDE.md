@@ -24,7 +24,6 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `core/config.py`, `.env.example` | the doc of the setting's area |
 | `core/notify.py`, `core/logs.py` | [bot.md](docs/bot.md) |
 | `delivery/telegram.py` | [bot.md](docs/bot.md), [stats.md](docs/stats.md); what a card says in [pipeline.md](docs/pipeline.md) |
-| `delivery/texts.py`, `delivery/texts_en.py` | [bot.md](docs/bot.md#languages) |
 | `delivery/billing.py`, the plans in `core/users.py`, the profiles | [billing.md](docs/billing.md), [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) |
 | `delivery/outbox.py` | [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) (the outbox), [stats.md](docs/stats.md) |
 | `delivery/groups.py`, the `groups` and `takes` tables | [bot.md](docs/bot.md#team-a-feed-into-a-group), [billing.md](docs/billing.md#team-a-groups-plan) |
@@ -85,8 +84,9 @@ database and `DRY_RUN` on by themselves.
 ## Conventions
 
 - Code, comments, docs and commits are in English; everything the bot says to
-  people is in Russian (`texts.py`) and in English (`texts_en.py`), by the
-  reader — the owner's view in Russian alone ([bot.md](docs/bot.md#languages)).
+  its users is in Russian and in English (`delivery/texts.py`,
+  `delivery/texts_en.py` — a text is written in both), and to its admins in
+  Russian.
 - Comments explain why, in full sentences, like the code around them.
 - Commits: `feat(scope): …`, `fix(scope): …`, `refactor(scope): …` — scope is
   the area (`bot`, `reddit`, `mail`, `llm`, `pipeline`, …), the subject says

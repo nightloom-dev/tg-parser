@@ -56,7 +56,6 @@ import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from types import ModuleType
 from typing import Any
 
 from aiogram import BaseMiddleware, F, Router
@@ -130,60 +129,6 @@ after_setup: Callable[[users.User], Awaitable[None]] = _nothing
 support_team: Callable[[], list[str]] = lambda: []
 
 
-async def _no_menu(bot: Any, user: users.User, code: str | None) -> None:
-    return None
-
-
-# Called when a user's language is not the one Telegram's menu shows them by
-# their app's, set to `code` (telegram._own_menu): the commands' menu of their
-# chat, in theirs — or none of its own again once the two are the same.
-own_menu: Callable[[Any, users.User, str | None], Awaitable[None]] = _no_menu
-# Whose chat has had its own menu set since the bot started: once each, on
-# the first message or tap after a start, and again when they change it.
-_menus: set[int] = set()
-
-
-def menu_lang(code: str | None) -> str:
-    """The language of the menu Telegram shows an app set to `code`
-    (telegram._publish_commands): Russian for the languages users.lang_for
-    answers in Russian, English for every other — and for an app that says
-    none, which gets the default list."""
-    base = (code or "").partition("-")[0].lower()
-    return "ru" if base in users.RUSSIAN_SPEAKERS else "en"
-
-
-async def _menu_once(bot: Any, user: users.User, code: str | None) -> None:
-    """Their chat's own menu, when the one their app's language shows them is
-    not in theirs — an older user whose app is in English, someone who chose
-    the other language: once a run, on their first message or tap. Nothing
-    without a bot to set it with: a message no update brought."""
-    if bot is not None and user.id not in _menus and user.lang != menu_lang(code):
-        _menus.add(user.id)
-        await _own_menu(bot, user, code)
-
-
-def words(who: Any, user: users.User | None = None) -> ModuleType:
-    """The words to answer someone in: their own language once they are a
-    user (`user`, read when not given), and before that the one their
-    Telegram is set to — Russian for no one at all (an anonymous admin)."""
-    if user is None and who is not None:
-        user = store.user(who.id)
-    if user is not None:
-        return texts.of(user.lang)
-    return texts.of(users.lang_for(getattr(who, "language_code", None)))
-
-
-async def _join(who: Any, bot: Any) -> users.User:
-    """store.join for whoever wrote or tapped: someone new speaks the
-    language their Telegram is set to — and one whose app names none is
-    spoken to in Russian under the default menu, the English one, so their
-    chat gets its own (_menu_once) whichever update made them a user."""
-    code = getattr(who, "language_code", None)
-    user = store.join(who.id, who.full_name, who.username, users.lang_for(code))
-    await _menu_once(bot, user, code)
-    return user
-
-
 def _every_place() -> list[str]:
     return list(texts.PLACES)
 
@@ -199,6 +144,35 @@ places_of: Callable[[dict], list[str]] = lambda payload: []
 # The bot's @username, which the link that adds it to a group names
 # (telegram.py sets it at startup).
 bot_name = ""
+
+
+async def _no_menu(_: int) -> None:
+    return None
+
+
+# One chat's command menu, published in its user's language (telegram.py):
+# called when that language is not the default's, or has just changed.
+menu: Callable[[int], Awaitable[None]] = _no_menu
+
+# The languages of Telegram whose users are first written to in Russian: its
+# own and its neighbours', who read it. Everyone else starts in English.
+_READ_RUSSIAN = ("ru", "uk", "be", "kk")
+
+
+def speaks(code: str | None) -> str:
+    """The language a new user is first written to in, by the one their
+    Telegram is in (`language_code`); the default when Telegram does not
+    say. A guess, and one tap from the other: the button under the greeting
+    and in the settings."""
+    if not code:
+        return texts.DEFAULT_LANG
+    return texts.DEFAULT_LANG if code.partition("-")[0].lower() in _READ_RUSSIAN else "en"
+
+
+def _join(who: Any) -> users.User:
+    """store.join for whoever Telegram says wrote or tapped: made, if new, in
+    the language they are taken to read."""
+    return store.join(who.id, who.full_name, who.username, speaks(who.language_code))
 
 
 # --- drawing a screen --------------------------------------------------------
@@ -228,6 +202,12 @@ def _button(text: str, mode: str, *parts: object,
 # Characters of a label past which it gets a row of its own: two buttons share
 # a phone's width, and a longer label is cut off with an ellipsis.
 WIDE = 16
+
+
+def _language(user: users.User, mode: str) -> InlineKeyboardButton:
+    """The button to the other language, named in that language."""
+    other = next(code for code in texts.LANGS if code != user.lang)
+    return _button(texts.language_button(user.lang), mode, "lang", other)
 
 
 def _grid(pairs: list[tuple[str, InlineKeyboardButton]], width: int = 2
@@ -316,15 +296,14 @@ def _around(user: users.User, mode: str, screen: str) -> tuple[str | None, str |
 _NUMBERED = ("sec", "nic", "sub")
 
 
-def _heading(mode: str, screen: str, title: str, t: ModuleType) -> str:
+def _heading(user: users.User, mode: str, screen: str, title: str) -> str:
     key = "sub" if screen.startswith("sub.") else screen
     if mode != WIZARD or key not in _NUMBERED:
-        return t.part(title)
-    return t.step(_NUMBERED.index(key) + 1, len(_NUMBERED), title)
+        return texts.part(title)
+    return texts.step(_NUMBERED.index(key) + 1, len(_NUMBERED), title)
 
 
-def _nav(user: users.User, mode: str, screen: str, t: ModuleType
-         ) -> list[InlineKeyboardButton]:
+def _nav(user: users.User, mode: str, screen: str) -> list[InlineKeyboardButton]:
     """The setup: «Назад» and «Дальше», the way on drawn as the main button.
     A part of the settings: «Готово» on every screen of it, back to where the
     part was opened from — the menu, or the setup's summary — and beside it
@@ -334,30 +313,23 @@ def _nav(user: users.User, mode: str, screen: str, t: ModuleType
     if the taps were undone."""
     back, ahead = _around(user, mode, screen)
     tag = _tag(user, mode)
-    row = [_button(t.BACK, tag, "go", back)] if back else []
+    row = [_button(texts.BACK, tag, "go", back)] if back else []
     if mode == EDIT:
-        done = t.PART_DONE if user.set_up else t.PART_TO_SUMMARY
+        done = texts.PART_DONE if user.set_up else texts.PART_TO_SUMMARY
         row.append(_button(done, tag, "go", home(user)))
     if ahead:
-        label = t.TO_SUBS if mode == EDIT and screen == "nic" else t.NEXT
+        label = texts.TO_SUBS if mode == EDIT and screen == "nic" else texts.NEXT
         row.append(_button(label, tag, "go", ahead,
                            style=ButtonStyle.PRIMARY if mode == WIZARD else None))
     return row
 
 
-def _lang_button(t: ModuleType, mode: str) -> InlineKeyboardButton:
-    """The other language, named in itself: a person's own, never a group's,
-    which speaks its owner's."""
-    other = next(lang for lang in users.LANGS if lang != t.LANG)
-    return _button(t.LANG_BUTTON, mode, "lang", other)
-
-
-def _switch(user: users.User, t: ModuleType) -> InlineKeyboardButton:
+def _switch(user: users.User) -> InlineKeyboardButton:
     """The feed's one switch, as the menu draws it: off when it is on, and on
     — the one the eye should find — when it is paused or stopped."""
     if user.paused or user.stopped:
-        return _button(t.RESUME, EDIT, "pause", 0, style=ButtonStyle.SUCCESS)
-    return _button(t.PAUSE, EDIT, "pause", 1)
+        return _button(texts.RESUME, EDIT, "pause", 0, style=ButtonStyle.SUCCESS)
+    return _button(texts.PAUSE, EDIT, "pause", 1)
 
 
 def shortcuts(user: users.User, stats: bool = False) -> InlineKeyboardMarkup | None:
@@ -367,43 +339,37 @@ def shortcuts(user: users.User, stats: bool = False) -> InlineKeyboardMarkup | N
     someone who has not set up: what they get is the setup."""
     if not user.set_up:
         return None
-    t = texts.of(user.lang)
-    rows = [[_switch(user, t)]] if user.paused or user.stopped else []
-    rows.append([_button(t.SETTINGS, EDIT, "go", "menu"),
-                 *([_button(t.STATS, EDIT, "go", "me")] if stats else [])])
+    rows = [[_switch(user)]] if user.paused or user.stopped else []
+    rows.append([_button(texts.SETTINGS, EDIT, "go", "menu"),
+                 *([_button(texts.STATS, EDIT, "go", "me")] if stats else [])])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def setup_button(user: users.User | None, t: ModuleType | None = None) -> InlineKeyboardMarkup:
+def setup_button(user: users.User | None) -> InlineKeyboardMarkup:
     """«Настроить ленту» under a line that says the feed is not set up: on to
     the summary when the questions are answered already, to the first of
-    them otherwise — and for whoever the bot has not met, in the words `t`
-    their Telegram's language gives (`words`)."""
-    t = t or texts.of(user.lang if user else None)
+    them otherwise — and for whoever the bot has not met."""
     target = "sum" if user and user.settings.missing() is None else "sec"
     return InlineKeyboardMarkup(inline_keyboard=[[
-        _button(t.START, WIZARD, "go", target, style=ButtonStyle.PRIMARY)]])
+        _button(texts.START, WIZARD, "go", target, style=ButtonStyle.PRIMARY)]])
 
 
-def support(user: users.User | None, private: bool = True, t: ModuleType | None = None
-            ) -> tuple[str, InlineKeyboardMarkup]:
+def support(user: users.User | None, private: bool = True) -> tuple[str, InlineKeyboardMarkup]:
     """Whom to write to: the screen of /support and of «🛟 Поддержка», with a
     button that opens each one's chat — a link, so no tap of it reaches the
     bot. Under them, in the DM, the way on: the settings for someone set up,
-    the setup for anyone else; nothing in a group. In the words `t` of
-    whoever asked, their own by default."""
-    t = t or texts.of(user.lang if user else None)
-    rows = [[InlineKeyboardButton(text=t.support_button(handle), url=f"https://t.me/{handle}",
+    the setup for anyone else; nothing in a group."""
+    rows = [[InlineKeyboardButton(text=texts.support_button(handle), url=f"https://t.me/{handle}",
                                   style=ButtonStyle.PRIMARY)] for handle in support_team()]
     if private and user is not None and user.set_up:
-        rows.append([_button(t.SETTINGS, EDIT, "go", "menu")])
+        rows.append([_button(texts.SETTINGS, EDIT, "go", "menu")])
     elif private:
-        rows += setup_button(user, t).inline_keyboard
-    return t.support_screen(support_team()), InlineKeyboardMarkup(inline_keyboard=rows)
+        rows += setup_button(user).inline_keyboard
+    return texts.support_screen(support_team()), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _summary(user: users.User, t: ModuleType) -> str:
-    return t.user_summary(user, places_apply())
+def _summary(user: users.User) -> str:
+    return texts.user_summary(user, places_apply())
 
 
 def places_apply() -> bool:
@@ -438,233 +404,235 @@ def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dic
     return spans, dict(kept)
 
 
-def render(user: users.User, mode: str, screen: str, lang: str | None = None
-           ) -> tuple[str, InlineKeyboardMarkup]:
+def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboardMarkup]:
     """One screen as it stands for this user — or group: its text and its
-    buttons, in the language of whoever reads it: the user's own, or for a
-    group's screen `lang`, that of the owner or the admin who opened it."""
+    buttons."""
     s, tag, edit = user.settings, _tag(user, mode), _edit(user)
-    t = texts.of(lang or user.lang)
     rows: list[list[InlineKeyboardButton]] = []
     if user.group and screen in ("menu", "plan"):
-        return _group_screen(user, screen, t)
+        return _group_screen(user, screen)
     if screen == "hi":
-        # The language on the first screen too: Telegram's settings guessed
-        # it, and whoever it guessed wrong for reads no further.
-        return t.greeting(), InlineKeyboardMarkup(inline_keyboard=[
-            [_button(t.START, WIZARD, "go", "sec", style=ButtonStyle.PRIMARY)],
-            [_lang_button(t, WIZARD)]])
+        return texts.greeting(), InlineKeyboardMarkup(inline_keyboard=[
+            [_button(texts.START, WIZARD, "go", "sec", style=ButtonStyle.PRIMARY)],
+            [_language(user, WIZARD)]])
     if screen == "sec":
-        text = _heading(mode, screen, t.TITLES["sec"], t) + "\n\n" + t.sections_body()
-        rows = _grid([(t.section_button(k, False), _button(
-            t.section_button(k, k in s.sections), tag, "sec", k, 1))
+        text = _heading(user, mode, screen, texts.TITLES["sec"]) + "\n\n" + texts.sections_body()
+        rows = _grid([(texts.section_button(k, False), _button(
+            texts.section_button(k, k in s.sections), tag, "sec", k, 1))
             for k in facts.SECTIONS])
     elif screen == "nic":
-        text = _heading(mode, screen, t.TITLES["nic"], t) + "\n\n" + t.NICHES_BODY
-        rows = _grid([(t.niche_button(n, False), _button(
-            t.niche_button(n, n.key in s.niches), tag, "nic", n.key, 1))
+        text = _heading(user, mode, screen, texts.TITLES["nic"]) + "\n\n" + texts.NICHES_BODY
+        rows = _grid([(texts.niche_button(n, False), _button(
+            texts.niche_button(n, n.key in s.niches), tag, "nic", n.key, 1))
             for n in catalog.CATALOG])
     elif screen.startswith("sub."):
         niche = catalog.NICHES[screen[4:]]
         chosen = s.chosen()
-        title = t.sub_title(niche, chosen.index(niche) + 1, len(chosen))
-        text = _heading(mode, screen, title, t) + "\n\n" + t.SUBS_BODY
+        title = texts.sub_title(niche, chosen.index(niche) + 1, len(chosen))
+        text = _heading(user, mode, screen, title) + "\n\n" + texts.SUBS_BODY
         subs = s.subs(niche.key)
         whole = subs == users.ALL
-        rows = [[_button(t.checked(t.ALL_SUBS, whole), tag, "sub", niche.key,
+        rows = [[_button(texts.checked(texts.ALL_SUBS, whole), tag, "sub", niche.key,
                          users.ALL, 1)]]
-        rows += _grid([(t.checked(sub.named(t.LANG), True), _button(
-            t.checked(sub.named(t.LANG), not whole and sub.key in subs), tag, "sub", niche.key,
-            sub.key, int(whole or sub.key not in subs))) for sub in niche.subs])
+        rows += _grid([(texts.checked(texts.niche_label(niche.key, sub.key), True), _button(
+            texts.checked(texts.niche_label(niche.key, sub.key), not whole and sub.key in subs),
+            tag, "sub", niche.key, sub.key, int(whole or sub.key not in subs)))
+            for sub in niche.subs])
     elif screen == "bud":
-        text = _heading(mode, screen, t.TITLES["bud"], t) + "\n\n" + t.BUDGET_BODY
-        rows = _grid([(t.checked(t.budget_button(b), True), _button(
-            t.checked(t.budget_button(b), b == s.min_budget_usd), tag, "bud", b))
+        text = _heading(user, mode, screen, texts.TITLES["bud"]) + "\n\n" + texts.BUDGET_BODY
+        rows = _grid([(texts.checked(texts.budget_button(b), True), _button(
+            texts.checked(texts.budget_button(b), b == s.min_budget_usd), tag, "bud", b))
             for b in users.BUDGETS], width=3)
         # The body's second question, answered by two buttons that each say
         # what they are about — a row each, under the thresholds they are not.
-        rows += [[_button(t.checked(label, s.show_no_budget == on), tag, "nob", int(on))]
-                 for label, on in ((t.NO_BUDGET_SHOW, True), (t.NO_BUDGET_HIDE, False))]
+        rows += [[_button(texts.checked(label, s.show_no_budget == on), tag, "nob", int(on))]
+                 for label, on in ((texts.NO_BUDGET_SHOW, True), (texts.NO_BUDGET_HIDE, False))]
     elif screen == "sal":
-        text = _heading(mode, screen, t.TITLES["sal"], t) + "\n\n" + t.SALARY_BODY
-        rows = _grid([(t.checked(t.salary_button(b), True), _button(
-            t.checked(t.salary_button(b), b == s.min_salary_usd), tag, "sal", b))
+        text = _heading(user, mode, screen, texts.TITLES["sal"]) + "\n\n" + texts.SALARY_BODY
+        rows = _grid([(texts.checked(texts.salary_button(b), True), _button(
+            texts.checked(texts.salary_button(b), b == s.min_salary_usd), tag, "sal", b))
             for b in users.SALARIES], width=3)
-        rows += [[_button(t.checked(label, s.show_no_salary == on), tag, "nos", int(on))]
-                 for label, on in ((t.NO_SALARY_SHOW, True), (t.NO_SALARY_HIDE, False))]
+        rows += [[_button(texts.checked(label, s.show_no_salary == on), tag, "nos", int(on))]
+                 for label, on in ((texts.NO_SALARY_SHOW, True), (texts.NO_SALARY_HIDE, False))]
     elif screen == "fmt":
         # As a niche's sub-niches: every format until one is picked.
-        text = _heading(mode, screen, t.TITLES["fmt"], t) + "\n\n" + t.FORMATS_BODY
+        text = _heading(user, mode, screen, texts.TITLES["fmt"]) + "\n\n" + texts.FORMATS_BODY
         whole = not s.exclude_formats
-        rows = [[_button(t.checked(t.ALL_FORMATS, whole), tag, "fmt", users.ALL, 1)]]
-        rows += _grid([(t.format_button(f, False), _button(
-            t.format_button(f, not whole and f not in s.exclude_formats), tag, "fmt", f,
+        rows = [[_button(texts.checked(texts.ALL_FORMATS, whole), tag, "fmt", users.ALL, 1)]]
+        rows += _grid([(texts.format_button(f, False), _button(
+            texts.format_button(f, not whole and f not in s.exclude_formats), tag, "fmt", f,
             int(whole or f in s.exclude_formats))) for f in facts.WORK_FORMATS], width=3)
     elif screen == "mkt":
-        text = _heading(mode, screen, t.TITLES["mkt"], t) + "\n\n" + t.MARKETS_BODY
-        rows = _grid([(t.market_button(m, False), _button(
-            t.market_button(m, s.leaves_out(m)), tag, "mkt", m.country,
+        text = _heading(user, mode, screen, texts.TITLES["mkt"]) + "\n\n" + texts.MARKETS_BODY
+        rows = _grid([(texts.market_button(m, False), _button(
+            texts.market_button(m, s.leaves_out(m)), tag, "mkt", m.country,
             int(not s.leaves_out(m)))) for m in users.MARKETS])
     elif screen == "src":
         # As the countries: everything comes until a place is left out.
-        text = _heading(mode, screen, t.TITLES["src"], t) + "\n\n" + t.PLACES_BODY
-        rows = _grid([(t.place_button(p, False), _button(
-            t.place_button(p, p in s.exclude_places), tag, "src", p,
+        text = _heading(user, mode, screen, texts.TITLES["src"]) + "\n\n" + texts.PLACES_BODY
+        rows = _grid([(texts.place_button(p, False), _button(
+            texts.place_button(p, p in s.exclude_places), tag, "src", p,
             int(p not in s.exclude_places))) for p in places()])
     elif screen == "sum":
         # The setup's last screen and the filters' hub: «Готово» first, then
         # each filter as a button — answered already by its default, and
         # changed here or later in /settings.
-        text = t.summary_screen(user, places_apply())
-        rows = [[_button(t.DONE, _tag(user, WIZARD), "go", "done",
+        text = texts.summary_screen(user, places_apply())
+        rows = [[_button(texts.DONE, _tag(user, WIZARD), "go", "done",
                          style=ButtonStyle.SUCCESS)]]
-        rows += _grid([(t.PARTS[k], _button(t.PARTS[k], _tag(user, EDIT), "go", k))
+        rows += _grid([(texts.PARTS[k], _button(texts.PARTS[k], _tag(user, EDIT), "go", k))
                        for k in _filters(user)])
-        rows.append([_button(t.BACK, _tag(user, WIZARD), "go",
+        rows.append([_button(texts.BACK, _tag(user, WIZARD), "go",
                              _walk(user, WIZARD, "sum")[-2])])
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "menu":
-        head = f"{t.MENU_HEAD}\n{t.status(user)}\n{t.plan_line(user)}"
+        head = f"{texts.MENU_HEAD}\n{texts.status(user)}\n{texts.plan_line(user)}"
         if len(user.every_profile) == 1:
             # One profile is the menu itself, as it was before there were
             # profiles: its parts a tap away.
             first = user.view(user.every_profile[0][0]) or user
             first_tag = _tag(first, EDIT)
-            rows = _grid([(t.PARTS[k], _button(t.PARTS[k], first_tag, "go", k))
+            rows = _grid([(texts.PARTS[k], _button(texts.PARTS[k], first_tag, "go", k))
                           for k in ["sec", "nic", *_filters(first)]])
-            text = f"{head}\n\n{_summary(first, t)}\n\n{t.MENU_ASK}"
+            text = f"{head}\n\n{_summary(first)}\n\n{texts.MENU_ASK}"
         else:
-            rows = _profile_rows(user, t)
-            text = f"{head}\n\n" + "\n".join(t.profiles_lines(user))
-        rows.append([_button(t.NEW_PROFILE, EDIT, "go", "new"),
-                     _button(t.TARIFF, EDIT, "go", "plan")])
+            rows = _profile_rows(user)
+            text = f"{head}\n\n" + "\n".join(texts.profiles_lines(user))
+        rows.append([_button(texts.NEW_PROFILE, EDIT, "go", "new"),
+                     _button(texts.TARIFF, EDIT, "go", "plan")])
         # The groups only for whoever pays for one: everyone else finds
         # Team in /tariff, and a button to an empty list is clutter.
         if store.groups_of(user.id):
-            rows.append([_button(t.GROUPS_BUTTON, EDIT, "go", "groups")])
+            rows.append([_button(texts.GROUPS_BUTTON, EDIT, "go", "groups")])
         # The numbers and support share a row, and the switch has its own, in
         # every state: it is the last thing on the screen whichever way it
         # points, and never half a row away from a button that only looks.
-        rows += [[_button(t.STATS, EDIT, "go", "me"), _button(t.SUPPORT, EDIT, "go", "sup")],
-                 [_lang_button(t, EDIT)], [_switch(user, t)]]
+        rows += [[_button(texts.STATS, EDIT, "go", "me"), _button(texts.SUPPORT, EDIT, "go", "sup")],
+                 [_language(user, EDIT)], [_switch(user)]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "prof":
         # One profile of several: what it is, and its parts.
-        frozen = [t.frozen_line(user), ""] if user.frozen(user.profile) else []
-        text = "\n".join([f"<b>{t.profile_name(s)}</b>", "", *frozen, _summary(user, t)])
-        rows = _grid([(t.PARTS[k], _button(t.PARTS[k], tag, "go", k))
+        frozen = [texts.frozen_line(user), ""] if user.frozen(user.profile) else []
+        text = "\n".join([f"<b>{texts.profile_name(s)}</b>", "", *frozen, _summary(user)])
+        rows = _grid([(texts.PARTS[k], _button(texts.PARTS[k], tag, "go", k))
                       for k in ["sec", "nic", *_filters(user)]])
         if frozen:
-            rows.append([_button(t.TARIFF, edit, "go", "plan")])
-        rows += [[_button(t.DELETE_PROFILE, tag, "go", "del")],
-                 [_button(t.TO_MENU, edit, "go", "menu")]]
+            rows.append([_button(texts.TARIFF, edit, "go", "plan")])
+        rows += [[_button(texts.DELETE_PROFILE, tag, "go", "del")],
+                 [_button(texts.TO_MENU, edit, "go", "menu")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "del":
-        text = t.delete_ask(s)
-        rows = [[_button(t.DELETE_YES, tag, "drop", 1)],
-                [_button(t.DELETE_NO, tag, "go", "prof")]]
+        text = texts.delete_ask(s)
+        rows = [[_button(texts.DELETE_YES, tag, "drop", 1)],
+                [_button(texts.DELETE_NO, tag, "go", "prof")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "new":
-        text = f"<b>{t.NEW_TITLE}</b>\n\n{t.NEW_SECTION_BODY}"
-        rows = _grid([(t.section_button(k, False), _button(
-            t.section_button(k, False), edit, "go", f"new.{k}")) for k in facts.SECTIONS])
-        rows.append([_button(t.TO_MENU, edit, "go", "menu")])
+        text = f"<b>{texts.NEW_TITLE}</b>\n\n{texts.NEW_SECTION_BODY}"
+        rows = _grid([(texts.section_button(k, False), _button(
+            texts.section_button(k, False), edit, "go", f"new.{k}")) for k in facts.SECTIONS])
+        rows.append([_button(texts.TO_MENU, edit, "go", "menu")])
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen.startswith("new."):
         section = screen[4:]
-        text = (f"<b>{t.NEW_TITLE} · {t.section_button(section, False)}</b>\n\n"
-                f"{t.NEW_NICHE_BODY}")
-        rows = _grid([(t.niche_button(n, False), _button(
-            t.niche_button(n, False), edit, "add", section, n.key)) for n in catalog.CATALOG])
-        rows.append([_button(t.BACK, edit, "go", "new")])
+        text = (f"<b>{texts.NEW_TITLE} · {texts.section_button(section, False)}</b>\n\n"
+                f"{texts.NEW_NICHE_BODY}")
+        rows = _grid([(texts.niche_button(n, False), _button(
+            texts.niche_button(n, False), edit, "add", section, n.key)) for n in catalog.CATALOG])
+        rows.append([_button(texts.BACK, edit, "go", "new")])
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "plan":
+        # Two steps: a button a plan on offer here, its terms on its own screen.
         offers = offered(user)
-        text = t.plans_screen(user, bool(offers))
-        rows = [[InlineKeyboardButton(text=t.buy_button(plan, months),
-                                      callback_data=f"{BUY}{plan}:{months}")]
-                for plan, months in offers]
-        rows += [[_button(t.TEAM_BUTTON, EDIT, "go", "addgroup")],
-                 [_button(t.TO_MENU, EDIT, "go", "menu")]]
+        text = texts.plans_screen(user, bool(offers))
+        rows = [[_button(texts.plan_button(name), EDIT, "go", f"plan.{name}")]
+                for name in dict.fromkeys(name for name, _ in offers)]
+        rows += [[_button(texts.TEAM_BUTTON, EDIT, "go", "addgroup")],
+                 [_button(texts.TO_MENU, EDIT, "go", "menu")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
+    elif screen.startswith("plan."):
+        name = screen[5:]
+        rows = [[InlineKeyboardButton(text=texts.buy_button(name, months),
+                                      callback_data=f"{BUY}{name}:{months}")]
+                for sold, months in offered(user) if sold == name]
+        rows.append([_button(texts.TO_PLANS, EDIT, "go", "plan")])
+        return texts.terms_screen(name), InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "groups":
         groups = store.groups_of(user.id)
-        rows = [[_button(t.group_button(g), _edit(g), "go", "menu")] for g in groups]
-        rows += [[_button(t.TEAM_BUTTON, EDIT, "go", "addgroup")],
-                 [_button(t.TO_MENU, EDIT, "go", "menu")]]
-        return t.groups_screen(groups), InlineKeyboardMarkup(inline_keyboard=rows)
+        rows = [[_button(texts.group_button(g), _edit(g), "go", "menu")] for g in groups]
+        rows += [[_button(texts.TEAM_BUTTON, EDIT, "go", "addgroup")],
+                 [_button(texts.TO_MENU, EDIT, "go", "menu")]]
+        return texts.groups_screen(groups), InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "addgroup":
-        rows = _team_buttons(0, t)
-        rows.append([_button(t.TO_PLANS, EDIT, "go", "plan")])
-        return (t.team_screen(bool(store.groups_of(user.id))),
+        rows = _team_buttons(0)
+        rows.append([_button(texts.TO_PLANS, EDIT, "go", "plan")])
+        return (texts.team_screen(bool(store.groups_of(user.id))),
                 InlineKeyboardMarkup(inline_keyboard=rows))
     elif screen == "me":
         spans, kept = own_numbers(user)
         one = s if len(user.active_profiles) == 1 else None
-        text = t.me_html(spans, kept, one, state=t.feed_state(user))
-        rows = [[_switch(user, t)]] if user.paused or user.stopped else []
-        rows.append([_button(t.SETTINGS, EDIT, "go", "menu")])
+        text = texts.me_html(spans, kept, one, state=texts.feed_state(user))
+        rows = [[_switch(user)]] if user.paused or user.stopped else []
+        rows.append([_button(texts.SETTINGS, EDIT, "go", "menu")])
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "sup":
-        return support(user, t=t)
+        return support(user)
     elif screen == "done":
-        text = t.done_text(user)
-        rows = [[_button(t.SETTINGS, EDIT, "go", "menu")]]
+        text = texts.done_text(user)
+        rows = [[_button(texts.SETTINGS, EDIT, "go", "menu")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     else:
         raise ValueError(f"no screen {screen!r}")
-    if nav := _nav(user, mode, screen, t):
+    if nav := _nav(user, mode, screen):
         rows.append(nav)
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _profile_rows(user: users.User, t: ModuleType) -> list[list[InlineKeyboardButton]]:
+def _profile_rows(user: users.User) -> list[list[InlineKeyboardButton]]:
     """A button a profile, for the menu of a user — or a group — with
     several."""
     edit = _edit(user)
-    return [[_button(t.profile_button(i, s, user.frozen(pid)), f"{edit}.{pid}", "go", "prof")]
+    return [[_button(texts.profile_button(i, s, user.frozen(pid)), f"{edit}.{pid}", "go", "prof")]
             for i, (pid, s) in enumerate(user.every_profile, 1)]
 
 
-def _group_screen(group: users.User, screen: str, t: ModuleType
-                  ) -> tuple[str, InlineKeyboardMarkup]:
+def _group_screen(group: users.User, screen: str) -> tuple[str, InlineKeyboardMarkup]:
     """A group's menu — where it stands, its profiles or the parts of its
     one, and the way to add the bot, renew Team, go back to «Мои группы» —
     or its plan, with a button a term to renew it."""
     edit = _edit(group)
     if screen == "plan":
         offered = bool(group_offered(group))
-        rows = _team_buttons(group.group, t) if offered else []
-        rows.append([_button(t.TO_MENU, edit, "go", "menu")])
-        return (t.group_plans_screen(group, offered),
+        rows = _team_buttons(group.group) if offered else []
+        rows.append([_button(texts.TO_MENU, edit, "go", "menu")])
+        return (texts.group_plans_screen(group, offered),
                 InlineKeyboardMarkup(inline_keyboard=rows))
-    text, rows = t.group_head(group), []
+    text, rows = texts.group_head(group), []
     # The link a payment gave, while unused and Team runs; a group the bot
     # was removed from takes it back by any, and says so (groups.on_member).
     token = (store.group_token(group.group) if not group.set_up
              else "back" if not group.present else None)
     if token and bot_name:
         rows.append([InlineKeyboardButton(
-            text=t.GROUP_ADD, url=f"https://t.me/{bot_name}?startgroup={token}")])
+            text=texts.GROUP_ADD, url=f"https://t.me/{bot_name}?startgroup={token}")])
     if group.set_up:
         if len(group.every_profile) == 1:
             first = group.view(group.every_profile[0][0]) or group
-            rows += _grid([(t.PARTS[k], _button(t.PARTS[k], _tag(first, EDIT), "go", k))
+            rows += _grid([(texts.PARTS[k], _button(texts.PARTS[k], _tag(first, EDIT), "go", k))
                            for k in ["sec", "nic", *_filters(first)]])
-            text += f"\n\n{_summary(first, t)}"
+            text += f"\n\n{_summary(first)}"
         else:
-            rows += _profile_rows(group, t)
-            text += "\n\n" + "\n".join(t.profiles_lines(group))
-        rows.append([_button(t.NEW_PROFILE, edit, "go", "new")])
-    rows += [[_button(t.GROUP_RENEW, edit, "go", "plan")],
-             [_button(t.TO_GROUPS, EDIT, "go", "groups")]]
+            rows += _profile_rows(group)
+            text += "\n\n" + "\n".join(texts.profiles_lines(group))
+        rows.append([_button(texts.NEW_PROFILE, edit, "go", "new")])
+    rows += [[_button(texts.GROUP_RENEW, edit, "go", "plan")],
+             [_button(texts.TO_GROUPS, EDIT, "go", "groups")]]
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _team_buttons(group_id: int, t: ModuleType) -> list[list[InlineKeyboardButton]]:
+def _team_buttons(group_id: int) -> list[list[InlineKeyboardButton]]:
     """A button a term of a group's plan: for the group `group_id`, or with 0
     a new one."""
-    return [[InlineKeyboardButton(text=t.buy_button(plan, months),
+    return [[InlineKeyboardButton(text=texts.buy_button(plan, months),
                                   callback_data=f"{TEAM_BUY}{group_id}:{plan}:{months}")]
             for plan, months in group_offers()]
 
@@ -717,8 +685,7 @@ def _rank(screen: str) -> int:
     return _RANK[screen.partition(".")[0]]
 
 
-def go(user: users.User, mode: str, target: str, t: ModuleType | None = None
-       ) -> tuple[str, str, str]:
+def go(user: users.User, mode: str, target: str) -> tuple[str, str, str]:
     """Where a tap that leads somewhere lands: (mode, screen, what to say).
 
     The mode is the user's, not the button's: everything is a part of the
@@ -727,41 +694,46 @@ def go(user: users.User, mode: str, target: str, t: ModuleType | None = None
     the numbers its summary before; a screen this user no longer has gives
     way to where it was opened from, and a step forward past a question not
     answered yet lands on that question. «Готово» on the summary is where
-    setup finishes. What to say is in the words `t` of whoever tapped —
-    the user's own by default."""
-    s, said, t = user.settings, "", t or texts.of(user.lang)
+    setup finishes."""
+    s, said = user.settings, ""
     if user.set_up and target in _WIZARD_ONLY or user.group and target in _PERSON_ONLY:
         target = "menu"
-    if not user.set_up and (target in _SET_UP_ONLY or target.startswith("new.")):
+    if not user.set_up and (target in _SET_UP_ONLY or target.startswith(("new.", "plan."))):
         # Their settings, numbers, profiles and plan, before there is a feed:
         # the setup.
         target = "sum"
     if target in ("prof", "del") and len(user.every_profile) < 2:
         # One profile is the menu itself, and it cannot be deleted.
-        target, said = "menu", t.LAST_PROFILE if target == "del" else ""
+        target, said = "menu", texts.LAST_PROFILE if target == "del" else ""
     if target.startswith("new.") and target[4:] not in facts.SECTIONS:
         raise _Stale(target)
     if user.set_up and target.partition(".")[0] == "new" \
             and len(user.every_profile) >= user.allows.profiles:
         # As many profiles as the plan allows: the plans, and why.
-        target, said = "plan", t.more_profiles(user)
+        target, said = "plan", texts.more_profiles(user)
     if target.startswith("sub.") and target[4:] not in [n.key for n in s.chosen()]:
         target = "nic"
+    if target.startswith("plan.") and (
+            user.group or target[5:] not in [name for name, _ in offered(user)]):
+        # A plan's terms, and the plan is not on offer to this user any more —
+        # a button drawn before a payment or /plan — or a group's, whose plan
+        # is one screen: the plans as they stand.
+        target, said = "plan", "" if user.group else texts.NO_OFFER
     if target in _FILTERS and target not in _steps(user):
         # The budget with orders off, the salary with vacancies off, or a
         # filter the plan does not have: a button of a screen drawn before
         # that, and said to be one — the screen it lands on may read exactly
         # as the one tapped.
-        target, said = home(user), t.STALE
+        target, said = home(user), texts.STALE
     if target.partition(".")[0] not in _RANK or (
-            "." in target and not target.startswith(("sub.", "new."))):
+            "." in target and not target.startswith(("sub.", "new.", "plan."))):
         raise _Stale(target)
     mode = EDIT if user.set_up or target in _FILTERS else WIZARD
     gap = s.missing()
     if gap is not None:
         question = "sec" if gap == "sections" else "nic"
         if _rank(target) > _rank(question):
-            return WIZARD, question, t.NEED_SECTION if question == "sec" else t.NEED_NICHE
+            return WIZARD, question, texts.NEED_SECTION if question == "sec" else texts.NEED_NICHE
     if target == "done":
         # Finishing setup is asking for cards, whatever /stop said before it;
         # the first time, it starts the trial.
@@ -771,24 +743,20 @@ def go(user: users.User, mode: str, target: str, t: ModuleType | None = None
     return mode, target, said
 
 
-def _landed(user: users.User, mode: str, screen: str, t: ModuleType
-            ) -> tuple[str, str, str]:
+def _landed(user: users.User, mode: str, screen: str) -> tuple[str, str, str]:
     """Where a tap that changed a filter lands. The change is saved whatever
     the screen — a threshold tapped on a screen drawn before its section was
     turned off is kept for when it is on again — so the button is not said to
     be dead, as one that only leads to that screen is."""
-    mode, screen, said = go(user, mode, screen, t)
-    return mode, screen, "" if said == t.STALE else said
+    mode, screen, said = go(user, mode, screen)
+    return mode, screen, "" if said == texts.STALE else said
 
 
-def apply(user: users.User, data: str, t: ModuleType | None = None
-          ) -> tuple[str, str, str, int]:
+def apply(user: users.User, data: str) -> tuple[str, str, str, int]:
     """What a tap changes, saved before this returns; then where it lands, as
     `go` says, and the profile whose screen it is (0: the first). No await
     in here: two quick taps are two whole changes, never two halves of
-    one. What to say is in the words `t` of whoever tapped: the user's own
-    by default, and for a group's button the owner's or admin's."""
-    t = t or texts.of(user.lang)
+    one."""
     parts = data.split(":")
     drawn, _, profile = parts[1].partition(".") if len(parts) > 1 else ("", "", "")
     # A group's buttons are its own: never a user's, nor another group's.
@@ -800,74 +768,72 @@ def apply(user: users.User, data: str, t: ModuleType | None = None
         view = user.view(int(profile))
         if view is None:
             # A button of a profile deleted since.
-            return (*go(user, EDIT, "menu", t)[:2], t.PROFILE_GONE, 0)
+            return (*go(user, EDIT, "menu")[:2], texts.PROFILE_GONE, 0)
         user = view
     verb, args = parts[2], parts[3:]
     if verb == "add":
-        return _add(user, args, data, t)
-    mode, screen, said = _change(user, verb, args, data, t)
+        return _add(user, args, data)
+    mode, screen, said = _change(user, verb, args, data)
     return mode, screen, said, user.profile
 
 
-def _add(user: users.User, args: list[str], data: str, t: ModuleType
-         ) -> tuple[str, str, str, int]:
+def _add(user: users.User, args: list[str], data: str) -> tuple[str, str, str, int]:
     """A new profile of a section and a niche, taken whole, as far as the
     plan allows: on to its sub-niches. One the user has already is opened
     instead; past the plan's number, the plans."""
     if len(args) != 2 or args[0] not in facts.SECTIONS or args[1] not in catalog.NICHES:
         raise _Stale(data)
     if not user.set_up:
-        return (*go(user, WIZARD, "sum", t)[:2], "", 0)
+        return (*go(user, WIZARD, "sum")[:2], "", 0)
     section, niche = args
     for pid, s in user.every_profile:
         if s.sections == [section] and list(s.niches) == [niche]:
             # Its screen, as `go` has it: the menu when it is the only one.
-            mode, screen, _ = go(user.view(pid) or user, EDIT, "prof", t)
-            return mode, screen, t.PROFILE_EXISTS, pid
+            mode, screen, _ = go(user.view(pid) or user, EDIT, "prof")
+            return mode, screen, texts.PROFILE_EXISTS, pid
     new = store.add_profile(user.id, users.Settings(sections=[section], niches={niche: users.ALL}),
                             user.allows.profiles)
     if new is None:
-        return EDIT, "plan", t.more_profiles(user), 0
+        return EDIT, "plan", texts.more_profiles(user), 0
     log.info("user %s added profile %s: %s %s", user.id, new, section, niche)
-    return EDIT, f"sub.{niche}", t.PROFILE_ADDED, new
+    return EDIT, f"sub.{niche}", texts.PROFILE_ADDED, new
 
 
 def _save(user: users.User, s: users.Settings) -> None:
     store.save_settings(user.id, s, user.profile)
 
 
-def _change(user: users.User, verb: str, args: list[str], data: str, t: ModuleType
-            ) -> tuple[str, str, str]:
+def _change(user: users.User, verb: str, args: list[str], data: str) -> tuple[str, str, str]:
     """`apply` for a verb of one profile's screens, `user` a view of it."""
     # The mode a button was drawn in is not trusted: a setup's button tapped
     # after the setup is a part's, and a filter is a part always (`go`).
     mode = EDIT if user.set_up or verb in _FILTER_VERBS else WIZARD
     s, allow = user.settings, user.allows
     if verb == "go":
-        return go(user, mode, args[0], t)
+        return go(user, mode, args[0])
+    if verb == "lang" and len(args) == 1 and args[0] in texts.LANGS:
+        if user.group:
+            raise _Stale(data)
+        # From here on in that language: the answer to this very tap, and
+        # the screen it redraws.
+        store.set_lang(user.id, args[0])
+        texts.switch(args[0])
+        return (*go(user, mode, "menu" if user.set_up else "hi")[:2], texts.LANG_SET)
     if verb == "pause":
         if user.group:
             raise _Stale(data)
         if not user.set_up:
-            return go(user, WIZARD, "sum", t)
+            return go(user, WIZARD, "sum")
         on = _on(args[0])
         if on and user.stopped:
             # A stop is the stronger of the two: a pause under it would only
             # be what /start comes back to.
-            return EDIT, "menu", t.STOPPED_TOAST
+            return EDIT, "menu", texts.STOPPED_TOAST
         if on:
             store.set_flag(user.id, "paused", True)
         else:
             store.resume(user.id)
-        return EDIT, "menu", t.PAUSED_TOAST if on else t.RESUMED_TOAST
-    if verb == "lang" and len(args) == 1 and args[0] in users.LANGS:
-        # A person's language, and their groups' with it (store.set_lang);
-        # the screen they were on comes back in it, and says so in it.
-        if user.group:
-            raise _Stale(data)
-        store.set_lang(user.id, args[0])
-        mode, screen, _ = go(user, mode, "hi")
-        return mode, screen, texts.of(args[0]).LANG_SET
+        return EDIT, "menu", texts.PAUSED_TOAST if on else texts.RESUMED_TOAST
     if verb == "sec" and len(args) == 2 and args[0] in facts.SECTIONS:
         # A profile has one section: a tap picks it. A profile kept from
         # before profiles may have both, both marked: a tap on one takes it
@@ -887,7 +853,7 @@ def _change(user: users.User, verb: str, args: list[str], data: str, t: ModuleTy
         now = _filters(user)
         came = [x for x in now if x not in had]
         went = [x for x in had if x not in now]
-        return mode, "sec", t.section_toast(s.sections[0], came, went) if user.set_up else ""
+        return mode, "sec", texts.section_toast(s.sections[0], came, went) if user.set_up else ""
     if verb == "nic" and len(args) == 2 and args[0] in catalog.NICHES:
         # One niche a profile, as the section — and, as there, a tap on one
         # of the several a profile kept from before has takes it off.
@@ -908,21 +874,21 @@ def _change(user: users.User, verb: str, args: list[str], data: str, t: ModuleTy
         # it was narrowed, since its sub-niches went with it and a niche put
         # back starts whole.
         if len(lost) > 1:
-            return mode, "nic", t.niches_off_toast(lost)
+            return mode, "nic", texts.niches_off_toast(lost)
         if lost and lost[0].key in narrowed:
-            return mode, "nic", t.niche_off_toast(lost[0])
+            return mode, "nic", texts.niche_off_toast(lost[0])
         return mode, "nic", ""
     if verb == "drop" and args == ["1"] and user.set_up:
         if not store.drop_profile(user.id, user.profile):
-            return EDIT, "menu", t.LAST_PROFILE
+            return EDIT, "menu", texts.LAST_PROFILE
         log.info("user %s deleted profile %s", user.id, user.profile)
-        return EDIT, "menu", t.DELETED
+        return EDIT, "menu", texts.DELETED
     if verb == "sub" and len(args) == 3 and args[0] in catalog.NICHES:
         niche, sub, on = catalog.NICHES[args[0]], args[1], _on(args[2])
         if sub != users.ALL and sub not in {x.key for x in niche.subs}:
             raise _Stale(data)
         if niche.key not in s.niches:
-            return mode, "nic", t.NICHE_GONE
+            return mode, "nic", texts.NICHE_GONE
         users.set_sub(s, niche.key, sub, on)
         _save(user, s)
         return mode, f"sub.{niche.key}", ""
@@ -932,27 +898,27 @@ def _change(user: users.User, verb: str, args: list[str], data: str, t: ModuleTy
             raise _Stale(data)
         s.min_budget_usd = amount
         _save(user, s)
-        return _landed(user, mode, "bud", t)
+        return _landed(user, mode, "bud")
     if verb == "nob" and len(args) == 1 and allow.filters:
         s.show_no_budget = _on(args[0])
         _save(user, s)
-        return _landed(user, mode, "bud", t)
+        return _landed(user, mode, "bud")
     if verb == "sal" and len(args) == 1 and allow.filters:
         amount = int(args[0]) if args[0].isdigit() else -1
         if amount not in users.SALARIES:
             raise _Stale(data)
         s.min_salary_usd = amount
         _save(user, s)
-        return _landed(user, mode, "sal", t)
+        return _landed(user, mode, "sal")
     if verb == "nos" and len(args) == 1 and allow.filters:
         s.show_no_salary = _on(args[0])
         _save(user, s)
-        return _landed(user, mode, "sal", t)
+        return _landed(user, mode, "sal")
     if verb == "fmt" and len(args) == 2 and allow.filters \
             and args[0] in (*facts.WORK_FORMATS, users.ALL):
         users.set_format(s, args[0], _on(args[1]))
         _save(user, s)
-        return _landed(user, mode, "fmt", t)
+        return _landed(user, mode, "fmt")
     if verb == "src" and len(args) == 2 and allow.filters and args[0] in texts.PLACES:
         place, out = args[0], _on(args[1])
         if out and place not in places():
@@ -966,15 +932,15 @@ def _change(user: users.User, verb: str, args: list[str], data: str, t: ModuleTy
         if not last:
             users.set_place(s, place, out)
             _save(user, s)
-        mode, screen, _ = _landed(user, mode, "src", t)
-        return mode, screen, t.LAST_PLACE if last else t.place_toast(place, out)
+        mode, screen, _ = _landed(user, mode, "src")
+        return mode, screen, texts.LAST_PLACE if last else texts.place_toast(place, out)
     if verb == "mkt" and len(args) == 2 and allow.filters and (m := users.market(args[0])):
         out = _on(args[1])
         users.set_market(s, m, out)
         _save(user, s)
         # The one screen where a tap takes away: said in words each time.
-        mode, screen, _ = _landed(user, mode, "mkt", t)
-        return mode, screen, t.market_toast(m, out)
+        mode, screen, _ = _landed(user, mode, "mkt")
+        return mode, screen, texts.market_toast(m, out)
     raise _Stale(data)
 
 
@@ -1035,45 +1001,42 @@ async def _on_group_tap(q: CallbackQuery, group_id: int) -> None:
     their own menu. A group the bot is not in yet has its menu and its plan
     and nothing to change."""
     data, who = q.data or "", q.from_user
-    # The screens of a group are read by whoever opened them, in their words.
-    t = words(who)
     group = store.group(group_id)
     allowed = await may_edit(q.bot, group, who.id) if group is not None else False
     if allowed is None:
-        await answer_tap(q, t.GROUP_CHECK_FAILED, alert=True)
+        await answer_tap(q, texts.GROUP_CHECK_FAILED, alert=True)
         return
     if not allowed:
         log.info("group button %s from %s, who may not change it", data, who.id)
-        await answer_tap(q, t.GROUP_GONE, alert=True)
+        await answer_tap(q, texts.GROUP_GONE, alert=True)
         if (user := store.user(who.id)) is not None:
             await _show(q, *render(user, *go(user, EDIT, "menu")[:2]))
         return
     if not group.set_up:
         screen = "plan" if data.endswith(":go:plan") else "menu"
         await answer_tap(q, "" if data.endswith((":go:menu", ":go:plan"))
-                         else t.GROUP_NOT_ADDED)
-        await _show(q, *render(group, EDIT, screen, t.LANG))
+                         else texts.GROUP_NOT_ADDED)
+        await _show(q, *render(group, EDIT, screen))
         return
     try:
-        mode, screen, toast, profile = apply(group, data, t)
+        mode, screen, toast, profile = apply(group, data)
     except _Stale:
         log.info("stale group button from %s: %s", who.id, data)
-        mode, screen, toast, profile = EDIT, "menu", t.STALE, 0
+        mode, screen, toast, profile = EDIT, "menu", texts.STALE, 0
     await answer_tap(q, toast)
     group = store.group(group_id) or group
     if profile:
         group = group.view(profile) or group
-    await _show(q, *render(group, mode, screen, t.LANG))
+    await _show(q, *render(group, mode, screen))
 
 
 @router.callback_query(F.data.startswith(PREFIX))
 async def on_tap(q: CallbackQuery) -> None:
     who = q.from_user
-    user = await _join(who, q.bot)
+    user = _join(who)
     if found := _GROUP_TAP.match(q.data or ""):
         await _on_group_tap(q, int(found[1]))
         return
-    spoke = user.lang
     try:
         mode, screen, toast, profile = apply(user, q.data or "")
     except _Stale:
@@ -1082,17 +1045,16 @@ async def on_tap(q: CallbackQuery) -> None:
         log.info("stale settings button from %s: %s", who.id, q.data)
         user = store.user(who.id) or user
         mode, screen, _ = go(user, EDIT, "menu")
-        toast, profile = texts.of(user.lang).STALE, 0
+        toast, profile = texts.STALE, 0
     await answer_tap(q, toast)
     if mode == WIZARD and (step := STEP_OF.get(screen.partition(".")[0])):
         store.setup_step(who.id, step)
-    user = store.user(who.id) or user
+    was, user = user.lang, store.user(who.id) or user
+    if user.lang != was:
+        await menu(user.id)
     if profile:
         user = user.view(profile) or user
     await _show(q, *render(user, mode, screen))
-    if user.lang != spoke:
-        _menus.add(user.id)
-        await _own_menu(q.bot, user, who.language_code)
     if screen == "done":
         try:
             await after_setup(user)
@@ -1106,17 +1068,9 @@ def _private(m: Message) -> bool:
     return m.chat.type == ChatType.PRIVATE
 
 
-async def _own_menu(bot: Any, user: users.User, code: str | None) -> None:
-    try:
-        await own_menu(bot, user, code)
-    except Exception:
-        # The menu is a convenience: a tap or /start answers all the same.
-        log.exception("command menu of %s not changed", user.id)
-
-
 async def _send_screen(m: Message, user: users.User, mode: str, screen: str,
-                       above: str = "", lang: str | None = None) -> None:
-    text, markup = render(user, mode, screen, lang)
+                       above: str = "") -> None:
+    text, markup = render(user, mode, screen)
     await m.answer(f"{above}\n\n{text}" if above else text, reply_markup=markup)
 
 
@@ -1126,7 +1080,7 @@ async def _send_setup(m: Message, user: users.User) -> None:
     they chose is kept — and the greeting otherwise."""
     if user.settings.missing() is None:
         store.setup_step(user.id, STEP_OF["sum"])
-        await _send_screen(m, user, WIZARD, "sum", texts.of(user.lang).RESUME_SETUP)
+        await _send_screen(m, user, WIZARD, "sum", texts.RESUME_SETUP)
     else:
         await _send_screen(m, user, WIZARD, "hi")
 
@@ -1136,16 +1090,20 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
     """A new user gets the greeting and the setup it opens; one who has set up
     gets their settings, and is no longer stopped if they were."""
     if not _private(m):
-        await m.answer(words(m.from_user).DM_ONLY)
+        await m.answer(texts.DM_ONLY)
         return
     if (command.args or "").startswith(TEXT_START):
         # The text link on an older card, not a start: whoever taps it wanted
         # that one message.
-        await m.answer(words(m.from_user).OLD_TEXT_LINK)
+        await m.answer(texts.OLD_TEXT_LINK)
         return
     who = m.from_user
-    user = await _join(who, m.bot)
-    t = texts.of(user.lang)
+    user = _join(who)
+    if user.lang != texts.DEFAULT_LANG:
+        # The menu beside the message box, in their language too: Telegram
+        # keeps one of a chat's own once told, and /start is where a command
+        # added since reaches it.
+        await menu(user.id)
     # Digits short of SQLite's integers: a link anyone can type is no crash.
     if (ref := command.args or "").startswith("g") and ref[1:].isascii() \
             and ref[1:].isdigit() and len(ref) <= 19:
@@ -1154,9 +1112,9 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
         group = store.group(int(ref[1:]))
         allowed = await may_edit(m.bot, group, who.id) if group is not None else False
         if allowed:
-            await _send_screen(m, group, EDIT, "menu", lang=user.lang)
+            await _send_screen(m, group, EDIT, "menu")
             return
-        await m.answer(t.GROUP_GONE if allowed is False else t.GROUP_CHECK_FAILED)
+        await m.answer(texts.GROUP_GONE if allowed is False else texts.GROUP_CHECK_FAILED)
     came_back = user.stopped
     if came_back:
         store.set_flag(user.id, "stopped", False)
@@ -1164,7 +1122,7 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
     if user.set_up:
         # Paused before /stop, they come back paused, and are told so in as
         # many words: «С возвращением» alone read as the feed being back.
-        welcome = t.WELCOME_BACK_PAUSED if user.paused else t.WELCOME_BACK
+        welcome = texts.WELCOME_BACK_PAUSED if user.paused else texts.WELCOME_BACK
         await _send_screen(m, user, EDIT, "menu", welcome if came_back else "")
     else:
         await _send_setup(m, user)
@@ -1173,13 +1131,13 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
 @router.message(Command("settings"))
 async def cmd_settings(m: Message) -> None:
     if not _private(m):
-        await m.answer(words(m.from_user).DM_ONLY)
+        await m.answer(texts.DM_ONLY)
         return
     who = m.from_user
     user = store.user(who.id)
     if user is None or not user.set_up:
         # Nothing to change yet: the setup is what there is.
-        await _send_setup(m, await _join(who, m.bot))
+        await _send_setup(m, _join(who))
         return
     await _send_screen(m, user, EDIT, "menu")
 
@@ -1187,8 +1145,7 @@ async def cmd_settings(m: Message) -> None:
 async def _not_set_up(m: Message) -> None:
     """A command about a feed there is not yet: said, with the way to one.
     It makes nobody a user: the button's tap does."""
-    user, t = store.user(m.from_user.id), words(m.from_user)
-    await m.answer(t.NOT_SET_UP, reply_markup=setup_button(user, t))
+    await m.answer(texts.NOT_SET_UP, reply_markup=setup_button(store.user(m.from_user.id)))
 
 
 @router.message(Command("me"))
@@ -1198,7 +1155,7 @@ async def cmd_me(m: Message) -> None:
     «Отписал», and what their filters kept from them — a screen like the
     settings', with the menu a tap away."""
     if not _private(m):
-        await m.answer(words(m.from_user).DM_ONLY)
+        await m.answer(texts.DM_ONLY)
         return
     user = store.user(m.from_user.id)
     if user is None or not user.set_up:
@@ -1211,8 +1168,7 @@ async def cmd_me(m: Message) -> None:
 async def cmd_support(m: Message) -> None:
     """Whom to write to, with a button for each. Not private-only, like /help:
     a question asked in a group is answered there. It makes nobody a user."""
-    user = store.user(m.from_user.id)
-    text, markup = support(user, _private(m), words(m.from_user, user))
+    text, markup = support(store.user(m.from_user.id), _private(m))
     await m.answer(text, reply_markup=markup)
 
 @router.message(Command("tariff"))
@@ -1220,7 +1176,7 @@ async def cmd_tariff(m: Message) -> None:
     """The plans: the user's, what each gives and costs, and the buttons
     that pay for one."""
     if not _private(m):
-        await m.answer(words(m.from_user).DM_ONLY)
+        await m.answer(texts.DM_ONLY)
         return
     user = store.user(m.from_user.id)
     if user is None or not user.set_up:
@@ -1232,7 +1188,7 @@ async def cmd_tariff(m: Message) -> None:
 @router.message(Command("pause"))
 async def cmd_pause(m: Message) -> None:
     if not _private(m):
-        await m.answer(words(m.from_user).DM_ONLY)
+        await m.answer(texts.DM_ONLY)
         return
     user = store.user(m.from_user.id)
     if user is None or not user.set_up:
@@ -1240,48 +1196,45 @@ async def cmd_pause(m: Message) -> None:
     elif user.stopped:
         # Stopped is the stronger of the two, and every screen says the feed
         # is stopped: a pause set under it would change no word of them.
-        await m.answer(texts.of(user.lang).PAUSE_WHEN_STOPPED, reply_markup=shortcuts(user))
+        await m.answer(texts.PAUSE_WHEN_STOPPED, reply_markup=shortcuts(user))
     elif user.paused:
-        await m.answer(texts.of(user.lang).ALREADY_PAUSED, reply_markup=shortcuts(user))
+        await m.answer(texts.ALREADY_PAUSED, reply_markup=shortcuts(user))
     else:
         store.set_flag(user.id, "paused", True)
-        await m.answer(texts.of(user.lang).PAUSED,
-                       reply_markup=shortcuts(store.user(user.id) or user))
+        await m.answer(texts.PAUSED, reply_markup=shortcuts(store.user(user.id) or user))
 
 
 @router.message(Command("resume"))
 async def cmd_resume(m: Message) -> None:
     """Undoes /pause, and /stop too: whoever types it wants the cards back."""
     if not _private(m):
-        await m.answer(words(m.from_user).DM_ONLY)
+        await m.answer(texts.DM_ONLY)
         return
     user = store.user(m.from_user.id)
     if user is None or not user.set_up:
         await _not_set_up(m)
     elif not (user.paused or user.stopped):
-        await m.answer(texts.of(user.lang).ALREADY_ON, reply_markup=shortcuts(user))
+        await m.answer(texts.ALREADY_ON, reply_markup=shortcuts(user))
     else:
         store.resume(user.id)
-        await m.answer(texts.of(user.lang).RESUMED,
-                       reply_markup=shortcuts(store.user(user.id) or user))
+        await m.answer(texts.RESUMED, reply_markup=shortcuts(store.user(user.id) or user))
 
 
 @router.message(Command("stop"))
 async def cmd_stop(m: Message) -> None:
     """Nothing more is sent; the settings stay for /start."""
     if not _private(m):
-        await m.answer(words(m.from_user).DM_ONLY)
+        await m.answer(texts.DM_ONLY)
         return
     user = store.user(m.from_user.id)
-    t = words(m.from_user, user)
     if user is None or user.stopped:
         has_feed = user is not None and user.set_up
-        await m.answer(t.ALREADY_STOPPED if has_feed else t.ALREADY_STOPPED_NEW,
+        await m.answer(texts.ALREADY_STOPPED if has_feed else texts.ALREADY_STOPPED_NEW,
                        reply_markup=shortcuts(user) if user else None)
         return
     store.set_flag(user.id, "stopped", True)
     user = store.user(user.id) or user
-    await m.answer(t.STOPPED if user.set_up else t.STOPPED_NEW,
+    await m.answer(texts.STOPPED if user.set_up else texts.STOPPED_NEW,
                    reply_markup=shortcuts(user))
 
 
@@ -1296,10 +1249,10 @@ async def unknown(m: Message) -> None:
     who = m.from_user
     user = store.user(who.id)
     if user is None or not user.set_up:
-        await _send_setup(m, await _join(who, m.bot))
+        await _send_setup(m, _join(who))
         return
     command = (m.text or "").startswith("/")
-    await m.answer(texts.of(user.lang).unknown(texts.feed_state(user), command),
+    await m.answer(texts.unknown(texts.feed_state(user), command),
                    reply_markup=shortcuts(user, stats=True))
 
 
@@ -1320,21 +1273,18 @@ class Gate(BaseMiddleware):
         message = event if isinstance(event, Message) else getattr(event, "message", None)
         in_dm = message is None or message.chat.type == ChatType.PRIVATE
         user = store.seen_user(who.id, who.full_name, who.username, in_dm)
-        if user is not None:
-            await _menu_once(event.bot, user, who.language_code)
         if user is None or not user.banned or who.id in ADMINS:
             if isinstance(event, Message) and event.chat.type == ChatType.PRIVATE:
                 name = (event.text or "").partition(" ")[0].partition("@")[0]
                 if name.startswith("/") and name[1:].lower() in _COUNTED:
                     store.count_command(name[1:].lower())
             return await handler(event, data)
-        t = texts.of(user.lang)
         if isinstance(event, CallbackQuery):
             # A window to close, not a line that is gone in a second: it is
             # the only answer this tap will ever get.
-            await answer_tap(event, t.BANNED, alert=True)
+            await answer_tap(event, texts.BANNED, alert=True)
         elif isinstance(event, Message) and event.chat.type == ChatType.PRIVATE:
-            await event.answer(t.banned_notice(support_team()))
+            await event.answer(texts.banned_notice(support_team()))
         return None
 
 
@@ -1355,8 +1305,6 @@ def invite_old_subscribers() -> int:
             log.info("[dry-run] would invite %d subscriber(s) of the old feed to set up",
                      len(people))
         return 0
-    # In Russian: the old feed's subscribers read it in Russian, and it is
-    # all the bot spoke to them.
     markup = InlineKeyboardMarkup(inline_keyboard=[[
         _button(texts.START, WIZARD, "go", "sec", style=ButtonStyle.PRIMARY)]])
     queued = store.invite_queue({"text": texts.invitation(),

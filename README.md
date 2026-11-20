@@ -34,9 +34,6 @@ bot's gets [«Блок»](docs/bot.md#блок-authors-whose-posts-are-not-read)
 nothing its author posts on that platform is read again. A
 [Team](docs/bot.md#team-a-feed-into-a-group) group reads its cards together,
 and [«Беру»](docs/bot.md#беру-a-groups-card-taken) says who took each order.
-The bot speaks [Russian or English](docs/bot.md#languages), by the language
-of each person's Telegram and their own choice in `/settings`; what stage 2
-wrote on a card stays Russian.
 
 In the mailbox, the headers settle which letters are new forum topics and a
 DKIM check which are real LinkedIn alerts; each topic, and each role in an
@@ -128,7 +125,7 @@ the one for the part you touch rather than all of them; paths are under
 | [hn.md](docs/hn.md) | the monthly hiring threads off Algolia: which threads, finding them each month, reading their comments, retries, replaying real threads with `hnprobe.py` | `sources/hn/`, `scripts/hnprobe.py` |
 | [boards.md](docs/boards.md) | the job boards: which ones and why only those, what is read from each and on what terms, the board's own ledger of listings, first reads, validators, a listing as a post, refusals and quiet boards, `boardprobe.py` | `sources/boards/`, `scripts/boardprobe.py` |
 | [mail.md](docs/mail.md) | the read-only mailbox: forum topics picked by their headers, LinkedIn alerts checked by DKIM and read by the line, roles, the cursor, alerts, `mailprobe.py` | `sources/mail/`, `scripts/mailprobe.py` |
-| [bot.md](docs/bot.md) | every command and card button, the command menu, the two languages and who reads which, the users and their settings, the outbox, the owner's view (`/users`, `/user`, `/ban`, `/plan`, `/broadcast`), `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок»; Team groups — binding, who sets them up, the bot removed or moved — and «Беру» | `delivery/telegram.py`, `delivery/outbox.py`, `delivery/groups.py`, `delivery/texts_en.py`, `core/notify.py`, `core/logs.py` |
+| [bot.md](docs/bot.md) | every command and card button, the command menu, the users and their settings, the outbox, the owner's view (`/users`, `/user`, `/ban`, `/plan`, `/broadcast`), `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок»; Team groups — binding, who sets them up, the bot removed or moved — and «Беру» | `delivery/telegram.py`, `delivery/outbox.py`, `delivery/groups.py`, `core/notify.py`, `core/logs.py` |
 | [billing.md](docs/billing.md) | the plans and what each allows, the trial, profiles and how a user is matched on them, the default plan's delay and daily cap, `/tariff`, paying through Heleket and the stub without it, settling by polling, a plan's end and its reminder, `/plan` with days; Team, a group's plan, and the `groups` table | `core/users.py`'s plans, `delivery/billing.py`, the profile screens in `delivery/account.py`, `telegram._queue` |
 | [stats.md](docs/stats.md) | the `stats` counters per feed, per platform and per model, the shapes of `/stats`, the daily recap, how long counters and orders are kept | a counter, `/stats` or the recap |
 | [pipeline.md](docs/pipeline.md) | the three niches and the two sections; stage 2's strict gate: the reject reasons, `evidence`, tiers A, B and V, title-only vacancies; what is read out of every post — niches, the pay in dollars, country and currency; who gets a post; the three dedup passes | `core/pipeline.py`, `core/dedup.py`, `core/match.py`, the stage prompts in `core/llm.py` |

@@ -4,7 +4,7 @@ owner's reports — written out as Markdown, a screen after a screen.
 
     uv run python scripts/screens.py            # to stdout
     uv run python scripts/screens.py -o screens.md
-    uv run python scripts/screens.py --en       # the English session instead
+    uv run python scripts/screens.py --lang en  # as read in English
 
 Read it before and after a change to a text or a screen: the checks hold the
 screens to rules, and this is where they are read the way a user reads them.
@@ -66,14 +66,12 @@ def written(shots: list) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("-o", "--out", help="write to this file rather than stdout")
-    parser.add_argument("--en", action="store_true",
-                        help="the English session: a phone set to English, no owner's reports")
+    parser.add_argument("--lang", default="ru", help="the language of the walk: ru or en")
     opts = parser.parse_args()
-    shots = test_ux.walk_en() if opts.en else test_ux.walk()
-    text = written(shots)
+    text = written(test_ux.walk(opts.lang))
     if opts.out:
         Path(opts.out).write_text(text, encoding="utf-8")
-        print(f"{opts.out}: {len(shots)} screens")
+        print(f"{opts.out}: {len(test_ux.walk(opts.lang))} screens")
     else:
         sys.stdout.write(text)
 

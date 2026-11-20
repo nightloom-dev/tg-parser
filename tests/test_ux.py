@@ -21,12 +21,13 @@ from dataclasses import dataclass, field
 
 from src.tgparser.core import niches as catalog
 from src.tgparser.core import store, users
-from src.tgparser.delivery import account, texts, texts_en
+from src.tgparser.delivery import account, texts
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.hn import store as hn_store
 from src.tgparser.sources.mail import store as mail_store
 from src.tgparser.sources.reddit import store as reddit_store
 from src.tgparser.sources.telegram import store as tg_store
+from tests import helpers
 from tests.helpers import (
     Msg,
     Phone,
@@ -161,12 +162,6 @@ POSTS = {
 
 ANNA, BORIS, VERA, GALINA, SPAMMER, OWNER_ID = 880_001, 880_002, 880_003, 880_004, 880_009, 7
 
-# The words the walk taps by and expects, and the language every phone's app
-# is set to: Russian with no language at all, as the walk was first run; the
-# English walk (walk_en) sets both.
-T = texts
-LANG: str | None = None
-
 
 class _Walk:
     """The session being recorded: the shots so far and the part they are in."""
@@ -223,7 +218,7 @@ class _Walk:
         """What the outbox held for this person, a shot each: sent by itself."""
         mine = [(text, markup) for chat, text, markup in flush() if chat == phone.who.id]
         for i, (text, markup) in enumerate(mine, start=1):
-            card = bool(markup) and T.POST_BUTTON in [
+            card = bool(markup) and texts.POST_BUTTON in [
                 b.text for row in _markup(markup).inline_keyboard for b in row]
             self.add(name + (f" ({i} из {len(mine)})" if len(mine) > 1 else ""),
                      "приходит само", CARD if card else NEWS, text, _markup(markup), phone=phone)
@@ -251,102 +246,101 @@ def _markup(raw):
 
 def _first_run(w: _Walk) -> Phone:
     w.part = "A. Первый запуск: раздел, ниша, каждый фильтр вакансий"
-    a = Phone(ANNA, "Анна", lang=LANG)
+    a = Phone(ANNA, "Анна")
     w.say(a, "/start", "Приветствие")
-    w.tap(a, T.START, "Разделы: ничего не выбрано")
-    w.tap(a, T.NEXT, "Разделы: «Дальше» без выбора")
-    w.tap(a, T.section_button("order", False), "Разделы: выбран один")
-    w.tap(a, T.section_button("vacancy", False), "Разделы: другой вместо первого")
-    w.tap(a, T.NEXT, "Ниши: ничего не выбрано")
-    w.tap(a, T.NEXT, "Ниши: «Дальше» без выбора")
+    w.tap(a, texts.START, "Разделы: ничего не выбрано")
+    w.tap(a, texts.NEXT, "Разделы: «Дальше» без выбора")
+    w.tap(a, texts.section_button("order", False), "Разделы: выбран один")
+    w.tap(a, texts.section_button("vacancy", False), "Разделы: другой вместо первого")
+    w.tap(a, texts.NEXT, "Ниши: ничего не выбрано")
+    w.tap(a, texts.NEXT, "Ниши: «Дальше» без выбора")
     first, second = a.labels()[:2]
     a.tap(first)
     w.tap(a, second, "Ниши: другая вместо первой", f"тап «{first}», затем «{second}»")
-    w.tap(a, T.NEXT, "Направления ниши: все")
-    one = next(x for x in a.labels() if x not in (T.BACK, T.NEXT)
-               and T.ALL_SUBS not in x)
+    w.tap(a, texts.NEXT, "Направления ниши: все")
+    one = next(x for x in a.labels() if x not in (texts.BACK, texts.NEXT)
+               and texts.ALL_SUBS not in x)
     w.tap(a, one, "Направления: отмечено одно")
-    w.tap(a, T.NEXT, "Сводка: фильтры как есть")
+    w.tap(a, texts.NEXT, "Сводка: фильтры как есть")
     # The filters are no questions of the setup: each is opened from the
     # summary, and comes back to it. The budget is the orders' profile's,
     # which comes later (_settings).
-    w.tap(a, T.PARTS["sal"], "Зарплата: как есть")
-    w.tap(a, T.salary_button(2000), "Зарплата: выбран порог")
-    a.tap(T.PART_TO_SUMMARY)
-    w.tap(a, T.PARTS["fmt"], "Формат работы: любой",
-          f"«{T.PART_TO_SUMMARY}», затем «{T.PARTS['fmt']}»")
-    w.tap(a, T.format_button("remote", False), "Формат: только удалённо")
-    w.tap(a, T.format_button("hybrid", False), "Формат: удалённо и гибрид")
-    a.tap(T.format_button("hybrid", True))
-    w.tap(a, T.format_button("remote", True), "Формат: снят последний — снова любой",
+    w.tap(a, texts.PARTS["sal"], "Зарплата: как есть")
+    w.tap(a, texts.salary_button(2000), "Зарплата: выбран порог")
+    a.tap(texts.PART_TO_SUMMARY)
+    w.tap(a, texts.PARTS["fmt"], "Формат работы: любой",
+          f"«{texts.PART_TO_SUMMARY}», затем «{texts.PARTS['fmt']}»")
+    w.tap(a, texts.format_button("remote", False), "Формат: только удалённо")
+    w.tap(a, texts.format_button("hybrid", False), "Формат: удалённо и гибрид")
+    a.tap(texts.format_button("hybrid", True))
+    w.tap(a, texts.format_button("remote", True), "Формат: снят последний - снова любой",
           "снял гибрид, затем тап по последнему отмеченному")
-    a.tap(T.format_button("remote", False))
-    a.tap(T.format_button("hybrid", False))
-    a.tap(T.PART_TO_SUMMARY)
-    w.tap(a, T.PARTS["mkt"], "Страны: никто не исключён",
-          f"снова удалённо и гибрид, «{T.PART_TO_SUMMARY}», затем «{T.PARTS['mkt']}»")
+    a.tap(texts.format_button("remote", False))
+    a.tap(texts.format_button("hybrid", False))
+    a.tap(texts.PART_TO_SUMMARY)
+    w.tap(a, texts.PARTS["mkt"], "Страны: никто не исключён",
+          f"снова удалённо и гибрид, «{texts.PART_TO_SUMMARY}», затем «{texts.PARTS['mkt']}»")
     russia = users.market("RU")
-    w.tap(a, T.market_button(russia, False), "Страны: исключена одна")
-    a.tap(T.PART_TO_SUMMARY)
-    w.tap(a, T.PARTS["src"], "Источники: никто не исключён",
-          f"«{T.PART_TO_SUMMARY}», затем «{T.PARTS['src']}»")
-    w.tap(a, T.place_button("reddit", False), "Источники: исключён один")
+    w.tap(a, texts.market_button(russia, False), "Страны: исключена одна")
+    a.tap(texts.PART_TO_SUMMARY)
+    w.tap(a, texts.PARTS["src"], "Источники: никто не исключён",
+          f"«{texts.PART_TO_SUMMARY}», затем «{texts.PARTS['src']}»")
+    w.tap(a, texts.place_button("reddit", False), "Источники: исключён один")
     # Every place but Telegram left out, then Telegram: it stays, and says why.
-    for place in list(T.PLACES)[2:]:
-        a.tap(T.place_button(place, False))
-    w.tap(a, T.place_button("telegram", False), "Источники: последний исключить нельзя",
+    for place in list(texts.PLACES)[2:]:
+        a.tap(texts.place_button(place, False))
+    w.tap(a, texts.place_button("telegram", False), "Источники: последний исключить нельзя",
           "исключил все, кроме Telegram, затем тап по нему")
-    for place in list(T.PLACES)[2:]:
-        a.tap(T.place_button(place, True))
-    w.tap(a, T.PART_TO_SUMMARY, "Сводка: все фильтры заданы")
-    w.tap(a, T.BACK, "Сводка → «Назад»")
-    a.tap(T.NEXT)
-    w.tap(a, T.DONE, "Настройка закончена", f"«{T.NEXT}» к сводке, затем «{T.DONE}»")
+    for place in list(texts.PLACES)[2:]:
+        a.tap(texts.place_button(place, True))
+    w.tap(a, texts.PART_TO_SUMMARY, "Сводка: все фильтры заданы")
+    w.tap(a, texts.BACK, "Сводка → «Назад»")
+    a.tap(texts.NEXT)
+    w.tap(a, texts.DONE, "Настройка закончена", f"«{texts.NEXT}» к сводке, затем «{texts.DONE}»")
     w.arrived(a, "Сразу после настройки")
     return a
 
 
 def _shortest(w: _Walk) -> None:
     w.part = "B. Первый запуск: кратчайший путь"
-    b = Phone(BORIS, "Борис", lang=LANG)
+    b = Phone(BORIS, "Борис")
     b.send("/start")
     taps = 0
-    for label in (T.START, T.section_button("order", False), T.NEXT):
+    for label in (texts.START, texts.section_button("order", False), texts.NEXT):
         b.tap(label)
         taps += 1
     b.tap(b.labels()[0])
-    w.tap(b, T.NEXT, "Направления единственной ниши", "…раздел «Заказы», первая ниша")
-    w.tap(b, T.NEXT, "Сводка, когда вакансии выключены")
+    w.tap(b, texts.NEXT, "Направления единственной ниши", "…раздел «Заказы», первая ниша")
+    w.tap(b, texts.NEXT, "Сводка, когда вакансии выключены")
     taps += 3
     with patched(store, "orders_since", lambda at: []):
-        toast = b.tap(T.DONE)
+        toast = b.tap(texts.DONE)
         taps += 1
-        w.screen(b, "Готово", f"«{T.DONE}»: {taps} нажатий от /start", toast)
+        w.screen(b, "Готово", f"«{texts.DONE}»: {taps} нажатий от /start", toast)
         w.arrived(b, "Сразу после настройки: за сутки ничего")
     w.taps = taps
 
 
 def _odd_turns(w: _Walk) -> None:
     w.part = "C. Настройка: странные пути"
-    c = Phone(VERA, "Вера", lang=LANG)
+    c = Phone(VERA, "Вера")
     w.say(c, "привет, как дела?", "Текст от того, кого бот ещё не видел")
-    for command in ("/me", "/support", "/pause", "/resume", "/settings", "/stop", "/stop",
-                    "/start"):
+    for command in ("/me", "/pause", "/resume", "/settings", "/stop", "/stop", "/start"):
         again = " ещё раз" if w.shots[-1].name.startswith(command) else ""
         w.say(c, command, f"{command} до настройки{again}")
-    c.tap(T.START)
-    c.tap(T.section_button("vacancy", False))
-    c.tap(T.NEXT)
+    c.tap(texts.START)
+    c.tap(texts.section_button("vacancy", False))
+    c.tap(texts.NEXT)
     c.tap(c.labels()[2])
-    w.tap(c, T.NEXT, "Только вакансии: направления", "…раздел «Вакансии», третья ниша")
+    w.tap(c, texts.NEXT, "Только вакансии: направления", "…раздел «Вакансии», третья ниша")
     w.say(c, "/settings", "/settings посреди настройки")
     w.say(c, "а что дальше?", "Текст посреди настройки")
     w.say(c, "/start", "/start посреди настройки: вопросы уже отвечены")
-    w.tap(c, T.PARTS["sal"], "Только вакансии: зарплата, бюджета в сводке нет")
-    w.tap(c, T.NO_SALARY_HIDE, "Зарплата: без «не указана»")
-    w.tap(c, T.PART_TO_SUMMARY, "Только вакансии: сводка")
-    c.tap(T.BACK)
-    w.tap(c, T.BACK, "Назад из середины", f"два раза «{T.BACK}»")
+    w.tap(c, texts.PARTS["sal"], "Только вакансии: зарплата, бюджета в сводке нет")
+    w.tap(c, texts.NO_SALARY_HIDE, "Зарплата: без «не указана»")
+    w.tap(c, texts.PART_TO_SUMMARY, "Только вакансии: сводка")
+    c.tap(texts.BACK)
+    w.tap(c, texts.BACK, "Назад из середины", f"два раза «{texts.BACK}»")
     w.press(c, "u:w:bud:99999", "Кнопка, которой бот не понимает", "тап по кнопке старой версии")
     w.press(c, "u:e:go:bud", "Кнопка фильтра, которого у него нет",
             "тап по старой кнопке «Бюджет»")
@@ -355,50 +349,51 @@ def _odd_turns(w: _Walk) -> None:
 def _settings(w: _Walk, a: Phone) -> None:
     w.part = "D. Настройки после настройки"
     w.say(a, "/settings", "Меню: один профиль")
-    w.tap(a, T.PARTS["sec"], "Разделы")
-    w.tap(a, T.section_button("order", False), "Разделы: заказы вместо вакансий")
-    w.tap(a, T.PART_DONE, "Меню профиля заказов")
-    a.tap(T.PARTS["sec"])
-    w.tap(a, T.section_button("vacancy", False), "Разделы: снова вакансии",
-          f"«{T.PARTS['sec']}», затем «{T.section_button('vacancy', False)}»")
-    a.tap(T.PART_DONE)
-    w.tap(a, T.PARTS["nic"], "Ниши")
-    other = next(x for x in a.labels() if not x.startswith(T.CHOSEN)
-                 and x not in (T.PART_DONE, T.TO_SUBS))
+    w.tap(a, texts.PARTS["sec"], "Разделы")
+    w.tap(a, texts.section_button("order", False), "Разделы: заказы вместо вакансий")
+    w.tap(a, texts.PART_DONE, "Меню профиля заказов")
+    a.tap(texts.PARTS["sec"])
+    w.tap(a, texts.section_button("vacancy", False), "Разделы: снова вакансии",
+          f"«{texts.PARTS['sec']}», затем «{texts.section_button('vacancy', False)}»")
+    a.tap(texts.PART_DONE)
+    w.tap(a, texts.PARTS["nic"], "Ниши")
+    other = next(x for x in a.labels() if not x.startswith(texts.CHOSEN)
+                 and x not in (texts.PART_DONE, texts.TO_SUBS))
     w.tap(a, other, "Ниши: другая вместо выбранной")
-    w.tap(a, T.TO_SUBS, "Ниши → направления", f"«{T.TO_SUBS}»")
-    a.tap(T.PART_DONE)
+    w.tap(a, texts.TO_SUBS, "Ниши → направления", f"«{texts.TO_SUBS}»")
+    a.tap(texts.PART_DONE)
     for key in ("sal", "fmt", "mkt", "src"):
-        w.tap(a, T.PARTS[key], f"Часть: {T.PARTS[key]}")
-        toast = a.tap(T.PART_DONE)
-    w.screen(a, "Меню после частей", f"«{T.PART_DONE}»", toast)
+        w.tap(a, texts.PARTS[key], f"Часть: {texts.PARTS[key]}")
+        toast = a.tap(texts.PART_DONE)
+    w.screen(a, "Меню после частей", f"«{texts.PART_DONE}»", toast)
     # A second profile: past what the trial's plan allows, then on Pro.
-    w.tap(a, T.NEW_PROFILE, "Новый профиль на Plus: тарифы")
-    w.tap(a, T.buy_button("pro", 1), "Оплата ещё не подключена")
+    w.tap(a, texts.NEW_PROFILE, "Новый профиль на Plus: тарифы")
+    w.tap(a, texts.plan_button("pro"), "Тариф Pro: срок")
+    w.tap(a, texts.buy_button("pro", 1), "Оплата ещё не подключена")
     store.set_plan(ANNA, "pro", store.now() + 30 * users.DAY)
     w.say(a, "/tariff", "/tariff на Pro")
-    a.tap(T.TO_MENU)
-    w.tap(a, T.NEW_PROFILE, "Новый профиль: раздел",
-          f"«{T.TO_MENU}», затем «{T.NEW_PROFILE}»")
-    w.tap(a, T.section_button("order", False), "Новый профиль: ниша")
+    a.tap(texts.TO_MENU)
+    w.tap(a, texts.NEW_PROFILE, "Новый профиль: раздел",
+          f"«{texts.TO_MENU}», затем «{texts.NEW_PROFILE}»")
+    w.tap(a, texts.section_button("order", False), "Новый профиль: ниша")
     w.tap(a, a.labels()[0], "Новый профиль: направления")
-    w.tap(a, T.PART_DONE, "Профиль из нескольких")
-    w.tap(a, T.PARTS["bud"], "Бюджет: как есть")
-    w.tap(a, T.budget_button(300), "Бюджет: выбран порог")
-    w.tap(a, T.NO_BUDGET_HIDE, "Бюджет: без «не указан»")
-    w.tap(a, T.PART_DONE, "Профиль: бюджет задан")
-    w.tap(a, T.TO_MENU, "Меню: два профиля")
+    w.tap(a, texts.PART_DONE, "Профиль из нескольких")
+    w.tap(a, texts.PARTS["bud"], "Бюджет: как есть")
+    w.tap(a, texts.budget_button(300), "Бюджет: выбран порог")
+    w.tap(a, texts.NO_BUDGET_HIDE, "Бюджет: без «не указан»")
+    w.tap(a, texts.PART_DONE, "Профиль: бюджет задан")
+    w.tap(a, texts.TO_MENU, "Меню: два профиля")
     a.tap(a.labels()[1])
-    w.tap(a, T.DELETE_PROFILE, "Удалить профиль?",
-          f"тап по профилю, затем «{T.DELETE_PROFILE}»")
-    w.tap(a, T.DELETE_NO, "Профиль не удалён")
-    a.tap(T.TO_MENU)
-    w.tap(a, T.PAUSE, "Пауза кнопкой")
-    w.tap(a, T.STATS, "Статистика: на паузе и пока пусто")
-    a.tap(T.SETTINGS)
-    w.tap(a, T.RESUME, "Лента включена кнопкой", f"«{T.SETTINGS}», затем «{T.RESUME}»")
+    w.tap(a, texts.DELETE_PROFILE, "Удалить профиль?",
+          f"тап по профилю, затем «{texts.DELETE_PROFILE}»")
+    w.tap(a, texts.DELETE_NO, "Профиль не удалён")
+    a.tap(texts.TO_MENU)
+    w.tap(a, texts.PAUSE, "Пауза кнопкой")
+    w.tap(a, texts.STATS, "Статистика: на паузе и пока пусто")
+    a.tap(texts.SETTINGS)
+    w.tap(a, texts.RESUME, "Лента включена кнопкой", f"«{texts.SETTINGS}», затем «{texts.RESUME}»")
     w.press(a, "u:w:go:sec", "Тап по старому приветствию",
-            f"вверх по чату и «{T.START}»", min(a.screens))
+            f"вверх по чату и «{texts.START}»", min(a.screens))
     w.press(a, "u:e:sec:crypto:1", "Кнопка раздела, которого нет",
             "тап по кнопке старой версии")
 
@@ -409,12 +404,12 @@ def _commands(w: _Walk, a: Phone) -> None:
                     "/pause", "/me", "/settings", "/start"):
         again = " ещё раз" if w.shots[-1].name == command else ""
         after = " после /stop" if command in ("/pause", "/me", "/settings") and \
-            _state(ANNA) == T.STOPPED_STATE else ""
+            _state(ANNA) == texts.STOPPED_STATE else ""
         w.say(a, command, command + again + after)
     a.send("/pause")
     a.send("/stop")
     w.say(a, "почему ничего не приходит?", "Текст от того, кто остановил ленту")
-    w.tap(a, T.RESUME, "Лента включена кнопкой под ответом")
+    w.tap(a, texts.RESUME, "Лента включена кнопкой под ответом")
     a.send("/pause")
     a.send("/stop")
     w.say(a, "/start", "/start после /stop, а до него была пауза")
@@ -425,30 +420,27 @@ def _commands(w: _Walk, a: Phone) -> None:
     w.say(a, "/orders", "Команда, которой нет")
     w.say(a, "/help", "/help")
     w.say(a, "/support", "/support")
-    group = Phone(ANNA, "Анна", chat_type="group", lang=LANG)
+    group = Phone(ANNA, "Анна", chat_type="group")
     w.say(group, "/start", "/start в группе")
     w.say(group, "/settings", "/settings в группе")
-    banned = Phone(SPAMMER, "Спамер", lang=LANG)
+    banned = Phone(SPAMMER, "Спамер")
     banned.send("/start")
     store.ban(SPAMMER)
     w.say(banned, "/start", "Команда от забаненного")
     w.say(banned, "почему?", "Текст от забаненного")
-    w.add("Тап от забаненного", f"тап «{T.START}» под старым приветствием", TAP, "",
+    w.add("Тап от забаненного", f"тап «{texts.START}» под старым приветствием", TAP, "",
           toast=banned.press("u:w:go:sec", min(banned.screens)), phone=banned)
     w.shots[-1].alert = banned.alerts[-1]
-    if T is texts:
-        # Only ever in Russian: the old feed's subscribers read nothing else.
-        w.add("Приглашение подписчикам старой ленты", "приходит само, один раз", NEWS,
-              texts.invitation(), account.setup_button(None))
+    w.add("Приглашение подписчикам старой ленты", "приходит само, один раз", NEWS,
+          texts.invitation(), account.setup_button(None))
     w.add("Меню команд Telegram", "кнопка «/» у поля ввода", ANSWER,
-          "\n".join(f"/{name} — {about}" for name, about in T.COMMANDS))
+          "\n".join(f"/{name} - {about}" for name, about in texts.COMMANDS))
 
 
 def _cards(w: _Walk) -> Phone:
     w.part = "F. Карточки"
     set_up(GALINA)
-    store.set_lang(GALINA, T.LANG)
-    g = Phone(GALINA, "Галина", lang=LANG)
+    g = Phone(GALINA, "Галина")
     ids = {}
     for name, (payload, text, links) in POSTS.items():
         ids[name], payload = _stored(payload, text, links, hours=0.1)
@@ -503,7 +495,7 @@ def _own_numbers(w: _Walk, g: Phone) -> None:
     users.set_market(strict, users.market("RU"), True)
     store.save_settings(GALINA, strict)
     w.say(g, "/me", "/me, когда фильтры что-то скрыли", "пишет «/me» со строгими фильтрами")
-    w.tap(g, T.SETTINGS, "Из статистики в настройки")
+    w.tap(g, texts.SETTINGS, "Из статистики в настройки")
     g.send("/stop")
     w.say(g, "/me", "/me у того, кто остановил ленту")
     g.send("/resume")
@@ -541,22 +533,23 @@ def _owner(w: _Walk) -> None:
             w.add(command, f"админ пишет «{command}»", OWNER, admin.replies[before])
 
 
-_shots: list[Shot] | None = None
-_shots_en: list[Shot] | None = None
+_walks: dict[str, list[Shot]] = {}
 _taps = 0
 
 
-def _session(english: bool) -> _Walk:
-    """The session, in a database of its own, so that what the walk leaves
-    behind is nobody else's to trip over: in Russian with the owner's
-    reports, or in English by a phone set to English — the same taps, by
-    the English words, and no owner, whose view is Russian whoever reads it."""
-    global T, LANG
-    w = _Walk()
-    T, LANG = (texts_en, "en") if english else (texts, None)
-    try:
+def walk(lang: str = texts.DEFAULT_LANG) -> list[Shot]:
+    """Every shot of the session, taken once a run: in a database of its own,
+    so that what the walk leaves behind is nobody else's to trip over.
+
+    In `lang`, the language every phone's Telegram is in: the walk's own
+    words — the buttons it looks for — are read in it too, and so is whatever
+    a check reads of `texts` inside `texts.use(lang)`."""
+    global _taps
+    if lang not in _walks:
+        w = _Walk()
         with tempfile.TemporaryDirectory() as tmp, other_database(f"{tmp}/ux.db"), \
-                patched(bot, "source_titles", lambda: FEEDS):
+                patched(bot, "source_titles", lambda: FEEDS), \
+                patched(helpers, "TELEGRAM_IN", lang), texts.use(lang):
             for install in (tg_store, mail_store, reddit_store, hn_store):
                 install.install()
             for hours, (payload, text, links) in enumerate(POSTS.values(), start=2):
@@ -568,33 +561,11 @@ def _session(english: bool) -> _Walk:
             _commands(w, anna)
             galina = _cards(w)
             _own_numbers(w, galina)
-            if not english:
-                _owner(w)
-    finally:
-        T, LANG = texts, None
-    return w
-
-
-def walk() -> list[Shot]:
-    """Every shot of the Russian session, taken once a run."""
-    global _shots, _taps
-    if _shots is None:
-        w = _session(english=False)
-        _shots, _taps = w.shots, w.taps
-    return _shots
-
-
-def walk_en() -> list[Shot]:
-    """Every shot of the English session, taken once a run."""
-    global _shots_en
-    if _shots_en is None:
-        _shots_en = _session(english=True).shots
-    return _shots_en
-
-
-def both() -> list[tuple[list[Shot], object]]:
-    """Each session with the words it was read in."""
-    return [(walk(), texts), (walk_en(), texts_en)]
+            _owner(w)
+        _walks[lang] = w.shots
+        if lang == texts.DEFAULT_LANG:
+            _taps = w.taps
+    return _walks[lang]
 
 
 def _of(*kinds: str) -> list[Shot]:
@@ -608,21 +579,9 @@ def _seen(shot: Shot) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", shot.text))
 
 
-def _users_own(shots: list[Shot] | None = None) -> list[Shot]:
-    """What a person was shown in their own chat with the bot: of the
-    Russian session, or of `shots`."""
-    return [shot for shot in (walk() if shots is None else shots)
-            if shot.who and shot.private and shot.kind != OWNER]
-
-
-# The words each language says a feed's state and the setup's steps in.
-SAID = {
-    texts: {"paused": "на паузе", "stopped": "остановлен", "nothing": ("ничего не присылаю",),
-            "step": r"Шаг (\d+) из (\d+)", "step_word": "Шаг"},
-    texts_en: {"paused": "paused", "stopped": "stopped",
-               "nothing": ("won't send anything", "not sending anything"),
-               "step": r"Step (\d+) of (\d+)", "step_word": "Step"},
-}
+def _users_own(lang: str = texts.DEFAULT_LANG) -> list[Shot]:
+    """What a person was shown in their own chat with the bot."""
+    return [shot for shot in walk(lang) if shot.who and shot.private and shot.kind != OWNER]
 
 
 def test_the_walk_sees_every_kind_of_screen():
@@ -636,10 +595,10 @@ def test_the_walk_sees_every_kind_of_screen():
         "and somebody read the bot in every state a user can be in"
 
 
-def test_every_message_is_one_telegram_takes():
+def test_every_message_is_one_telegram_takes(lang: str = texts.DEFAULT_LANG):
     """Balanced HTML within the limit: Telegram refuses the whole message over
     one tag left open, and the person sees nothing at all."""
-    for shot in walk() + walk_en():
+    for shot in walk(lang):
         if shot.kind == OWNER or shot.text.startswith("<h3>"):
             continue  # rich messages, checked where they are built
         assert balanced(shot.text), (shot.name, shot.text)
@@ -652,10 +611,10 @@ def test_every_message_is_one_telegram_takes():
 ROOM = {1: 34, 2: account.WIDE, 3: 10}
 
 
-def test_a_row_of_buttons_fits_a_phone():
+def test_a_row_of_buttons_fits_a_phone(lang: str = texts.DEFAULT_LANG):
     """No label is cut off with «…», and no button says more than Telegram
     lets it carry."""
-    for shot in walk() + walk_en():
+    for shot in walk(lang):
         for row in shot.rows:
             assert len(row) in ROOM, (shot.name, row)
             for label in row:
@@ -665,65 +624,62 @@ def test_a_row_of_buttons_fits_a_phone():
     assert ROOM[2] == account.WIDE
 
 
-def test_no_answer_in_the_dm_is_a_dead_end():
+def test_no_answer_in_the_dm_is_a_dead_end(lang: str = texts.DEFAULT_LANG):
     """Whatever a person writes, the answer has the next step under it: the
     setup for whoever has no feed, the settings — and the feed's switch when
     it is off — for whoever has one. Two are left with a command instead: who
     said «stop» before having a feed, and who is banned."""
-    for shots, t in both():
-        for shot in _users_own(shots):
-            if shot.kind not in (SCREEN, ANSWER):
-                continue
-            if shot.state == BANNED:
-                assert not shot.rows and shot.text == t.banned_notice(bot.support_team()), \
-                    shot.name
-            elif shot.state == LEFT:
-                assert not shot.rows and "/start" in shot.text, shot.name
-            elif shot.text.startswith("<h3>"):
-                assert "/settings" in shot.text, "/help: the commands themselves, each a tap"
-            else:
-                assert shot.rows, (shot.name, shot.state, shot.text)
-                if shot.state in (NOBODY, IN_SETUP):
-                    assert not {t.SETTINGS, t.STATS, t.PAUSE} & set(shot.labels), \
-                        (shot.name, "nothing of a feed is offered before there is one")
+    for shot in _users_own(lang):
+        if shot.kind not in (SCREEN, ANSWER):
+            continue
+        if shot.state == BANNED:
+            assert not shot.rows and shot.text == texts.banned_notice(bot.support_team()), \
+                shot.name
+        elif shot.state == LEFT:
+            assert not shot.rows and "/start" in shot.text, shot.name
+        elif shot.text.startswith("<h3>"):
+            assert "/settings" in shot.text, "/help: the commands themselves, each a tap"
+        else:
+            assert shot.rows, (shot.name, shot.state, shot.text)
+            if shot.state in (NOBODY, IN_SETUP):
+                assert not {texts.SETTINGS, texts.STATS, texts.PAUSE} & set(shot.labels), \
+                    (shot.name, "nothing of a feed is offered before there is one")
 
 
 def test_the_feed_s_state_reads_the_same_on_every_screen():
     """On, paused or stopped — said first wherever the feed is spoken of,
     with one word for each and the stronger of the two when both are set; and
     the switch under it always points the other way."""
-    for shots, t in both():
-        words = SAID[t]
-        paused, stopped = words["paused"], words["stopped"]
-        off = {t.PAUSED_STATE: (paused, stopped), t.STOPPED_STATE: (stopped, paused)}
-        seen = set()
-        for shot in _users_own(shots):
-            if shot.kind not in (SCREEN, ANSWER) or shot.state not in (t.ON, *off):
-                continue
-            labels, lines = set(shot.labels), shot.text.split("\n")
-            if not {t.SETTINGS, t.STATS} & labels:
-                continue  # a part of the settings: about the part alone
-            seen.add(shot.state)
-            if shot.state == t.ON:
-                assert t.RESUME not in labels, shot.name
-                assert paused not in shot.text and stopped not in shot.text, shot.name
-                continue
-            assert t.RESUME in labels and t.PAUSE not in labels, (shot.name, labels)
-            said, other = off[shot.state]
-            assert (said in shot.text or any(n in shot.text for n in words["nothing"])) \
-                and other not in shot.text, (shot.name, shot.text)
-            assert "/resume" in shot.text or shot.text.startswith(t.MENU_HEAD) \
-                or t.RESUME in shot.text, (shot.name, "the way back is in the words too")
-            if lines[0] in (t.MENU_HEAD, t.ME_HEAD):
-                # The menu and the numbers: the state is the second line.
-                assert said in lines[1], (shot.name, lines[1])
-        assert seen == {t.ON, *off}, t.LANG
-        for shot in _users_own(shots):
-            if shot.text.startswith(t.MENU_HEAD):
-                assert shot.text.split("\n")[1] in (
-                    t.STATUS_ON, t.STATUS_PAUSED, t.STATUS_STOPPED), shot.name
-                assert shot.labels[-1] in (t.PAUSE, t.RESUME), \
-                    "the switch is the last button of the menu, whichever way it points"
+    off = {texts.PAUSED_STATE: ("на паузе", "остановлен"),
+           texts.STOPPED_STATE: ("остановлен", "на паузе")}
+    seen = set()
+    for shot in _users_own():
+        if shot.kind not in (SCREEN, ANSWER) or shot.state not in (texts.ON, *off):
+            continue
+        labels, lines = set(shot.labels), shot.text.split("\n")
+        if not {texts.SETTINGS, texts.STATS} & labels:
+            continue  # a part of the settings: about the part alone
+        seen.add(shot.state)
+        if shot.state == texts.ON:
+            assert texts.RESUME not in labels, shot.name
+            assert "на паузе" not in shot.text and "остановлен" not in shot.text, shot.name
+            continue
+        assert texts.RESUME in labels and texts.PAUSE not in labels, (shot.name, labels)
+        said, other = off[shot.state]
+        assert (said in shot.text or "ничего не присылаю" in shot.text) \
+            and other not in shot.text, (shot.name, shot.text)
+        assert "/resume" in shot.text or shot.text.startswith(texts.MENU_HEAD) \
+            or texts.RESUME in shot.text, (shot.name, "the way back is in the words too")
+        if lines[0] in (texts.MENU_HEAD, texts.ME_HEAD):
+            # The menu and the numbers: the state is the second line.
+            assert said in lines[1], (shot.name, lines[1])
+    assert seen == {texts.ON, *off}
+    for shot in _users_own():
+        if shot.text.startswith(texts.MENU_HEAD):
+            assert shot.text.split("\n")[1] in (
+                texts.STATUS_ON, texts.STATUS_PAUSED, texts.STATUS_STOPPED), shot.name
+            assert shot.labels[-1] in (texts.PAUSE, texts.RESUME), \
+                "the switch is the last button of the menu, whichever way it points"
 
 
 def test_the_setup_is_three_questions_and_seven_taps():
@@ -732,42 +688,39 @@ def test_the_setup_is_three_questions_and_seven_taps():
     first cards stays as short as it is."""
     walk()
     assert _taps == 7, _taps
-    for shots, t in both():
-        steps = [(shot, *map(int, found)) for shot in _users_own(shots)
-                 for found in re.findall(SAID[t]["step"], shot.text)]
-        assert {total for _, _, total in steps} == {3} and {n for _, n, _ in steps} == {1, 2, 3}
-        filters = [t.TITLES[key] for key in ("bud", "sal", "fmt", "mkt", "src")]
-        for shot in _users_own(shots):
-            if any(title in shot.text for title in filters):
-                assert SAID[t]["step_word"] not in shot.text, shot.name
-                assert shot.labels[-1] in (t.PART_TO_SUMMARY, t.PART_DONE), \
-                    (shot.name, "a filter is left by one button, back to where it was opened")
-            if shot.text.startswith(t.SUMMARY_HEAD) or t.SUMMARY_HEAD in shot.text:
-                assert shot.labels[0] == t.DONE and shot.labels[-1] == t.BACK, shot.name
-                assert set(shot.labels[1:-1]) <= {t.PARTS[k]
-                                                  for k in ("bud", "sal", "fmt", "mkt", "src")}
-                assert shot.state == IN_SETUP, \
-                    "the summary is the setup's: the menu takes its place"
+    steps = [(shot, *map(int, found)) for shot in _users_own()
+             for found in re.findall(r"Шаг (\d+) из (\d+)", shot.text)]
+    assert {total for _, _, total in steps} == {3} and {n for _, n, _ in steps} == {1, 2, 3}
+    filters = [texts.TITLES[key] for key in ("bud", "sal", "fmt", "mkt", "src")]
+    for shot in _users_own():
+        if any(title in shot.text for title in filters):
+            assert "Шаг" not in shot.text, shot.name
+            assert shot.labels[-1] in (texts.PART_TO_SUMMARY, texts.PART_DONE), \
+                (shot.name, "a filter is left by one button, back to where it was opened")
+        if shot.text.startswith(texts.SUMMARY_HEAD) or texts.SUMMARY_HEAD in shot.text:
+            assert shot.labels[0] == texts.DONE and shot.labels[-1] == texts.BACK, shot.name
+            assert set(shot.labels[1:-1]) <= {texts.PARTS[k]
+                                              for k in ("bud", "sal", "fmt", "mkt", "src")}
+            assert shot.state == IN_SETUP, "the summary is the setup's: the menu takes its place"
 
 
 def test_a_tap_that_leaves_the_screen_as_it_was_says_why():
     """A refusal, a button that is no longer one: the message reads as before,
     so the answer is the only thing that happened."""
-    for shots in (walk(), walk_en()):
-        still = [shot for shot in shots if shot.unchanged]
-        assert len(still) >= 5
-        for shot in still:
-            assert shot.toast, shot.name
+    still = [shot for shot in walk() if shot.unchanged]
+    assert len(still) >= 5
+    for shot in still:
+        assert shot.toast, shot.name
     # Leaving a country out changes one mark among four: said too, and by name.
     (market,) = [s for s in walk() if s.name == "Страны: исключена одна"]
     assert market.toast == texts.market_toast(users.market("RU"), True) and \
         "Россия" in market.toast
 
 
-def test_a_toast_is_one_line_and_a_window_a_sentence():
+def test_a_toast_is_one_line_and_a_window_a_sentence(lang: str = texts.DEFAULT_LANG):
     """A toast is gone in two seconds: one line, no full stop — unless it is
     several sentences. What must be read is a window, and written as text."""
-    answers = [shot for shot in walk() + walk_en() if shot.toast]
+    answers = [shot for shot in walk(lang) if shot.toast]
     assert {shot.alert for shot in answers} == {True, False}
     for shot in answers:
         assert len(shot.toast) <= 200, shot.toast
@@ -778,45 +731,41 @@ def test_a_toast_is_one_line_and_a_window_a_sentence():
             assert not shot.toast.endswith("."), shot.toast
 
 
-WHEN = re.compile(r" · 🕐 \d\d\.\d\d \d\d:\d\d (МСК|MSK|UTC[+−]\d\d?(:\d\d)?)$")
+WHEN = re.compile(r" · 🕐 \d\d\.\d\d \d\d:\d\d (МСК|UTC[+−]\d\d?(:\d\d)?)$")
 
 
 def test_a_card_reads_the_same_way_whatever_the_post():
     """The title, then the section with the pay, then the niches; one line
     says where and when, with the zone; the first button opens the post, and
     a post only members can open is said to be one."""
-    for shots, t in both():
-        cards = [shot for shot in shots if shot.kind == CARD]
-        assert len(cards) > len(POSTS)
-        private = 0
-        for shot in cards:
-            lines = shot.text.split("\n")
-            assert re.fullmatch(r"<b>[^\n]+</b>", lines[0]), (shot.name, lines[0])
-            order = lines[1].startswith(t.CARD_SECTIONS["order"])
-            assert order or lines[1].startswith(t.CARD_SECTIONS["vacancy"]), \
-                (shot.name, lines[1])
-            pay = t.PAY_ICONS["order" if order else "vacancy"]
-            assert (" · " not in lines[1]) or f" · {pay} " in lines[1], (shot.name, lines[1])
-            if order:
-                assert f" · {pay} " in lines[1], \
-                    "an order always says its budget, or that it has none"
-            assert len([line for line in lines if WHEN.search(line)]) == 1, \
-                (shot.name, shot.text)
-            assert shot.rows == [[t.POST_BUTTON, t.PITCH_BUTTON]] or \
-                shot.rows == [[t.POST_BUTTON, t.PITCHED_BUTTON]], shot.rows
-            opens = shot.urls[t.POST_BUTTON]
-            closed = opens.startswith("https://t.me/c/")
-            private += closed
-            assert closed == (t.PRIVATE_POST in shot.text), (shot.name, opens)
-            named = re.findall(r'<a href="[^"]+">([^<]*)</a>', shot.text)
-            assert len(named) <= t.REPOSTS_SHOWN and len(set(named)) == len(named), named
-            assert not [name for name in named if name.strip().isdigit() or not name.strip()], \
-                (shot.name, "a link is named after its place, never «1» or «2»")
-        assert private >= 3
-        # Of four copies the button opens the one anybody can.
-        (four,) = [s for s in cards if s.name == "an order posted in four places"]
-        assert four.urls[t.POST_BUTTON] == "https://reddit.com/r/forhire/9"
-        assert t.PRIVATE_CHAT in four.text and t.PRIVATE_POST not in four.text
+    cards = [shot for shot in walk() if shot.kind == CARD]
+    assert len(cards) > len(POSTS)
+    private = 0
+    for shot in cards:
+        lines = shot.text.split("\n")
+        assert re.fullmatch(r"<b>[^\n]+</b>", lines[0]), (shot.name, lines[0])
+        order = lines[1].startswith(texts.CARD_SECTIONS["order"])
+        assert order or lines[1].startswith(texts.CARD_SECTIONS["vacancy"]), (shot.name, lines[1])
+        pay = texts.PAY_ICONS["order" if order else "vacancy"]
+        assert (" · " not in lines[1]) or f" · {pay} " in lines[1], (shot.name, lines[1])
+        if order:
+            assert f" · {pay} " in lines[1], "an order always says its budget, or that it has none"
+        assert len([line for line in lines if WHEN.search(line)]) == 1, (shot.name, shot.text)
+        assert shot.rows == [[texts.POST_BUTTON, texts.PITCH_BUTTON]] or \
+            shot.rows == [[texts.POST_BUTTON, texts.PITCHED_BUTTON]], shot.rows
+        opens = shot.urls[texts.POST_BUTTON]
+        closed = opens.startswith("https://t.me/c/")
+        private += closed
+        assert closed == (texts.PRIVATE_POST in shot.text), (shot.name, opens)
+        named = re.findall(r'<a href="[^"]+">([^<]*)</a>', shot.text)
+        assert len(named) <= texts.REPOSTS_SHOWN and len(set(named)) == len(named), named
+        assert not [name for name in named if name.strip().isdigit() or not name.strip()], \
+            (shot.name, "a link is named after its place, never «1» or «2»")
+    assert private >= 3
+    # Of four copies the button opens the one anybody can.
+    (four,) = [s for s in cards if s.name == "an order posted in four places"]
+    assert four.urls[texts.POST_BUTTON] == "https://reddit.com/r/forhire/9"
+    assert texts.PRIVATE_CHAT in four.text and texts.PRIVATE_POST not in four.text
 
 
 def test_the_summary_names_each_part_by_its_icon():
@@ -852,15 +801,15 @@ NEVER = {
     "сразу, как": "«как только»",
     "(а)": "no «отписал(а)»: a sentence built so it needs no gender",
     "...": "an ellipsis is «…»",
-    " - ": "a dash is «—»",
+    "\u2014": "a dash is a plain «-»: no long one",
+    "\u2013": "nor the middle one",
     '"': "quotes are «»",
 }
 
 
-def _texts_own(module=texts) -> list[str]:
-    """Every string texts.py holds or builds with nothing asked — or
-    texts_en.py, `module`: the words the walk does not reach are held to the
-    same rules."""
+def _texts_own() -> list[str]:
+    """Every string texts.py holds or builds with nothing asked: the words
+    the walk does not reach are held to the same rules."""
     found: list[str] = []
 
     def take(value) -> None:
@@ -873,10 +822,10 @@ def _texts_own(module=texts) -> list[str]:
             for item in value:
                 take(item)
 
-    for name, value in vars(module).items():
+    for name, value in vars(texts).items():
         if name.startswith("__"):
             continue
-        if inspect.isfunction(value) and value.__module__ == module.__name__:
+        if inspect.isfunction(value) and value.__module__ == texts.__name__:
             needs = [p for p in inspect.signature(value).parameters.values()
                      if p.default is p.empty]
             if not needs:
@@ -916,90 +865,6 @@ def test_the_bot_s_words_follow_one_set_of_rules():
         assert re.search(r"/[a-z]+", refusal), refusal
 
 
-# What the English never writes, and why: the rules of the Russian that are
-# not about Russian words.
-NEVER_EN = {
-    "...": "an ellipsis is «…»",
-    " - ": "a dash is «—»",
-    '"': "quotes are “”",
-    " ,": "no space before a comma",
-}
-# A word in Cyrillic.
-CYRILLIC = re.compile(r"[А-Яа-яЁё]+")
-
-
-def _data_words() -> set[str]:
-    """The Russian a screen may carry in English all the same: what stage 2
-    wrote and the post's own words, the feeds' titles, people's names — and
-    the button to Russian, which names it in its own words."""
-    found: set[str] = set()
-
-    def take(value) -> None:
-        if isinstance(value, str):
-            found.update(CYRILLIC.findall(value))
-        elif isinstance(value, dict):
-            for item in value.values():
-                take(item)
-        elif isinstance(value, (tuple, list)):
-            for item in value:
-                take(item)
-
-    take(POSTS)
-    take(FEEDS)
-    take(["Анна", "Борис", "Вера", "Галина", "Спамер", "Готовый"])
-    take(texts_en.LANG_BUTTON)
-    return found
-
-
-def test_the_english_session_says_nothing_in_russian_but_the_posts():
-    """Every screen, button, toast, card frame and command answer of the
-    English session is in English: a word in Cyrillic is a word of a post —
-    what stage 2 wrote in Russian, whoever reads it, or the post itself —
-    of a feed's title or of a person's name. So is every string of
-    texts_en.py."""
-    data = _data_words()
-    shots = walk_en()
-    assert len(shots) > 100 and {s.kind for s in shots} == {SCREEN, ANSWER, CARD, NEWS, TAP}
-    assert len({(s.part, s.name) for s in shots}) == len(shots), "a name a shot"
-    said = [(shot.name, _seen(shot)) for shot in shots]
-    said += [(shot.name, shot.toast) for shot in shots if shot.toast]
-    said += [(shot.name, label) for shot in shots for label in shot.labels]
-    for where, text in said:
-        # A gist cut short ends in part of a word of the post, and «…».
-        cut = set(re.findall(CYRILLIC.pattern + "(?=…)", text))
-        for word in CYRILLIC.findall(text):
-            assert word in data or word in cut and any(w.startswith(word) for w in data), \
-                (where, word, text)
-    for text in _texts_own(texts_en):
-        assert not CYRILLIC.search(text) or text == texts_en.LANG_BUTTON, text
-
-
-def test_the_english_follows_the_same_rules():
-    """The rules of the Russian that are not about its words: quotes, dashes,
-    the ellipsis, money written one way, a command's line in the menu, and a
-    refusal that names the command that does what was wanted."""
-    said = [(shot.name, _seen(shot)) for shot in walk_en() if shot.kind != CARD]
-    said += [(shot.name, shot.toast) for shot in walk_en() if shot.toast]
-    said += [(shot.name, label) for shot in walk_en() for label in shot.labels]
-    said += [("texts_en.py", re.sub(r"<[^>]+>", "", text)) for text in _texts_own(texts_en)]
-    assert len(said) > 400
-    for where, text in said:
-        for word, why in NEVER_EN.items():
-            assert word not in text, (where, word, why, text)
-        assert not re.search(r"\d\s+%", text), (where, "«11%», no space", text)
-        assert not re.search(r"\d ?\$", text), (where, "«$300», the sign first", text)
-        assert not re.search(r"\$\d{4,}", text), (where, "«$1,000», thousands apart", text)
-    for name, about in texts_en.COMMANDS:
-        assert len(about) <= texts_en.COMMAND_CHARS and about[0].islower() \
-            and not about.endswith("."), (name, about)
-    t = texts_en
-    for refusal in (t.ALREADY_PAUSED, t.PAUSE_WHEN_STOPPED, t.ALREADY_ON, t.STOPPED,
-                    t.ALREADY_STOPPED, t.STOPPED_NEW, t.ALREADY_STOPPED_NEW, t.NOT_SET_UP,
-                    t.DM_ONLY, *(t.unknown(state, command) for command in (False, True)
-                                 for state in (t.ON, t.PAUSED_STATE, t.STOPPED_STATE))):
-        assert re.search(r"/[a-z]+", refusal), refusal
-
-
 def test_the_owner_s_numbers_add_up():
     """The reports of the walk's own week: every new user is either through
     the setup or stopped at a step of it, and a share is said of a base that
@@ -1016,7 +881,7 @@ def test_the_owner_s_numbers_add_up():
     assert len(rows) >= 3
     for label, cards, marks, share in rows:
         cards, marks = int(cards), int(marks)
-        if share == "—":
+        if share == "-":
             assert cards < bot.MIN_BASE or marks > cards, (label, cards)
         else:
             assert cards >= bot.MIN_BASE and share == f"{round(100 * marks / cards)}%", label

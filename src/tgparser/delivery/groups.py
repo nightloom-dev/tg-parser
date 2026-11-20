@@ -49,25 +49,23 @@ _greetings: set[asyncio.Task] = set()
 _IN = (ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.MEMBER)
 
 
-# A group speaks its owner's language (store.set_lang keeps it so), and its
-# owner's notices are in it; a chat with no feed yet is answered in the
-# language of whoever wrote there, or added the bot.
-
 def _bound(group: users.User) -> dict:
-    t = texts.of(group.lang)
-    return billing.message(t.group_bound_notice(group), "menu", group, t)
+    # To the owner, in the owner's language — a group's own (users.User.lang)
+    # — whoever added the bot there.
+    with texts.use(group.lang):
+        return billing.message(texts.group_bound_notice(group), "menu", group)
 
 
 def _moved(group: users.User) -> dict:
     """The owner's notice of what became of the bot in their group."""
-    t = texts.of(group.lang)
-    if not group.present:
-        text = t.group_removed_notice(group)
-    elif not group.can_post:
-        text = t.group_muted_notice(group)
-    else:
-        text = t.group_back_notice(group)
-    return billing.message(text, "menu", group, t)
+    with texts.use(group.lang):
+        if not group.present:
+            text = texts.group_removed_notice(group)
+        elif not group.can_post:
+            text = texts.group_muted_notice(group)
+        else:
+            text = texts.group_back_notice(group)
+        return billing.message(text, "menu", group)
 
 
 def flags(chat_id: int, present: bool, can_post: bool) -> users.User | None:
@@ -100,22 +98,21 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
     how, or that its feed is connected already, or ended."""
     token = (command.args or "").strip()
     known = store.group_at(m.chat.id)
-    t = texts.of(known.lang) if known is not None else account.words(m.from_user)
     if known is not None and (known.allows.group or not token):
-        await m.answer(t.GROUP_ALREADY if known.allows.group else t.GROUP_ENDED)
+        await m.answer(texts.GROUP_ALREADY if known.allows.group else texts.GROUP_ENDED)
         _wrote(known)
         return
     if not token:
-        await m.answer(t.GROUP_HOW)
+        await m.answer(texts.GROUP_HOW)
         return
     group = store.group_bind(token, m.chat.id, m.chat.title, _bound)
     if group is None:
-        await m.answer(t.GROUP_ENDED if known is not None else t.GROUP_TOKEN_USED)
+        await m.answer(texts.GROUP_ENDED if known is not None else texts.GROUP_TOKEN_USED)
         return
     log.info("group %s bound to chat %s by %s", group.group, m.chat.id,
              m.from_user.id if m.from_user else "?")
     poke()
-    await m.answer(texts.of(group.lang).GROUP_BOUND)
+    await m.answer(texts.GROUP_BOUND)
 
 
 @router.message(Command("settings"))
@@ -124,15 +121,14 @@ async def cmd_settings(m: Message) -> None:
     button to its settings in the DM."""
     group = store.group_at(m.chat.id)
     if group is None:
-        await m.answer(account.words(m.from_user).GROUP_HOW)
+        await m.answer(texts.GROUP_HOW)
         return
-    t = texts.of(group.lang)
     markup = None
     if account.bot_name:
         markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text=t.GROUP_SETTINGS,
+            text=texts.GROUP_SETTINGS,
             url=f"https://t.me/{account.bot_name}?start=g{group.group}")]])
-    await m.answer(t.group_who(group, store.user(group.owner)), reply_markup=markup)
+    await m.answer(texts.group_who(group, store.user(group.owner)), reply_markup=markup)
     _wrote(group)
 
 
@@ -170,7 +166,7 @@ async def _greet(event: ChatMemberUpdated) -> None:
     if store.group_at(event.chat.id) is not None:
         return
     try:
-        await event.bot.send_message(event.chat.id, account.words(event.from_user).GROUP_HOW)
+        await event.bot.send_message(event.chat.id, texts.GROUP_HOW)
     except TelegramAPIError as exc:
         log.info("chat %s: not told how a feed is connected: %s", event.chat.id, exc)
 

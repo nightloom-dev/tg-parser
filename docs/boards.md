@@ -113,7 +113,7 @@ details», and Remote OK's closing paragraph, whose tag is the reader's own IP
 address in base64 — read by the server, the server's address, which the card
 would hand to every user; should the paragraph be reworded, any «R» and base64
 that decodes to an IP address goes all the same. Remote OK writes four
-listings in five double-encoded («â€”» for «—»), which is read back as the
+listings in five double-encoded («â€”» for «-»), which is read back as the
 UTF-8 it was.
 
 **When a board fails.** One board's trouble is its own: each board is read

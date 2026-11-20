@@ -409,10 +409,8 @@ class Msg:
         import types as _types
         self.chat = _types.SimpleNamespace(id=chat_id, type=chat_type, title="Группа")
         self.from_user = _types.SimpleNamespace(id=user_id, full_name=f"User {user_id}",
-                                                username=None, is_bot=False, language_code=None)
-        # No bot behind it: what a handler would set through one (a chat's
-        # own command menu) is left unset.
-        self.bot = None
+                                                username=None, is_bot=False,
+                                                language_code=None)
         self.message_thread_id = thread_id
         self.is_topic_message = topic
         self.replies: list[str] = []
@@ -467,6 +465,11 @@ def args(text: str):
 
 # --- users -------------------------------------------------------------------
 
+# The language of every Phone's Telegram unless it says its own: none, as
+# Telegram tells of most. The walk through every screen in English sets it.
+TELEGRAM_IN: str | None = None
+
+
 class Phone:
     """One person's chat with the bot, through the real dispatcher.
 
@@ -477,16 +480,16 @@ class Phone:
 
     def __init__(self, user_id: int, name: str = "Анна", chat_type: str = "private",
                  lang: str | None = None):
-        # `lang`: the language their Telegram app is set to, as it names it.
+        # `lang` is the language their Telegram is in, as it tells the bot:
+        # what a new user is first written to in (account.speaks).
         self.who = User(id=user_id, is_bot=False, first_name=name, username=f"u{user_id}",
-                        language_code=lang)
+                        language_code=lang or TELEGRAM_IN)
         self.chat = Chat(id=user_id if chat_type == "private" else -user_id, type=chat_type)
         self.screens: dict[int, tuple[str, object]] = {}
         self.sent: list[str] = []      # every message the bot sent, in order
         self.toasts: list[str] = []    # every answer to a tap
         self.alerts: list[bool] = []   # whether it was a window to close, one each
         self.edits: list[int] = []     # the ids of the messages edited
-        self.menus: list[tuple] = []   # every command menu set: (chat id, commands)
         self.last = 0                  # the screen a tap lands on by default
         self.fail_edit: str | None = None
         self._ids = 100
@@ -514,12 +517,6 @@ class Phone:
                 elif kind == "AnswerCallbackQuery":
                     phone.toasts.append(method.text or "")
                     phone.alerts.append(bool(method.show_alert))
-                elif kind == "SetMyCommands":
-                    phone.menus.append((getattr(method.scope, "chat_id", None),
-                                        [(c.command, c.description) for c in method.commands]))
-                elif kind == "DeleteMyCommands":
-                    # A chat's own menu taken away: None for its commands.
-                    phone.menus.append((getattr(method.scope, "chat_id", None), None))
                 return True
 
         self.bot = FakeBot(token=os.environ["BOT_TOKEN"])
@@ -584,7 +581,7 @@ READER_PLAN = "pro"
 
 
 def set_up(user_id: int, settings: users.Settings | None = None) -> None:
-    store.join(user_id, "Готовый")
+    store.join(user_id, "Готовый", lang=bot.account.speaks(TELEGRAM_IN))
     store.save_settings(user_id, settings or everything())
     store.set_flag(user_id, "set_up", True)
     store.set_plan(user_id, READER_PLAN)

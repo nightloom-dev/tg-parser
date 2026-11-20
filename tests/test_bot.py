@@ -218,7 +218,7 @@ def test_help_names_the_support_team_and_support_contact_replaces_it():
     try:
         assert bot.support_team() == list(bot.SUPPORT_TEAM) == ["x0Naezo", "unwinned"]
         text = bot.help_text(admin=False)
-        assert "Напиши @x0Naezo или @unwinned — отвечает человек" in text, text
+        assert "Напиши @x0Naezo или @unwinned - отвечает человек" in text, text
         assert balanced(text)
         os.environ["SUPPORT_CONTACT"] = "@feed_help, https://t.me/feed_two help@mail.ru"
         assert bot.support_team() == ["feed_help", "feed_two"]
@@ -618,7 +618,7 @@ def test_off_and_on_switch_a_platform_from_the_bot():
         asyncio.run(bot.cmd_off(admin, args("reddit")))
         assert "уже выключен" in admin.replies[-1] and "User 7" in admin.replies[-1]
         asyncio.run(bot.cmd_on(admin, args("")))
-        assert "⏸ 👽 Reddit — выключен" in admin.replies[-1] and "/on reddit" in admin.replies[-1]
+        assert "⏸ 👽 Reddit - выключен" in admin.replies[-1] and "/on reddit" in admin.replies[-1]
 
         whole = "".join(bot.status_lines())
         assert balanced(whole)

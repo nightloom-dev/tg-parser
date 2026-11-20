@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS users (
     invited   INTEGER,                     -- invited to set up, or came on their own
     paid_until INTEGER,                    -- when the plan ends; NULL: free, or no end
     reminded  INTEGER,                     -- the paid_until its last reminder was for
-    lang      TEXT NOT NULL DEFAULT 'ru'   -- the language the bot speaks to them (users.LANGS)
+    lang      TEXT NOT NULL DEFAULT 'ru'   -- the language the bot writes to them in
 );
 
 -- What each user wants sent, a row a profile (users.py): a section, a niche
@@ -124,8 +124,7 @@ CREATE TABLE IF NOT EXISTS groups (
     at         INTEGER NOT NULL,                -- first paid for
     bound      INTEGER,                         -- when the link was used
     present    INTEGER NOT NULL DEFAULT 1,      -- 0: the bot was removed from the group
-    can_post   INTEGER NOT NULL DEFAULT 1,      -- 0: it may not write there
-    lang       TEXT NOT NULL DEFAULT 'ru'       -- its owner's, kept with it (set_lang)
+    can_post   INTEGER NOT NULL DEFAULT 1       -- 0: it may not write there
 );
 CREATE INDEX IF NOT EXISTS groups_owner ON groups (owner);
 
@@ -524,9 +523,7 @@ def connect() -> sqlite3.Connection:
         ("users", "reached", "INTEGER NOT NULL DEFAULT 0"),
         ("users", "paid_until", "INTEGER"),
         ("users", "reminded", "INTEGER"),
-        # Everyone there was before the bot spoke English read it in Russian.
         ("users", "lang", "TEXT NOT NULL DEFAULT 'ru'"),
-        ("groups", "lang", "TEXT NOT NULL DEFAULT 'ru'"),
         ("payments", "group_id", "INTEGER"),
     ):
         if column not in _columns(table):
@@ -853,29 +850,34 @@ def seen_user(user_id: int, name: str | None = None,
 
 
 def join(user_id: int, name: str | None = None, username: str | None = None,
-         lang: str = users.LANGS[0]) -> users.User:
-    """/start: the user, made if they are new — speaking `lang`, which an
-    existing user keeps whatever is given."""
+         lang: str = users.DEFAULT_LANG) -> users.User:
+    """/start: the user, made if they are new — written to in `lang` then,
+    until they pick another."""
     at = now()
     _db.execute(
         "INSERT OR IGNORE INTO users (user_id, name, username, joined, active, plan, lang)"
         " VALUES (?,?,?,?,?,?,?)",
-        (user_id, name, username, at, at, users.DEFAULT_PLAN,
-         lang if lang in users.LANGS else users.LANGS[0]),
+        (user_id, name, username, at, at, users.DEFAULT_PLAN, lang),
     )
     return seen_user(user_id, name, username)  # type: ignore[return-value]
 
 
+def lang(user_id: int, chat_id: int = 0, new: str = users.DEFAULT_LANG) -> str:
+    """The language whoever did something is answered in: their own; for
+    someone who never pressed /start, the language of the group it was done
+    in — its owner's; and `new` for a stranger anywhere else."""
+    row = _db.execute("SELECT lang FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    if row is None and chat_id:
+        row = _db.execute("SELECT u.lang FROM groups g JOIN users u ON u.user_id = g.owner"
+                          " WHERE g.chat_id = ?", (chat_id,)).fetchone()
+    return row["lang"] if row else new
+
+
 def set_lang(user_id: int, lang: str) -> bool:
-    """The language the bot speaks to a user, and to the groups they pay
-    for, which speak their owner's: one transaction. True when it changed."""
-    if lang not in users.LANGS:
-        raise ValueError(f"{lang!r} is not a language the bot speaks")
+    """The language a user is written to in from now on. True when it changed."""
     with _db:
-        cur = _db.execute("UPDATE users SET lang = ? WHERE user_id = ? AND lang != ?",
-                          (lang, user_id, lang))
-        _db.execute("UPDATE groups SET lang = ? WHERE owner = ?", (lang, user_id))
-    return cur.rowcount > 0
+        return _db.execute("UPDATE users SET lang = ? WHERE user_id = ? AND lang != ?",
+                           (lang, user_id, lang)).rowcount > 0
 
 
 def save_settings(user_id: int, settings: users.Settings, profile: int = 0) -> int:
@@ -1017,7 +1019,7 @@ def _group(row: sqlite3.Row, profiles: list[tuple[int, users.Settings]] | None =
         settings=settings, profile=first, profiles=profiles, set_up=chat is not None,
         reachable=bool(row["present"] and row["can_post"]), plan=row["plan"],
         paid_until=row["paid_until"], group=row["id"], owner=row["owner"],
-        present=bool(row["present"]), can_post=bool(row["can_post"]), lang=row["lang"])
+        present=bool(row["present"]), can_post=bool(row["can_post"]), lang=lang(row["owner"]))
 
 
 def _groups(rows: list[sqlite3.Row]) -> list[users.User]:
@@ -1096,9 +1098,9 @@ def group_bind(token: str, chat_id: int, title: str | None,
                         (held["id"], row["id"]))
             _db.execute("DELETE FROM groups WHERE id = ?", (row["id"],))
             _db.execute("UPDATE groups SET owner = ?, plan = ?, paid_until = ?, reminded = NULL,"
-                        " title = COALESCE(?, title), bound = ?, present = 1, can_post = 1,"
-                        " lang = ? WHERE id = ?", (row["owner"], row["plan"], row["paid_until"],
-                                                   title, at, row["lang"], held["id"]))
+                        " title = COALESCE(?, title), bound = ?, present = 1, can_post = 1"
+                        " WHERE id = ?", (row["owner"], row["plan"], row["paid_until"], title,
+                                          at, held["id"]))
             row = dict(row, id=held["id"])
         else:
             _db.execute("UPDATE groups SET chat_id = ?, title = ?, token = NULL, bound = ?,"
@@ -1321,9 +1323,8 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = ""
             group_id = row["group_id"]
             if group_id is None:
                 group_id = _db.execute(
-                    "INSERT INTO groups (owner, token, at, lang) VALUES (?,?,?,"
-                    " COALESCE((SELECT lang FROM users WHERE user_id = ?), 'ru'))",
-                    (row["user_id"], secrets.token_urlsafe(16), at, row["user_id"])).lastrowid
+                    "INSERT INTO groups (owner, token, at) VALUES (?,?,?)",
+                    (row["user_id"], secrets.token_urlsafe(16), at)).lastrowid
                 _db.execute("UPDATE payments SET group_id = ? WHERE id = ?", (group_id, payment_id))
             _db.execute("UPDATE groups SET plan = ?, paid_until = ?, reminded = NULL WHERE id = ?",
                         (plan, until, group_id))

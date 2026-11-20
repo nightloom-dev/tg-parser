@@ -33,7 +33,6 @@ import logging
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
-from types import ModuleType
 
 import aiohttp
 from aiogram import F, Router
@@ -50,6 +49,10 @@ router = Router(name="billing")
 API = "https://api.heleket.com/v1"
 # Seconds an invoice can be paid in: Heleket takes 300 to 43200.
 LIFETIME = 3600
+# Percent an invoice may be underpaid by and still be paid: a wallet that sends
+# the network fee short bought the plan, and is not a `wrong_amount` for the
+# admins to sort out by hand. Heleket takes 0 to 5.
+ACCURACY = 1
 # Seconds between two reads of the open invoices and the plans ending.
 POLL = 30.0
 # An invoice still open this long after it was made is given up on, and told.
@@ -87,8 +90,11 @@ class ProviderError(Exception):
 
 async def _call(path: str, payload: dict) -> dict:
     """One signed call to Heleket: its `result`. The body is signed as the
-    very bytes sent, with no slashes escaped."""
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    very bytes sent, written the way PHP's json_encode writes them — every
+    slash escaped — so the signature holds whether the provider checks the
+    bytes or its own re-encoding of them."""
+    body = json.dumps(payload, ensure_ascii=False,
+                      separators=(",", ":")).replace("/", "\\/").encode()
     sign = hashlib.md5(base64.b64encode(body) + cfg.heleket_key.encode()).hexdigest()
     headers = {"merchant": cfg.heleket_merchant, "sign": sign,
                "Content-Type": "application/json"}
@@ -109,9 +115,13 @@ async def _create(row: sqlite3.Row) -> tuple[str, str]:
     """The provider's invoice for a payment: (its id, the page it is paid on).
     The order id carries when the row was made too, so a database started
     afresh never asks for an order id the provider has seen."""
-    result = await _call("/payment", {
-        "amount": str(row["usd"]), "currency": "USD",
-        "order_id": _order_id(row), "lifetime": LIFETIME})
+    payload = {"amount": str(row["usd"]), "currency": "USD",
+               "order_id": _order_id(row), "lifetime": LIFETIME,
+               "accuracy_payment_percent": ACCURACY}
+    if account.bot_name:
+        # Where the provider's page leads back to, paid or not: the bot.
+        payload["url_return"] = payload["url_success"] = f"https://t.me/{account.bot_name}"
+    result = await _call("/payment", payload)
     return str(result["uuid"]), str(result["url"])
 
 
@@ -129,48 +139,47 @@ async def _status(row: sqlite3.Row) -> str:
 
 # --- messages ----------------------------------------------------------------
 
-def message(text: str, target: str = "plan", group: users.User | None = None,
-            t: ModuleType = texts) -> dict:
+def message(text: str, target: str = "plan", group: users.User | None = None) -> dict:
     """An outbox body: `text`, and the button to `target` — the plans, or
     the settings; of `group`, when given: its plan, or its menu, with the
-    link that adds the bot to it while it is not added. Its buttons in the
-    words `t` the text is in."""
+    link that adds the bot to it while it is not added."""
     if group is None:
-        label = t.TARIFF if target == "plan" else t.SETTINGS
+        label = texts.TARIFF if target == "plan" else texts.SETTINGS
         rows = [[account._button(label, account.EDIT, "go", target)]]
     else:
-        label = t.GROUP_RENEW if target == "plan" else t.GROUP_OPEN
+        label = texts.GROUP_RENEW if target == "plan" else texts.GROUP_OPEN
         rows = [[account._button(label, account._edit(group), "go", target)]]
         if not group.set_up and (token := store.group_token(group.group)) and account.bot_name:
             rows.insert(0, [InlineKeyboardButton(
-                text=t.GROUP_ADD,
+                text=texts.GROUP_ADD,
                 url=f"https://t.me/{account.bot_name}?startgroup={token}")])
     markup = InlineKeyboardMarkup(inline_keyboard=rows)
     return {"text": text, "markup": markup.model_dump(mode="json", exclude_none=True)}
 
 
 def _paid(reader: users.User) -> dict:
-    # A group's notice goes to its owner, whose language the group's is.
-    t = texts.of(reader.lang)
-    if reader.group:
-        return message(t.team_paid_notice(reader), "menu", reader, t)
-    return message(t.paid_notice(reader), "menu", t=t)
+    # In the language of whoever paid, whatever loop or tap settles it — as
+    # every notice below is in its reader's.
+    with texts.use(reader.lang):
+        if reader.group:
+            return message(texts.team_paid_notice(reader), "menu", reader)
+        return message(texts.paid_notice(reader), "menu")
 
 
-def invoice_screen(row: sqlite3.Row, t: ModuleType = texts) -> tuple[str, InlineKeyboardMarkup]:
-    """An invoice as its screen, in the words `t` of whoever opened it: what
-    it is for, and the button that pays it — the provider's page, or for a
-    test invoice the button that settles it."""
+def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
+    """An invoice as its screen: what it is for, and the button that pays
+    it — the provider's page, or for a test invoice the button that settles
+    it."""
     test = str(row["invoice"] or "").startswith(STUB)
-    pay = (InlineKeyboardButton(text=t.TEST_PAY, callback_data=f"{TEST_PAID}{row['id']}")
-           if test else InlineKeyboardButton(text=t.pay_button(row["usd"]), url=row["url"]))
-    # Back to where it was bought: the plans, a group's plan, or Team's.
-    back = account._button(t.TO_PLANS, account.EDIT, "go", "plan")
+    pay = (InlineKeyboardButton(text=texts.TEST_PAY, callback_data=f"{TEST_PAID}{row['id']}")
+           if test else InlineKeyboardButton(text=texts.pay_button(row["usd"]), url=row["url"]))
+    # Back to where it was bought: the plan's terms, a group's plan, or Team's.
+    back = account._button(texts.BACK, account.EDIT, "go", f"plan.{row['plan']}")
     if users.allows(row["plan"]).group:
-        back = (account._button(t.TO_PLANS, f"g{row['group_id']}", "go", "plan")
-                if row["group_id"] else account._button(t.TO_PLANS, account.EDIT, "go", "addgroup"))
+        back = (account._button(texts.TO_PLANS, f"g{row['group_id']}", "go", "plan")
+                if row["group_id"] else account._button(texts.TO_PLANS, account.EDIT, "go", "addgroup"))
     rows = [[pay], [back]]
-    return (t.invoice_text(row["plan"], row["months"], row["usd"], test),
+    return (texts.invoice_text(row["plan"], row["months"], row["usd"], test),
             InlineKeyboardMarkup(inline_keyboard=rows))
 
 
@@ -231,13 +240,12 @@ async def check(at: float | None = None) -> None:
         except Exception:
             log.exception("invoice #%s not checked", row["id"])
     queued = 0
-    # Each notice in its reader's language; a group's to its owner, and the
-    # group's own line to the group, both in the owner's (the group's).
     for user in store.plans_ended(int(at)):
         try:
-            t = texts.of(user.lang)
+            with texts.use(user.lang):
+                notice = message(texts.ended_notice(user.plan))
             if user.paid_until is not None and store.end_plan(
-                    user.id, user.paid_until, message(t.ended_notice(user.plan), t=t), int(at)):
+                    user.id, user.paid_until, notice, int(at)):
                 log.info("user %s: %s ended, back to %s", user.id, user.plan,
                          users.DEFAULT_PLAN)
                 queued += 1
@@ -245,11 +253,12 @@ async def check(at: float | None = None) -> None:
             log.exception("user %s: plan not ended", user.id)
     for group in store.plans_ended(int(at), group=True):
         try:
-            t = texts.of(group.lang)
+            with texts.use(group.lang):
+                notice = message(texts.group_ended_notice(group), "plan", group)
+                said = {"text": texts.GROUP_ENDED}
             if group.paid_until is not None and store.end_plan(
-                    group.group, group.paid_until,
-                    message(t.group_ended_notice(group), "plan", group, t), int(at),
-                    group=True, group_body={"text": t.GROUP_ENDED}):
+                    group.group, group.paid_until, notice, int(at),
+                    group=True, group_body=said):
                 log.info("group %s (%s): %s ended, its feed stops", group.group, group.id,
                          group.plan)
                 queued += 1
@@ -257,18 +266,19 @@ async def check(at: float | None = None) -> None:
             log.exception("group %s: plan not ended", group.group)
     for user in store.plans_ending(int(at + REMIND)):
         try:
-            t = texts.of(user.lang)
+            with texts.use(user.lang):
+                notice = message(texts.ending_notice(user))
             if user.paid_until is not None and user.paid_until > at and store.remind(
-                    user.id, user.paid_until, message(t.ending_notice(user), t=t)):
+                    user.id, user.paid_until, notice):
                 queued += 1
         except Exception:
             log.exception("user %s: not reminded", user.id)
     for group in store.plans_ending(int(at + REMIND), group=True):
         try:
-            t = texts.of(group.lang)
+            with texts.use(group.lang):
+                notice = message(texts.group_ending_notice(group), "plan", group)
             if group.paid_until is not None and group.paid_until > at and store.remind(
-                    group.group, group.paid_until,
-                    message(t.group_ending_notice(group), "plan", group, t), group=True):
+                    group.group, group.paid_until, notice, group=True):
                 queued += 1
         except Exception:
             log.exception("group %s: not reminded", group.group)
@@ -321,25 +331,24 @@ async def loop() -> None:
 
 @router.callback_query(F.data.startswith(account.BUY))
 async def on_buy(q: CallbackQuery) -> None:
-    """A plan's button on /tariff: its invoice, in place of the plans. Only
+    """A term's button on a plan's screen: its invoice, in place of the terms. Only
     what `account.offered` offers this user now is sold; with no provider,
     a user is told payment comes soon and an admin gets a test invoice."""
     user = store.user(q.from_user.id)
-    t = account.words(q.from_user, user)
     plan, _, months = (q.data or "").removeprefix(account.BUY).partition(":")
     if user is None or not user.set_up or not (months.isascii() and months.isdigit()) \
             or (plan, int(months)) not in account.offered(user):
-        await account.answer_tap(q, t.NO_OFFER, alert=True)
+        await account.answer_tap(q, texts.NO_OFFER, alert=True)
         return
     if not live() and user.id not in account.ADMINS:
-        await account.answer_tap(q, t.pay_soon(account.support_team()), alert=True)
+        await account.answer_tap(q, texts.pay_soon(account.support_team()), alert=True)
         return
     row = await open_invoice(user, plan, int(months))
     if row is None:
-        await account.answer_tap(q, t.INVOICE_FAILED, alert=True)
+        await account.answer_tap(q, texts.INVOICE_FAILED, alert=True)
         return
     await account.answer_tap(q)
-    await account._show(q, *invoice_screen(row, t))
+    await account._show(q, *invoice_screen(row))
 
 
 @router.callback_query(F.data.startswith(account.TEAM_BUY))
@@ -347,30 +356,29 @@ async def on_team(q: CallbackQuery) -> None:
     """A term of Team: its invoice, for the group the button names — its
     owner's to pay — or for a new group (0), which the payment makes."""
     user = store.user(q.from_user.id)
-    t = account.words(q.from_user, user)
     ref, _, rest = (q.data or "").removeprefix(account.TEAM_BUY).partition(":")
     plan, _, months = rest.partition(":")
     group = (store.group(int(ref)) if ref.isascii() and ref.isdigit() and ref != "0"
              and len(ref) <= 18 else None)
     if user is None or not user.set_up or not (months.isascii() and months.isdigit()) \
             or (plan, int(months)) not in account.group_offers() or (ref != "0" and group is None):
-        await account.answer_tap(q, t.NO_OFFER, alert=True)
+        await account.answer_tap(q, texts.NO_OFFER, alert=True)
         return
     if group is not None and group.owner != user.id:
-        await account.answer_tap(q, t.GROUP_PAY_OWNER, alert=True)
+        await account.answer_tap(q, texts.GROUP_PAY_OWNER, alert=True)
         return
     if group is not None and (plan, int(months)) not in account.group_offered(group):
-        await account.answer_tap(q, t.NO_OFFER, alert=True)
+        await account.answer_tap(q, texts.NO_OFFER, alert=True)
         return
     if not live() and user.id not in account.ADMINS:
-        await account.answer_tap(q, t.pay_soon(account.support_team()), alert=True)
+        await account.answer_tap(q, texts.pay_soon(account.support_team()), alert=True)
         return
     row = await open_invoice(user, plan, int(months), group.group if group else None)
     if row is None:
-        await account.answer_tap(q, t.INVOICE_FAILED, alert=True)
+        await account.answer_tap(q, texts.INVOICE_FAILED, alert=True)
         return
     await account.answer_tap(q)
-    await account._show(q, *invoice_screen(row, t))
+    await account._show(q, *invoice_screen(row))
 
 
 @router.callback_query(F.data.startswith(TEST_PAID))
@@ -378,15 +386,14 @@ async def on_test_paid(q: CallbackQuery) -> None:
     """A test invoice's button: an admin's own, under the stub — settled as
     a real payment is, and the plans shown as they stand after it."""
     ref = (q.data or "").removeprefix(TEST_PAID)
-    t = account.words(q.from_user)
     row = store.payment(int(ref)) if ref.isascii() and ref.isdigit() and len(ref) <= 18 else None
     if row is None or row["user_id"] != q.from_user.id or q.from_user.id not in account.ADMINS \
             or not str(row["invoice"] or "").startswith(STUB):
-        await account.answer_tap(q, t.INVOICE_GONE, alert=True)
+        await account.answer_tap(q, texts.INVOICE_GONE, alert=True)
         return
     paid = await settle(row, "test")
-    await account.answer_tap(q, "" if paid else t.INVOICE_GONE)
+    await account.answer_tap(q, "" if paid else texts.INVOICE_GONE)
     if paid is not None and paid.group:
-        await account._show(q, *account.render(paid, account.EDIT, "menu", t.LANG))
+        await account._show(q, *account.render(paid, account.EDIT, "menu"))
     elif user := store.user(q.from_user.id):
         await account._show(q, *account.render(user, account.EDIT, "plan"))
