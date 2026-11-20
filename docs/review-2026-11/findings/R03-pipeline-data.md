@@ -1,6 +1,6 @@
 # R03 — Pipeline and data integrity
 
-Scope covered: (in progress — being written as I go). Not covered: (in progress).
+Scope covered: read whole — `core/pipeline.py`, `core/dedup.py`, `core/notify.py`, `core/registry.py`, `__main__.py`, `delivery/outbox.py`; `core/store.py` whole for the schema, migrations, claims, queue, retention, orders, outbox, broadcasts' persistence, stats and journal (the users/billing/groups functions only for transactions and migration, their logic is R01/R04); the persistence half of `delivery/telegram.py` (`_readers`, `_queue`, `deliver`, `reposted`, `_send_row`, `_lost`, `_settled`, `outbox_loop`); every platform `store.py` for schema and retention; `docs/pipeline.md`, `docs/operations.md#the-journal`, decisions.md on dedup/outbox/stop. Proved with scratch scripts: kill -9 at five steps and a restart, outbox under failing writes, two processes on one DB, dedup on same-kind orders, schema upgrade from eight past deploys, a year of never-pruned tables, the SQLite variable limit. Not covered: the billing/Team transactions themselves (R01/R04), `llm.py` beyond what stage 2 returns into the pipeline (R05), the sources' cursors (R06/R07), real production volumes (no access: growth figures are synthetic).
 
 Scratch scripts: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205c/scratchpad/r03/`
 (run as `cd /home/user/tg-parser && PYTHONPATH=. uv run python <scratch>/<name>.py`).
