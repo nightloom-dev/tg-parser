@@ -16,8 +16,8 @@
 | FX-A доставка | R03-001=R08-001, R04-001/002, R08-006=R03-009=R06-006, R02-003 (часть) | outbox.py, __main__.py | идёт |
 | FX-B почта | R06-001=R02-001, R06-002, R06-003=R02-002, R06-008 | sources/mail | идёт |
 | FX-C читатель Telegram | R06-004, R06-005, R06-009, R06-007 | sources/telegram | идёт |
-| FX-D LLM-вердикты | R05-001, R05-009, R05-004 | llm.py, facts.py, niches.py | идёт |
-| FX-E дедуп | R03-002, R03-004 | dedup.py, pipeline.py | идёт |
+| FX-D LLM-вердикты | R05-001, R05-009, R05-004 | llm.py, facts.py, niches.py | влито (362e1b7, 91e816d, f33de33); R05-002 — предложение по промптам, нужен eval |
+| FX-E дедуп | R03-002, R03-004 | dedup.py, pipeline.py | влито (b7bb893, ab6e1db) |
 | FX-F биллинг | R01-002, R01-003, R01-005=R10-001, R09-020, R01-004, R01-006, R09-001 | billing.py, texts | идёт |
 | FX-G команды и алерты | R12-008, R02-005, R07-005, /user >4096 | telegram.py, notify.py | идёт |
 | FX-H деплой | R08-003, R08-005, R08-008, R08-010, R08-016 | deploy.sh, unit, CI | идёт |
