@@ -4,11 +4,12 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+from datetime import date, timedelta
 
 from src.tgparser.core import llm, store
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.reddit import adapter as reddit
-from tests.helpers import ORDER, OTHER, Msg, args, plain_all
+from tests.helpers import ORDER, OTHER, Msg, args, patched, plain_all
 
 
 def test_a_day_that_only_drained_the_queue_still_shows_the_models():
@@ -18,25 +19,33 @@ def test_a_day_that_only_drained_the_queue_still_shows_the_models():
 
 
 def test_stats_accumulate_per_source():
+    # Counted on a day of its own rather than the clock's: the checks before
+    # this one count into today, and a run that crossed midnight in RECAP_TZ
+    # on its way here made their today this check's yesterday, which then had
+    # rows — a red deploy gate for half a minute a day.
+    def pinned(offset: int = 0) -> str:
+        return (date(2001, 6, 15) + timedelta(days=offset)).isoformat()
+
     one, two = "telegram:-1001", "reddit:forhire"
-    store.bump(one, "cheap", 20)
-    store.bump(one, "cheap")
-    store.bump(one, "smart", 3)
-    store.bump(two, "cheap", 5)
-    # Process bookkeeping, must never show up as a feed.
-    store.bump(store.GLOBAL, "recap")
+    with patched(store, "day", pinned):
+        store.bump(one, "cheap", 20)
+        store.bump(one, "cheap")
+        store.bump(one, "smart", 3)
+        store.bump(two, "cheap", 5)
+        # Process bookkeeping, must never show up as a feed.
+        store.bump(store.GLOBAL, "recap")
 
-    today = store.day()
-    data = store.stats_between(today, today)
-    assert data[one] == {"cheap": 21, "smart": 3}, "counters must add, not overwrite"
-    assert data[two]["cheap"] == 5, "a second platform counts alongside the first"
-    assert store.GLOBAL not in data, "the bookkeeping key is not feed traffic"
+        today = store.day()
+        data = store.stats_between(today, today)
+        assert data[one] == {"cheap": 21, "smart": 3}, "counters must add, not overwrite"
+        assert data[two]["cheap"] == 5, "a second platform counts alongside the first"
+        assert store.GLOBAL not in data, "the bookkeeping key is not feed traffic"
 
-    store.bump_many("passed", {one: 2, two: 1})
-    assert store.stats_between(today, today)[one]["passed"] == 2
+        store.bump_many("passed", {one: 2, two: 1})
+        assert store.stats_between(today, today)[one]["passed"] == 2
 
-    # Yesterday has no rows, so a range that excludes today must come back empty.
-    assert store.stats_between(store.day(-1), store.day(-1)) == {}
+        # Yesterday has no rows, so a range that excludes today must come back empty.
+        assert store.stats_between(store.day(-1), store.day(-1)) == {}
 
 
 def test_recap_is_claimed_once():
