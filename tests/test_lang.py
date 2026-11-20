@@ -201,3 +201,20 @@ def test_every_screen_in_english_is_held_to_the_bar():
         for said in (shot.text, shot.toast or "", *shot.labels):
             assert said == russian or not _CYRILLIC.search(said), (shot.name, said)
             assert " - " not in said, (shot.name, "a dash is «—»", said)
+
+
+def test_what_only_admins_may_is_refused_in_the_reader_s_language():
+    """A refusal of what only admins may is read by someone who is not one:
+    in their words, not the owner's — and nothing the admins would be told
+    of the card reaches them first."""
+    with nobody(9311, 9312):
+        phone = Phone(9311, lang="en")
+        assert phone.send("/status") == [texts_en.ADMIN_ONLY]
+        payload = {"tier": "a", "section": "order", "niches": {"dev": []}, "title": "A bot",
+                   "author": {"key": "telegram:9311", "name": "@spam"}}
+        order_id = store.insert_order("lang ban fixture", payload, ["https://t.me/chat/3"])
+        assert phone.press(f"ban:{order_id}:1") == texts_en.BAN_ADMINS_ONLY
+        assert phone.press("ban:424242424:1") == texts_en.BAN_ADMINS_ONLY, \
+            "an order no longer kept is the admins' to hear of"
+        assert store.blocked("telegram:9311") is None
+        assert Phone(9312, lang="ru").send("/status") == [vars(texts)["ADMIN_ONLY"]]

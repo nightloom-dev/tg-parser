@@ -212,7 +212,7 @@ async def _admin_only(m: Message) -> bool:
     a new operator has no way to tell "not for you" from "typo"."""
     if is_admin(m):
         return True
-    await m.answer("Эта команда только для админов. /help — что доступно всем.")
+    await m.answer(texts.ADMIN_ONLY)
     return False
 
 
@@ -2261,18 +2261,21 @@ async def cb_ban(q: CallbackQuery) -> None:
     like «Отписал», it carries what it offers, so a tap on a copy drawn before
     the last change changes nothing and brings that copy up to date.
     """
+    who = q.from_user
+    if who.id not in ADMINS:
+        # First, whatever the card: what the checks below answer is the
+        # admins' to read, in Russian, and this one is read by anyone else.
+        await q.answer(texts.BAN_ADMINS_ONLY, show_alert=True)
+        return
     ref = _INTENT_REF.fullmatch(q.data.removeprefix(BAN))
     row = store.get_order(int(ref[1])) if ref else None
     if row is None:
         await q.answer(texts.order_gone(ORDER_DAYS, texts.BAN_GONE), show_alert=True)
         return
-    order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user
+    order_id, wanted = int(ref[1]), ref[2] == "1"
     payload = json.loads(row["payload"])
     if (author := _author(payload)) is None:
         await q.answer("Автор этого заказа неизвестен — блокировать некого.", show_alert=True)
-        return
-    if who.id not in ADMINS:
-        await q.answer("Блокировать авторов могут только админы.", show_alert=True)
         return
     key, name = author
     # Cut for the answer: Telegram takes 200 characters in a callback answer.

@@ -405,7 +405,9 @@ Russian words. A new text is written in both files.
 
 The admins run the product from the same chat: who the users are, a ban, a
 plan, a broadcast. Every command here is admin-only — a user is told «Эта
-команда только для админов» — and is in the admins' menu and `/help` only.
+команда только для админов», in their own language (`texts.ADMIN_ONLY`, and
+`BAN_ADMINS_ONLY` for «Блок» tapped by anyone else), since they read it —
+and is in the admins' menu and `/help` only.
 Their words are in `texts.py` with the users' screens, since they name users
 and settings the same way.
 
