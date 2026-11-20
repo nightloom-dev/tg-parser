@@ -335,6 +335,21 @@ def _open(*user_ids: int) -> list:
     return [r for r in store.open_payments() if r["user_id"] in user_ids]
 
 
+def test_the_tariff_screen_names_every_sum_its_buttons_sell():
+    user_id = 8013
+    with nobody(user_id):
+        set_up(user_id)
+        store.set_plan(user_id, "free")
+        phone = Phone(user_id)
+        phone.send("/tariff")
+        screen = phone.text()
+        for (plan, months), usd in users.PRICES.items():
+            term = texts.buy_button(plan, months).split(" · ")[1].split(" — ")[0]
+            assert f"${usd} за {term}" in screen, \
+                f"{plan} for {months}: the button's sum is not in the screen above it"
+        assert "за группу: $49" in screen, "a group's sums say they are a group's"
+
+
 def test_the_stub_sells_to_admins_alone_with_a_test_invoice():
     admin_id, user_id = 8011, 8009
     alerts: list[str] = []

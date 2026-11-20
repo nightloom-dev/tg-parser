@@ -93,7 +93,9 @@ now and drops the cap's line if it has not gone yet.
 ## Paying
 
 `/tariff` (or «💳 Тариф» in the menu) shows the plan the user is on, what
-each plan gives and costs, and a button per (plan, term) on offer
+each plan gives and what it costs for every term — the sums the buttons
+name, for the plans with no button on this screen too — and a button per
+(plan, term) on offer
 (`account.offered`): every one but those cheaper a month than the plan
 running, whose days would only become fewer days of it — and nothing to a
 user whose plan has no end. A button is `pay:buy:<plan>:<months>`, checked
