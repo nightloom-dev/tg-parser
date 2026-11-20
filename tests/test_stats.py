@@ -4,6 +4,7 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+import re
 
 from src.tgparser.core import llm, store
 from src.tgparser.delivery import telegram as bot
@@ -293,3 +294,27 @@ def test_recap_compares_platforms():
     only = {"telegram:-1001": {"seen": 40, "orders": 2}}
     assert "Платформа" not in bot._plain(bot.render_stats("Итоги", only, {}, [], {})[0]), \
         "one platform is the Итого line already"
+
+
+def test_the_owners_numbers_read_user_days_by_the_day():
+    """`user_days` is never pruned and its key starts with the user, so a
+    read of everyone's numbers over some days walked every row ever written
+    unless an index begins with the day: /stats for today, the recap and
+    /users slowed down every day the bot ran, on the loop that sends the
+    cards (R11-004). Each of their reads of it searches by the day, or one
+    user's (a group's) days at a time."""
+    seen = []
+    store._db.set_trace_callback(seen.append)
+    try:
+        today = store.day()
+        bot.product_numbers(store.day(-30), today, {})
+        store.top_users(today, today, 5)
+    finally:
+        store._db.set_trace_callback(None)
+    reads = [sql for sql in seen if "FROM user_days" in sql and "BETWEEN" in sql]
+    assert len(reads) >= 6, reads
+    for sql in reads:
+        plan = [row[3] for row in store._db.execute("EXPLAIN QUERY PLAN " + sql)]
+        walks = [step for step in plan if re.match(r"(SCAN|SEARCH) (user_days|d)\b", step)
+                 and not re.search(r"\((day>\?|user_id=\?)", step)]
+        assert not walks, (sql, plan)

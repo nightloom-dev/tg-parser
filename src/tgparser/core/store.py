@@ -218,6 +218,11 @@ CREATE TABLE IF NOT EXISTS user_days (
     n       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, day, kind)
 ) WITHOUT ROWID;
+-- The owner's numbers (/stats, the recap, /users) read everyone's rows over a
+-- few days. The key starts with the user, so without this every such read
+-- walked the whole table, which only grows; with `n` in it they never touch
+-- the table at all. Built once, on the first start that has it.
+CREATE INDEX IF NOT EXISTS user_days_day ON user_days (day, kind, user_id, n);
 
 -- Where each card went: a chat that has it is never sent it again, and a
 -- tap redraws the copy it was made on.
