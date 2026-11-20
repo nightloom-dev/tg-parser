@@ -50,17 +50,26 @@ dies of a bad one after that, so the check waits out the import, a crash and
 the ten-second `RestartSec`, and then fails unless the service is active on
 the same process with no restart in between (`MainPID`, `NRestarts`), printing
 the journal. A crash later than that, such as a login that times out, is not
-caught. A failing self-check aborts before anything is
-restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
+caught. A failing self-check stops the deploy before the new commit is
+started, so a broken commit never reaches the running bot. Set `SERVICE=` to
 deploy a second instance under another unit name, or `SKIP_PULL=1` to redeploy
 the working tree as it stands without fetching.
 
+Those three paths are rendered rather than written into the repo because each
+one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
+that is not there resolves the default relative `DB_PATH` beside a database that
+does not exist, so the bot starts clean and simply never finds anything; a
+missing `EnvironmentFile`, or an `ExecStart` naming a `uv` that was installed
+somewhere else, makes systemd refuse to spawn the process at all — which under
+`Restart=always` is an invisible loop of ten-second failures rather than a
+crash anybody notices.
+
 A deploy that fails after the pull — `uv sync`, the self-check, or a bot that
-did not stay up — rolls back before it exits non-zero: the checkout goes back to the
-commit the deploy found (`git reset --keep`, so a change made by hand on the
-box is kept, or the reset refuses and says so), the venv is synced to it
-again, the unit re-rendered from it, and the bot restarted onto it and watched
-the same way. Left on the rejected commit, the next restart of any kind — a
+did not stay up — rolls back before it exits non-zero: the checkout goes
+back to the commit the deploy found (`git reset --keep`, so a change made by
+hand on the box is kept, or the reset refuses and says so), the venv is
+synced to it again, the unit re-rendered from it, and the bot restarted onto
+it and watched the same way. Left on the rejected commit, the next restart of any kind — a
 crash under `Restart=always`, an OOM kill, a reboot — would start it, on a
 venv `uv sync` had already replaced under the running process. After a failed
 self-check the bot is restarted only if it was running, so one stopped by hand
@@ -91,15 +100,6 @@ start by hand — every deploy is one — sets back to nought. Those two setting
 need systemd 254 or newer (`systemctl --version`); an older one logs
 `Unknown key name` for them at `daemon-reload`, ignores them, and restarts
 every ten seconds as before.
-
-Those three paths are rendered rather than written into the repo because each
-one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
-that is not there resolves the default relative `DB_PATH` beside a database that
-does not exist, so the bot starts clean and simply never finds anything; a
-missing `EnvironmentFile`, or an `ExecStart` naming a `uv` that was installed
-somewhere else, makes systemd refuse to spawn the process at all — which under
-`Restart=always` is an invisible loop of ten-second failures rather than a
-crash anybody notices.
 
 The repo is private, so `git pull` asks for credentials. The script leaves that
 to git itself: run by hand, git prompts for the username and token, hides the
