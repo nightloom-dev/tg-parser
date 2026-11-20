@@ -210,7 +210,9 @@ paused, stopped, banned or unreachable (`User.gets_cards`,
 * `stopped` — `/stop`; the settings stay and nothing comes, a broadcast
   included. `/resume` and «▶️ Включить ленту» undo it and a pause with it;
   `/start` undoes it and shows the menu, still paused if it was, and says
-  so. A stop is the stronger of the two: every screen calls a user who is
+  so; so does a payment for their own plan, and a group's turns it into a
+  pause ([billing.md](billing.md#paying)).
+  A stop is the stronger of the two: every screen calls a user who is
   both stopped, and a pause asked for under a stop is refused with that.
   `/stop` before the setup is finished is answered with the way back,
   `/start`.

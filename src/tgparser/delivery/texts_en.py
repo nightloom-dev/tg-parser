@@ -620,7 +620,9 @@ def pay_soon(team: list[str]) -> str:
 
 def paid_notice(user: users.User) -> str:
     return (f"✅ <b>Payment received!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
-            + ("\nAdd profiles - /settings." if user.allows.profiles > 1 else ""))
+            + ("\nAdd profiles - /settings." if user.allows.profiles > 1 else "")
+            + (f"\n\n⏸ Your feed is still paused - turn it on with the “{RESUME}” button "
+               "below." if user.paused else ""))
 
 
 def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:

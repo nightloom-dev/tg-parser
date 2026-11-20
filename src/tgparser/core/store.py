@@ -1304,6 +1304,7 @@ def payment_close(payment_id: int, status: str, detail: str = "", late: bool = F
         if closed and notice is not None:
             (payer,) = _db.execute("SELECT user_id FROM payments WHERE id = ?",
                                    (payment_id,)).fetchone()
+            _hears(payer, own_feed=False)
             _owe(payer, "plan", notice)
         return closed
 
@@ -1340,6 +1341,7 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
                 " WHERE id = ? AND status IN ('open', ?)",
                 (detail[:300], at, payment_id, "expired" if late else "open")).rowcount == 0:
             return None
+        _hears(row["user_id"], own_feed=not for_group)
         plan, until = users.extend(before[0], before[1], row["plan"], row["months"], at)
         if for_group:
             group_id = row["group_id"]
@@ -1359,6 +1361,23 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
         if found is not None:
             _owe(row["user_id"], "plan", notice(found))
     return found
+
+
+def _hears(user_id: int, own_feed: bool) -> None:
+    """In the caller's transaction: a payer who had stopped the bot hears of
+    their payment, which a stop would hold back with every other message.
+    Paid for their own plan, the stop is lifted, as «Готово» and /start
+    lift it (decisions.md): paying asks for the feed, and a pause from
+    before the stop stays theirs to lift. Paid for a group's feed, or money
+    that bought nothing, the stop becomes a pause: the bot's word on it
+    reaches them, and their own cards stay off as they asked."""
+    if own_feed:
+        if _db.execute("UPDATE users SET stopped = 0 WHERE user_id = ? AND stopped = 1",
+                       (user_id,)).rowcount:
+            _count(GLOBAL, "user:resumed")
+    else:
+        _db.execute("UPDATE users SET stopped = 0, paused = 1 WHERE user_id = ? AND stopped = 1",
+                    (user_id,))
 
 
 def _release(user_id: int, plan: str, at: float) -> None:

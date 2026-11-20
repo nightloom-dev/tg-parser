@@ -12,7 +12,7 @@ from src.tgparser.core import match, store, users
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, billing, texts
 from src.tgparser.delivery import telegram as bot
-from tests.helpers import MATCHED, Phone, nobody, patched, set_up
+from tests.helpers import MATCHED, Phone, flush, nobody, patched, set_up
 
 DAY = users.DAY
 ADMIN = 7
@@ -249,6 +249,54 @@ def test_an_invoice_whose_status_cannot_be_read_is_told_and_given_up_on():
         assert store.payment(payment)["status"] == "failed", "given up on two days on"
         assert len(alerts) == 2 and f"#{payment}" in alerts[1] and "HTTP 401" in alerts[1]
         assert not _said(8020), "an invoice nobody can say was paid is the admins' alone"
+
+
+def test_a_payer_who_had_stopped_the_bot_hears_of_the_payment():
+    """/stop, then a payment from /settings. Paying for their own plan asks
+    for the feed, as «Готово» does: the stop is lifted and «Оплата получена»
+    comes; a pause from before the stop stays theirs to lift, one tap on the
+    notice. A Team payment asks for the group's feed, not their own: the
+    stop becomes a pause, so the notice and its link reach them and their
+    own cards stay off."""
+    from tests import test_team as team
+
+    plain, paused, owner = 8021, 8022, 8023
+    with team._team(plain, paused, owner), patched(cfg, "dry_run", False), \
+            patched(billing, "poke", lambda: None):
+        for who in (plain, paused, owner):
+            set_up(who)
+            store.set_plan(who, "free")
+            store.set_flag(who, "stopped", True)
+        store.set_flag(paused, "paused", True)
+        for who in (plain, paused):
+            store.pay(store.payment_open(who, "plus", 1, 10), billing._paid, "paid")
+        store.pay(store.payment_open(owner, "team", 1, users.PRICES[("team", 1)]),
+                  billing._paid, "paid")
+        took = {chat: (text, markup) for chat, text, markup in flush()
+                if chat in (plain, paused, owner)}
+        assert set(took) == {plain, paused, owner}, "every payer hears of it"
+        assert all("Оплата получена" in text for text, _ in took.values())
+        assert store.user(plain).gets_cards, "their own plan: the feed is back"
+
+        user = store.user(paused)
+        assert user.paused and not user.stopped and not user.gets_cards
+        (switch,) = [b for row in took[paused][1].inline_keyboard for b in row
+                     if b.text == texts.RESUME]
+        assert texts.RESUME in took[paused][0] and texts.RESUME not in took[plain][0]
+        Phone(paused).press(switch.callback_data)
+        assert store.user(paused).gets_cards, "one tap turns it on"
+
+        user = store.user(owner)
+        assert not user.stopped and user.paused and not user.gets_cards, \
+            "a group's plan bought: their own cards stay off"
+        assert texts.GROUP_ADD in [b.text for row in took[owner][1].inline_keyboard for b in row]
+
+        # Money that bought nothing is told the same way, and turns no feed on.
+        store.set_flag(plain, "stopped", True)
+        short = store.payment_open(plain, "plus", 1, 10)
+        assert store.payment_close(short, "failed", "wrong_amount", notice={"text": "short"})
+        user = store.user(plain)
+        assert user.takes_messages and not user.gets_cards
 
 
 def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_open():

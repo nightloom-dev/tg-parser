@@ -644,8 +644,12 @@ def pay_soon(team: list[str]) -> str:
 
 
 def paid_notice(user: users.User) -> str:
+    """A payment settled. A pause from before a /stop the payment lifted is
+    still the user's, and said, with the button that lifts it."""
     return (f"✅ <b>Оплата получена!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
-            + ("\nДобавить профили - /settings." if user.allows.profiles > 1 else ""))
+            + ("\nДобавить профили - /settings." if user.allows.profiles > 1 else "")
+            + (f"\n\n⏸ Лента пока на паузе - включить кнопкой «{RESUME}» ниже."
+               if user.paused else ""))
 
 
 def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:

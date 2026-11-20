@@ -158,13 +158,17 @@ async def _status(row: sqlite3.Row) -> str:
 
 # --- messages ----------------------------------------------------------------
 
-def message(text: str, target: str = "plan", group: users.User | None = None) -> dict:
+def message(text: str, target: str = "plan", group: users.User | None = None,
+            switch: users.User | None = None) -> dict:
     """An outbox body: `text`, and the button to `target` — the plans,
     support (`sup`), or the settings; of `group`, when given: its plan, or
-    its menu, with the link that adds the bot to it while it is not added."""
+    its menu, with the link that adds the bot to it while it is not added.
+    Above them, the feed's switch for `switch`, when their feed is off."""
     if group is None:
         label = {"plan": texts.TARIFF, "sup": texts.SUPPORT}.get(target, texts.SETTINGS)
         rows = [[account._button(label, account.EDIT, "go", target)]]
+        if switch is not None and (switch.paused or switch.stopped):
+            rows.insert(0, [account._switch(switch)])
     else:
         label = texts.GROUP_RENEW if target == "plan" else texts.GROUP_OPEN
         rows = [[account._button(label, account._edit(group), "go", target)]]
@@ -182,7 +186,8 @@ def _paid(reader: users.User) -> dict:
     with texts.use(reader.lang):
         if reader.group:
             return message(texts.team_paid_notice(reader), "menu", reader)
-        return message(texts.paid_notice(reader), "menu")
+        # Paused from before a /stop the payment lifted: one tap away.
+        return message(texts.paid_notice(reader), "menu", switch=reader)
 
 
 def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:

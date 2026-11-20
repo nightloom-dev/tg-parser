@@ -162,6 +162,15 @@ id, and closed only when the provider still does not know it two days on.
 One payment or user that fails is logged and left for the next pass; the
 rest of the pass goes on.
 
+**A payer who had stopped the bot** (`/stop`, which holds every message)
+still hears of the payment, in the transaction that queues it
+(`store._hears`). Paid for their own plan, the stop is lifted, as «Готово»
+and `/start` lift it: paying asks for the feed. A pause from before the stop
+stays theirs to lift, and «Оплата получена» says so with «▶️ Включить ленту»
+above its button. Paid for a group's plan, or money that bought nothing
+(above), the stop becomes a pause instead: the notice — and a new group's
+link — reaches them, and their own cards stay off as they asked.
+
 **What a payment buys** (`users.extend`): the term is added to what is left
 of the plan running — the same plan's days as they are, another's at the
 ratio of their monthly prices (ten days of Plus are five of Pro), so an
