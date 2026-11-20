@@ -339,6 +339,14 @@ in-memory database.
 GitHub Actions runs it on every push and pull request (`.github/workflows/test.yml`);
 the deploy runs it again on the VPS before it restarts anything.
 
+Every other check wires the hooks it needs by hand, so the start itself has a
+check of its own (`tests/test_ops.py`): `__main__.main` as the unit runs it,
+with every platform under `sources/` loaded and validated, up to the event
+loop. Each hook the core and the bot declare as a `Callable` has to be wired,
+`/add` and `/remove` have to reach the source with their own verb, and every
+loop and one supervised reader per source have to be handed over to run. A
+hook added the same way is held to it without the check naming it.
+
 ### The screens, all of them
 
 `tests/test_ux.py` holds every screen to the same bar at once. Its `walk()`
