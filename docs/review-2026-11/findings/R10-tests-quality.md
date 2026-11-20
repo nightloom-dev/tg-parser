@@ -91,7 +91,7 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
 - **Confidence:** reproduced
 
 ### R10-008 [P3] Three checks pass only because of the run's name order, and one does not test what it names
-- **Where:** `tests/test_dedup.py:83` (`test_overlap_prefilter_is_what_actually_separates_orders`), `tests/test_cards.py:624` (`test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody`), `tests/test_mail.py:364` (`test_mail_first_run_does_not_replay_the_inbox`)
+- **Where:** `tests/test_dedup.py:84` (`test_overlap_prefilter_is_what_actually_separates_orders`), `tests/test_cards.py:624` (`test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody`), `tests/test_mail.py:364` (`test_mail_first_run_does_not_replay_the_inbox`)
 - **Category:** tests
 - **What:** (a) the overlap check never inserts the order it compares against: `assert dedup.find_duplicate(inflected) is not None` passes on whatever row an earlier check (`test_dedup`) inserted from the shared `ORDER` fixture, and fails when run alone. operations.md documents the dependency, but the assertion would pass on any near-`ORDER` row, not on the prefilter's own verdict for this pair. (b) The doubtful-card check's stage-2 fields are `dict(ORDER, …)`; after `test_same_client_gets_a_lower_bar` (which inserts `ORDER` too) its first post is folded as a repost and the check fails with `KeyError: 'tier'` — it passes only because `test_a…` sorts before `test_s…`, against helpers.py's own rule that fixtures "never are one to dedup … to any other check's orders". (c) Both mail checks use topic `9001`; after `test_mail_journal_reads_the_database_and_nothing_else` the claim ledger drops the first-run check's letter.
 - **Scenario:** renaming a check, or adding one that inserts `ORDER`, turns the gate red for a reason unrelated to the change, or (a) keeps it green after the prefilter breaks for this pair.
@@ -112,7 +112,7 @@ Scratch: `/tmp/claude-0/-home-user-tg-parser/07046903-e027-55b9-ab42-9bbcb2d5205
 - **Confidence:** high
 
 ### R10-010 [P3] Dead code and lint nits (no real defect found by the static checks)
-- **Where:** `core/config.py:160` `llm_base_url`, `:195` `llm_timeout` — never read (`_providers()` reads `LLM_BASE_URL`/`LLM_TIMEOUT` from the environment itself), so a reader of `cfg` sees a value nothing uses; `delivery/telegram.py:3282` loop variable `ref` unused; tests: `test_billing.py:293` f-string without placeholders, `test_team.py:45` unused import `everything`, `test_registry.py:73` restores `registry.RESTART_MIN = 5.0` by literal instead of the saved value; `tests/helpers.py` imports `httpx2`, a transitive dependency of `openai`, not declared.
+- **Where:** `core/config.py:160` `llm_base_url`, `:195` `llm_timeout` — never read (`_providers()` reads `LLM_BASE_URL`/`LLM_TIMEOUT` from the environment itself), so a reader of `cfg` sees a value nothing uses; `delivery/telegram.py:3282` loop variable `ref` unused; tests: `test_billing.py:293` f-string without placeholders, `test_team.py:45` unused import `everything`, `test_registry.py:74` restores `registry.RESTART_MIN = 5.0` by literal instead of the saved value; `tests/helpers.py` imports `httpx2`, a transitive dependency of `openai`, not declared.
 - **Category:** maintainability
 - **What:** ruff (F, B, ASYNC, PLE, RUF006) found no undefined name, no unreachable code, no dangling task, no shadowing that hides a bug; the B023 hits in `test_llm_chain.py` are closures used within their own iteration (correct); the ASYNC110 hits are bounded test polls. Vulture at 80% found only `notify._unwired`'s `**kwargs` (deliberate). No project coroutine is called without `await` (AST scan). Every `create_task` result is kept.
 - **Fix:** delete the two attributes; the nits. Effort: S.
@@ -154,14 +154,14 @@ alarms 284-492, the chain router 492-1027, the stages 1027-1257);
 **Split plan, in order, after launch** (each step is a move with no change of
 behaviour, its own commit, the gate green before and after; the names are what
 the code already calls these parts):
-1. `delivery/telegram.py` → `delivery/cards.py` (`render`, `_card`, `_clip`,
-   `_quote`, the tiers' banners: lines 219-~1100, pure functions, no state —
-   the easiest and most valuable cut, since it is what the users see: lines
-   219-1563 touch no bot, dispatcher or `ADMINS`, and of the hooks only
-   `source_titles`, twice — pass it in);
-   `delivery/stats_view.py` (`render_stats`, `render_product`,
-   `render_platform_stats`, `render_days`, `/stats`, the recap: ~1100-1563
-   and 2096-2149); `delivery/send.py` (`deliver`, `_queue`, `_readers`,
+1. `delivery/telegram.py` → `delivery/cards.py` (`render`, `_gist`, `_quote`,
+   `_clip`, `_flat`, `_pages`: lines 219-~720, pure functions, plus `_card`
+   from 1696 — the easiest and most valuable cut, since it is what the users
+   see: lines 219-1563 touch no bot, dispatcher or `ADMINS`, and of the hooks
+   only `source_titles`, twice — pass it in);
+   `delivery/stats_view.py` (`render_stats` 1056, `product_numbers`,
+   `render_product`, `render_source_stats`, `render_platform_stats`,
+   `render_days`, `_plain`: ~720-1563, `/stats`, and the recap 2096-2149); `delivery/send.py` (`deliver`, `_queue`, `_readers`,
    `_send_row`, `_post_to`, `_lost`, `_settled`, `outbox_loop`: 1563-2096);
    `delivery/admin.py` (commands 2149-3444 and the owner's view 3444-3715,
    on their own router). What stays in `telegram.py` is the bot, the
@@ -204,8 +204,9 @@ the code already calls these parts):
   (`test_pipeline.py test_<area>.py`); every single check run alone in a fresh
   process passes except the overlap check (R10-008) — see the scratch file
   `isolated.txt`. Reverse and shuffled orders: only the three checks in R10-008 fail.
-- **Time**: the full run at 23:59:40 UTC on a month end, on a leap day
-  (2028-02-28/29), at a far date (2027-06-15) and at 2026-01-01 passes; only
+- **Time**: the full run at 23:59:40 UTC on a month end, at 00:30 Moscow
+  on a leap day (2028-02-29), just before the recap hour (09:59:40 Moscow), at
+  a far date (2027-06-15) and at 2026-01-01 passes; only
   the Moscow-midnight crossing fails (R10-007). Randomness in the checks is
   seeded (`random.Random(7)`, `helpers.gibberish(seed)`). The timing-based
   checks (`test_llm.py:444`, `test_registry.py`) held with four runs in
