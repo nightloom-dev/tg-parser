@@ -1433,3 +1433,45 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         account.own_numbers(store.user(reader))
     assert abs(asked[0] - (store.now() - texts.KEPT_DAYS * 86400)) < 5
     assert texts.KEPT_DAYS * 86400 <= store.CLAIM_KEEP, "no further back than orders are kept"
+
+
+def test_me_asked_again_and_again_counts_the_week_once():
+    """What the filters kept is a week of orders held against the user's
+    filters, on the loop that sends everyone's cards: one user repeating /me,
+    or tapping «Мои цифры», ran it every time (R11-001). Asked again within
+    account.KEPT_FRESH, the count is the one just made — the cards are read
+    afresh each time — and anything that changes it asks anew: the user's
+    settings or plan, the places read, the time running out."""
+    reader = 6192
+    rows = [{"id": n, "payload": json.dumps(dict(MATCHED, budget_usd=b, currency="USD"))}
+            for n, b in enumerate((100, 500, 900))]
+    asked = []
+
+    def orders_since(at):
+        asked.append(at)
+        return rows
+
+    with nobody(reader), patched(store, "orders_since", orders_since):
+        set_up(reader, dataclasses.replace(everything(), min_budget_usd=300,
+                                           show_no_budget=False))
+        account._kept.clear()
+        phone = Phone(reader)
+        first = phone.send("/me")[0]
+        assert "бюджет ниже $300 - 1" in first, first
+        for _ in range(5):
+            assert phone.send("/me") == [first]
+        phone.tap(texts.SETTINGS)
+        phone.tap(texts.STATS)
+        assert len(asked) == 1, asked
+
+        store.save_settings(reader, dataclasses.replace(everything(), min_budget_usd=600,
+                                                        show_no_budget=False))
+        assert "бюджет ниже $600 - 2" in phone.send("/me")[0], "settings changed: asked anew"
+        store.set_plan(reader, "free")
+        phone.send("/me")
+        with patched(account, "places", lambda: ["telegram"]):
+            phone.send("/me")
+        assert len(asked) == 4, asked
+        with patched(account, "KEPT_FRESH", 0):
+            phone.send("/me")
+        assert len(asked) == 5, "a minute on, counted again"

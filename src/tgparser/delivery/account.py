@@ -394,6 +394,27 @@ def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dic
     today = store.day()
     spans = [(days, store.user_numbers(user.id, store.day(1 - days) if days else "", today))
              for days in texts.ME_SPANS]
+    return spans, _kept_from(user)
+
+
+# How many seconds what a user's filters kept from them is reused. Counting it
+# holds every order of the week against their filters, on the loop that sends
+# everyone's cards, and one user repeating /me or tapping «Мои цифры» did it
+# every time: a few a second halved the cards sent. The cards they got are
+# read afresh each time; what the filters kept changes only with the orders,
+# which a minute hardly moves, or with what the matching reads of them —
+# their profiles and plan — and the places read, either of which counts anew.
+KEPT_FRESH = 60
+# user id -> (when, what it was counted for, {reason: posts}).
+_kept: dict[int, tuple[float, str, dict[str, int]]] = {}
+
+
+def _kept_from(user: users.User) -> dict[str, int]:
+    """own_numbers' second part: counted, or the count of a moment ago."""
+    key = repr((user.allows, user.active_profiles, places()))
+    at = time.monotonic()
+    if (last := _kept.get(user.id)) and last[1] == key and at - last[0] < KEPT_FRESH:
+        return dict(last[2])
     kept: Counter[str] = Counter()
     for row in store.orders_since(time.time() - texts.KEPT_DAYS * 86400):
         payload = json.loads(row["payload"])
@@ -401,7 +422,11 @@ def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dic
             continue
         reason = match.why_not_user(user, payload, places_of(payload), places())
         kept[reason or texts.FITS] += 1
-    return spans, dict(kept)
+    # One entry a user who asked within the last minute, and no more.
+    for gone in [u for u, (when, _, _) in _kept.items() if at - when >= KEPT_FRESH]:
+        del _kept[gone]
+    _kept[user.id] = (at, key, dict(kept))
+    return dict(kept)
 
 
 def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboardMarkup]:

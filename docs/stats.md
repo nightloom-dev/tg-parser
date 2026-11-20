@@ -167,7 +167,12 @@ holds each of those reads to it with `EXPLAIN QUERY PLAN`.
   when asked, off the orders still kept, and nowhere written down: a row per
   user per post would be the one cost in the product that grows with users
   times posts. So it reaches as far back as the orders do and no further, and
-  says nothing when nothing was kept back.
+  says nothing when nothing was kept back. Counting it holds the whole week
+  of orders against the user's filters on the bot's one loop, so a count is
+  reused for `account.KEPT_FRESH` (60 s) when the same user asks again — a
+  `/me` sent over and over, or «📊 Статистика» tapped — unless their
+  profiles, their plan or the places read changed meanwhile; the cards
+  above it are read afresh every time.
 
 It is a screen of the settings (`u:e:go:me`): «⚙️ Настройки» under it opens
 the menu in place, and the menu's «📊 Статистика» brings it back.
