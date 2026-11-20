@@ -99,6 +99,11 @@ Then:
 set -a && . ./.env && set +a && uv run python -m src.tgparser
 ```
 
+A run on your own machine needs a bot token and a Telegram session of its
+own, never production's: two bots on one token split the updates between
+them, and two clients on one `TG_SESSION` can get it revoked. On one database
+a second bot refuses to start ([one bot per database](docs/operations.md#deployment)).
+
 `SOURCES` decides what is read — `telegram` alone by default. Each source
 validates its own environment at startup, so a deployment that reads only
 Reddit never has to invent a `TG_SESSION`. An admin stops reading one of them

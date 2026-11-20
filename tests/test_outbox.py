@@ -5,15 +5,19 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import os
+import pathlib
 import signal
+import tempfile
 import time
 from collections import Counter, defaultdict
 from datetime import datetime
 from itertools import pairwise
 
+from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
@@ -21,7 +25,6 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
     TelegramServerError,
 )
-from aiogram.client.session.base import BaseSession
 from aiogram.methods import AnswerCallbackQuery, GetMe, GetUpdates, SendMessage
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
@@ -42,6 +45,7 @@ from tests.helpers import (
     patched,
     post,
 )
+from tests.test_eval import _eval_module
 
 METHOD = SendMessage(chat_id=1, text="x")
 
@@ -484,6 +488,106 @@ def test_sigterm_stops_the_bot_once_the_cards_in_the_air_landed():
         assert str(exc) == "a job that fails"
     else:
         raise AssertionError("a job that fails still ends the process, and says why")
+
+
+def test_a_second_bot_on_the_same_database_refuses_to_start():
+    """Two bots on one database both send every card and both read every
+    post (R03-009, R08-006), and two Telegram clients on one TG_SESSION can
+    get it revoked: the first start holds a lock beside the database for as
+    long as it runs, and a second refuses to start, saying why, before it
+    opens anything. A database in memory — the self-check — is nobody's."""
+
+    class Started(Exception):
+        """As far as a start gets here: past the guard, at the database."""
+
+    def connect():
+        raise Started
+
+    def start() -> str:
+        try:
+            asyncio.run(entry.main())
+        except Started:
+            return "started"
+        except SystemExit as exc:
+            return str(exc)
+        raise AssertionError("main() returned")
+
+    with tempfile.TemporaryDirectory() as tmp, patched(store, "connect", connect):
+        path = os.path.join(tmp, "tgparser.db")
+        try:
+            with patched(cfg, "db_path", path):
+                assert start() == "started", "the first starts"
+                second = start()
+            assert second != "started", "a second bot on the same database does not"
+            assert path in second and "TG_SESSION" in second, f"and says why: {second}"
+        finally:
+            if (lock := getattr(entry, "_lock", None)) is not None:
+                lock.close()
+                entry._lock = None
+        with patched(cfg, "db_path", ":memory:"):
+            assert start() == start() == "started"
+
+
+@contextlib.contextmanager
+def _environ(**values: str | None):
+    saved = {key: os.environ.get(key) for key in values}
+    try:
+        for key, value in values.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def test_a_capture_is_not_made_on_the_bot_s_session_while_the_bot_runs():
+    """scripts/replay.py dump connects to Telegram on the session the sourced
+    .env names, and two clients on one TG_SESSION can get it revoked
+    (R06-006): with a bot running on that .env's database it refuses, as
+    dump_all.py does, and goes on with a session of its own,
+    TG_DUMP_SESSION."""
+
+    class Connected(Exception):
+        """As far as a capture gets here: connecting to Telegram."""
+
+    class Client:
+        async def start(self):
+            raise Connected
+
+    def capture(replay, out) -> str:
+        try:
+            with patched(replay, "reader", dataclasses.make_dataclass(
+                    "Reader", [("client", object)])(Client())):
+                asyncio.run(replay.dump("@some_chat", 10, out))
+        except Connected:
+            return "connected"
+        except SystemExit as exc:
+            return str(exc)
+        raise AssertionError("dump() returned")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        live, out = os.path.join(tmp, "tgparser.db"), pathlib.Path(tmp) / "samples.jsonl"
+        try:
+            entry._only_one(live)  # the bot, running on it
+            with _environ(DB_PATH=live, TG_DUMP_SESSION=None), _eval_module("replay") as replay:
+                said = capture(replay, out)
+            assert said != "connected", "not on the session of the bot running"
+            assert "TG_DUMP_SESSION" in said, f"and says what to do instead: {said}"
+            with _environ(DB_PATH=live, TG_DUMP_SESSION="another", TG_SESSION=None), \
+                    _eval_module("replay") as replay:
+                assert capture(replay, out) == "connected", "on a session of its own it goes on"
+        finally:
+            if entry._lock is not None:
+                entry._lock.close()
+                entry._lock = None
+        with _environ(DB_PATH=live, TG_DUMP_SESSION=None), _eval_module("replay") as replay:
+            assert capture(replay, out) == "connected", "with no bot running it goes on"
 
 
 def test_a_card_telegram_took_is_not_sent_again_while_the_database_refuses_writes():

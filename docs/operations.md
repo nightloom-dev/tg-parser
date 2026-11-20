@@ -45,9 +45,25 @@ graceful stop, which lets the cards in the air land first ([the
 outbox](bot.md#users-setup-settings-and-who-gets-cards)) — and waits three seconds
 to confirm the process stayed up — a bad `.env` otherwise hides
 behind `Restart=always`. A failing self-check aborts before anything is
-restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
-deploy a second instance under another unit name, or `SKIP_PULL=1` to redeploy
-the working tree as it stands without fetching.
+restarted, so a broken commit never reaches the running bot. `SERVICE=` names
+the unit (`tgparser` by default); it is no way to a second bot, whose unit would
+read this checkout's `.env` and database. `SKIP_PULL=1` redeploys the working
+tree as it stands without fetching.
+
+**One bot per database.** Two processes on one database would both send every
+card and both read every post, and two Telegram clients on one `TG_SESSION`
+can get it revoked. So the bot holds an exclusive lock on `DB_PATH` + `.lock`
+(`tgparser.db.lock`, beside the database) for as long as it runs, and a second
+start on the same database — `python -m src.tgparser` typed on the box next to
+the unit, a second unit on the same checkout — exits at once, saying so,
+before it opens anything (`__main__._only_one`). The lock goes with the
+process however it ends, so a crash or a SIGKILL leaves nothing to clean up. A
+second bot needs a checkout of its own with its own `.env`: its own
+`BOT_TOKEN`, `TG_SESSION` and `DB_PATH`. Another machine with a copy of the
+production `.env` is not caught: never run one. `scripts/replay.py dump`
+refuses the bot's `TG_SESSION` while a bot holds that lock (run it from the
+checkout), as `scripts/dump_all.py` does while the unit runs; both take a
+second session as `TG_DUMP_SESSION`.
 
 Those three paths are rendered rather than written into the repo because each
 one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout

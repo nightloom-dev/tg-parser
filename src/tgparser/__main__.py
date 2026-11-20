@@ -8,8 +8,15 @@ sources learn nothing about either.
 import asyncio
 import functools
 import logging
+import os
 import signal
 from collections.abc import Awaitable
+from typing import IO
+
+try:
+    import fcntl
+except ImportError:  # Windows: no second start is caught there
+    fcntl = None
 
 from .core import config, logs, notify, pipeline, registry, store
 from .core.config import cfg
@@ -17,6 +24,10 @@ from .delivery import billing
 from .delivery import telegram as delivery
 
 log = logging.getLogger(__name__)
+
+# The lock this process holds beside its database for as long as it runs
+# (_only_one): kept here, since closing it lets a second start in.
+_lock: IO | None = None
 
 # Seconds a stop gives the updates already fetched — a tap, a command — to be
 # answered. Telegram was told it has them, and will not send them again.
@@ -54,6 +65,41 @@ def _wire(sources: list[registry.Source]) -> None:
     if any(hasattr(s, "add") and hasattr(s, "drop") for s in sources):
         delivery.add_source = functools.partial(registry.manage, sources, "add")
         delivery.drop_source = functools.partial(registry.manage, sources, "drop")
+
+
+def _only_one(db_path: str) -> None:
+    """Refuse to start beside another bot on the same database.
+
+    Everything that keeps a card from going twice and a post from being read
+    twice lives in one process's memory — the rows in the air, the posts being
+    parsed, the lock around dedup — and a second process on the same database
+    sends every card again and bills both stages again; on the same
+    TG_SESSION its Telegram client can get the session revoked. So the first
+    start takes an exclusive lock on DB_PATH + ".lock", held until the process
+    ends however it ends, and a second start exits, saying why, before it
+    opens anything. A database in memory — the self-check — is nobody else's.
+    """
+    global _lock
+    if fcntl is None or db_path == ":memory:":
+        return
+    # Not closed here: the lock lasts as long as the file is open.
+    lock = open(db_path + ".lock", "a+")  # noqa: SIM115
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.seek(0)
+        pid = lock.read().strip()
+        lock.close()
+        raise SystemExit(
+            f"another tg-parser{f' (pid {pid})' if pid else ''} is running on {db_path}:"
+            " two would send every card twice, and two Telegram clients on one TG_SESSION"
+            " can get it revoked. Stop it first (sudo systemctl stop tgparser). A second"
+            " bot needs a checkout of its own, with its own .env: BOT_TOKEN, TG_SESSION"
+            " and DB_PATH.") from None
+    lock.truncate(0)
+    lock.write(f"{os.getpid()}\n")
+    lock.flush()
+    _lock = lock
 
 
 async def until_stopped(*jobs: Awaitable) -> None:
@@ -144,6 +190,8 @@ async def serve(*jobs: Awaitable) -> None:
 
 async def main() -> None:
     logs.setup()
+    # Before anything is opened or read: a second start must change nothing.
+    _only_one(cfg.db_path)
     config.validate()
     delivery.validate()
     store.connect()
