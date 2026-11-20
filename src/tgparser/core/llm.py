@@ -1247,16 +1247,29 @@ def _verdict(data: dict) -> str | None:
     The niche is what every user is matched on, so a post let through without
     one would be stored and sent to nobody. An answer that names none, or only
     keys the catalog does not have, is no answer: the next model of the chain
-    is asked, as for one with no JSON, and if none of them names one the post
-    is set aside and tried again like any post with no verdict, and counted
-    `unparsed` when it keeps failing (pipeline._setback). Work outside the
-    niches has a reason of its own, `not_niche`; a model that means it says it.
+    is asked, as for one with no JSON. When every try is such an answer, parse
+    takes the last as the chain's verdict and turns the post away as
+    `NO_NICHE`. Work outside the niches has a reason of its own, `not_niche`;
+    a model that means it says it.
     """
     if _flag(data.get("is_order")) is None:
         return "no is_order"
     if _lets_through(data) and not niches.clean(data.get("niches")):
-        return "no niche of the catalog"
+        return _NAMELESS
     return None
+
+
+# What _verdict finds wrong with an answer that lets a post through with no
+# niche of the catalog.
+_NAMELESS = "no niche of the catalog"
+# The reason a post is turned away for when every try of stage 2 answered and
+# none named a niche of the catalog. The code's, never the model's: the prompt
+# does not name it, so it is not among REJECT_REASONS. Asked again later, the
+# post used to cost three calls every six hours for the week the queue keeps
+# it, at temperature 0 to the same answer, and end as nothing; counted, it
+# shows in /stats when a model stops naming niches, and the journal keeps
+# what it wrote.
+NO_NICHE = "no_niche"
 
 
 def shown(context: Sequence[str]) -> Sequence[str]:
@@ -1278,8 +1291,22 @@ async def parse(context: Sequence[str], candidate: str, about: str = "",
     ctx = "\n---\n".join(shown(context)) or "(none)"
     message = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
     user = f"POSTED IN: {about}\n\n{message}" if about else message
-    data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=_verdict)
-    reject = _reason(data)
+    nameless = 0
+
+    def check(answer: dict) -> str | None:
+        # The last try, when every one before it was answered with no niche
+        # too, is taken: the whole chain has said it, and asking it again
+        # later gets the same answer.
+        nonlocal nameless
+        wrong = _verdict(answer)
+        if wrong == _NAMELESS:
+            nameless += 1
+            if nameless == _JSON_ATTEMPTS:
+                return None
+        return wrong
+
+    data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=check)
+    reject = NO_NICHE if nameless == _JSON_ATTEMPTS else _reason(data)
     # A vacancy named as a reason, the way the prompt used to ask, is still a
     # vacancy: read as a reason the code does not know, it would be turned away.
     named_vacancy = reject == "vacancy"

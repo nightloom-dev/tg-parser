@@ -168,12 +168,18 @@ both. The niche is required: users are matched on it, so a post let through
 without one would reach nobody. An answer that lets a post through and names
 no niche the catalog has — the key left out, or only keys it does not have —
 is not taken (`llm._verdict`): the next model of the chain is asked, as for an
-answer with no JSON, and if none of them names one the post is set aside and
-tried again like any post with no verdict, counted `unparsed` once it keeps
-failing (see [llm.md](llm.md)). Work outside the three niches is turned away
-as `not_niche`, never let through with none. The `no_niche` counter is a
-guard that should read zero: an order stored with no niche anyway is logged
-as an error and reaches nobody.
+answer with no JSON (see [llm.md](llm.md)). When every one of the
+`LLM_JSON_ATTEMPTS` tries answers that way, that is the chain's verdict: the
+post is turned away as `no_niche`, a reason of the code's own that the prompt
+never names, counted `rej:no_niche` and journalled with what the model wrote.
+It used to be set aside and asked again every six hours for the week the
+queue keeps a post — about ninety billed calls, at temperature 0 to the same
+answer — and end as nothing. A try that got no answer at all among them (a
+refusal, no JSON) is still no verdict, and the post is set aside as before.
+Work outside the three niches is turned away as `not_niche`, never let
+through with none. The `no_niche` counter (no `rej:` in front) is a guard
+that should read zero: an order stored with no niche anyway is logged as an
+error and reaches nobody.
 
 **The pay in dollars.** A model is no good at sums, so it only copies the pay
 as written, and the code works out the dollars: the first figure, or the top

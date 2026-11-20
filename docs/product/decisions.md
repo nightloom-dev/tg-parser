@@ -532,6 +532,10 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   guard that should read zero, logged as an error if it does not. — A post
   with no niche reaches nobody, so letting it through only hid it; asking
   again costs a call, and only on the posts a model got wrong.
+  (Changed by the pre-launch review, R05-009: the rule stands, but when every
+  try of the chain answers with no niche, the post is turned away as
+  `no_niche` and counted `rej:no_niche`, rather than set aside and asked again
+  every six hours for a week — about ninety billed calls to the same answer.)
 
 ## Taken while testing the branch on real models
 
