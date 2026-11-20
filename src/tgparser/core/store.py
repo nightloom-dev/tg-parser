@@ -143,7 +143,8 @@ CREATE TABLE IF NOT EXISTS takes (
 -- Every invoice a user opened for a plan (delivery/billing.py), and what
 -- became of it. `open` until the provider says paid — then `paid`, and the
 -- plan is extended in the same transaction, once — or that it never will be
--- (`failed`, `expired`). A group's plan (users.Allows.group) is paid for the
+-- (`failed`, `expired`); an `expired` one is read again for a while, since a
+-- payment confirmed after its invoice ran out still turns it paid. A group's plan (users.Allows.group) is paid for the
 -- group `group_id` names, or with NULL for a new one, which the payment makes
 -- and writes in.
 CREATE TABLE IF NOT EXISTS payments (
@@ -1278,26 +1279,39 @@ def open_payments() -> list[sqlite3.Row]:
     return _db.execute("SELECT * FROM payments WHERE status = 'open' ORDER BY id").fetchall()
 
 
-def payment_close(payment_id: int, status: str, detail: str = "") -> bool:
+def late_payments(since: int) -> list[sqlite3.Row]:
+    """Invoices made since `since` and closed unpaid when they ran out: the
+    provider may say yet that they were paid (billing.check reads them
+    again), the oldest first."""
+    return _db.execute(
+        "SELECT * FROM payments WHERE status = 'expired' AND invoice IS NOT NULL AND at >= ?"
+        " ORDER BY id", (since,)).fetchall()
+
+
+def payment_close(payment_id: int, status: str, detail: str = "", late: bool = False) -> bool:
     """An open invoice that will never be paid — `failed` or `expired` —
-    with the provider's word on why. True when it was open."""
+    with the provider's word on why; with `late`, one closed `expired` that
+    the provider has a new word on. True when it was so."""
     with _db:
         return _db.execute(
-            "UPDATE payments SET status = ?, detail = ?, done = ? WHERE id = ? AND status = 'open'",
-            (status, detail[:300], now(), payment_id)).rowcount > 0
+            "UPDATE payments SET status = ?, detail = ?, done = ?"
+            " WHERE id = ? AND status IN ('open', ?)",
+            (status, detail[:300], now(), payment_id, "expired" if late else "open")
+        ).rowcount > 0
 
 
-def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = ""
-        ) -> users.User | None:
+def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
+        late: bool = False) -> users.User | None:
     """An invoice paid, in one transaction: marked so, the plan extended by
     it (users.extend) — the user's own, or for a group's plan
     (users.Allows.group) the group's the payment names, or a new group's,
     made here with the token of the link that adds the bot to it — the cards
     a plan made wait sent at once, and `notice(reader)`, the message that
     says so, queued to the user who paid. A person's plan and a group's are
-    apart: neither is carried into the other. Only an open invoice is paid,
-    so a status read twice extends nothing twice. The user or the group as
-    they are now; None when it was not open."""
+    apart: neither is carried into the other. Only an open invoice is paid —
+    or with `late`, one closed `expired` that the provider says was paid
+    after all — so a status read twice extends nothing twice. The user or
+    the group as they are now; None when it was not open."""
     at = now()
     with _db:
         row = _db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
@@ -1315,8 +1329,8 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = ""
         # in front of the admins, rather than paid for nothing.
         if not payer or not before or _db.execute(
                 "UPDATE payments SET status = 'paid', detail = ?, done = ?"
-                " WHERE id = ? AND status = 'open'",
-                (detail[:300], at, payment_id)).rowcount == 0:
+                " WHERE id = ? AND status IN ('open', ?)",
+                (detail[:300], at, payment_id, "expired" if late else "open")).rowcount == 0:
             return None
         plan, until = users.extend(before[0], before[1], row["plan"], row["months"], at)
         if for_group:

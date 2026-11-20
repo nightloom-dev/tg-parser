@@ -123,7 +123,7 @@ def test_the_provider_s_answers_settle_close_or_tell_the_admins():
         assert len(alerts) == 4 and store.user(8002).paid_until == until, "nothing twice"
 
         # A payment the store cannot settle is logged; the pass goes on.
-        def broken(*_):
+        def broken(*_, **__):
             raise RuntimeError("disk full")
 
         fresh = store.payment_open(8002, "plus", 1, 10)
@@ -133,6 +133,51 @@ def test_the_provider_s_answers_settle_close_or_tell_the_admins():
             asyncio.run(billing.check())
         assert store.payment(fresh)["status"] == "open" and store.user(8002).plan == "free", \
             "the plan still ended in the pass a payment failed in"
+
+
+def test_a_payment_confirmed_after_its_invoice_expired_still_buys_the_plan():
+    """Heleket's FAQ: an invoice that expires while its payment waits for the
+    network's confirmations turns `paid` once they come. The invoice closed
+    on `cancel` is read again for a while and settled then; one older than
+    that is left alone."""
+    alerts: list[str] = []
+    read: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    statuses = {"late": "cancel", "old": "paid"}
+
+    async def status(row) -> str:
+        read.append(row["invoice"])
+        return statuses[row["invoice"]]
+
+    with nobody(8017), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_status", status), patched(billing, "alert", told):
+        set_up(8017)
+        store.set_plan(8017, "free")
+        now = store.now()
+        late = store.payment_open(8017, "plus", 1, 10)
+        store.payment_invoice(late, "late", "https://pay.example")
+        old = store.payment_open(8017, "plus", 1, 10)
+        store.payment_invoice(old, "old", "https://pay.example")
+        store.conn().execute("UPDATE payments SET at = ?, status = 'expired' WHERE id = ?",
+                             (now - billing.GIVE_UP - 1, old))
+        store.conn().commit()
+
+        asyncio.run(billing.check(now))
+        assert store.payment(late)["status"] == "expired" and not alerts and not _said(8017), \
+            "an invoice that ran out is closed quietly"
+
+        statuses["late"] = "paid"
+        asyncio.run(billing.check(now + 3600))
+        assert store.payment(late)["status"] == "paid" and store.user(8017).plan == "plus", \
+            "paid after it expired: the plan all the same"
+        assert [t for t in _said(8017) if "Оплата получена" in t], "the payer is told"
+        assert len(alerts) == 1 and f"#{late}" in alerts[0] and "истёк" in alerts[0], \
+            "and the admins, that it came late"
+        assert "old" not in read and store.payment(old)["status"] == "expired", \
+            "read again for a while, not for ever"
 
 
 def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_open():

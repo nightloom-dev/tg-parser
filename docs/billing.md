@@ -130,7 +130,13 @@ Paid (`paid`, `paid_over`) — `store.pay`, in one transaction, marks it paid,
 extends the plan, releases the held cards and queues the message that says
 so; only an open invoice is paid, so a status read twice extends nothing
 twice. The admins are told of every payment. Not paid (`fail`, `cancel`,
-`system_fail`) — closed `expired`, quietly. Money that moved with no plan
+`system_fail`) — closed `expired`, quietly, and read again every ten minutes
+(`LATE_POLL`) until two days after it was made: Heleket's FAQ says an
+invoice that expires while its payment waits for the network's
+confirmations turns `paid` once they come, and its staff may mark one paid
+by hand. Paid then, it is settled as any other — the plan, the payer told —
+and the admins are told it came after the invoice expired; money that moved
+on it and bought nothing goes to them as below. Money that moved with no plan
 of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), or an
 invoice still open after two days — closed `failed`, and the admins told its
 number: sorting it out is theirs, with `/plan`. A status that cannot be read

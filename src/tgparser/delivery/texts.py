@@ -1573,10 +1573,14 @@ def plan_set(user: users.User, changed: bool) -> str:
     return f"✅ План {who(user)}: <b>{html.escape(user.plan)}</b>{_plan_term(user)}."
 
 
-def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int) -> str:
-    """To the admins: a plan paid for."""
+def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int,
+                  late: bool = False) -> str:
+    """To the admins: a plan paid for - `late`, after its invoice ran out and
+    was closed unpaid."""
     return (f"💳 Оплата: {who(user)} ({user.id}) - {plan_name(plan)} на {months} мес., "
-            f"${usd}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}.")
+            f"${usd}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}."
+            + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан, "
+               "пользователю написано." if late else ""))
 
 
 def invoice_not_made(payment_id: int, error: str) -> str:

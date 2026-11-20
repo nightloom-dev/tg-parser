@@ -15,10 +15,13 @@ payment takes.
 **Nothing paid is lost.** An invoice is a row in `payments` before the
 provider is asked, and it is read back every POLL seconds until the provider
 says it is paid — then `store.pay` extends the plan and queues the message
-that says so in one transaction, once — or that it never will be. An invoice
-the provider settles neither way within GIVE_UP, and one where money moved
-and no plan came of it (an underpayment, a refund, a hold), is told to the
-admins by its number.
+that says so in one transaction, once — or that it never will be. One that
+ran out unpaid is read again every LATE_POLL seconds until GIVE_UP after it
+was made: a payment the network confirms after its invoice expired turns it
+paid at the provider, and it is settled then. An invoice the provider
+settles neither way within GIVE_UP, and one where money moved and no plan
+came of it (an underpayment, a refund, a hold), is told to the admins by its
+number.
 
 Polled, not a webhook: the bot polls Telegram, and there is no public address
 for the provider to call back. An open invoice is a call every half minute,
@@ -57,6 +60,11 @@ ACCURACY = 1
 POLL = 30.0
 # An invoice still open this long after it was made is given up on, and told.
 GIVE_UP = 2 * users.DAY
+# Seconds between two reads of the invoices closed unpaid, until GIVE_UP after
+# each was made. Heleket's FAQ: an invoice that expires while its payment waits
+# for the network's confirmations turns `paid` once they come, and its staff
+# may mark one paid by hand. Rarer than POLL: most of them were never paid.
+LATE_POLL = 600.0
 # How long before a plan ends its user is reminded.
 REMIND = users.DAY
 # Heleket's payment_status values, by what they mean here.
@@ -77,6 +85,8 @@ async def _no_alert(text: str) -> None:
 # outbox's sender woken for what was queued.
 alert: Callable[[str], Awaitable[None]] = _no_alert
 poke: Callable[[], None] = lambda: None
+# When the invoices closed unpaid were last read again (check).
+_late_read = 0.0
 
 
 def live() -> bool:
@@ -213,25 +223,45 @@ async def open_invoice(user: users.User, plan: str, months: int, group: int | No
     return store.payment(payment_id)
 
 
-async def settle(row: sqlite3.Row, detail: str) -> users.User | None:
+async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.User | None:
     """A payment the provider says is paid: the plan extended and the user
-    told (store.pay), the admins told. The user, or the group it was for;
-    None when it was settled already."""
-    user = store.pay(row["id"], _paid, detail)
+    told (store.pay), the admins told — that it came after its invoice was
+    closed unpaid, when `late`. The user, or the group it was for; None when
+    it was settled already."""
+    user = store.pay(row["id"], _paid, detail, late=late)
     if user is None:
         return None
     poke()
-    log.info("payment #%s of %s settled (%s): %s until %s%s", row["id"], row["user_id"], detail,
-             user.plan, user.paid_until, f", group {user.group}" if user.group else "")
-    await alert(texts.payment_alert(user, row["plan"], row["months"], row["usd"], row["id"]))
+    log.info("payment #%s of %s settled (%s%s): %s until %s%s", row["id"], row["user_id"], detail,
+             ", late" if late else "", user.plan, user.paid_until,
+             f", group {user.group}" if user.group else "")
+    await alert(texts.payment_alert(user, row["plan"], row["months"], row["usd"], row["id"],
+                                    late))
     return user
 
 
+async def _trouble(row: sqlite3.Row, status: str, late: bool = False) -> None:
+    """Money moved on an invoice and no plan came of it, or it was never
+    settled: closed `failed`, once, and the admins told its number."""
+    if store.payment_close(row["id"], "failed", status, late=late):
+        log.warning("invoice #%s of %s closed as %s", row["id"], row["user_id"], status)
+        await alert(texts.payment_trouble(row["id"], row["user_id"], status))
+
+
 async def check(at: float | None = None) -> None:
-    """One pass: every open invoice read back and settled, closed or given
-    up on; then the plans that ended moved back to the default, and the ones
+    """One pass: the invoices closed unpaid lately read again, every
+    LATE_POLL; every open invoice read back and settled, closed or given up
+    on; then the plans that ended moved back to the default, and the ones
     ending within REMIND reminded of it once."""
+    global _late_read
     at = time.time() if at is None else at
+    if live() and not 0 <= at - _late_read < LATE_POLL:
+        _late_read = at
+        for row in store.late_payments(int(at - GIVE_UP)):
+            try:
+                await _check_late(row)
+            except Exception as exc:
+                log.warning("invoice #%s not read again: %s", row["id"], exc)
     # One payment or user that fails is logged and left for the next pass;
     # it never stops the rest of this one.
     for row in store.open_payments():
@@ -308,10 +338,21 @@ async def _check_payment(row: sqlite3.Row, at: float) -> None:
         await settle(row, status)
     elif status in UNPAID or status == "never made":
         store.payment_close(row["id"], "expired", status)
-    elif (status in TROUBLE or at - row["at"] > GIVE_UP) \
-            and store.payment_close(row["id"], "failed", status):
-        log.warning("invoice #%s of %s closed as %s", row["id"], row["user_id"], status)
-        await alert(texts.payment_trouble(row["id"], row["user_id"], status))
+    elif status in TROUBLE or at - row["at"] > GIVE_UP:
+        await _trouble(row, status)
+
+
+async def _check_late(row: sqlite3.Row) -> None:
+    """An invoice closed unpaid when it ran out, read again: paid since, it
+    is settled as any other, and the admins told it came late; money that
+    moved on it and bought nothing is theirs, as an open invoice's is."""
+    if str(row["invoice"] or "").startswith(STUB):
+        return
+    status = await _status(row)
+    if status in PAID:
+        await settle(row, status, late=True)
+    elif status in TROUBLE:
+        await _trouble(row, status, late=True)
 
 
 async def loop() -> None:
