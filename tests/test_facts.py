@@ -259,10 +259,11 @@ def test_a_niche_the_model_invents_never_reaches_the_stored_order():
 def test_a_post_is_never_let_through_without_a_niche():
     """The niche is what every user is matched on, so it is required: an
     answer that lets a post through naming none of the catalog's — the key
-    left out, or only keys the catalog does not have — is no answer. No order
-    is stored and nothing is counted; the post is handed back to be set aside
-    and tried again, the way a post with no JSON is. A post turned away needs
-    no niche: work outside them is `not_niche`."""
+    left out, or only keys the catalog does not have — is no answer, and the
+    next try is asked. When every try answers so, no order is stored: the post
+    is turned away as `no_niche` and counted, rather than set aside and asked
+    the same question for a week. A post turned away needs no niche: work
+    outside them is `not_niche`."""
     source = "facts:no-niche"
     text = "Нужен человек сделать сайт-визитку для студии йоги «Лотос», 20 000 ₽."
     answers = iter([
@@ -277,16 +278,12 @@ def test_a_post_is_never_let_through_without_a_niche():
             "evidence": "сайт-визитку для студии", "budget": "20 000 ₽", **next(answers)}))
 
     with provider(create):
-        try:
-            asyncio.run(pipeline._handle(post(source, "1", text, "https://t.me/c/77/1")))
-        except pipeline.NoVerdict as exc:
-            assert "no niche of the catalog" in str(exc), exc
-        else:
-            raise AssertionError("no niche is no verdict: the post is set aside, not stored")
+        asyncio.run(pipeline._handle(post(source, "1", text, "https://t.me/c/77/1")))
+    assert next(answers, None) is None, "every try was asked"
     assert store.conn().execute("SELECT COUNT(*) FROM orders WHERE links LIKE ?",
                                 ("%t.me/c/77/1%",)).fetchone()[0] == 0, "no order is stored"
     today = store.day()
-    assert source not in store.stats_between(today, today), "nothing is counted yet"
+    assert store.stats_between(today, today)[source] == {"smart": 1, f"rej:{llm.NO_NICHE}": 1}
 
     async def turned_away(**kw):
         return answered(json.dumps({"is_order": True, "section": "order",

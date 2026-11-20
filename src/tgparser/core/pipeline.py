@@ -157,9 +157,12 @@ def stage_2_outcome(payload: dict | None) -> tuple[str, str | None]:
     """
     if payload is None:
         return "not_order", None
+    # Any reason, not only one of llm.REJECT_REASONS: llm.parse names one it
+    # does not know by the model's word for it, and an order is only an answer
+    # that gives none.
     reason = payload.get("reject")
-    if reason in llm.REJECT_REASONS:
-        return "rejected", reason
+    if reason:
+        return "rejected", str(reason)
     return "order", None
 
 
@@ -449,11 +452,12 @@ async def _handle(post: Post) -> None:
     answer = llm.last_answer.get() or {}
     outcome, reason = stage_2_outcome(payload)
     # The whole answer, the tier and the verbatim quote included: "why did this
-    # not come through" is answered here or nowhere.
+    # not come through" is answered here or nowhere. And the answer as the
+    # model wrote it, before the code read its reason, section and niches.
     _journal(post, outcome if outcome != "order" else None, reason=reason,
              stage2={"model": answer.get("model"), "prompt": llm.PROMPTS["parse"],
                      "context": list(llm.shown(post.context)),
-                     "answer": answer.get("data", payload)})
+                     "answer": answer.get("data", payload), "raw": answer.get("raw")})
     if payload is None:
         # Not an offer of work at all. Counted, because a source that produces
         # nothing but these is the source worth removing.

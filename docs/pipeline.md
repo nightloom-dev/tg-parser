@@ -18,7 +18,9 @@ shows, it returns:
   hourly, a contract, ГПХ, B2B, outstaffing, even part-time and paid monthly),
   or `vacancy`, a hire onto the employer's own staff (an open-ended salaried
   position, full-time or part-time, office or remote). When unsure, it is an
-  order, and an answer with a section the code does not know is read as one.
+  order, and an answer with a section the code does not know is read as one —
+  after case, spaces, a list and the Russian «вакансия» or «заказ» are read
+  as the word they spell, so "Vacancy" is a vacancy.
 
 * `reject` — the first criterion the message fails, or null:
 
@@ -39,6 +41,18 @@ shows, it returns:
   prompt's words is read in the new ones: `not_dev` is `not_niche`, and
   `vacancy` named as a reason, the way the prompt asked before vacancies were
   a section, is the vacancy section.
+
+  A reason is read whatever its spelling: case, spaces, hyphens and
+  punctuation, and the first of a list ("Self-Promo", `["self_promo"]` are
+  `self_promo`). A reason that is none of these is still a reason, never an
+  order: a model that writes "spam" or a reason with a sentence after it has
+  turned the post away, and it is counted under its own word (`rej:spam`, cut
+  to 40 characters) or as `rej:unknown` when the value is no word at all — a
+  number, `true`, an object. Only null, false, an empty string or list, or
+  "null"/"none" written out are no reason. It used to be read as no reason,
+  and a self-promotion that quoted its own work went out as a clean order.
+  The journal keeps stage 2's answer twice: as read (`answer`) and as the
+  model wrote it (`raw`).
 
 * `evidence` — a fragment copied verbatim out of the message that names the
   work to do: the thing to build, design or film, or the technology, tool or
@@ -148,18 +162,29 @@ cost the post its card. They are stored in the order's payload:
 and answers `{"design": ["brand"]}`; the code keeps only keys the catalog has
 (`niches.clean`), so a niche or sub-niche it invents never reaches the stored
 order. A sub-niche filed under the wrong niche moves to its own: sub-niche
-keys are unique across the catalog for that reason. A post that spans two
+keys are unique across the catalog for that reason. The niche it was filed
+under is kept only when the model named something else under it, a
+sub-niche of its own or one the catalog does not know: `{"dev": ["uiux"]}` is
+`{"design": ["uiux"]}`, as `["dev/uiux"]` always was. Left behind with `[]`
+it read as "development, any sub-niche", and a web-design order reached every
+developer. A post that spans two
 niches — a design and its layout, a video and its motion graphics — carries
 both. The niche is required: users are matched on it, so a post let through
 without one would reach nobody. An answer that lets a post through and names
 no niche the catalog has — the key left out, or only keys it does not have —
 is not taken (`llm._verdict`): the next model of the chain is asked, as for an
-answer with no JSON, and if none of them names one the post is set aside and
-tried again like any post with no verdict, counted `unparsed` once it keeps
-failing (see [llm.md](llm.md)). Work outside the three niches is turned away
-as `not_niche`, never let through with none. The `no_niche` counter is a
-guard that should read zero: an order stored with no niche anyway is logged
-as an error and reaches nobody.
+answer with no JSON (see [llm.md](llm.md)). When every one of the
+`LLM_JSON_ATTEMPTS` tries answers that way, that is the chain's verdict: the
+post is turned away as `no_niche`, a reason of the code's own that the prompt
+never names, counted `rej:no_niche` and journalled with what the model wrote.
+It used to be set aside and asked again every six hours for the week the
+queue keeps a post — about ninety billed calls, at temperature 0 to the same
+answer — and end as nothing. A try that got no answer at all among them (a
+refusal, no JSON) is still no verdict, and the post is set aside as before.
+Work outside the three niches is turned away as `not_niche`, never let
+through with none. The `no_niche` counter (no `rej:` in front) is a guard
+that should read zero: an order stored with no niche anyway is logged as an
+error and reaches nobody.
 
 **The pay in dollars.** A model is no good at sums, so it only copies the pay
 as written, and the code works out the dollars: the first figure, or the top
