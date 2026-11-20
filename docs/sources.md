@@ -92,6 +92,33 @@ chat that was deleted or that kicked the account can still be removed. Only if
 nothing matches does it resolve the reference over the network. `/list` prints
 each source's id for exactly that reason.
 
+### A chat that cannot be read
+
+A chat the account can no longer read — kicked or banned from it, the chat
+closed or deleted — used to fail every read with a log line and nothing else,
+while the round still beat: `/status` green, no alert, its orders stopped for
+good. Now each failed read is counted on the chat's row (`fails`, `error`,
+`failing_since`) and by its error's class in the platform's counters
+(`err:ChannelPrivateError`). After `CHAT_ALERT_AFTER` (3) in a row the admins
+get one alert naming the chat and what the error most likely means — the
+chats that cross together in one — and one more when it reads again, not one
+a round. `/list` marks it `⛔` with the error; `/status` lists it under
+telegram, with today's failed reads and a flood wait under way. The log has a
+line when it starts failing and one when it is told, not a traceback a round.
+A round in which no chat could be read is not a clean cycle, and does not beat.
+
+An error that is the account's rather than a chat's — a session Telegram no
+longer accepts, a key revoked for use in two places, an account Telegram froze
+— is not counted against every chat: it ends the run as `AccountDown`, whose
+words say what happened and what fixes it, and the supervisor's alert and
+`/status` carry them.
+
+A basic group that grows into a supergroup gets a new id: the old one still
+reads, with nothing new in it, and the new one's messages belonged to a chat
+not on the list. The old history ends in a migration notice that names the
+supergroup, hash and all, so the row moves there and is read from the
+supergroup's first message.
+
 ## Why Telegram sources store an access_hash
 
 Telegram addresses a channel by `(id, access_hash)`, and Telethon can only turn
@@ -104,5 +131,6 @@ killed the whole process.
 So `sources.access_hash` is stored when a source is added, and the peer is
 rebuilt from the table instead of the session. Rows written before that column
 existed show `⚠️` in `/list` and fall back to their username; re-run `/add` on
-them to store the hash. A source that still cannot be resolved is now logged and
-skipped rather than taking the process down with it.
+them to store the hash. A source that still cannot be resolved is now a failed
+read, counted and alerted like any other ([above](#a-chat-that-cannot-be-read)),
+rather than taking the process down with it.

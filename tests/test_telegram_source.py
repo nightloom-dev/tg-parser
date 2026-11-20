@@ -8,7 +8,7 @@ import contextlib
 import types
 from datetime import UTC, datetime
 
-from src.tgparser.core import registry, store
+from src.tgparser.core import notify, registry, store
 from src.tgparser.sources.telegram import adapter as reader
 from src.tgparser.sources.telegram import store as tg_store
 from tests.helpers import patched, tg
@@ -275,3 +275,236 @@ def test_a_reader_that_crashes_disconnects_too():
     else:
         raise AssertionError("the crash reaches the supervisor")
     assert not client.connected
+
+
+class _NoWaiting:
+    """asyncio as the reader's loops see it, with no time in their sleeps: a
+    poll round is a second a chat at the least, and these checks run many."""
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+    @staticmethod
+    async def sleep(_seconds):
+        await asyncio.sleep(0)
+
+
+def _drive(loop, until) -> asyncio.Task:
+    """Run one of the reader's loops until `until()` holds or it ends on its
+    own, and hand back its task: cancelled, or done with what it raised."""
+
+    async def go():
+        task = asyncio.create_task(loop())
+        for _ in range(20000):
+            if task.done() or until():
+                break
+            await asyncio.sleep(0)
+        if not task.done():
+            task.cancel()
+        await asyncio.wait((task,))
+        return task
+
+    with patched(reader, "asyncio", _NoWaiting()):
+        return asyncio.run(go())
+
+
+def _rows(*ids) -> dict:
+    return {s["tg_id"]: s for s in tg_store.list_sources() if s["tg_id"] in ids}
+
+
+def test_a_chat_that_cannot_be_read_is_counted_and_alerted_once():
+    """A chat that kicked or banned the reader failed every poll with a log
+    line and nothing else, and the round beat anyway: /status green, no
+    alert, its orders stopped for good. Now its failures are counted on its
+    row, the admins are told once with its name and why, /status and /list
+    say it, and they are told again only when it reads again."""
+    from telethon.errors import ChannelPrivateError
+
+    kicked, fine = -1001111111111, -1002222222222
+    tg_store.add_source(kicked, "Чат, который нас выгнал", "kicked_us", "poll", 1)
+    tg_store.add_source(fine, "Обычный чат", "fine_chat", "poll", 2)
+    everything = tg_store.list_sources
+
+    class Client:
+        reads = 0
+        locked_out = True
+
+        def iter_messages(self, peer, min_id, reverse, limit):
+            Client.reads += 1
+
+            async def gen():
+                if Client.locked_out and peer.channel_id == 1111111111:
+                    raise ChannelPrivateError(request=None)
+                return
+                yield
+            return gen()
+
+    alerts: list[str] = []
+
+    async def alert(text):
+        alerts.append(text)
+
+    async def sink(post):
+        return True
+
+    source = reader.TelegramSource()
+    source._client, source._sink = Client(), sink
+    saved = dict(registry.health)
+    try:
+        with patched(tg_store, "list_sources",
+                     lambda: [s for s in everything() if s["tg_id"] in (kicked, fine)]), \
+                patched(notify, "alert", alert):
+            # Two chats a round: past the eleventh read, five rounds are done.
+            _drive(source._poll_loop, lambda: Client.reads > 10)
+            rows = _rows(kicked, fine)
+            assert rows[kicked]["fails"] >= 3, dict(rows[kicked])
+            assert rows[kicked]["error"] == "ChannelPrivateError", dict(rows[kicked])
+            assert rows[fine]["fails"] == 0
+            assert len(alerts) == 1, alerts
+            assert "Чат, который нас выгнал" in alerts[0] and "ChannelPrivateError" in alerts[0]
+            assert "Обычный чат" not in alerts[0], "only the chat that fails"
+            assert any("не читается" in line and "Чат, который нас выгнал" in line
+                       for line in source.vitals()), source.vitals()
+            listed = [line for line in source.describe() if "kicked_us" in line]
+            assert listed and all("⛔" in line for line in listed), source.describe()
+            today = store.day()
+            errors = store.platform_stats(today, today)[reader.NAME]
+            assert errors.get("err:ChannelPrivateError", 0) >= 5, errors
+
+            # Five more rounds of the same: nothing more to tell.
+            Client.reads = 0
+            _drive(source._poll_loop, lambda: Client.reads > 10)
+            assert len(alerts) == 1, alerts
+
+            # The account is let back in: the chat reads, and that is said once too.
+            Client.locked_out, Client.reads = False, 0
+            _drive(source._poll_loop, lambda: Client.reads > 4)
+            assert _rows(kicked)[kicked]["fails"] == 0
+            assert len(alerts) == 2 and "✅" in alerts[1] and "выгнал" in alerts[1], alerts
+            assert not any("⛔" in line for line in source.describe())
+            assert not any("не читается" in line for line in source.vitals())
+    finally:
+        registry.health.clear()
+        registry.health.update(saved)
+        tg_store.remove_source(kicked)
+        tg_store.remove_source(fine)
+
+
+def test_a_reader_whose_every_read_fails_is_not_called_healthy():
+    """Every chat failing in a round is not a clean cycle, so it is no beat;
+    the chats that cross the line together are told in one alert, not one
+    each. And an account Telegram froze fails every request whatever the
+    chat: the reader stops and says so, for the supervisor to report, rather
+    than counting it against every chat."""
+    from telethon.errors import ChannelPrivateError, FrozenMethodInvalidError
+
+    first, second = -1001111111112, -1002222222223
+    tg_store.add_source(first, "Первый закрытый", None, "poll", 1)
+    tg_store.add_source(second, "Второй закрытый", None, "poll", 2)
+    everything = tg_store.list_sources
+
+    class Client:
+        reads = 0
+        failure = ChannelPrivateError
+
+        def iter_messages(self, peer, min_id, reverse, limit):
+            Client.reads += 1
+
+            async def gen():
+                raise Client.failure(request=None)
+                yield
+            return gen()
+
+    alerts: list[str] = []
+
+    async def alert(text):
+        alerts.append(text)
+
+    source = reader.TelegramSource()
+    source._client = Client()
+    saved = dict(registry.health)
+    registry.health.pop(reader.NAME, None)
+    try:
+        with patched(tg_store, "list_sources",
+                     lambda: [s for s in everything() if s["tg_id"] in (first, second)]), \
+                patched(notify, "alert", alert):
+            _drive(source._poll_loop, lambda: Client.reads > 8)
+            assert not registry.health.get(reader.NAME, {}).get("last_ok"), \
+                "a round in which nothing could be read is not a clean cycle"
+            assert len(alerts) == 1, alerts
+            assert "Первый закрытый" in alerts[0] and "Второй закрытый" in alerts[0]
+
+            Client.failure, Client.reads = FrozenMethodInvalidError, 0
+            task = _drive(source._poll_loop, lambda: Client.reads > 8)
+            assert task.done() and not task.cancelled(), \
+                "a frozen account read on as if each chat had its own trouble"
+            down = task.exception()
+            assert isinstance(down, reader.AccountDown), repr(down)
+            assert "заморожен" in str(down), down
+            assert len(alerts) == 1, "not a chat's trouble, so no chat's alert"
+    finally:
+        registry.health.clear()
+        registry.health.update(saved)
+        tg_store.remove_source(first)
+        tg_store.remove_source(second)
+
+
+def test_a_group_that_became_a_supergroup_is_followed_to_its_new_id():
+    """A basic group past 200 members becomes a supergroup with a new id.
+    The old one still read — its history ends in the migration notice, and
+    nothing new ever came — while the new one's messages were for a chat not
+    on the list. The notice names the new id: the row moves there."""
+    from telethon.tl import types as tl
+
+    old, new_channel = -4339003399, 4339003400
+    new = int(f"-100{new_channel}")
+    tg_store.add_source(old, "Группа, что выросла", None, "poll")
+    tg_store.set_cursor(old, 10)
+    moved = types.SimpleNamespace(
+        id=12, raw_text="", media=None, date=datetime.now(UTC),
+        action=tl.MessageActionChatMigrateTo(channel_id=new_channel),
+        action_entities=[tl.Channel(id=new_channel, title="Группа, что выросла",
+                                    photo=tl.ChatPhotoEmpty(), date=None,
+                                    access_hash=8181, megagroup=True)],
+    )
+    history = {
+        old: [_Note(11), moved],
+        new: [types.SimpleNamespace(id=1, raw_text="", media=None, date=datetime.now(UTC),
+                                    action=tl.MessageActionChannelMigrateFrom(
+                                        title="Группа, что выросла", chat_id=4339003399)),
+              _Note(2)],
+    }
+
+    class Client:
+        def iter_messages(self, peer, min_id, reverse, limit):
+            if isinstance(peer, tl.InputPeerChannel):
+                assert peer.access_hash == 8181, "the new id is read with its own hash"
+                key = int(f"-100{peer.channel_id}")
+            else:
+                key = -peer.chat_id
+
+            async def gen():
+                for msg in [m for m in history[key] if m.id > min_id][:limit]:
+                    yield msg
+            return gen()
+
+    got: list[tuple[str, str]] = []
+
+    async def sink(post):
+        got.append((post.source, post.external_id))
+        return True
+
+    source = reader.TelegramSource()
+    source._client, source._sink = Client(), sink
+    try:
+        asyncio.run(source._catch_up(_rows(old)[old]))
+        rows = _rows(old, new)
+        assert old not in rows, "the old id is read no more"
+        assert new in rows, "the supergroup is on the list in its place"
+        assert rows[new]["access_hash"] == 8181 and rows[new]["mode"] == "poll"
+        assert rows[new]["title"] == "Группа, что выросла"
+        asyncio.run(source._catch_up(rows[new]))
+        assert got == [(reader.source_key(old), "11"), (reader.source_key(new), "2")], got
+    finally:
+        tg_store.remove_source(old)
+        tg_store.remove_source(new)
