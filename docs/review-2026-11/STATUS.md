@@ -18,7 +18,7 @@
 | R02 | Безопасность и права | идёт | | | |
 | R03 | Целостность пайплайна и данных | готово | 0 | 2 | [R03](findings/R03-pipeline-data.md) |
 | R04 | Бот и Telegram API | идёт | | | |
-| R05 | LLM-гейты и матчинг | идёт | | | |
+| R05 | LLM-гейты и матчинг | готово | 0 | 1 | [R05](findings/R05-llm-matching.md) |
 | R06 | Источники: Telegram и почта | готово | 0 | 4 | [R06](findings/R06-telegram-mail.md) |
 | R07 | Источники: Reddit, HN, боарды | готово | 0 | 2 | [R07](findings/R07-reddit-hn-boards.md) |
 | R08 | Эксплуатация и деплой | готово | 0 | 4 | [R08](findings/R08-ops.md) |
