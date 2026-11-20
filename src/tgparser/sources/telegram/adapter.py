@@ -84,8 +84,9 @@ class AccountDown(Exception):
     """
 
 
-def _account_down(exc: BaseException) -> AccountDown:
-    name = type(exc).__name__
+def _account_down(exc: BaseException | None) -> AccountDown:
+    """The words for an error of the account's; None for the 401 get_me() hides."""
+    name = type(exc).__name__ if exc is not None else "401"
     if isinstance(exc, FrozenMethodInvalidError):
         return AccountDown(
             f"аккаунт-читатель заморожен Telegram ({name}): не читается ни один чат. "
@@ -242,8 +243,16 @@ class TelegramSource:
         self._behind = {row["tg_id"] for row in tg_store.list_sources() if row["mode"] == "live"}
         client = self.client
         try:
-            await client.start()
+            # Not start(): with a session Telegram no longer accepts, start()
+            # is the interactive login, which asks stdin for a phone number.
+            # Under systemd that is /dev/null, so the reader died of EOFError
+            # every few minutes for ever, and that was all the admins heard.
+            if not client.is_connected():
+                await client.connect()
             me = await client.get_me()
+            if me is None:
+                # What get_me() makes of any 401: logged out, revoked, banned.
+                raise _account_down(None)
             rows = tg_store.list_sources()
             live = sum(1 for row in rows if row["mode"] == "live")
             log.info(
@@ -295,7 +304,12 @@ class TelegramSource:
         client.disconnect() — would return normally and leave the poll and
         sweep loops running forever against a dead connection.
         """
-        await self.client.run_until_disconnected()
+        try:
+            await self.client.run_until_disconnected()
+        except (UnauthorizedError, AuthKeyError) as exc:
+            # A session revoked mid-run meets the update loop first, which
+            # disconnects and hands the 401 over here.
+            raise _account_down(exc) from exc
         raise ConnectionError("telegram client disconnected")
 
     def titles(self) -> dict[str, str]:

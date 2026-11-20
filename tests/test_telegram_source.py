@@ -5,6 +5,7 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import logging
 import types
 from datetime import UTC, datetime
 
@@ -141,7 +142,7 @@ def test_a_reader_stopped_by_off_disconnects():
         def __init__(self):
             self.connected = False
 
-        async def start(self):
+        async def connect(self):
             self.connected = True
 
         def is_connected(self):
@@ -253,7 +254,7 @@ def test_a_reader_that_crashes_disconnects_too():
     class Client:
         connected = False
 
-        async def start(self):
+        async def connect(self):
             self.connected = True
 
         def is_connected(self):
@@ -447,6 +448,88 @@ def test_a_reader_whose_every_read_fails_is_not_called_healthy():
         registry.health.update(saved)
         tg_store.remove_source(first)
         tg_store.remove_source(second)
+
+
+def test_a_reader_whose_session_was_revoked_says_so_and_never_prompts():
+    """With a session Telegram no longer accepts — logged out from the phone,
+    revoked, the account banned: a 401, which get_me() turns into None —
+    client.start() is Telethon's interactive login and asks stdin for a phone
+    number. Under systemd that is /dev/null: EOFError, restarted every few
+    minutes for ever, and the admins told only "EOFError". Now it is never
+    asked: the reader says what happened and what fixes it. A session revoked
+    mid-run reaches the update loop first, and is said the same way."""
+    import builtins
+
+    from telethon.errors import AuthKeyUnregisteredError
+
+    prompts: list[str] = []
+
+    def stdin_is_dev_null(prompt=""):
+        prompts.append(prompt)
+        raise EOFError("EOF when reading a line")
+
+    source = reader.TelegramSource()
+    client = source.client  # Telethon's own, never connected
+    state = {"connected": False, "me": None}
+
+    async def connect():
+        state["connected"] = True
+
+    async def disconnect():
+        state["connected"] = False
+
+    async def get_me(*_args, **_kwargs):
+        return state["me"]
+
+    async def revoked():
+        raise AuthKeyUnregisteredError(request=None)
+
+    client.connect, client.disconnect, client.get_me = connect, disconnect, get_me
+    client.is_connected = lambda: state["connected"]
+    client.run_until_disconnected = revoked
+
+    alerts: list[str] = []
+
+    async def alert(text):
+        alerts.append(text)
+
+    async def supervised():
+        task = asyncio.create_task(registry.supervise(source, None))
+        for _ in range(3000):
+            if alerts:
+                break
+            await asyncio.sleep(0.001)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    quiet = logging.getLogger("src.tgparser.core.registry")
+    saved = dict(registry.health), quiet.level
+    registry.health.pop(reader.NAME, None)
+    quiet.setLevel(logging.CRITICAL)
+    try:
+        with patched(builtins, "input", stdin_is_dev_null), patched(notify, "alert", alert), \
+                patched(registry, "RESTART_MIN", 0.001), patched(tg_store, "list_sources", list):
+            asyncio.run(supervised())
+            error = registry.health[reader.NAME]["error"]
+            assert not prompts, f"a service has nobody to type a phone number: {prompts}"
+            assert error.startswith("AccountDown") and "scripts/login.py" in error, error
+            assert alerts and "scripts/login.py" in alerts[0], alerts
+            assert not state["connected"], "and it lets the connection go"
+
+            # Signed in, and revoked while it reads.
+            state["me"] = types.SimpleNamespace(username="reader", id=1)
+            try:
+                asyncio.run(source.run(None))
+            except reader.AccountDown as down:
+                assert "AuthKeyUnregisteredError" in str(down) and "scripts/login.py" in str(down)
+            else:
+                raise AssertionError("a revoked session is the account's end of the run")
+            assert not state["connected"]
+    finally:
+        registry.health.clear()
+        registry.health.update(saved[0])
+        quiet.setLevel(saved[1])
 
 
 def test_a_group_that_became_a_supergroup_is_followed_to_its_new_id():

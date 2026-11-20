@@ -113,6 +113,17 @@ longer accepts, a key revoked for use in two places, an account Telegram froze
 words say what happened and what fixes it, and the supervisor's alert and
 `/status` carry them.
 
+The reader never logs in by itself. It connects with `TG_SESSION` and asks
+who it is; it used to call Telethon's `start()`, which with a session
+Telegram no longer accepts — logged out with «Завершить другие сеансы» on the
+phone, revoked, the account banned: any 401 — is the interactive login and
+asks stdin for a phone number. Under systemd that is `/dev/null`, so the
+reader died of `EOFError` every few minutes, and that was all the alert said.
+Now that is `AccountDown` too, at start or when the update loop meets it
+mid-run: a new session from `scripts/login.py`, into `TG_SESSION` in `.env`,
+and a restart. The supervisor keeps trying it on its usual backoff, and the
+rest of the bot reads on.
+
 A basic group that grows into a supergroup gets a new id: the old one still
 reads, with nothing new in it, and the new one's messages belonged to a chat
 not on the list. The old history ends in a migration notice that names the
