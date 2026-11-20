@@ -14,24 +14,24 @@
 | `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place |
 | `/support` | anywhere | anyone | whom to write to — the team by name (`SUPPORT_CONTACT`, the team's own @x0Naezo and @unwinned when unset), a «Написать @…» button that opens each one's chat, what to write about, and that these are the only accounts and never ask for money, passwords, codes or access; under it, in the DM, «⚙️ Настройки» once set up and «🚀 Настроить ленту» before. The same screen as «🛟 Поддержка» in `/settings`. It makes nobody a user |
 | `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (the support team, and `/support`), the plans; plus the admin part if you are one |
-| `/status` | anywhere | admin | are the sources and the models alive, what is the queue, what is configured |
-| `/llm [days]` | anywhere | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
-| `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
-| `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
-| `/last [n]` | anywhere | admin | redraw the newest order cards, the doubtful ones and those with no niche included, each marked with how many users got it, are still owed it or lost it |
-| `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
-| `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
-| `/off <telegram\|reddit\|hn\|boards\|mail>`, `/on …` | anywhere | admin | stop reading a whole platform with no deploy / read it again; without a name, every platform this host reads, on or off, with the command that switches it. Kept in the database, so a restart or a deploy leaves it as it was; see [Switching a platform off](#switching-a-platform-off) |
-| `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
-| `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
-| `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
-| `/list [telegram\|reddit\|hn\|boards\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📋` job boards, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
-| `/stats [days] [telegram\|reddit\|hn\|boards\|mail\|key\|дни\|когорты]` | anywhere | admin | the users and their cards — the setup funnel, the speed of the feed and the quiet feeds with them — the totals, then one report per platform; with a name, that platform alone; `когорты`, the users by the week they joined (see [stats.md](stats.md)) |
-| `/users [тихие\|топ]` | anywhere | admin | how many users there are, joined today and this week, got set up; how many were sent a card this week and how many came to the bot themselves; whose feed is on, and who is paused, stopped, unreachable or banned; what the ones whose feed is on chose and how they set their filters; the ten newest, each with the `/user_<id>` that opens them. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week, and who was sent most cards (see [The owner's view](#the-owners-view)) |
-| `/user <id\|@username>`, `/user_<id>` | anywhere | admin | one user: their state, plan, when they joined and were last active, the Team groups they pay for — each with its chat id, plan and state — their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
-| `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (the support team) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
-| `/plan <id\|@username\|chat id> [plan] [days]` | anywhere | admin | a user's plan and when it ends, shown or set — for `days`, or with no end; a group's by its chat id (negative), which takes a group's plan only; a plan that is not in `users.plans()` is refused with the list (see [billing.md](billing.md#the-admins)) |
-| `/broadcast <text>` | anywhere | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
+| `/status` | DM | admin | are the sources and the models alive, what is the queue, what is configured |
+| `/llm [days]` | DM | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
+| `/logs [service] [n]` | DM | admin | the last log lines, filtered by service |
+| `/mail [n]` | DM | admin | the last letters the mailbox reader handled |
+| `/last [n]` | DM | admin | redraw the newest order cards, the doubtful ones and those with no niche included, each marked with how many users got it, are still owed it or lost it |
+| `/add <@chat\|r/sub> …` | DM | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
+| `/remove <@chat\|id\|r/sub>` | DM | admin | stop monitoring it |
+| `/off <telegram\|reddit\|hn\|boards\|mail>`, `/on …` | DM | admin | stop reading a whole platform with no deploy / read it again; without a name, every platform this host reads, on or off, with the command that switches it. Kept in the database, so a restart or a deploy leaves it as it was; see [Switching a platform off](#switching-a-platform-off) |
+| `/block <key\|id\|handle> …` | DM | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
+| `/blocked` | DM | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
+| `/unblock <key\|name>` | DM | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
+| `/list [telegram\|reddit\|hn\|boards\|mail]` | DM | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📋` job boards, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
+| `/stats [days] [telegram\|reddit\|hn\|boards\|mail\|key\|дни\|когорты]` | DM | admin | the users and their cards — the setup funnel, the speed of the feed and the quiet feeds with them — the totals, then one report per platform; with a name, that platform alone; `когорты`, the users by the week they joined (see [stats.md](stats.md)) |
+| `/users [тихие\|топ]` | DM | admin | how many users there are, joined today and this week, got set up; how many were sent a card this week and how many came to the bot themselves; whose feed is on, and who is paused, stopped, unreachable or banned; what the ones whose feed is on chose and how they set their filters; the ten newest, each with the `/user_<id>` that opens them. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week, and who was sent most cards (see [The owner's view](#the-owners-view)) |
+| `/user <id\|@username>`, `/user_<id>` | DM | admin | one user: their state, plan, when they joined and were last active, the Team groups they pay for — each with its chat id, plan and state — their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings; past one message — a Pro user's five full profiles can be — in parts, a whole line each. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
+| `/ban <id\|@username>`, `/unban …` | DM | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (the support team) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
+| `/plan <id\|@username\|chat id> [plan] [days]` | DM | admin | a user's plan and when it ends, shown or set — for `days`, or with no end; a group's by its chat id (negative), which takes a group's plan only; a plan that is not in `users.plans()` is refused with the list (see [billing.md](billing.md#the-admins)) |
+| `/broadcast <text>` | DM | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
 | 🚫 «Блок» on a card | anywhere | admin | on an admin's own card only: the author is a bot, nothing they post on that platform is read from now on, and every admin's card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
 | 🙋 «Беру» on a group's card | group | anyone in it | take the order: the first tap wins, the card shows «✋ Взял: <имя>» to everyone, a tap by anyone else is told who has it, and the one who took it lets it go with the same button (see [«Беру»](#беру-a-groups-card-taken)) |
@@ -42,6 +42,11 @@ commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
 `/pause` and `/resume`, `/support` and `/help` last), a group sees
 `/settings` and `/help` (`texts.GROUP_COMMANDS`), and each id in `ADMIN_IDS` gets the users' commands and theirs in
 their own chat — so the admin commands are never advertised to a group.
+Nor do they work in one: an admin is often in a customer's Team group, for
+support, and `/users`, `/user` or `/last` typed there by habit would show the
+whole group other users' names, plans and the admins' cards. `_admin_only`
+answers an admin's command only in the admin's DM; in a group it does
+nothing and says «Команды админов работают только в личке со мной».
 An admin who has never written to the bot has no chat to scope to; they get no
 menu until they do, which is the same reason alerts cannot reach them either.
 
@@ -330,7 +335,12 @@ logged, and a row queued before is logged and dropped when its turn comes.
 Everything sent to many users goes through the outbox: cards, the first
 cards after setup, a broadcast and the old subscribers' invitation. The
 commands' answers, alerts, `/last`, the daily recap and a broadcast's report
-do not: they go to one chat, or to the admins, who are a handful.
+do not: they go to one chat, or to the admins, who are a handful. An alert
+says whether at least one admin got it (`alert`, the core's `notify.alert`)
+and never raises; one that reached nobody — Telegram down, every admin's chat
+refusing it — is logged whole, and a source that owes the admins a loss keeps
+it until one did: Reddit's `reddit_lost` rows, the boards' and HN's
+`notify.Owed`, sent again with the next read.
 
 `/last` marks, under each card's tags, where it went: «📤 получили N · в
 очереди M · ⚠️ не доставлено K» — a Team group counted as one reader — or
@@ -740,6 +750,12 @@ it): whoever wrote to the client presses it.
 * The button carries what it offers (`pitch:<id>:1` to mark, `:0` to take
   back), not a toggle: a tap on a copy drawn before the last change — one
   `/last` drew, say — changes nothing and brings that copy up to date.
+* A tap is taken only on the order's own card in that chat — the message its
+  delivery row names, as with «Беру» — or in an admin's DM, where `/last`
+  draws cards no delivery row has. Anything else is answered «Эта кнопка
+  больше не работает» and redraws nothing: order ids count up one by one,
+  and a client that sends button data of its own on any message of the bot
+  would otherwise have it drawn as any order there is, free plan or not.
 
 Marks live in the `marks` table, one row per order and user, written in one
 transaction with both counts. A mark keeps where it was counted — the feed,

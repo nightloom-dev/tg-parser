@@ -209,11 +209,20 @@ def is_admin(m: Message) -> bool:
 
 async def _admin_only(m: Message) -> bool:
     """Say no out loud. A bare `return` made the command look non-existent, and
-    a new operator has no way to tell "not for you" from "typo"."""
-    if is_admin(m):
-        return True
-    await m.answer("Эта команда только для админов. /help - что доступно всем.")
-    return False
+    a new operator has no way to tell "not for you" from "typo".
+
+    An admin's command is answered in the admin's DM alone. An admin is often
+    in a customer's Team group, for support, and an answer goes to the chat
+    the command was typed in: /users or /user there would show the whole
+    group other users' names, plans and numbers, /last the admins' cards. So
+    in a group nothing is shown and nothing done, only where it works."""
+    if not is_admin(m):
+        await m.answer("Эта команда только для админов. /help - что доступно всем.")
+        return False
+    if m.chat.type != ChatType.PRIVATE:
+        await m.answer("Команды админов работают только в личке со мной.")
+        return False
+    return True
 
 
 # --- rendering ---------------------------------------------------------------
@@ -1677,20 +1686,29 @@ async def _answer_rich(m: Message, content: list | str) -> None:
     await _send_rich(m.chat.id, (m.message_thread_id or 0) if m.is_topic_message else 0, content)
 
 
-async def alert(text: str) -> None:
-    """Operational trouble, to the admins only — never to a user.
+async def alert(text: str) -> bool:
+    """Operational trouble, to the admins only — never to a user. Whether at
+    least one admin got it: a source keeps what it owes them, a loss and its
+    hours, until one did (notify.Owed).
 
     Delivery failures here are swallowed on purpose: an alert that cannot be
     sent must not take down the caller that was already reporting a problem.
+    One that reached nobody is logged whole, since nobody read it.
     """
     if cfg.dry_run:
         log.info("[dry-run] alert: %s", text)
-        return
+        return True
+    told = False
     for user_id in ADMINS:
         try:
-            await _send(user_id, 0, text)
+            # None: refused, or the admin blocked the bot (_send says which).
+            if await _send(user_id, 0, text) is not None:
+                told = True
         except Exception:
             log.exception("alert to %s failed", user_id)
+    if not told:
+        log.error("an alert reached no admin: %s", text)
+    return told
 
 
 def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = ()
@@ -2174,6 +2192,18 @@ async def cb_pitch(q: CallbackQuery) -> None:
         await q.answer(texts.order_gone(ORDER_DAYS), show_alert=True)
         return
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user.id
+    # The card tapped is this order's own in this chat, as with «Беру»: a
+    # button that names another order would redraw the message as that one,
+    # and order ids are counted up one by one, so a client that sends data no
+    # button carries would read every order there is, free. An admin's DM is
+    # let through: /last draws cards there with no delivery row, and an admin
+    # may read every order anyway.
+    chat, message_id = (q.message.chat.id, q.message.message_id) if q.message else (0, 0)
+    if not (who in ADMINS and chat == who) and not any(
+            d["chat_id"] == chat and d["message_id"] == message_id
+            for d in store.list_deliveries(order_id)):
+        await q.answer(texts.STALE, show_alert=True)
+        return
     reader = store.user(who)
     payload = json.loads(row["payload"])
     kinds = match.counted(reader.wanted if reader else users.Settings(), payload, "pitched",
@@ -3527,9 +3557,13 @@ async def cmd_user(m: Message, command: CommandObject) -> None:
     if (user := await _named(m, command, "user")) is None:
         return
     spans, kept = account.own_numbers(user)
-    await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS,
-                                   places=account.places_apply(),
-                                   groups=store.groups_of(user.id)))
+    text = texts.user_html(user, spans, kept, admin=user.id in ADMINS,
+                           places=account.places_apply(), groups=store.groups_of(user.id))
+    # Paged: five full profiles of a Pro user, their groups and their numbers
+    # run past 4096 characters, and Telegram refuses the whole message — the
+    # admin got nothing at all. Every line of it is whole HTML.
+    for page in _pages(text.split("\n")):
+        await m.answer(page)
 
 
 @dp.message(Command(re.compile(r"user_(\d+)")))

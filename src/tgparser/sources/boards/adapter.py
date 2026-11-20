@@ -142,6 +142,9 @@ class BoardsSource:
         # {board key: not before this, epoch seconds}: a Retry-After longer
         # than the board's interval.
         self._hold: dict[str, float] = {}
+        # The listings lost that no admin has been told of yet: Telegram was
+        # down. Sent with the next read of any board.
+        self._owed = notify.Owed()
 
     def validate(self) -> None:
         # Against the values this module holds, not the environment as it is
@@ -293,6 +296,8 @@ class BoardsSource:
         errors.clear()
 
     async def _poll(self, client: Client, board: Board, sink: Sink) -> None:
+        # What an earlier read lost and could not tell, first.
+        await self._owed.tell()
         store.bump_platform(NAME, "poll")
         # Taken before the request: it stamps what the answer shows.
         now = int(time.time())
@@ -443,12 +448,14 @@ class BoardsSource:
                     f" {html.escape(board.site)}, и при необходимости убери"
                     f" <code>{html.escape(board.key)}</code> из BOARDS.")
         try:
-            await notify.alert(f"{head}\n{html.escape(str(exc)[:300])}\n\n{hint}")
+            told = await notify.alert(f"{head}\n{html.escape(str(exc)[:300])}\n\n{hint}")
         except Exception:
-            # The error is already in the log; an alert that cannot be sent
+            log.exception("could not alert about board %s", board.key)
+            told = False
+        if not told:
+            # The error is already in the log; an alert that reached no admin
             # must not cost the other boards their reads, and is tried again
             # with the next failed read.
-            log.exception("could not alert about board %s", board.key)
             boards_store.unflag(board.key, "told")
 
     async def _tell_lost(self, board: Board, lost: list[Post], gap: bool) -> None:
@@ -470,10 +477,9 @@ class BoardsSource:
             if len(lost) > LOST_SHOWN:
                 lines.append(f"…и ещё {len(lost) - LOST_SHOWN}")
         lines.append("\nТак бывает, когда бот или доска долго не работали.")
-        try:
-            await notify.alert("\n".join(lines))
-        except Exception:
-            log.exception("could not alert about the listings %s lost", board.key)
+        # The board will not show them as new again: an alert that reaches no
+        # admin is kept and sent with the next read.
+        await self._owed.tell("\n".join(lines))
 
     async def _check_quiet(self, board: Board, now: int) -> None:
         """Say so when a board stops showing anything new.
@@ -492,7 +498,7 @@ class BoardsSource:
         log.warning("%s has shown nothing new for %d days — if it stopped, drop it from BOARDS",
                     board.key, days)
         try:
-            await notify.alert(
+            told = await notify.alert(
                 f"⚠️ <b>{html.escape(board.label)}: {days} дн. ни одной новой вакансии</b>\n"
                 "Возможно, ленту перестали обновлять или она отдаёт не то."
                 + (f"\nПоследняя ошибка: {html.escape(self._failed[board.key][:300])}"
@@ -501,6 +507,9 @@ class BoardsSource:
             )
         except Exception:
             log.exception("could not alert about the quiet board %s", board.key)
+            told = False
+        if not told:
+            # Reached no admin: said again with the next read.
             boards_store.unflag(board.key, "alerted")
 
 

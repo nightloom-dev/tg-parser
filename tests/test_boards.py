@@ -157,6 +157,7 @@ def alerts():
 
     async def catch(text):
         sent.append(text)
+        return True
 
     with patched(notify, "alert", catch):
         yield sent
@@ -714,6 +715,61 @@ def test_boards_tell_what_they_lose():
         poll(source, client, empty)
         drain()
         assert sent == [], "a board that showed nothing before has nothing to overlap"
+
+
+def test_boards_keep_an_alert_until_it_arrives():
+    """An alert that reached no admin — Telegram down — is owed, not told:
+    a refused key is said again with the next failed read, a quiet board with
+    the next read, and the listings lost with the next read of any board."""
+
+    async def down(text):
+        return False
+
+    source = boards.BoardsSource()
+    refused = board("t_owed_key")
+    client = FakeClient(feeds.BoardFatal("HTTP 403: forbidden", status=403))
+    with patched(notify, "alert", down):
+        poll(source, client, refused)
+    with alerts() as sent:
+        poll(source, client, refused)
+        assert len(sent) == 1 and "Board t_owed_key не отдаёт вакансии" in sent[0], sent
+        poll(source, client, refused)
+        assert len(sent) == 1, "once it arrived, once"
+
+    quiet = board("t_owed_quiet", quiet=86400)
+    client = FakeClient(answer(listing("oq1")))
+    with alerts():
+        poll(source, client, quiet)
+    drain()
+    store.conn().execute("UPDATE board_state SET last_new = last_new - 2 * 86400"
+                         " WHERE board = 't_owed_quiet'")
+    with patched(notify, "alert", down):
+        poll(source, client, quiet)
+    with alerts() as sent:
+        poll(source, client, quiet)
+        assert len(sent) == 1 and "Board t_owed_quiet: 2 дн." in sent[0], sent
+
+    lost, other = board("t_owed_lost"), board("t_owed_other")
+    client = FakeClient(answer(listing("ol1", age=300)))
+    with alerts():
+        poll(source, client, lost)
+        poll(source, client, other)
+    drain()
+    store.conn().execute("UPDATE board_state SET added = added - 10 * 86400, last_ok = ?"
+                         " WHERE board = 't_owed_lost'",
+                         (int(time.time()) - boards.MAX_AGE - 2 * 3600,))
+    client.answers = [answer(listing("ol1", age=300),
+                             listing("ol_late", age=boards.MAX_AGE + 3600))]
+    with patched(notify, "alert", down):
+        poll(source, client, lost)
+    client.answers = [answer(listing("ol1", age=300))]
+    with alerts() as sent:
+        poll(source, client, other)
+        assert len(sent) == 1 and "https://example.org/job/ol_late" in sent[0], \
+            ("the next read, of whichever board, sends what is owed", sent)
+        poll(source, client, other)
+        assert len(sent) == 1, "and only once"
+    drain()
 
 
 def test_boards_keep_to_their_pace_across_a_restart():

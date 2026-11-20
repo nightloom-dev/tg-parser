@@ -915,8 +915,8 @@ class RedditSource:
     async def _alert_lost(self) -> None:
         """What rounds could not read any more, with the times, so it can be read
         by hand. Every time: a loss is never one too many to hear about. Kept in
-        the store until told, so what a round that crashed lost is told by the
-        next one."""
+        the store until an admin got it, so what a round that crashed lost, or
+        one whose alert reached nobody — Telegram down — is told by the next."""
         rows = reddit_store.losses()
         if not rows:
             return
@@ -924,20 +924,22 @@ class RedditSource:
                  for row in rows[:10]]
         if len(rows) > 10:
             lines.append(f"…и ещё {len(rows) - 10}")
-        await self._tell(
+        if await self._tell(
             "🚨 <b>Reddit: часть постов потеряна</b>\n"
             f"Эти сабреддиты не читались дольше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}),"
             " и посты, написанные тогда, уже не читаются как новые:\n" + "\n".join(lines)
-        )
-        reddit_store.told([row["rowid"] for row in rows])
+        ):
+            reddit_store.told([row["rowid"] for row in rows])
 
-    async def _tell(self, text: str) -> None:
+    async def _tell(self, text: str) -> bool:
+        """Whether an admin got it."""
         try:
-            await asyncio.wait_for(notify.alert(text), ALERT_TIMEOUT)
+            return bool(await asyncio.wait_for(notify.alert(text), ALERT_TIMEOUT))
         except Exception:
             # Not sent, or not in time: the text goes to the log whole, so what
             # it said — the times of lost posts — is not lost with it.
             log.exception("could not alert: %s", text)
+            return False
 
     def _check_missing(self, subs: dict[str, int], now: float) -> None:
         """Name, once and a day after the start, every subreddit that has been on

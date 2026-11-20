@@ -174,7 +174,9 @@ never one alert too many. The stretch is written to `reddit_lost` in the same
 transaction that moves the cursor past it, and counted and logged right then;
 the alert goes out at the end of the round, or before the error goes up when
 the round fails, and a round that is stopped half-way leaves it to the next
-one. Alerts that cannot be sent in a minute go to the log whole.
+one. The stretch leaves `reddit_lost` only once an admin got the alert: one
+that reached nobody — Telegram down, or not sent in a minute — is sent again
+by the next round. Alerts that reach nobody go to the log whole.
 
 A cursor ahead of the clock by more than five minutes — written by a clock that
 was wrong — would make every post up to it look read; the subreddit is read

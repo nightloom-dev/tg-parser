@@ -36,6 +36,7 @@ from tests.helpers import (
     Msg,
     Phone,
     args,
+    balanced,
     everything,
     flush,
     forget_users,
@@ -651,6 +652,46 @@ def test_user_shows_one_user_s_settings_plan_and_numbers():
         assert "/user id" in ask("")
 
 
+def test_user_with_every_profile_full_still_arrives():
+    """Pro allows five profiles and /user prints each one in full, with the
+    Team groups and the numbers under them: past Telegram's 4096 characters
+    the one message was refused, and the admin got nothing. It comes in
+    parts now, each whole HTML, and nothing is left out."""
+    from src.tgparser.core import facts
+
+    full = users.Settings(
+        sections=list(facts.SECTIONS),
+        niches={n.key: [sub.key for sub in n.subs] for n in catalog.CATALOG},
+        min_budget_usd=users.BUDGETS[-1], min_salary_usd=users.SALARIES[-1],
+        exclude_formats=["office"], exclude_countries=[m.country for m in users.MARKETS],
+        exclude_currencies=[m.currency for m in users.MARKETS])
+    with alone():
+        # A name as long as Telegram's two halves of 64 allow.
+        _user(9301, 3, name="Полина " + "Ж" * 120, username="polina", settings=full,
+              set_up=True)
+        store.conn().execute("UPDATE users SET plan = 'pro' WHERE user_id = 9301")
+        store.conn().commit()
+        for _ in range(4):
+            assert store.add_profile(9301, full, 5) is not None
+        # A week of cards from every niche and every place, some written to.
+        kinds = ["cards", "pitched", *(f"{k}:{s}" for s in facts.SECTIONS
+                                       for k in ("cards", "pitched")),
+                 *(f"{k}:niche:{n.key}" for n in catalog.CATALOG for k in ("cards", "pitched")),
+                 *(f"cards:src:{place}" for place in texts.PLACES)]
+        store.conn().executemany("INSERT INTO user_days (user_id, day, kind, n) VALUES (?,?,?,?)",
+                                 [(9301, store.day(-1), kind, 99) for kind in kinds])
+        store.conn().commit()
+        m = Msg(user_id=ADMIN)
+        asyncio.run(bot.cmd_user(m, args("9301")))
+        assert len(m.replies) > 1, [len(r) for r in m.replies]
+        assert all(len(r) <= 4096 and balanced(r) for r in m.replies), [len(r) for r in m.replies]
+        whole = "\n".join(m.replies)
+        assert m.replies[0].startswith("👤 <b>Полина ЖЖЖ")
+        assert all(f"\n{i}. " in whole for i in range(1, 6)), "every profile"
+        assert "<b>Карточек пришло</b>" in whole and "Посты за 7 дней" in whole, \
+            "and the numbers after them"
+
+
 # --- /ban and /unban -------------------------------------------------------------
 
 def test_ban_and_unban_a_user_and_never_an_admin():
@@ -757,6 +798,30 @@ def test_every_owner_command_is_for_admins_only():
         assert f"/{name} " in bot.help_text(admin=True)
         assert f"/{name} " not in bot.help_text(admin=False), "and not in a user's /help"
     assert all(name not in names for name, _ in bot.PUBLIC_COMMANDS)
+
+
+def test_an_admin_command_in_a_group_prints_nothing_there():
+    """An admin is often in a customer's Team group, for support: a /users or
+    /user typed there by habit must not show the group anyone's name, plan or
+    numbers, nor /last the admins' cards. Every admin command answers in the
+    admin's DM alone; in a group, only that it works there."""
+    with alone():
+        _fixture()
+        typed = [f"/{name}" for name, _ in bot.ADMIN_COMMANDS] + [
+            "/users топ", "/user 9102", "/user @boris", "/user_9102", "/plan 9102 pro 30",
+            "/ban 9102", "/last 5", "/broadcast Привет"]
+        for kind in ("group", "supergroup"):
+            group = Phone(ADMIN, chat_type=kind)
+            for command in typed:
+                (answer,) = group.send(command)
+                assert "в личке" in answer, (kind, command, answer)
+                assert not any(word in answer for word in ("Борис", "boris", "9102", "free")), \
+                    (kind, command, answer)
+        boris = store.user(9102)
+        assert not boris.banned and boris.plan == "free", "nothing done from the group either"
+        assert not store.conn().execute("SELECT 1 FROM broadcasts").fetchone()
+        (answer,) = Phone(ADMIN).send("/user 9102")
+        assert "Борис" in answer, "the same command in the DM answers as before"
 
 
 # --- /broadcast -------------------------------------------------------------------
