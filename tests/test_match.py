@@ -185,11 +185,6 @@ def test_a_plan_without_filters_is_not_held_to_them():
     picky = _settings(min_salary_usd=5000, show_no_salary=False, exclude_formats=["remote"])
     assert not match.fits(picky, _vacancy()) and match.fits(picky, _vacancy(), bare), \
         "nor a salary or a format filter"
-    orders_only = users.Allows(sections=("order",))
-    assert not match.fits(_settings(), _post(tier="v", section="vacancy"), orders_only)
-    one = users.Allows(niches=1)
-    assert not match.fits(_settings(niches={"dev": users.ALL, "design": users.ALL}),
-                          _post(niches={"design": []}), one), "past the plan's number of niches"
 
 
 def test_a_place_left_out_keeps_its_posts_from_the_user():
@@ -279,3 +274,26 @@ def test_each_new_order_reaches_exactly_the_users_it_matches():
 def store_payload(order_id: int) -> dict:
     import json
     return json.loads(store.get_order(order_id)["payload"])
+
+
+def test_a_user_of_several_profiles_is_matched_on_any_and_told_the_closest_reason():
+    orders = _settings(sections=["order"], min_budget_usd=1000)
+    design = _settings(sections=["order"], niches={"design": users.ALL})
+    user = users.User(id=1, set_up=True, plan="pro", profiles=[(1, design), (2, orders)])
+    assert match.why_not_user(user, _post()) == "budget", \
+        "the profile that came closest says why: its budget, not the other's niche"
+    assert not match.wants(user, _post())
+    assert match.wants(user, _post(budget_usd=2000)), "one profile that fits is enough"
+    plus = users.User(id=2, set_up=True, plan="plus", profiles=[(1, design), (2, _settings())])
+    assert not match.wants(plus, _post()), "a profile past the plan's number is not matched"
+    assert match.why_not_user(plus, _post()) == "niche"
+
+
+def test_a_profile_that_keeps_none_of_the_places_read_is_held_to_none():
+    """Every place this host reads left out — SOURCES shrank to them — is no
+    place filter at all, so a choice made when more were read cannot end a
+    feed; one place kept is held to as usual."""
+    s = _settings(exclude_places=["reddit"])
+    assert match.why_not(s, _post(), places=["reddit"], read=["reddit"]) is None
+    assert match.why_not(s, _post(), places=["reddit"], read=["reddit", "telegram"]) == "place"
+    assert match.why_not(s, _post(), places=["reddit"]) == "place", "no list read, held to it"

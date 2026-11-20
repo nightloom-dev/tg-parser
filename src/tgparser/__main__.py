@@ -13,6 +13,7 @@ from collections.abc import Awaitable
 
 from .core import config, logs, notify, pipeline, registry, store
 from .core.config import cfg
+from .delivery import billing
 from .delivery import telegram as delivery
 
 log = logging.getLogger(__name__)
@@ -122,6 +123,8 @@ async def main() -> None:
         delivery.recap_loop(),
         # Every card and message owed to a user, at the pace Telegram allows.
         delivery.outbox_loop(),
+        # Invoices read back, plans ending reminded of and ended.
+        billing.loop(),
         pipeline.run(),
         # Retention belongs to the core: it used to ride on the Telegram sweep,
         # which left a deployment reading anything else pruning nothing.

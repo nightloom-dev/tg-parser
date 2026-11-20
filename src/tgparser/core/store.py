@@ -11,10 +11,11 @@ through `apply_schema` and keeps it in its own package.
 import asyncio
 import json
 import logging
+import secrets
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import datetime, timedelta
 
 from . import config, users
@@ -79,7 +80,8 @@ CREATE TABLE IF NOT EXISTS users (
     username  TEXT,
     joined    INTEGER NOT NULL,
     active    INTEGER NOT NULL,      -- the last command or tap
-    settings  TEXT NOT NULL DEFAULT '{}',  -- json: users.Settings
+    settings  TEXT NOT NULL DEFAULT '{}',  -- json: users.Settings, before profiles;
+                                           -- moved into `profiles` and emptied
     set_up    INTEGER NOT NULL DEFAULT 0,  -- finished setup; nothing is sent before
     reached   INTEGER NOT NULL DEFAULT 0,  -- the furthest setup step seen (users.STEPS)
     paused    INTEGER NOT NULL DEFAULT 0,
@@ -88,8 +90,76 @@ CREATE TABLE IF NOT EXISTS users (
     reachable INTEGER NOT NULL DEFAULT 1,  -- 0: Telegram said they blocked the bot
     plan      TEXT NOT NULL DEFAULT 'free',
     legacy    INTEGER NOT NULL DEFAULT 0,  -- carried over from `subscribers`
-    invited   INTEGER                      -- invited to set up, or came on their own
+    invited   INTEGER,                     -- invited to set up, or came on their own
+    paid_until INTEGER,                    -- when the plan ends; NULL: free, or no end
+    reminded  INTEGER                      -- the paid_until its last reminder was for
 );
+
+-- What each user wants sent, a row a profile (users.py): a section, a niche
+-- and the filters. The oldest first; a plan matches as many as it allows.
+CREATE TABLE IF NOT EXISTS profiles (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id  INTEGER NOT NULL,
+    settings TEXT NOT NULL DEFAULT '{}',   -- json: users.Settings
+    at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS profiles_user ON profiles (user_id, id);
+
+-- The groups whose feed is paid for (the Team plan, docs/billing.md): one
+-- row a group, made when its first payment is settled, and bound to its chat
+-- when the bot is added by the one-time link that payment gave the owner.
+-- `id` is what buttons and payments name it by, since a chat's id changes
+-- when Telegram makes it a supergroup. Its profiles are rows of `profiles`
+-- under its chat id, and its numbers rows of `user_days` the same way.
+CREATE TABLE IF NOT EXISTS groups (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id    INTEGER UNIQUE,                  -- NULL until the bot is added by the link
+    owner      INTEGER NOT NULL,                -- the user who pays for it
+    title      TEXT,                            -- as Telegram last showed it
+    token      TEXT UNIQUE,                     -- the link's one-time token; NULL once used
+    plan       TEXT NOT NULL DEFAULT 'free',
+    paid_until INTEGER,
+    reminded   INTEGER,                         -- the paid_until its last reminder was for
+    at         INTEGER NOT NULL,                -- first paid for
+    bound      INTEGER,                         -- when the link was used
+    present    INTEGER NOT NULL DEFAULT 1,      -- 0: the bot was removed from the group
+    can_post   INTEGER NOT NULL DEFAULT 1       -- 0: it may not write there
+);
+CREATE INDEX IF NOT EXISTS groups_owner ON groups (owner);
+
+-- «Беру» on a group's card: who took the order, a row per card and group,
+-- so the first tap holds it (PRIMARY KEY) and a second finds it taken. The
+-- one who took it lets it go by deleting the row. Pruned with the orders.
+CREATE TABLE IF NOT EXISTS takes (
+    chat_id  INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,
+    name     TEXT,                  -- the name the card shows
+    at       INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, order_id)
+) WITHOUT ROWID;
+
+-- Every invoice a user opened for a plan (delivery/billing.py), and what
+-- became of it. `open` until the provider says paid — then `paid`, and the
+-- plan is extended in the same transaction, once — or that it never will be
+-- (`failed`, `expired`). A group's plan (users.Allows.group) is paid for the
+-- group `group_id` names, or with NULL for a new one, which the payment makes
+-- and writes in.
+CREATE TABLE IF NOT EXISTS payments (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id  INTEGER NOT NULL,
+    group_id INTEGER,
+    plan     TEXT NOT NULL,
+    months   INTEGER NOT NULL,
+    usd      INTEGER NOT NULL,
+    invoice  TEXT,                         -- the provider's id of it
+    url      TEXT,                         -- where it is paid
+    status   TEXT NOT NULL DEFAULT 'open', -- open | paid | failed | expired
+    detail   TEXT,                         -- the provider's last word on it
+    at       INTEGER NOT NULL,             -- opened
+    done     INTEGER                       -- paid, or given up on
+);
+CREATE INDEX IF NOT EXISTS payments_open ON payments (status);
 
 -- `targets`, the group topics an older version posted into with /bind, is no
 -- longer made or read: cards go to DM subscribers only. A database that has
@@ -450,6 +520,9 @@ def connect() -> sqlite3.Connection:
         ("journal", "reply", "TEXT"),
         ("journal", "card", "TEXT"),
         ("users", "reached", "INTEGER NOT NULL DEFAULT 0"),
+        ("users", "paid_until", "INTEGER"),
+        ("users", "reminded", "INTEGER"),
+        ("payments", "group_id", "INTEGER"),
     ):
         if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -459,7 +532,24 @@ def connect() -> sqlite3.Connection:
     _db.execute("CREATE INDEX IF NOT EXISTS orders_hash ON orders (text_hash)")
     _db.commit()
     _carry_over_subscribers()
+    _settings_to_profiles()
     return _db
+
+
+def _settings_to_profiles() -> None:
+    """The settings each user had before profiles become their first
+    profile, whole — both sections and every niche, if that is what they
+    chose: the matching takes it as it is, and the screens narrow it when it
+    is changed. Only for a user with no profile yet, so it is moved once;
+    the column itself is left as it was, for a rollback to the version
+    before to find (with the settings of that day)."""
+    with _db:
+        cur = _db.execute(
+            "INSERT INTO profiles (user_id, settings, at) SELECT user_id, settings, joined"
+            " FROM users WHERE settings NOT IN ('', '{}')"
+            " AND user_id NOT IN (SELECT user_id FROM profiles) ORDER BY user_id")
+    if cur.rowcount > 0:
+        log.info("%d user(s)' settings moved into their first profile", cur.rowcount)
 
 
 def _carry_over_subscribers() -> None:
@@ -649,6 +739,7 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     ).rowcount
     # A mark lives as long as its order: its counts stay, like every counter.
     _db.execute("DELETE FROM marks WHERE order_id NOT IN (SELECT id FROM orders)")
+    _db.execute("DELETE FROM takes WHERE order_id NOT IN (SELECT id FROM orders)")
     # A card whose order is gone can no longer be drawn, whether it was still
     # queued or given up on; any other message given up on is kept as long.
     _db.execute("DELETE FROM outbox WHERE order_id IS NOT NULL"
@@ -694,16 +785,37 @@ def prune_seen(max_age: int = CLAIM_KEEP) -> None:
 
 # --- users -------------------------------------------------------------------
 
-def _user(row: sqlite3.Row) -> users.User:
+def _user(row: sqlite3.Row, profiles: list[tuple[int, users.Settings]] | None = None
+          ) -> users.User:
+    if profiles is None:
+        profiles = _profiles([row["user_id"]]).get(row["user_id"], [])
+    first, settings = profiles[0] if profiles else (0, users.Settings())
     return users.User(
         id=row["user_id"], name=row["name"], username=row["username"],
         joined=row["joined"], active=row["active"],
-        settings=users.Settings.from_json(row["settings"]),
+        settings=settings, profile=first, profiles=profiles,
         set_up=bool(row["set_up"]), reached=row["reached"], paused=bool(row["paused"]),
         stopped=bool(row["stopped"]), banned=bool(row["banned"]),
-        reachable=bool(row["reachable"]), plan=row["plan"],
+        reachable=bool(row["reachable"]), plan=row["plan"], paid_until=row["paid_until"],
         legacy=bool(row["legacy"]), invited=row["invited"],
     )
+
+
+def _profiles(user_ids: list[int]) -> dict[int, list[tuple[int, users.Settings]]]:
+    """{user id: [(profile id, settings), ...]} for these users, the oldest
+    profile first — one query for any number of them."""
+    out: dict[int, list[tuple[int, users.Settings]]] = {}
+    for r in _db.execute(
+            "SELECT id, user_id, settings FROM profiles WHERE user_id IN"
+            " (SELECT value FROM json_each(?)) ORDER BY id", (json.dumps(user_ids),)):
+        out.setdefault(r["user_id"], []).append((r["id"], users.Settings.from_json(r["settings"])))
+    return out
+
+
+def _users(rows: list[sqlite3.Row]) -> list[users.User]:
+    """Users of many rows, their profiles read at once."""
+    found = _profiles([r["user_id"] for r in rows])
+    return [_user(r, found.get(r["user_id"], [])) for r in rows]
 
 
 def user(user_id: int) -> users.User | None:
@@ -712,17 +824,20 @@ def user(user_id: int) -> users.User | None:
 
 
 def seen_user(user_id: int, name: str | None = None,
-              username: str | None = None) -> users.User | None:
+              username: str | None = None, in_dm: bool = True) -> users.User | None:
     """Someone already a user did something: when, under what name, and that
     Telegram can reach them again — a message from them is the proof. A legacy
     user who came back on their own needs no invitation. None for someone who
-    never pressed /start: a command alone makes nobody a user."""
+    never pressed /start: a command alone makes nobody a user. Something done
+    in a group (`in_dm` False) — «Беру» on its card — proves nothing of their
+    DM, which they may have blocked, and leaves `reachable` as it is."""
     at = now()
     with _db:
         cur = _db.execute(
-            "UPDATE users SET active = ?, reachable = 1, invited = IFNULL(invited, ?),"
+            "UPDATE users SET active = ?, reachable = CASE WHEN ? THEN 1 ELSE reachable END,"
+            " invited = IFNULL(invited, ?),"
             " name = IFNULL(?, name), username = IFNULL(?, username) WHERE user_id = ?",
-            (at, at, name, username, user_id),
+            (at, int(in_dm), at, name, username, user_id),
         )
         if cur.rowcount:
             # A row a day for whoever used the bot: `active` keeps only the
@@ -743,10 +858,58 @@ def join(user_id: int, name: str | None = None, username: str | None = None) -> 
     return seen_user(user_id, name, username)  # type: ignore[return-value]
 
 
-def save_settings(user_id: int, settings: users.Settings) -> None:
-    _db.execute("UPDATE users SET settings = ? WHERE user_id = ?",
-                (settings.to_json(), user_id))
-    _db.commit()
+def save_settings(user_id: int, settings: users.Settings, profile: int = 0) -> int:
+    """A profile of the user's saved: `profile` by its id, or with 0 their
+    first, made if they have none yet. Its id."""
+    with _db:
+        if not profile:
+            row = _db.execute("SELECT id FROM profiles WHERE user_id = ? ORDER BY id LIMIT 1",
+                              (user_id,)).fetchone()
+            if row is None:
+                return _db.execute(
+                    "INSERT INTO profiles (user_id, settings, at) VALUES (?,?,?)",
+                    (user_id, settings.to_json(), now())).lastrowid or 0
+            profile = row[0]
+        _db.execute("UPDATE profiles SET settings = ? WHERE id = ? AND user_id = ?",
+                    (settings.to_json(), profile, user_id))
+    return profile
+
+
+def add_profile(user_id: int, settings: users.Settings, most: int) -> int | None:
+    """A new profile, unless the user has `most` already: its id, or None."""
+    with _db:
+        have = _db.execute("SELECT COUNT(*) FROM profiles WHERE user_id = ?",
+                           (user_id,)).fetchone()[0]
+        if have >= most:
+            return None
+        return _db.execute("INSERT INTO profiles (user_id, settings, at) VALUES (?,?,?)",
+                           (user_id, settings.to_json(), now())).lastrowid
+
+
+def drop_profile(user_id: int, profile: int) -> bool:
+    """A profile deleted, unless it is the user's last: True when it was."""
+    with _db:
+        cur = _db.execute(
+            "DELETE FROM profiles WHERE id = ? AND user_id = ? AND"
+            " (SELECT COUNT(*) FROM profiles WHERE user_id = ?) > 1",
+            (profile, user_id, user_id))
+    return cur.rowcount > 0
+
+
+def finish_setup(user_id: int, trial: str, days: int) -> bool:
+    """«Готово»: set up, and no longer stopped. The first time — set_up goes
+    from 0 to 1 once — a user on the default plan gets `trial` for `days`
+    (users.TRIAL_PLAN). True when the trial began."""
+    at = now()
+    with _db:
+        first = _db.execute("UPDATE users SET set_up = 1 WHERE user_id = ? AND set_up = 0",
+                            (user_id,)).rowcount > 0
+        trial_began = first and _db.execute(
+            "UPDATE users SET plan = ?, paid_until = ?, reminded = NULL WHERE user_id = ?"
+            " AND plan = ? AND paid_until IS NULL",
+            (trial, at + days * users.DAY, user_id, users.DEFAULT_PLAN)).rowcount > 0
+    set_flag(user_id, "stopped", False)
+    return trial_began
 
 
 def setup_step(user_id: int, step: int) -> None:
@@ -805,13 +968,469 @@ def ban(user_id: int, on: bool = True) -> bool:
     return set_flag(user_id, "banned", on)
 
 
-def set_plan(user_id: int, plan: str) -> bool:
-    """True when the plan changed. Which plans there are is users.plans()'s,
-    and what one allows users.allows()'s; nothing here reads the name."""
-    cur = _db.execute("UPDATE users SET plan = ? WHERE user_id = ? AND plan IS NOT ?",
-                      (plan, user_id, plan))
-    _db.commit()
+def set_plan(user_id: int, plan: str, until: int | None = None) -> bool:
+    """/plan: the plan, ending at `until` or never. True when either changed.
+    Which plans there are is users.plans()'s, and what one allows
+    users.allows()'s; nothing here reads the name."""
+    with _db:
+        cur = _db.execute(
+            "UPDATE users SET plan = ?, paid_until = ?, reminded = NULL WHERE user_id = ?"
+            " AND (plan IS NOT ? OR paid_until IS NOT ?)", (plan, until, user_id, plan, until))
+        if cur.rowcount:
+            _release(user_id, plan, now())
     return cur.rowcount > 0
+
+
+# --- groups ------------------------------------------------------------------
+
+def _group(row: sqlite3.Row, profiles: list[tuple[int, users.Settings]] | None = None
+           ) -> users.User:
+    """A group's feed, as the reader the matching and the screens take
+    (users.User, `group` its id): set up once the bot is in the chat, and
+    reachable while it is there and may write."""
+    chat = row["chat_id"]
+    if profiles is None:
+        profiles = _profiles([chat]).get(chat, []) if chat is not None else []
+    first, settings = profiles[0] if profiles else (0, users.Settings())
+    return users.User(
+        id=chat or 0, name=row["title"], joined=row["at"], active=row["bound"] or row["at"],
+        settings=settings, profile=first, profiles=profiles, set_up=chat is not None,
+        reachable=bool(row["present"] and row["can_post"]), plan=row["plan"],
+        paid_until=row["paid_until"], group=row["id"], owner=row["owner"],
+        present=bool(row["present"]), can_post=bool(row["can_post"]))
+
+
+def _groups(rows: list[sqlite3.Row]) -> list[users.User]:
+    """Groups of many rows, their profiles read at once."""
+    found = _profiles([r["chat_id"] for r in rows if r["chat_id"] is not None])
+    return [_group(r, found.get(r["chat_id"], [])) for r in rows]
+
+
+def group(group_id: int) -> users.User | None:
+    row = _db.execute("SELECT * FROM groups WHERE id = ?", (group_id,)).fetchone()
+    return _group(row) if row else None
+
+
+def group_at(chat_id: int) -> users.User | None:
+    """The group whose feed goes to this chat, if any."""
+    row = _db.execute("SELECT * FROM groups WHERE chat_id = ?", (chat_id,)).fetchone()
+    return _group(row) if row else None
+
+
+def groups_of(owner: int) -> list[users.User]:
+    """The groups a user pays for, the first paid first."""
+    return _groups(_db.execute("SELECT * FROM groups WHERE owner = ? ORDER BY id",
+                               (owner,)).fetchall())
+
+
+def group_token(group_id: int) -> str | None:
+    """The token of the link that adds the bot to a group paid for and not
+    added yet; None once it is, and while its plan is not a group's — Team
+    ended before the bot was added: a renewal makes the link good again."""
+    row = _db.execute("SELECT token, plan FROM groups WHERE id = ? AND chat_id IS NULL",
+                      (group_id,)).fetchone()
+    return row["token"] if row and users.allows(row["plan"]).group else None
+
+
+def active_groups() -> list[users.User]:
+    """Every group anything is sent to: the bot is in it and may write, and
+    its plan is a group's (users.User.gets_cards) — before what each one
+    wants is matched."""
+    return [g for g in _groups(_db.execute(
+        "SELECT * FROM groups WHERE chat_id IS NOT NULL AND present = 1 AND can_post = 1"
+        " ORDER BY id").fetchall()) if g.gets_cards]
+
+
+def reader(chat_id: int) -> users.User | None:
+    """Whoever a chat is: the user whose DM it is, or the group whose chat it
+    is — Telegram gives a person a positive id and a group a negative one."""
+    return user(chat_id) if chat_id > 0 else group_at(chat_id)
+
+
+def group_bind(token: str, chat_id: int, title: str | None,
+               notice: Callable[[users.User], dict]) -> users.User | None:
+    """The bot was added to a chat by a paid group's link: the group bound
+    to it, in one transaction — the token used up, the owner's first profile
+    copied as the group's, so the feed starts at once and the owner changes
+    it from their settings, and `notice(group)` queued to the owner.
+
+    A chat whose group's Team ended takes the new one in its place: the
+    term just paid for moves onto the group the chat has — its profiles,
+    cards and numbers with it — and the group the link made is gone, its
+    payments the old one's. Whoever bought a second group for a chat that
+    had one gets that one back, not money spent on a link that binds
+    nothing. None when the token is no unused one's, its group's Team ended
+    before it was used — a group bound then would be told cards come, and
+    none would — or the chat's feed runs already."""
+    at = now()
+    with _db:
+        row = _db.execute("SELECT * FROM groups WHERE token = ? AND chat_id IS NULL",
+                          (token,)).fetchone()
+        if row is None or not users.allows(row["plan"]).group:
+            return None
+        held = _db.execute("SELECT id, plan FROM groups WHERE chat_id = ?", (chat_id,)).fetchone()
+        if held is not None:
+            if users.allows(held["plan"]).group:
+                return None
+            _db.execute("UPDATE payments SET group_id = ? WHERE group_id = ?",
+                        (held["id"], row["id"]))
+            _db.execute("DELETE FROM groups WHERE id = ?", (row["id"],))
+            _db.execute("UPDATE groups SET owner = ?, plan = ?, paid_until = ?, reminded = NULL,"
+                        " title = COALESCE(?, title), bound = ?, present = 1, can_post = 1"
+                        " WHERE id = ?", (row["owner"], row["plan"], row["paid_until"], title,
+                                          at, held["id"]))
+            row = dict(row, id=held["id"])
+        else:
+            _db.execute("UPDATE groups SET chat_id = ?, title = ?, token = NULL, bound = ?,"
+                        " present = 1, can_post = 1 WHERE id = ?", (chat_id, title, at, row["id"]))
+        if not _db.execute("SELECT 1 FROM profiles WHERE user_id = ?", (chat_id,)).fetchone():
+            _db.execute("INSERT INTO profiles (user_id, settings, at) SELECT ?, settings, ?"
+                        " FROM profiles WHERE user_id = ? ORDER BY id LIMIT 1",
+                        (chat_id, at, row["owner"]))
+        found = group(row["id"])
+        _owe(row["owner"], "group", notice(found))
+        _count(GLOBAL, "group:bound")
+    return found
+
+
+def group_title(chat_id: int, title: str | None) -> None:
+    """The group's name as Telegram shows it now."""
+    if title:
+        with _db:
+            _db.execute("UPDATE groups SET title = ? WHERE chat_id = ? AND title IS NOT ?",
+                        (title, chat_id, title))
+
+
+def group_flags(chat_id: int, present: bool, can_post: bool,
+                notice: Callable[[users.User], dict] | None = None) -> users.User | None:
+    """What Telegram says of the bot in a group: in it or not, allowed to
+    write there or not. When that changed, in one transaction: counted —
+    `group:removed`, `group:muted`, or `group:back` once it may write again
+    — and `notice(group)` queued to the owner. The group as it is now; None
+    when nothing changed, or no feed goes to the chat. What was queued for a
+    group that cannot be written to is the caller's to drop (outbox_skip)."""
+    with _db:
+        row = _db.execute("SELECT id, present, can_post FROM groups WHERE chat_id = ?",
+                          (chat_id,)).fetchone()
+        if row is None or (bool(row["present"]), bool(row["can_post"])) == (present, can_post):
+            return None
+        _db.execute("UPDATE groups SET present = ?, can_post = ? WHERE id = ?",
+                    (int(present), int(can_post), row["id"]))
+        was = row["present"] and row["can_post"]
+        if was and not present:
+            _count(GLOBAL, "group:removed")
+        elif was and not can_post:
+            _count(GLOBAL, "group:muted")
+        elif not was and present and can_post:
+            _count(GLOBAL, "group:back")
+        found = group(row["id"])
+        if notice is not None and found is not None:
+            _owe(found.owner, "group", notice(found))
+    return found
+
+
+# Where a group's chat id is kept, besides `groups`: what moves with it when
+# Telegram makes the group a supergroup under a new id.
+_CHAT_COLUMNS = (("profiles", "user_id"), ("outbox", "chat_id"), ("deliveries", "chat_id"),
+                 ("takes", "chat_id"), ("user_days", "user_id"))
+
+
+def group_migrate(old: int, new: int) -> bool:
+    """A group Telegram moved to a new chat id (a supergroup made of it):
+    the id changed everywhere it is kept — the group, its profiles, what is
+    queued for it and what it was sent, the «Беру» on its cards and its
+    numbers — in one transaction. True when there was a group to move; a
+    second word of the same move finds none."""
+    with _db:
+        if _db.execute("UPDATE groups SET chat_id = ? WHERE chat_id = ?", (new, old)).rowcount == 0:
+            return False
+        for table, column in _CHAT_COLUMNS:
+            _db.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (new, old))
+        _count(GLOBAL, "group:moved")
+    return True
+
+
+def set_group_plan(group_id: int, plan: str, until: int | None = None) -> bool:
+    """/plan for a group: as set_plan. True when either changed."""
+    with _db:
+        return _db.execute(
+            "UPDATE groups SET plan = ?, paid_until = ?, reminded = NULL WHERE id = ?"
+            " AND (plan IS NOT ? OR paid_until IS NOT ?)",
+            (plan, until, group_id, plan, until)).rowcount > 0
+
+
+def take(chat_id: int, order_id: int, user_id: int, name: str, on: bool
+         ) -> tuple[bool, sqlite3.Row | None]:
+    """«Беру» on a group's card: `user_id` takes the order — or, with `on`
+    False, lets it go — in one transaction. The first to take it holds it:
+    a second take finds it held and changes nothing, and only who holds it
+    can let it go. Counted `took` in the group's own numbers, on the day it
+    was taken, and taken off that day again when it is let go. (Whether it
+    changed, who holds it now.)"""
+    with _db:
+        if on:
+            changed = _db.execute(
+                "INSERT OR IGNORE INTO takes (chat_id, order_id, user_id, name, at)"
+                " VALUES (?,?,?,?,?)", (chat_id, order_id, user_id, name[:64], now())
+            ).rowcount > 0
+            if changed:
+                _bump_user(chat_id, ["took"])
+        else:
+            held = _db.execute("SELECT at FROM takes WHERE chat_id = ? AND order_id = ?"
+                               " AND user_id = ?", (chat_id, order_id, user_id)).fetchone()
+            changed = held is not None
+            if changed:
+                _db.execute("DELETE FROM takes WHERE chat_id = ? AND order_id = ?",
+                            (chat_id, order_id))
+                _bump_user(chat_id, ["took"], -1, day_at(held["at"]))
+        holder = taken(chat_id, order_id)
+    return changed, holder
+
+
+def taken(chat_id: int, order_id: int) -> sqlite3.Row | None:
+    """Who took this order in this group, and when; None while it is free."""
+    return _db.execute("SELECT * FROM takes WHERE chat_id = ? AND order_id = ?",
+                       (chat_id, order_id)).fetchone()
+
+
+def group_counts(first_day: str, last_day: str) -> dict[str, int]:
+    """The owner's numbers about the groups. As they are now: `total`, the
+    groups the bot was added to; `active`, the ones whose feed goes there
+    (active_groups); `gone`, added and since removed or not allowed to
+    write; `waiting`, paid for, running and not added yet. Over an inclusive
+    range of days, from the groups' own numbers: `cards` sent to them and
+    `took`, «Беру» pressed on them and not let go; and from the counters,
+    how many times a group was `bound`, the bot `removed` from one or `muted`
+    in one, `back`, and a group `moved` to a supergroup's id."""
+    row = _db.execute(
+        "SELECT COUNT(chat_id) total,"
+        " TOTAL(chat_id IS NOT NULL AND (present = 0 OR can_post = 0)) gone,"
+        " TOTAL(chat_id IS NULL AND paid_until > ?) waiting FROM groups", (now(),)).fetchone()
+    cards, took = _db.execute(
+        "SELECT TOTAL(CASE WHEN kind = 'cards' THEN n END), TOTAL(CASE WHEN kind = 'took' THEN n END)"
+        " FROM user_days WHERE day BETWEEN ? AND ? AND kind IN ('cards', 'took')"
+        " AND user_id IN (SELECT chat_id FROM groups WHERE chat_id IS NOT NULL)",
+        (first_day, last_day)).fetchone()
+    moves = _family("group:", first_day, last_day)
+    return {"total": row["total"], "active": len(active_groups()), "gone": int(row["gone"]),
+            "waiting": int(row["waiting"]), "cards": int(cards), "took": int(took),
+            **{key: moves.get(key, 0) for key in ("bound", "removed", "muted", "back", "moved")}}
+
+
+# --- payments ----------------------------------------------------------------
+
+def payment_open(user_id: int, plan: str, months: int, usd: int,
+                 group_id: int | None = None) -> int:
+    """An invoice about to be asked of the provider: its id, which is the
+    provider's order id too, so a retry never makes a second one. A group's
+    plan is for the group `group_id`, or with None for a new one."""
+    with _db:
+        return _db.execute(
+            "INSERT INTO payments (user_id, group_id, plan, months, usd, at) VALUES (?,?,?,?,?,?)",
+            (user_id, group_id, plan, months, usd, now())).lastrowid or 0
+
+
+def payment_waiting(user_id: int, plan: str, months: int, since: int,
+                    group_id: int | None = None) -> sqlite3.Row | None:
+    """The user's open invoice for the same plan, term and group made since
+    `since`, if any: a second tap shows it again rather than asking the
+    provider for another."""
+    return _db.execute(
+        "SELECT * FROM payments WHERE user_id = ? AND plan = ? AND months = ? AND status = 'open'"
+        " AND group_id IS ? AND invoice IS NOT NULL AND at >= ? ORDER BY id DESC LIMIT 1",
+        (user_id, plan, months, group_id, since)).fetchone()
+
+
+def payment_invoice(payment_id: int, invoice: str, url: str | None) -> None:
+    with _db:
+        _db.execute("UPDATE payments SET invoice = ?, url = ? WHERE id = ?",
+                    (invoice, url, payment_id))
+
+
+def payment(payment_id: int) -> sqlite3.Row | None:
+    return _db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
+
+
+def open_payments() -> list[sqlite3.Row]:
+    """Every invoice the provider has not settled yet, the oldest first."""
+    return _db.execute("SELECT * FROM payments WHERE status = 'open' ORDER BY id").fetchall()
+
+
+def payment_close(payment_id: int, status: str, detail: str = "") -> bool:
+    """An open invoice that will never be paid — `failed` or `expired` —
+    with the provider's word on why. True when it was open."""
+    with _db:
+        return _db.execute(
+            "UPDATE payments SET status = ?, detail = ?, done = ? WHERE id = ? AND status = 'open'",
+            (status, detail[:300], now(), payment_id)).rowcount > 0
+
+
+def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = ""
+        ) -> users.User | None:
+    """An invoice paid, in one transaction: marked so, the plan extended by
+    it (users.extend) — the user's own, or for a group's plan
+    (users.Allows.group) the group's the payment names, or a new group's,
+    made here with the token of the link that adds the bot to it — the cards
+    a plan made wait sent at once, and `notice(reader)`, the message that
+    says so, queued to the user who paid. A person's plan and a group's are
+    apart: neither is carried into the other. Only an open invoice is paid,
+    so a status read twice extends nothing twice. The user or the group as
+    they are now; None when it was not open."""
+    at = now()
+    with _db:
+        row = _db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
+        payer = row and _db.execute("SELECT plan, paid_until FROM users WHERE user_id = ?",
+                                    (row["user_id"],)).fetchone()
+        for_group = bool(row) and users.allows(row["plan"]).group
+        before = payer
+        if for_group:
+            # A group's term is its owner's to buy: a payment naming someone
+            # else's group stays open, in front of the admins.
+            before = (users.DEFAULT_PLAN, None) if row["group_id"] is None else _db.execute(
+                "SELECT plan, paid_until FROM groups WHERE id = ? AND owner = ?",
+                (row["group_id"], row["user_id"])).fetchone()
+        # A payment of a user — or a group — who is gone stays open, and so
+        # in front of the admins, rather than paid for nothing.
+        if not payer or not before or _db.execute(
+                "UPDATE payments SET status = 'paid', detail = ?, done = ?"
+                " WHERE id = ? AND status = 'open'",
+                (detail[:300], at, payment_id)).rowcount == 0:
+            return None
+        plan, until = users.extend(before[0], before[1], row["plan"], row["months"], at)
+        if for_group:
+            group_id = row["group_id"]
+            if group_id is None:
+                group_id = _db.execute(
+                    "INSERT INTO groups (owner, token, at) VALUES (?,?,?)",
+                    (row["user_id"], secrets.token_urlsafe(16), at)).lastrowid
+                _db.execute("UPDATE payments SET group_id = ? WHERE id = ?", (group_id, payment_id))
+            _db.execute("UPDATE groups SET plan = ?, paid_until = ?, reminded = NULL WHERE id = ?",
+                        (plan, until, group_id))
+            found = group(group_id)
+        else:
+            _db.execute("UPDATE users SET plan = ?, paid_until = ?, reminded = NULL"
+                        " WHERE user_id = ?", (plan, until, row["user_id"]))
+            _release(row["user_id"], plan, at)
+            found = user(row["user_id"])
+        if found is not None:
+            _owe(row["user_id"], "plan", notice(found))
+    return found
+
+
+def _release(user_id: int, plan: str, at: float) -> None:
+    """In the caller's transaction: when `plan` holds no card back, the
+    cards the plan before it held are sent now, and the line that its cards
+    ran out today — no longer true — goes if it is still to be sent."""
+    if users.allows(plan).delay:
+        return
+    _db.execute("UPDATE outbox SET not_before = ? WHERE chat_id = ? AND order_id IS NOT NULL"
+                " AND lost = 0 AND tries = 0 AND not_before > ?", (at, user_id, at))
+    _db.execute("DELETE FROM outbox WHERE chat_id = ? AND batch = ? AND tries = 0",
+                (user_id, f"capped:{user_id}"))
+
+
+def _owe(user_id: int, batch: str, body: dict, not_before: float = 0) -> None:
+    """One message to one user queued, in the caller's transaction."""
+    _db.execute("INSERT INTO outbox (chat_id, priority, batch, body, at, not_before)"
+                " VALUES (?,?,?,?,?,?)",
+                (user_id, OUTBOX_CARD, f"{batch}:{user_id}", json.dumps(body, ensure_ascii=False),
+                 time.time(), not_before))
+
+
+# Where a plan is kept: a person's in `users`, a group's in `groups` — the
+# table and its key, by `group`.
+_PLAN_ROWS = {False: ("users", "user_id"), True: ("groups", "id")}
+
+
+def _payer(key: int, group: bool) -> int:
+    """Whom a plan's messages go to: the user, or the group's owner."""
+    if not group:
+        return key
+    row = _db.execute("SELECT owner FROM groups WHERE id = ?", (key,)).fetchone()
+    return row[0] if row else 0
+
+
+def plans_ending(before: int, group: bool = False) -> list[users.User]:
+    """Users — or with `group`, groups — whose plan ends before `before` and
+    who were not reminded of this end yet."""
+    table, key = _PLAN_ROWS[group]
+    rows = _db.execute(
+        f"SELECT * FROM {table} WHERE paid_until IS NOT NULL AND paid_until < ?"
+        f" AND reminded IS NOT paid_until ORDER BY {key}", (before,)).fetchall()
+    return _groups(rows) if group else _users(rows)
+
+
+def plans_ended(at: int, group: bool = False) -> list[users.User]:
+    """Users — or groups — whose plan has an end, and it has come by `at`."""
+    table, key = _PLAN_ROWS[group]
+    rows = _db.execute(f"SELECT * FROM {table} WHERE paid_until IS NOT NULL AND paid_until <= ?"
+                       f" ORDER BY {key}", (at,)).fetchall()
+    return _groups(rows) if group else _users(rows)
+
+
+def remind(key: int, until: int, body: dict, group: bool = False) -> bool:
+    """The reminder that a plan ends at `until` queued, once per end: a
+    renewal moves the end, and the next one is reminded of again. `key` is
+    a user's id, or with `group` a group's (its owner is reminded)."""
+    table, column = _PLAN_ROWS[group]
+    with _db:
+        if _db.execute(f"UPDATE {table} SET reminded = paid_until WHERE {column} = ?"
+                       " AND paid_until = ? AND reminded IS NOT paid_until",
+                       (key, until)).rowcount == 0:
+            return False
+        _owe(_payer(key, group), "plan", body)
+    return True
+
+
+def end_plan(key: int, until: int, body: dict, at: int | None = None, group: bool = False,
+             group_body: dict | None = None) -> bool:
+    """A plan whose end `until` has come by `at` (now): the default plan
+    again, and `body` queued to say so to the user — or the group's owner,
+    and `group_body` to the group itself — in one transaction, unless it was
+    renewed meanwhile. A group on the default plan gets no more cards."""
+    table, column = _PLAN_ROWS[group]
+    with _db:
+        if _db.execute(f"UPDATE {table} SET plan = ?, paid_until = NULL, reminded = NULL"
+                       f" WHERE {column} = ? AND paid_until = ? AND paid_until <= ?",
+                       (users.DEFAULT_PLAN, key, until, now() if at is None else at)
+                       ).rowcount == 0:
+            return False
+        _owe(_payer(key, group), "plan", body)
+        chat = group and _db.execute("SELECT chat_id FROM groups WHERE id = ?", (key,)).fetchone()
+        if chat and chat[0] is not None and group_body is not None:
+            _owe(chat[0], "plan", group_body)
+    return True
+
+
+def cards_on(chat_id: int, at: float) -> int:
+    """Cards a user was sent on the day `at` falls on, or is owed to be sent
+    that day: what a plan's daily limit is held against. By the day a card
+    goes out rather than the day it was queued, so a card held past midnight
+    counts once, against the day it arrives."""
+    key = day_at(at)
+    start, end = day_span(key, key)
+    sent = _db.execute("SELECT n FROM user_days WHERE user_id = ? AND day = ? AND kind = 'cards'",
+                       (chat_id, key)).fetchone()
+    owed = _db.execute(
+        "SELECT COUNT(*) FROM outbox WHERE chat_id = ? AND order_id IS NOT NULL AND lost = 0"
+        " AND MAX(at, not_before) >= ? AND MAX(at, not_before) < ?",
+        (chat_id, start, end)).fetchone()[0]
+    return (sent[0] if sent else 0) + owed
+
+
+def capped(chat_id: int, body: dict, not_before: float) -> bool:
+    """A card kept from a user by their plan's daily limit, counted
+    `capped` in their numbers on the day it would have arrived,
+    `not_before`; the first of that day queues `body`, which says so, then.
+    True when it was the first."""
+    on = day_at(not_before)
+    with _db:
+        _bump_user(chat_id, ["capped"], on=on)
+        first = _db.execute("SELECT n FROM user_days WHERE user_id = ? AND day = ?"
+                            " AND kind = 'capped'", (chat_id, on)).fetchone()[0] == 1
+        if first:
+            _owe(chat_id, "capped", body, not_before)
+    return first
 
 
 def find_user(ref: str) -> users.User | None:
@@ -841,9 +1460,9 @@ def audience() -> list[int]:
 def active_users() -> list[users.User]:
     """Everyone anything is sent to: set up, and not paused, stopped, banned
     or unreachable — before what each one wants is matched."""
-    return [_user(r) for r in _db.execute(
+    return _users(_db.execute(
         "SELECT * FROM users WHERE set_up = 1 AND reachable = 1 AND paused = 0"
-        " AND stopped = 0 AND banned = 0 ORDER BY user_id")]
+        " AND stopped = 0 AND banned = 0 ORDER BY user_id").fetchall())
 
 
 def count_users() -> int:
@@ -852,8 +1471,8 @@ def count_users() -> int:
 
 def latest_users(limit: int) -> list[users.User]:
     """The users who pressed /start last, newest first."""
-    return [_user(r) for r in _db.execute(
-        "SELECT * FROM users ORDER BY joined DESC, user_id DESC LIMIT ?", (limit,))]
+    return _users(_db.execute(
+        "SELECT * FROM users ORDER BY joined DESC, user_id DESC LIMIT ?", (limit,)).fetchall())
 
 
 def user_counts(first_day: str, last_day: str) -> dict[str, int]:
@@ -902,12 +1521,19 @@ def setup_funnel(first_day: str, last_day: str) -> list[int]:
     return [int(n) for n in row]
 
 
+# The rows of `user_days` that are a person's: a group's are under its chat
+# id, which Telegram makes negative, and counted apart (group_counts) — one
+# group's two hundred cards a day are no person flooded, and nobody in a
+# group presses «Отписал».
+_PEOPLE = "user_id > 0"
+
+
 def card_spread(first_day: str, last_day: str) -> list[int]:
     """How many cards each user who got any was sent over an inclusive range
     of days, the fewest first: how evenly the feed is shared out."""
     return [int(r[0]) for r in _db.execute(
         "SELECT SUM(n) total FROM user_days WHERE day BETWEEN ? AND ? AND kind = 'cards'"
-        " GROUP BY user_id HAVING total > 0 ORDER BY total", (first_day, last_day))]
+        f" AND {_PEOPLE} GROUP BY user_id HAVING total > 0 ORDER BY total", (first_day, last_day))]
 
 
 def flooded(first_day: str, last_day: str, per_day: int) -> int:
@@ -915,7 +1541,8 @@ def flooded(first_day: str, last_day: str, per_day: int) -> int:
     inclusive range."""
     return _db.execute(
         "SELECT COUNT(DISTINCT user_id) FROM user_days WHERE day BETWEEN ? AND ?"
-        " AND kind = 'cards' AND n >= ?", (first_day, last_day, per_day)).fetchone()[0]
+        f" AND kind = 'cards' AND n >= ? AND {_PEOPLE}", (first_day, last_day, per_day)
+    ).fetchone()[0]
 
 
 def quiet_users(first_day: str, last_day: str) -> list[users.User]:
@@ -925,11 +1552,11 @@ def quiet_users(first_day: str, last_day: str) -> list[users.User]:
     they are now: a pause taken off yesterday is not remembered, and reads
     the same. The longest here first."""
     start, _ = day_span(first_day, last_day)
-    return [_user(r) for r in _db.execute(
+    return _users(_db.execute(
         "SELECT * FROM users WHERE set_up = 1 AND reachable = 1 AND paused = 0"
         " AND stopped = 0 AND banned = 0 AND joined < ? AND user_id NOT IN"
         " (SELECT user_id FROM user_days WHERE day BETWEEN ? AND ? AND kind = 'cards' AND n > 0)"
-        " ORDER BY joined, user_id", (start, first_day, last_day))]
+        " ORDER BY joined, user_id", (start, first_day, last_day)).fetchall())
 
 
 def top_users(first_day: str, last_day: str, limit: int) -> list[tuple[users.User, int, int]]:
@@ -999,8 +1626,8 @@ INVITE = "invite"
 def to_invite() -> list[users.User]:
     """Subscribers of the old feed the one message inviting them to set up is
     still owed to."""
-    return [_user(r) for r in _db.execute(
-        f"SELECT * FROM users WHERE {_OWED_INVITE} ORDER BY user_id")]
+    return _users(_db.execute(
+        f"SELECT * FROM users WHERE {_OWED_INVITE} ORDER BY user_id").fetchall())
 
 
 def invite_queue(body: dict) -> int:
@@ -1111,8 +1738,8 @@ def all_user_numbers(first_day: str, last_day: str) -> dict[str, int]:
     """{kind: n} of every user's own numbers together over a range: the
     cards delivered and marked, by section and niche, for the owner's view."""
     rows = _db.execute(
-        "SELECT kind, SUM(n) n FROM user_days WHERE day BETWEEN ? AND ? GROUP BY kind",
-        (first_day, last_day))
+        f"SELECT kind, SUM(n) n FROM user_days WHERE day BETWEEN ? AND ? AND {_PEOPLE}"
+        " GROUP BY kind", (first_day, last_day))
     return {row["kind"]: int(row["n"]) for row in rows if row["n"]}
 
 
@@ -1450,25 +2077,28 @@ OUTBOX_BULK = 9
 
 
 def outbox_add(chat_ids: Iterable[int], *, batch: str, priority: int = OUTBOX_CARD,
-               order_id: int | None = None, body: dict | None = None) -> int:
+               order_id: int | None = None, body: dict | None = None,
+               not_before: float = 0) -> int:
     """Owe each of `chat_ids` a message, in one transaction: the card of
     `order_id`, or `body` ({"text": html}). A card is owed once per chat and
     never to a chat it reached already. `batch` is what takes turns with the
     other batches of its priority — an order's cards, one user's sample, one
-    broadcast. How many rows were added; the sender is woken by the caller."""
+    broadcast. `not_before`: not sent before then (a plan's delay). How many
+    rows were added; the sender is woken by the caller."""
     at = time.time()
     with _db:
         if order_id is None:
             cur = _db.executemany(
-                "INSERT INTO outbox (chat_id, priority, batch, body, at) VALUES (?,?,?,?,?)",
-                [(c, priority, batch, json.dumps(body or {}, ensure_ascii=False), at)
+                "INSERT INTO outbox (chat_id, priority, batch, body, at, not_before)"
+                " VALUES (?,?,?,?,?,?)",
+                [(c, priority, batch, json.dumps(body or {}, ensure_ascii=False), at, not_before)
                  for c in chat_ids])
         else:
             cur = _db.executemany(
-                "INSERT OR IGNORE INTO outbox (chat_id, priority, batch, order_id, at)"
-                " SELECT ?,?,?,?,? WHERE NOT EXISTS"
+                "INSERT OR IGNORE INTO outbox (chat_id, priority, batch, order_id, at, not_before)"
+                " SELECT ?,?,?,?,?,? WHERE NOT EXISTS"
                 " (SELECT 1 FROM deliveries WHERE order_id = ? AND chat_id = ?)",
-                [(c, priority, batch, order_id, at, order_id, c) for c in chat_ids])
+                [(c, priority, batch, order_id, at, not_before, order_id, c) for c in chat_ids])
     return max(cur.rowcount, 0)
 
 
@@ -1551,6 +2181,13 @@ def outbox_retry(row_id: int, not_before: float, error: str, tried: bool = True)
     with _db:
         _db.execute("UPDATE outbox SET tries = tries + ?, not_before = ?, error = ? WHERE id = ?",
                     (int(tried), not_before, error[:300], row_id))
+
+
+def outbox_chat(row_id: int) -> int | None:
+    """The chat an outbox row is for now: a group's moves with its chat id
+    (group_migrate) while the sender may hold the row as it was read."""
+    row = _db.execute("SELECT chat_id FROM outbox WHERE id = ?", (row_id,)).fetchone()
+    return row[0] if row else None
 
 
 def outbox_skip(chat_id: int, row_id: int | None = None) -> int:
@@ -1661,10 +2298,13 @@ def broadcast_reported(broadcast_id: int) -> bool:
 
 
 def reach(order_id: int) -> dict[str, int]:
-    """Where an order's card went: the users who have it, the ones still to
-    be sent it, and the ones it was given up on."""
-    sent = _db.execute("SELECT COUNT(*) FROM deliveries WHERE order_id = ? AND chat_id > 0",
-                       (order_id,)).fetchone()[0]
+    """Where an order's card went: the readers who have it — users, and
+    the Team groups — the ones still to be sent it, and the ones it was
+    given up on. A delivery to any other group is the old team feed's."""
+    sent = _db.execute(
+        "SELECT COUNT(*) FROM deliveries WHERE order_id = ?"
+        " AND (chat_id > 0 OR chat_id IN (SELECT chat_id FROM groups))",
+        (order_id,)).fetchone()[0]
     queued, lost = _db.execute(
         "SELECT COALESCE(SUM(lost = 0), 0), COALESCE(SUM(lost = 1), 0) FROM outbox"
         " WHERE order_id = ?", (order_id,)).fetchone()

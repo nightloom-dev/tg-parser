@@ -76,6 +76,14 @@ Telegram first refused a message to them — counted once per user, where it
 used to be an alert each. Who the users are, and in which
 state, is the `users` table itself (see [bot.md](bot.md#users-setup-settings-and-who-gets-cards)).
 
+The Team groups the same way, as `group:<what>` (`store.group_bind`,
+`store.group_flags`, `store.group_migrate`): `group:bound`, a group bound
+to its chat by its link; `group:removed`, the bot removed from a group whose
+feed went there; `group:muted`, its right to write taken away;
+`group:back`, either undone; and `group:moved`, a group Telegram made a
+supergroup under a new id. Each once per change, read by
+`store.group_counts` (see [bot.md](bot.md#team-a-feed-into-a-group)).
+
 The outbox is counted there too, read by `store.delivery_stats` and shown in
 `/status`: `delivery:lost` is every message it gave up on, a card or not, and
 `delivery:skipped` every one it dropped unsent because its reader no longer
@@ -89,19 +97,32 @@ numbers file a card under (`telegram`, `reddit`, `hn`, `linkedin`, `mail`);
 the bucket is the first it fits of `1m`, `5m`, `15m`, `1h`, `6h` and `late`
 (`store.LAG_BUCKETS`). One card to five hundred readers is five hundred
 counts: the number is what readers lived through, queue included. The first
-cards after setup are not counted — they are a day old on purpose — nor is a
-post whose time is missing or not a time. `store.lag_stats` reads them.
+cards after setup are not counted — they are a day old on purpose — nor are
+the cards of a plan that holds them back (Free's two hours,
+[billing.md](billing.md#the-default-plans-limits)), whose lag is the plan's,
+nor a post whose time is missing or not a time. `store.lag_stats` reads them.
 
 And **the users' own commands as they are sent**, `cmd:<name>`
 (`store.count_command`, in `account.Gate`): `/start`, `/settings`, `/me`,
-`/pause`, `/resume`, `/stop`, `/help`, in a DM, from anyone not banned. An
+`/tariff`, `/pause`, `/resume`, `/stop`, `/help`, in a DM, from anyone not banned. An
 admin's command, a mistyped one and free text are not counted.
 
 Each user's own numbers are kept apart, in `user_days` (user, day, kind),
 never pruned: `cards`, `cards:<section>`, `cards:niche:<niche>` and
 `cards:src:<place>` for every card delivered to them, `pitched` the same four
-ways for every «Отписал» they pressed, on the day of the tap, and `used`, 1
-on a day they wrote to the bot or tapped a button. A card counts under the
+ways for every «Отписал» they pressed, on the day of the tap, `used`, 1
+on a day they wrote to the bot or tapped a button, and `capped`, a card
+their plan's daily limit kept from them, on the day it would have arrived
+(counted, and not shown anywhere yet). A Team group's numbers are kept the
+same way under its chat id, which is negative: `cards` and the rest for
+every card sent into it, and `took`, a «🙋 Беру» pressed on one of its
+cards, on the day it was taken — and taken off that day again when it is
+let go, so `took` is the cards taken and still held. They are the group's,
+never its owner's: one group's «Беру» is any of its members', and the
+owner's own numbers are what they read themselves. Everything that reads
+people's numbers together — the product block's table, the spread, the
+flooded — reads `user_id > 0` only (`store._PEOPLE`), and a group's are
+read by `store.group_counts`. A card counts under the
 post's niches that are the user's own, or all of the post's when none are.
 The place is where the post came from, as a user would say it
 (`telegram._place`, named in `texts.PLACES`): `telegram`, `reddit`, `hn`,
@@ -216,6 +237,12 @@ larger than its whole; under that the block gives the count, or «—»
   `MIN_BASE` cards, as counts under it. Reddit is read out of an archive and
   LinkedIn out of a digest letter, so their rows are slower by what they
   are, and a row getting slower than itself is the thing to watch;
+* **the groups** on Team, when there are any (`store.group_counts`): how
+  many were bound to a chat, whose feed goes there now, the ones the bot was
+  removed from or may not write in, the ones paid for and not added yet; and
+  over the period the cards sent to them, the «Беру» taken and held, and how
+  many times a group was bound, the bot removed, muted, let back or the group
+  moved to a new id (`group:*` above). `/users` has the same line over the week;
 * the users' commands sent over the period (`cmd:*` above), when any were;
 * ⚠️ what was not delivered: the cards given up on (`undelivered` of the
   feeds) and any other message given up on (`delivery:lost`, less those);

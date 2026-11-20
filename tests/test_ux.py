@@ -244,30 +244,26 @@ def _markup(raw):
 
 
 def _first_run(w: _Walk) -> Phone:
-    w.part = "A. Первый запуск: оба раздела, две ниши, каждый фильтр"
+    w.part = "A. Первый запуск: раздел, ниша, каждый фильтр вакансий"
     a = Phone(ANNA, "Анна")
     w.say(a, "/start", "Приветствие")
     w.tap(a, texts.START, "Разделы: ничего не выбрано")
     w.tap(a, texts.NEXT, "Разделы: «Дальше» без выбора")
     w.tap(a, texts.section_button("order", False), "Разделы: выбран один")
-    w.tap(a, texts.section_button("vacancy", False), "Разделы: выбраны оба")
+    w.tap(a, texts.section_button("vacancy", False), "Разделы: другой вместо первого")
     w.tap(a, texts.NEXT, "Ниши: ничего не выбрано")
     w.tap(a, texts.NEXT, "Ниши: «Дальше» без выбора")
     first, second = a.labels()[:2]
     a.tap(first)
-    w.tap(a, second, "Ниши: выбраны две", f"тап «{first}», затем «{second}»")
-    w.tap(a, texts.NEXT, "Направления первой ниши: все")
+    w.tap(a, second, "Ниши: другая вместо первой", f"тап «{first}», затем «{second}»")
+    w.tap(a, texts.NEXT, "Направления ниши: все")
     one = next(x for x in a.labels() if x not in (texts.BACK, texts.NEXT)
                and texts.ALL_SUBS not in x)
     w.tap(a, one, "Направления: отмечено одно")
-    w.tap(a, texts.NEXT, "Направления второй ниши")
     w.tap(a, texts.NEXT, "Сводка: фильтры как есть")
     # The filters are no questions of the setup: each is opened from the
-    # summary, and comes back to it.
-    w.tap(a, texts.PARTS["bud"], "Бюджет: как есть")
-    w.tap(a, texts.budget_button(300), "Бюджет: выбран порог")
-    w.tap(a, texts.NO_BUDGET_HIDE, "Бюджет: без «не указан»")
-    w.tap(a, texts.PART_TO_SUMMARY, "Сводка: бюджет задан")
+    # summary, and comes back to it. The budget is the orders' profile's,
+    # which comes later (_settings).
     w.tap(a, texts.PARTS["sal"], "Зарплата: как есть")
     w.tap(a, texts.salary_button(2000), "Зарплата: выбран порог")
     a.tap(texts.PART_TO_SUMMARY)
@@ -351,28 +347,45 @@ def _odd_turns(w: _Walk) -> None:
 
 def _settings(w: _Walk, a: Phone) -> None:
     w.part = "D. Настройки после настройки"
-    w.say(a, "/settings", "Меню")
+    w.say(a, "/settings", "Меню: один профиль")
     w.tap(a, texts.PARTS["sec"], "Разделы")
-    w.tap(a, texts.section_button("vacancy", True), "Разделы: вакансии выключены")
-    w.tap(a, texts.section_button("order", True), "Разделы: последний выключить нельзя")
-    w.tap(a, texts.PART_DONE, "Меню без вакансий")
+    w.tap(a, texts.section_button("order", False), "Разделы: заказы вместо вакансий")
+    w.tap(a, texts.PART_DONE, "Меню профиля заказов")
     a.tap(texts.PARTS["sec"])
-    w.tap(a, texts.section_button("vacancy", False), "Разделы: вакансии снова включены",
+    w.tap(a, texts.section_button("vacancy", False), "Разделы: снова вакансии",
           f"«{texts.PARTS['sec']}», затем «{texts.section_button('vacancy', False)}»")
     a.tap(texts.PART_DONE)
     w.tap(a, texts.PARTS["nic"], "Ниши")
-    chosen = [x for x in a.labels() if x.startswith(texts.CHOSEN)]
-    a.tap(chosen[0])
-    w.tap(a, chosen[1], "Ниши: последнюю снять нельзя", "снял одну, затем тап по последней")
-    a.tap(next(x for x in a.labels() if not x.startswith(texts.CHOSEN)
-               and x not in (texts.PART_DONE, texts.TO_SUBS)))
-    w.tap(a, texts.TO_SUBS, "Ниши → направления", f"вернул нишу, затем «{texts.TO_SUBS}»")
-    w.tap(a, texts.NEXT, "Последний экран части")
+    other = next(x for x in a.labels() if not x.startswith(texts.CHOSEN)
+                 and x not in (texts.PART_DONE, texts.TO_SUBS))
+    w.tap(a, other, "Ниши: другая вместо выбранной")
+    w.tap(a, texts.TO_SUBS, "Ниши → направления", f"«{texts.TO_SUBS}»")
     a.tap(texts.PART_DONE)
-    for key in ("bud", "sal", "fmt", "mkt", "src"):
+    for key in ("sal", "fmt", "mkt", "src"):
         w.tap(a, texts.PARTS[key], f"Часть: {texts.PARTS[key]}")
         toast = a.tap(texts.PART_DONE)
     w.screen(a, "Меню после частей", f"«{texts.PART_DONE}»", toast)
+    # A second profile: past what the trial's plan allows, then on Pro.
+    w.tap(a, texts.NEW_PROFILE, "Новый профиль на Plus: тарифы")
+    w.tap(a, texts.buy_button("pro", 1), "Оплата ещё не подключена")
+    store.set_plan(ANNA, "pro", store.now() + 30 * users.DAY)
+    w.say(a, "/tariff", "/tariff на Pro")
+    a.tap(texts.TO_MENU)
+    w.tap(a, texts.NEW_PROFILE, "Новый профиль: раздел",
+          f"«{texts.TO_MENU}», затем «{texts.NEW_PROFILE}»")
+    w.tap(a, texts.section_button("order", False), "Новый профиль: ниша")
+    w.tap(a, a.labels()[0], "Новый профиль: направления")
+    w.tap(a, texts.PART_DONE, "Профиль из нескольких")
+    w.tap(a, texts.PARTS["bud"], "Бюджет: как есть")
+    w.tap(a, texts.budget_button(300), "Бюджет: выбран порог")
+    w.tap(a, texts.NO_BUDGET_HIDE, "Бюджет: без «не указан»")
+    w.tap(a, texts.PART_DONE, "Профиль: бюджет задан")
+    w.tap(a, texts.TO_MENU, "Меню: два профиля")
+    a.tap(a.labels()[1])
+    w.tap(a, texts.DELETE_PROFILE, "Удалить профиль?",
+          f"тап по профилю, затем «{texts.DELETE_PROFILE}»")
+    w.tap(a, texts.DELETE_NO, "Профиль не удалён")
+    a.tap(texts.TO_MENU)
     w.tap(a, texts.PAUSE, "Пауза кнопкой")
     w.tap(a, texts.STATS, "Статистика: на паузе и пока пусто")
     a.tap(texts.SETTINGS)
@@ -754,14 +767,22 @@ def test_the_summary_names_each_part_by_its_icon():
     icons |= {niche.icon for niche in catalog.CATALOG}
     menus = [shot for shot in _users_own() if shot.text.startswith(texts.MENU_HEAD)]
     assert len(menus) > 5
+    several = 0
     for shot in menus:
         body = shot.text.split("\n\n")[1].split("\n")
+        if body[0][0].isdigit():
+            # Several profiles: a line each, and a button each with its words.
+            several += 1
+            assert [line.split(". ", 1)[1] for line in body] == \
+                [label.split(". ", 1)[1] for label in shot.labels[:len(body)]], shot.name
+            continue
         assert len(body) >= 3
         for line in body:
             assert line.split()[0] in icons, (shot.name, line)
         parts = {label.split()[0] for label in shot.labels} & icons
         assert {line.split()[0] for line in body} - {i for i, _, _ in texts.SECTIONS.values()} \
             - {n.icon for n in catalog.CATALOG} <= parts, (shot.name, "a line with no button")
+    assert several, "the walk sees a menu of several profiles"
 
 
 # What the bot never writes, and why.

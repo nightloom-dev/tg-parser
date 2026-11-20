@@ -1,0 +1,466 @@
+"""Plans and paying for them: what a payment extends, an invoice paid once,
+the provider's answers, the trial, the default plan's delay and daily cap,
+a plan's end, profiles past what a plan allows, and the stub's test invoice.
+
+Run through test_pipeline.py at the repo root.
+"""
+
+import asyncio
+import json
+
+from src.tgparser.core import match, store, users
+from src.tgparser.core.config import cfg
+from src.tgparser.delivery import account, billing, texts
+from src.tgparser.delivery import telegram as bot
+from tests.helpers import MATCHED, Phone, nobody, patched, set_up
+
+DAY = users.DAY
+ADMIN = 7
+
+
+def _owed(user_id: int) -> list:
+    return store.conn().execute(
+        "SELECT * FROM outbox WHERE chat_id = ? ORDER BY id", (user_id,)).fetchall()
+
+
+def _said(user_id: int) -> list[str]:
+    """The texts of the messages (not cards) owed to a user."""
+    return [json.loads(r["body"])["text"] for r in _owed(user_id) if r["body"]]
+
+
+def test_a_paid_term_carries_over_what_is_left():
+    at = 1_800_000_000
+    assert users.extend("free", None, "plus", 1, at) == ("plus", at + 30 * DAY)
+    assert users.extend("plus", at + 10 * DAY, "plus", 3, at) == ("plus", at + 100 * DAY), \
+        "the same plan's days are added on"
+    assert users.extend("plus", at + 10 * DAY, "pro", 1, at) == ("pro", at + 35 * DAY), \
+        "another's at the ratio of the monthly prices: ten days of $10 are five of $20"
+    assert users.extend("pro", at + 10 * DAY, "plus", 1, at) == ("pro", at + 25 * DAY), \
+        "a cheaper plan paid while a dearer one runs lengthens it, never steps down"
+    assert users.extend("pro", None, "plus", 1, at) == ("pro", None)
+    assert users.extend("plus", at - 5, "plus", 1, at) == ("plus", at + 30 * DAY), \
+        "an end gone by carries nothing"
+    assert users.extend("pro", None, "pro", 12, at) == ("pro", at + 365 * DAY), \
+        "a plan with no end has nothing to carry"
+    assert users.extend("free", at + 10 * DAY, "pro", 1, at) == ("pro", at + 30 * DAY), \
+        "nor has the default plan"
+    assert users.ends("plus") and users.ends("pro") and not users.ends("free") \
+        and not users.ends(None)
+    for (plan, months), usd in users.PRICES.items():
+        assert plan in users.PLANS and months in users.TERMS and usd > 0
+
+
+def test_an_invoice_is_paid_once_and_releases_what_waited():
+    with nobody(8001):
+        set_up(8001)
+        store.set_plan(8001, "free")
+        # A card the default plan held back, and the line that the day's ran out.
+        store.outbox_add([8001], batch="order:1", order_id=9_800_001,
+                         not_before=store.now() + 7200)
+        assert store.capped(8001, billing.message("кончились"), store.now() + 7200)
+        payment = store.payment_open(8001, "plus", 3, 25)
+        store.payment_invoice(payment, "inv-1", "https://pay.example/1")
+        assert [r["id"] for r in _open(8001)] == [payment]
+
+        user = store.pay(payment, billing._paid, "paid")
+        assert user is not None and user.plan == "plus"
+        assert abs(user.paid_until - store.now() - 90 * DAY) < 60
+        assert store.payment(payment)["status"] == "paid" and not _open(8001)
+        rows = _owed(8001)
+        card = [r for r in rows if r["order_id"]]
+        assert card and card[0]["not_before"] <= store.now(), "the held card goes now"
+        assert not any("кончились" in t for t in _said(8001)), "and the cap's line is gone"
+        assert [t for t in _said(8001) if "Оплата получена" in t], "the user is told"
+
+        assert store.pay(payment, billing._paid, "paid") is None, "a status read twice"
+        assert store.user(8001).paid_until == user.paid_until and \
+            len(_said(8001)) == 1, "extends and says nothing twice"
+        assert not store.payment_close(payment, "failed"), "a paid invoice stays paid"
+
+
+def test_the_provider_s_answers_settle_close_or_tell_the_admins():
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    statuses = {"a": "paid", "b": "cancel", "c": "wrong_amount", "d": "check", "e": "check"}
+
+    async def status(row) -> str:
+        if row["invoice"] is None:
+            return "paid_over"
+        if row["invoice"] == "x":
+            raise billing.ProviderError("HTTP 500")
+        return statuses[row["invoice"]]
+
+    with nobody(8002), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_status", status), patched(billing, "alert", told):
+        set_up(8002)
+        store.set_plan(8002, "free")
+        ids = {}
+        for invoice in ("a", "b", "c", "d", "e", "x"):
+            ids[invoice] = store.payment_open(8002, "plus", 1, 10)
+            store.payment_invoice(ids[invoice], invoice, "https://pay.example")
+        # Asked for, and the restart came before its invoice was written down.
+        ids["lost"] = store.payment_open(8002, "plus", 1, 10)
+        old = store.now() - billing.GIVE_UP - 1
+        store.conn().execute("UPDATE payments SET at = ? WHERE id = ?", (old, ids["e"]))
+        store.conn().commit()
+
+        asyncio.run(billing.check())
+        state = {k: store.payment(v)["status"] for k, v in ids.items()}
+        assert state == {"a": "paid", "b": "expired", "c": "failed", "d": "open",
+                         "e": "failed", "x": "open", "lost": "paid"}, state
+        assert store.user(8002).plan == "plus"
+        assert abs(store.user(8002).paid_until - store.now() - 60 * DAY) < 60, \
+            "each payment once, the one found by its order id too"
+        assert len(alerts) == 4 and f"#{ids['a']}" in alerts[0], alerts
+        assert any(f"#{ids['c']}" in a and "wrong_amount" in a for a in alerts), \
+            "money that moved with no plan of it is the admins' to sort out"
+
+        until = store.user(8002).paid_until
+        asyncio.run(billing.check())
+        assert len(alerts) == 4 and store.user(8002).paid_until == until, "nothing twice"
+
+        # A payment the store cannot settle is logged; the pass goes on.
+        def broken(*_):
+            raise RuntimeError("disk full")
+
+        fresh = store.payment_open(8002, "plus", 1, 10)
+        store.payment_invoice(fresh, "a", "https://pay.example")
+        store.set_plan(8002, "plus", store.now() - 1)
+        with patched(store, "pay", broken):
+            asyncio.run(billing.check())
+        assert store.payment(fresh)["status"] == "open" and store.user(8002).plan == "free", \
+            "the plan still ended in the pass a payment failed in"
+
+
+def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_open():
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def refused(path: str, payload: dict) -> dict:
+        raise billing.ProviderError("HTTP 401")
+
+    with nobody(8003), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_call", refused), patched(billing, "alert", told):
+        set_up(8003)
+        user = store.user(8003)
+        assert asyncio.run(billing.open_invoice(user, "pro", 1)) is None
+        assert not _open(8003) and len(alerts) == 1
+
+
+def test_a_plan_set_by_hand_releases_the_held_cards_too():
+    with nobody(8010):
+        set_up(8010)
+        store.set_plan(8010, "free")
+        store.outbox_add([8010], batch="order:1", order_id=9_800_002,
+                         not_before=store.now() + 7200)
+        store.capped(8010, billing.message("кончились"), store.now() + 7200)
+        store.set_plan(8010, "pro")
+        (card,) = [r for r in _owed(8010) if r["order_id"]]
+        assert card["not_before"] <= store.now() and not _said(8010)
+
+
+def test_the_trial_begins_on_the_first_done_only():
+    with nobody(8004):
+        store.join(8004, "Тая")
+        assert store.finish_setup(8004, users.TRIAL_PLAN, users.TRIAL_DAYS)
+        user = store.user(8004)
+        assert user.plan == "plus" and abs(user.paid_until - store.now() - 5 * DAY) < 60
+        assert not store.finish_setup(8004, users.TRIAL_PLAN, users.TRIAL_DAYS), "never twice"
+        store.end_plan(8004, user.paid_until, billing.message("x"), user.paid_until)
+        assert not store.finish_setup(8004, users.TRIAL_PLAN, users.TRIAL_DAYS), \
+            "not after it ended either"
+        assert store.user(8004).plan == "free"
+
+
+def test_a_plan_ends_after_one_reminder():
+    with nobody(8005):
+        set_up(8005)
+        now = store.now()
+        store.set_plan(8005, "plus", now + 3600)
+        asyncio.run(billing.check(now))
+        asyncio.run(billing.check(now + 60))
+        assert len(_said(8005)) == 1 and "закончится" in _said(8005)[0], "reminded once"
+        assert store.user(8005).plan == "plus"
+
+        # Renewed: the new end is reminded of again, and the old one is not.
+        store.set_plan(8005, "plus", now + 7200)
+        asyncio.run(billing.check(now + 3601))
+        assert store.user(8005).plan == "plus" and len(_said(8005)) == 2
+
+        asyncio.run(billing.check(now + 7200))
+        user = store.user(8005)
+        assert user.plan == users.DEFAULT_PLAN and user.paid_until is None
+        assert "закончился" in _said(8005)[-1] and len(_said(8005)) == 3
+        asyncio.run(billing.check(now + 9000))
+        assert len(_said(8005)) == 3, "and ends once"
+
+        # A plan given with no end never ends.
+        store.set_plan(8005, "pro")
+        asyncio.run(billing.check(now + 400 * DAY))
+        assert store.user(8005).plan == "pro"
+
+
+def test_the_default_plan_waits_and_stops_at_its_cards_a_day():
+    free, pro = 8006, 8007
+    with nobody(free, pro):
+        set_up(free)
+        set_up(pro)
+        store.set_plan(free, "free")
+        readers = [store.user(free), store.user(pro)]
+        allows = users.allows("free")
+        for k in range(allows.daily + 2):
+            bot._queue(9_800_100 + k, readers)
+        cards = [r for r in _owed(free) if r["order_id"]]
+        assert len(cards) == allows.daily, "no more cards a day than the plan has"
+        assert all(r["not_before"] >= store.now() + allows.delay - 60 for r in cards), \
+            "each after the plan's delay"
+        assert all(r["not_before"] == 0 for r in _owed(pro)) and \
+            len(_owed(pro)) == allows.daily + 2, "a paid plan's at once, every one"
+        said = _said(free)
+        assert len(said) == 1 and said[0] == texts.capped_notice(allows.daily), \
+            "the cap is said once a day"
+        assert store.cards_on(free, store.now() + allows.delay) == allows.daily
+        bot._queue(9_800_100, readers)
+        assert len([r for r in _owed(free) if r["order_id"]]) == allows.daily, \
+            "a card owed already is not a card more"
+
+
+def test_profiles_past_what_the_plan_allows_are_kept_and_not_matched():
+    with nobody(8008):
+        set_up(8008, users.Settings(sections=["order"], niches={"design": users.ALL}))
+        dev = users.Settings(sections=["order"], niches={"dev": users.ALL})
+        second = store.add_profile(8008, dev, users.allows("pro").profiles)
+        assert second
+        for _ in range(3):
+            store.add_profile(8008, dev, 5)
+        assert store.add_profile(8008, dev, 5) is None, "no more than the plan allows"
+        user = store.user(8008)
+        assert len(user.profiles) == 5 and match.wants(user, MATCHED), "on Pro: every one"
+
+        store.set_plan(8008, "plus")
+        user = store.user(8008)
+        assert not match.wants(user, MATCHED), "on Plus the first alone"
+        assert user.frozen(second) and not user.frozen(user.profiles[0][0])
+        assert user.wanted.niches == {"design": users.ALL}
+
+        for pid, _ in user.profiles[1:]:
+            assert store.drop_profile(8008, pid)
+        assert not store.drop_profile(8008, user.profiles[0][0]), "the last one stays"
+
+
+def test_settings_from_before_profiles_become_the_first_profile_once():
+    whole = users.Settings(sections=["order", "vacancy"],
+                           niches={"dev": ["frontend"], "video": users.ALL}, min_budget_usd=300)
+    with nobody(8013, 8014):
+        store.join(8013, "Старый")
+        store.join(8014, "Новый")
+        store.conn().execute("UPDATE users SET settings = ? WHERE user_id = 8013",
+                             (whole.to_json(),))
+        store.conn().commit()
+        store._settings_to_profiles()
+        store._settings_to_profiles()
+        user = store.user(8013)
+        assert [s for _, s in user.profiles] == [whole], "moved whole, and once"
+        assert store.user(8014).profiles == [], "nothing for a user who had none"
+        (kept,) = store.conn().execute(
+            "SELECT settings FROM users WHERE user_id = 8013").fetchone()
+        assert users.Settings.from_json(kept) == whole, "the column is left for a rollback"
+
+        # Edited since: a restart does not bring the old settings back.
+        store.save_settings(8013, users.Settings(sections=["order"], niches={"dev": users.ALL}))
+        store._settings_to_profiles()
+        assert len(store.user(8013).profiles) == 1
+        assert store.user(8013).settings.sections == ["order"]
+
+
+def test_a_profile_s_button_changes_that_profile_alone():
+    with nobody(8015):
+        set_up(8015, users.Settings(sections=["order"], niches={"dev": users.ALL}))
+        second = store.add_profile(
+            8015, users.Settings(sections=["vacancy"], niches={"video": users.ALL}), 5)
+        first = store.user(8015).profiles[0][0]
+        phone = Phone(8015)
+        phone.send("/settings")
+        assert phone.press(f"u:e.{second}:sal:2000") == ""
+        user = store.user(8015)
+        assert dict(user.profiles)[second].min_salary_usd == 2000
+        assert dict(user.profiles)[first].min_salary_usd == 0, "the other one is as it was"
+        assert phone.press(f"u:e:bud:300") == "" and \
+            store.user(8015).settings.min_budget_usd == 300, "no id: the first profile"
+        assert phone.press(f"u:e.{second}:drop:1") == texts.DELETED
+        assert phone.press(f"u:e.{second}:sal:1000") == texts.PROFILE_GONE
+        assert texts.MENU_HEAD in phone.text()
+        assert phone.press("u:e.²:go:menu") == texts.STALE, "a forged id is a stale button"
+        assert phone.press(f"u:e.{first}:drop:1") == texts.LAST_PROFILE
+
+        # Adding the one profile there is opens it: the menu, with one.
+        assert phone.press("u:e:add:order:dev") == texts.PROFILE_EXISTS
+        assert texts.MENU_HEAD in phone.text() and texts.DELETE_PROFILE not in phone.labels()
+
+
+def test_a_profile_kept_from_before_takes_off_what_is_tapped():
+    """A profile from before profiles has both sections and several niches,
+    all marked: a tap on one takes it off, as it did then, never the
+    others; a niche not chosen picks it, and says which went."""
+    whole = users.Settings(sections=["order", "vacancy"],
+                           niches={"dev": users.ALL, "design": users.ALL, "video": users.ALL})
+    with nobody(8016):
+        set_up(8016, whole)
+        phone = Phone(8016)
+        phone.send("/settings")
+        phone.tap(texts.PARTS["sec"])
+        said = phone.tap("✅ Вакансии")
+        assert store.user(8016).settings.sections == ["order"], "the one tapped went"
+        assert said == texts.section_toast("order", [], ["sal", "fmt"])
+        assert phone.tap("✅ Заказы") == "" and store.user(8016).settings.sections == ["order"]
+        phone.tap(texts.PART_DONE)
+        phone.tap(texts.PARTS["nic"])
+        phone.tap("✅ Дизайн")
+        assert set(store.user(8016).settings.niches) == {"dev", "video"}
+        store.save_settings(8016, whole)
+        phone.send("/settings")
+        phone.tap(texts.PARTS["nic"])
+        phone.press("u:e:nic:video:0")
+        assert set(store.user(8016).settings.niches) == {"dev", "design"}, \
+            "an old button that took one off still does"
+
+
+def _open(*user_ids: int) -> list:
+    """The open payments of these users: other checks share the database."""
+    return [r for r in store.open_payments() if r["user_id"] in user_ids]
+
+
+def test_the_stub_sells_to_admins_alone_with_a_test_invoice():
+    admin_id, user_id = 8011, 8009
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    with nobody(user_id, admin_id), patched(billing, "alert", told), \
+            patched(account, "ADMINS", {admin_id}):
+        assert not billing.live()
+        for who in (admin_id, user_id):
+            set_up(who)
+            store.set_plan(who, "free")
+
+        user = Phone(user_id)
+        user.send("/tariff")
+        assert user.labels()[:3] == [texts.buy_button("plus", m) for m in (1, 3, 12)]
+        assert user.tap(texts.buy_button("plus", 1)) == \
+            texts.pay_soon(account.support_team()) and user.alerts[-1], \
+            "a user is told payment comes soon"
+        assert not _open(user_id)
+
+        admin = Phone(admin_id)
+        admin.send("/tariff")
+        admin.tap(texts.buy_button("pro", 1))
+        assert "тестовый счёт" in admin.text() and admin.labels() == [
+            texts.TEST_PAY, texts.TO_PLANS]
+        admin.tap(texts.TO_PLANS)
+        admin.tap(texts.buy_button("pro", 1))
+        (payment,) = _open(admin_id)  # a second tap, the same invoice
+        assert user.press(f"{billing.TEST_PAID}{payment['id']}") == texts.INVOICE_GONE, \
+            "nobody pays another's invoice"
+        assert store.user(admin_id).plan == "free"
+
+        assert admin.tap(texts.TEST_PAY) == ""
+        settled = store.user(admin_id)
+        assert settled.plan == "pro" and abs(settled.paid_until - store.now() - 30 * DAY) < 60
+        assert texts.plan_line(settled) in admin.text() and len(alerts) == 1, \
+            "the plans as they stand now, and the admins told"
+        assert admin.press(f"{billing.TEST_PAID}{payment['id']}") == texts.INVOICE_GONE
+        assert admin.press(f"{account.BUY}plus:1") == texts.NO_OFFER, \
+            "a cheaper plan is not sold over a dearer one running"
+        assert admin.press(f"{account.BUY}gold:1") == texts.NO_OFFER
+        assert admin.press(f"{account.BUY}pro:²") == texts.NO_OFFER
+
+        # A plan given with no end has nothing to buy.
+        store.set_plan(admin_id, "pro")
+        admin.send("/tariff")
+        assert admin.labels() == [texts.TEAM_BUTTON, texts.TO_MENU], \
+            "a group's Team is still there to buy"
+
+
+def test_a_live_provider_s_invoice_is_its_page():
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def made(row) -> tuple[str, str]:
+        return f"uuid-{row['id']}", "https://pay.example/inv"
+
+    async def refused(path: str, payload: dict) -> dict:
+        raise billing.ProviderError("HTTP 401: <b>no</b>")
+
+    with nobody(8012), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "alert", told):
+        set_up(8012)
+        store.set_plan(8012, "free")
+        phone = Phone(8012)
+        phone.send("/tariff")
+        with patched(billing, "_create", made):
+            assert phone.tap(texts.buy_button("plus", 3)) == ""
+        (button, back) = phone.buttons()
+        assert button.text == texts.pay_button(25) and button.url == "https://pay.example/inv"
+        assert back.text == texts.TO_PLANS and "Plus" in phone.text()
+        (row,) = _open(8012)
+        assert row["invoice"] == f"uuid-{row['id']}" and row["usd"] == 25
+
+        phone.tap(texts.TO_PLANS)
+        with patched(billing, "_call", refused):
+            assert phone.tap(texts.buy_button("pro", 1)) == texts.INVOICE_FAILED
+        assert phone.alerts[-1] and len(_open(8012)) == 1, "the refused one is closed"
+        assert alerts == [texts.invoice_not_made(row["id"] + 1, "HTTP 401: <b>no</b>")]
+        assert "&lt;b&gt;" in alerts[0], "what the provider said is escaped"
+
+
+def test_a_heleket_call_is_signed_over_the_bytes_it_sends():
+    import base64
+    import hashlib
+
+    sent = {}
+
+    class Response:
+        status = 200
+
+        async def text(self):
+            return '{"state":0,"result":{"uuid":"u-1","url":"https://pay.example/u-1"}}'
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+    class Session:
+        def __init__(self, **_):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        def post(self, url, data, headers):
+            sent.update(url=url, data=data, headers=headers)
+            return Response()
+
+    with patched(cfg, "heleket_merchant", "merchant-1"), patched(cfg, "heleket_key", "key-1"), \
+            patched(billing.aiohttp, "ClientSession", Session):
+        row = {"id": 5, "at": 1_800_000_000, "usd": 25}
+        assert asyncio.run(billing._create(row)) == ("u-1", "https://pay.example/u-1")
+    body = json.loads(sent["data"])
+    assert sent["url"] == billing.API + "/payment"
+    assert body == {"amount": "25", "currency": "USD", "order_id": "tgparser-5-1800000000",
+                    "lifetime": billing.LIFETIME}
+    assert sent["headers"]["merchant"] == "merchant-1"
+    assert sent["headers"]["sign"] == hashlib.md5(
+        base64.b64encode(sent["data"]) + b"key-1").hexdigest()

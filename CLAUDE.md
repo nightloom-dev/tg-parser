@@ -24,7 +24,9 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `core/config.py`, `.env.example` | the doc of the setting's area |
 | `core/notify.py`, `core/logs.py` | [bot.md](docs/bot.md) |
 | `delivery/telegram.py` | [bot.md](docs/bot.md), [stats.md](docs/stats.md); what a card says in [pipeline.md](docs/pipeline.md) |
+| `delivery/billing.py`, the plans in `core/users.py`, the profiles | [billing.md](docs/billing.md), [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) |
 | `delivery/outbox.py` | [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) (the outbox), [stats.md](docs/stats.md) |
+| `delivery/groups.py`, the `groups` and `takes` tables | [bot.md](docs/bot.md#team-a-feed-into-a-group), [billing.md](docs/billing.md#team-a-groups-plan) |
 | `sources/telegram/`, `scripts/login.py` | [sources.md](docs/sources.md#reading-modes-telegram) |
 | `sources/reddit/` | [reddit.md](docs/reddit.md) |
 | `sources/hn/`, `scripts/hnprobe.py` | [hn.md](docs/hn.md) |

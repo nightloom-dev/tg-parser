@@ -33,8 +33,11 @@ The platform-neutral middle: everything between a source handing over a
 - `users.py` — a user's record and settings, in the payload's own keys and
   codes; the budgets, salaries and countries the screens offer; the steps of
   the setup the funnel counts (`STEPS`); `allows(plan)`, the one place that
-  decides what a plan allows. The settings contract the matching
-  reads is its docstring.
+  decides what a plan allows, with the plans' prices and `extend`, what a
+  payment adds to a plan ([billing.md](../../../docs/billing.md)). A reader
+  is a person or a Team group, the same `User` (`group`, `owner` set for a
+  group), so the matching never asks which. The settings contract the
+  matching reads is its docstring.
 - `match.py` — who a post goes to: each user's settings held against its
   facts, with no model asked; the posts that go to nobody whatever the
   settings (`deliverable`); what a card counts as in a user's own numbers.
@@ -45,7 +48,8 @@ The platform-neutral middle: everything between a source handing over a
 - `config.py` — settings, providers and model chains, fail-fast validation.
 - `store.py` — SQLite: claims, `pending`, orders, deliveries, the outbox and
   the broadcasts it sends, marks, blocks, the sources switched off, users
-  and their own numbers, stats
+  and their own numbers, the Team groups and their «Беру» (`groups`,
+  `takes`), stats
   (the setup funnel, the cohorts and the speed of the feed with them), the
   journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.

@@ -243,9 +243,11 @@ its author — is never on a user's.
 Every post is held against every user's settings once its card is stored, by
 plain filtering on what was read out of it — no model is asked, so a post
 costs the same whether ten users get it or a thousand. `core/match.py` is the
-whole of it, and `telegram._destinations` the one place that calls it. A user
+whole of it, and `telegram._readers` the one place that calls it. A user
 gets the card when they get cards at all — set up, and not paused, stopped,
-banned or unreachable — and all of these hold:
+banned or unreachable — and all of these hold for one of the profiles their
+plan matches them on (the oldest first, as many as it allows;
+[billing.md](billing.md#profiles)):
 
 | Filter | Passes when |
 |---|---|
@@ -260,8 +262,9 @@ banned or unreachable — and all of these hold:
 
 The place, the budget, the salary, the format and the country filters apply
 only when the user's plan has them (`users.allows`). `match.why_not` names the first
-filter a post fails, in the table's order, and `match.fits` is that there is
-none. Some posts reach nobody whatever the settings
+filter a post fails for one profile, in the table's order, and `match.fits` is
+that there is none; `match.why_not_user` is the same over every profile
+matched, the reason of the one that came closest when none fits. Some posts reach nobody whatever the settings
 (`match.deliverable`): a doubtful one (tier B), one an older version kept from
 every chat, and one with no niche of the catalog (`niches: {}`, which stage 2
 no longer lets through; orders from before the niches have it) — stored,

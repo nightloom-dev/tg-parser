@@ -1,11 +1,18 @@
 """What a user of the feed is and what they want sent: the record kept for
-everyone who pressed /start, their settings, and what a plan allows.
+everyone who pressed /start, their profiles, and what a plan allows and costs.
 
 Platform-neutral, like the catalog of niches. The store keeps these
 (`store.py`, the `users` table), the bot draws the screens that change them
 (`delivery/account.py`), and the matching holds them against what was read out
 of each post (`facts.py`), with no model asked. Every key and code a setting
-holds is the payload's own, so the two compare directly:
+holds is the payload's own, so the two compare directly.
+
+A user has one or more **profiles**, each a `Settings`: a section, a niche of
+it and the filters, matched on its own — a post goes to the user when any
+profile they have on their plan asks for it. The screens give a profile one
+section and one niche (`set_section`, `set_niche`); the matching takes any
+number, so a profile kept from before profiles, or one written by hand, still
+matches what it says. A profile's fields:
 
   sections            [section, ...] — facts.SECTIONS: "order", "vacancy";
                       compared with the payload's `section`
@@ -38,14 +45,23 @@ The choices the screens offer — the budgets, the salaries, the countries and
 currencies to leave out — are here too, each list in one place: a new threshold or a new
 country is a line here and nothing else.
 
-What a plan allows is decided by `allows` and nowhere else. There is one plan,
-`free`, and it allows everything; a paid plan is an entry in `PLANS` plus a
-way to pay, and the code that reads `allows(...)` does not change.
+What a plan allows is decided by `allows` and nowhere else, and what it costs
+by `PRICES`: `free` — one profile, three cards a day, each two hours late;
+`plus` — one profile, every card as it comes; `pro` — five profiles; `team` —
+Pro's five, for a Telegram group rather than a person (`Allows.group`). A new
+user gets `plus` for TRIAL_DAYS when they finish the setup; a paid plan runs
+until `paid_until`, and is `free` again after it (delivery/billing.py).
+
+**A reader is a person or a group.** A group the Team plan is paid for is kept
+in a `User` too (`User.group`, its id in `groups`): `id` is its chat's id —
+negative, as Telegram's group ids are — `name` its title, `owner` who pays,
+and its profiles are keyed by that chat id as a person's are by theirs. The
+matching takes either alike and never asks which it is.
 """
 
 import json
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from . import facts
 from . import niches as catalog
@@ -183,20 +199,22 @@ def _strings(value: object) -> list[str]:
 # on a screen drawn before the last change does what it says and no more.
 
 def set_section(s: Settings, section: str, on: bool) -> None:
-    chosen = set(s.sections) | {section} if on else set(s.sections) - {section}
-    s.sections = [k for k in facts.SECTIONS if k in chosen]
+    """A profile is of one section: turning one on turns the other off."""
+    if on:
+        s.sections = [section]
+    else:
+        s.sections = [k for k in s.sections if k != section]
 
 
 def set_niche(s: Settings, niche: str, on: bool) -> None:
-    """A niche turned on is taken whole: the fastest setup is the one where
-    the next screen already says «все», and narrowing it is a tap per
-    sub-niche. One already on keeps its sub-niches."""
+    """A profile is of one niche: turning one on puts it in place of the
+    others. A niche turned on is taken whole — the fastest setup is the one
+    where the next screen already says «все», and narrowing it is a tap per
+    sub-niche; one already on keeps its sub-niches."""
     if on:
-        s.niches.setdefault(niche, ALL)
+        s.niches = {niche: s.niches.get(niche, ALL)}
     else:
         s.niches.pop(niche, None)
-    s.niches = {n.key: s.niches[n.key] for n in catalog.CATALOG if n.key in s.niches} | {
-        k: v for k, v in s.niches.items() if k not in catalog.NICHES}
 
 
 def set_sub(s: Settings, niche: str, sub: str, on: bool) -> None:
@@ -257,23 +275,45 @@ def set_place(s: Settings, place: str, leave_out: bool) -> None:
 
 # --- plans -------------------------------------------------------------------
 
+DAY = 86400
+
+
 @dataclass(frozen=True)
 class Allows:
     """What a plan lets a user have."""
 
-    # The sections they can turn on.
-    sections: tuple[str, ...] = facts.SECTIONS
-    # How many niches at once; None is no limit.
-    niches: int | None = None
+    # How many profiles are matched; those past it are kept, and matched
+    # again once a plan allows them.
+    profiles: int = 1
     # The budget, the salary, the work format, the country and currency and
     # the places' filters.
     filters: bool = True
+    # Seconds each card waits before it goes.
+    delay: int = 0
+    # Cards a day at most; None is no limit.
+    daily: int | None = None
+    # A group's plan: bought for a Telegram group, whose feed goes there, and
+    # never a person's. A group gets cards only on a plan that says so.
+    group: bool = False
 
 
 DEFAULT_PLAN = "free"
 PLANS: dict[str, Allows] = {
-    "free": Allows(),
+    "free": Allows(profiles=1, delay=2 * 3600, daily=3),
+    "plus": Allows(profiles=1),
+    "pro": Allows(profiles=5),
+    "team": Allows(profiles=5, group=True),
 }
+# What a new user gets for nothing once they finish the setup, and for how
+# many days.
+TRIAL_PLAN, TRIAL_DAYS = "plus", 5
+# (plan, months): US dollars. A month is 30 days, a year 365.
+PRICES: dict[tuple[str, int], int] = {
+    ("plus", 1): 10, ("plus", 3): 25, ("plus", 12): 100,
+    ("pro", 1): 20, ("pro", 3): 50, ("pro", 12): 200,
+    ("team", 1): 49, ("team", 3): 129, ("team", 12): 490,
+}
+TERMS = {1: 30, 3: 90, 12: 365}
 
 
 def plans() -> tuple[str, ...]:
@@ -293,6 +333,37 @@ def allows(plan: str | None) -> Allows:
     return found
 
 
+def ends(plan: str | None) -> bool:
+    """Whether a plan runs out: every plan but the default one is bought or
+    given for a term, and a user whose term is over falls back to it."""
+    return (plan or DEFAULT_PLAN) != DEFAULT_PLAN
+
+
+def extend(plan: str, until: int | None, bought: str, months: int, at: int
+           ) -> tuple[str, int | None]:
+    """The plan and when it ends after `months` of `bought` are paid for at
+    `at`. What is left of a plan still running carries over: the same plan's
+    days are added on, another's are turned into days of this one at the
+    ratio of their monthly prices — an upgrade mid-term loses nothing, and
+    the trial's days count as `plus`'s. A plan with no end (set by /plan) has
+    nothing to carry: the paid term starts now. A plan cheaper than the one
+    running never replaces it: its days are added to the dearer one's at the
+    same ratio."""
+    term = TERMS[months] * DAY
+    old, new = PRICES.get((plan, 1)), PRICES.get((bought, 1))
+    running = ends(plan) and (until is None or until > at)
+    if running and old and new and old > new:
+        # A cheaper plan paid while a dearer one runs — an invoice opened
+        # before an upgrade, paid after it: never a step down. The dearer
+        # plan keeps running, longer by the payment's worth of it; one with
+        # no end has nothing to lengthen.
+        return plan, None if until is None else until + term * new // old
+    left = max(0, until - at) if until is not None and ends(plan) else 0
+    if left and plan != bought:
+        left = left * old // new if old and new else 0
+    return bought, at + left + term
+
+
 # --- the setup, as the owner's funnel counts it -------------------------------
 
 # How far into the setup a user got, by the index kept in `users.reached`:
@@ -310,7 +381,8 @@ DONE_STEP = len(STEPS) - 1
 @dataclass
 class User:
     """One row of `users`: whoever pressed /start. The id is Telegram's, and
-    it is also their DM's chat id."""
+    it is also their DM's chat id. Or one row of `groups`, a group's feed
+    (`group` is its id): see the module docstring."""
 
     id: int
     name: str | None = None
@@ -318,7 +390,13 @@ class User:
     joined: int = 0
     # The last command or tap.
     active: int = 0
+    # The profile this record is a view of (`profile`, its id; 0 before the
+    # user has one): their first, unless `view` picked another.
     settings: Settings = field(default_factory=Settings)
+    profile: int = 0
+    # Every profile, (id, settings), oldest first. Only the first
+    # `allows.profiles` are matched.
+    profiles: list[tuple[int, Settings]] = field(default_factory=list)
     # Finished setup with «Готово» at least once. Until then nothing is sent.
     set_up: bool = False
     # The furthest step of the setup they saw, an index of STEPS.
@@ -332,17 +410,29 @@ class User:
     # true again with their next command or tap.
     reachable: bool = True
     plan: str = DEFAULT_PLAN
+    # When a paid plan or the trial ends; None for `free`, and for a plan
+    # /plan set with no end.
+    paid_until: int | None = None
     # A subscriber of the feed before there were settings, carried over.
     legacy: bool = False
     # When the invitation to set up went to a legacy user — or when they came
     # back on their own: either way they are not invited again.
     invited: int | None = None
+    # A group's feed: its id in `groups` (0 for a person), who pays for it,
+    # and whether the bot is in the group and may write there — `reachable`
+    # is both at once.
+    group: int = 0
+    owner: int = 0
+    present: bool = True
+    can_post: bool = True
 
     @property
     def gets_cards(self) -> bool:
-        """Whether anything is sent to them at all, before what is matched."""
+        """Whether anything is sent to them at all, before what is matched. A
+        group only while its plan is a group's: once Team ends, nothing."""
         return (self.set_up and self.reachable
-                and not (self.paused or self.stopped or self.banned))
+                and not (self.paused or self.stopped or self.banned)
+                and (self.allows.group or not self.group))
 
     @property
     def takes_messages(self) -> bool:
@@ -354,3 +444,36 @@ class User:
     @property
     def allows(self) -> Allows:
         return allows(self.plan)
+
+    @property
+    def every_profile(self) -> list[tuple[int, Settings]]:
+        """Every profile, (id, settings): the one viewed alone for a record
+        made by hand with no list of them."""
+        return self.profiles or [(self.profile, self.settings)]
+
+    @property
+    def active_profiles(self) -> list[Settings]:
+        """The profiles their plan has them matched on: the oldest first."""
+        return [s for _, s in self.every_profile[:self.allows.profiles]]
+
+    def frozen(self, profile: int) -> bool:
+        """A profile kept past what the plan allows: shown, and not matched."""
+        ids = [i for i, _ in self.every_profile]
+        return profile in ids and ids.index(profile) >= self.allows.profiles
+
+    def view(self, profile: int) -> "User | None":
+        """This user with `settings` of another of their profiles; None when
+        they have no profile by that id (deleted since)."""
+        found = dict(self.every_profile).get(profile)
+        return None if found is None else replace(self, settings=found, profile=profile)
+
+    @property
+    def wanted(self) -> Settings:
+        """Every section and niche their matched profiles have, as one
+        Settings: what a card counts under in their own numbers."""
+        out = Settings()
+        for s in self.active_profiles:
+            out.sections = [k for k in facts.SECTIONS if k in out.sections or k in s.sections]
+            for niche, subs in s.niches.items():
+                out.niches.setdefault(niche, subs)
+        return out

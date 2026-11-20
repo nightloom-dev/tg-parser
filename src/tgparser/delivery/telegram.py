@@ -8,13 +8,15 @@ aiogram itself.
 Delivery goes to the direct chats of the users: whoever pressed /start and
 finished setting up (account.py, the user's side of the bot), is not paused,
 stopped, banned or unreachable, and whose settings the post matches
-(core/match.py). There are no group feeds: the product is a feed per person,
-not one a team reads together.
+(core/match.py) — and to the groups on a Team plan (groups.py), which are
+matched the same way and read the card together.
 
 «Отписал» is a button that writes: whoever wrote to the client says so on
 their own card, which alone changes, and /stats counts it, one per mark, under
 the order's feed — the number that says where the orders users actually went
-for came from. /me counts it in the user's own numbers.
+for came from. /me counts it in the user's own numbers. A group's card has
+«Беру» instead: whoever taps it first takes the order, the card says who to
+everyone in the group, and only they can let it go.
 
 «Блок» is the other, on an admin's own card only: an admin takes the order's
 author for a bot, and from then on nothing that author posts on that platform
@@ -47,6 +49,7 @@ from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramMigrateToChat,
     TelegramRetryAfter,
 )
 from aiogram.filters import Command, CommandObject
@@ -73,7 +76,7 @@ from aiogram.types import (
 
 from ..core import config, facts, llm, logs, match, niches, registry, store, users
 from ..core.config import cfg
-from . import account, outbox, texts
+from . import account, billing, groups, outbox, texts
 
 log = logging.getLogger(__name__)
 
@@ -146,6 +149,8 @@ PITCH = "pitch:"
 # And of «Блок»: `ban:<order id>:<1 to block its author, 0 to lift it>`, for
 # the same reason. The author is read off the order, never off the button.
 BAN = "ban:"
+# «Беру» on a group's card: `take:<order id>:1` takes it, `:0` lets it go.
+TAKE = "take:"
 # What either of them carries after its prefix.
 _INTENT_REF = re.compile(r"([0-9]{1,18}):([01])")
 
@@ -685,7 +690,8 @@ def _pages(lines: list[str]) -> list[str]:
 
 def _keyboard(
     order_id: int, payload: dict, links: list[str], *, marked: bool = False,
-    admin: bool = False, ban: dict | None = None,
+    admin: bool = False, ban: dict | None = None, group: bool = False,
+    holder: str | None = None,
 ) -> InlineKeyboardMarkup | None:
     """The post: what a card is opened for, as a button — a thumb finds a
     button where it misses a link inside a line of text. Beside it «Отписал»,
@@ -694,12 +700,21 @@ def _keyboard(
     author — the two marks get a row of their own under the post, since three
     buttons to a row would cut the labels short; so do two that would not fit.
 
+    A group's card has «Беру» in their place, or who took it (`holder`),
+    whose tap lets it go.
+
     The link is the copy anyone can open, when there is one (_open_link)."""
     row = []
     if opened := _open_link(links):
         row.append(InlineKeyboardButton(text=texts.POST_BUTTON, url=opened))
     rows = [row] if row else []
-    if order_id:
+    if order_id and group:
+        rows.append([InlineKeyboardButton(
+            text=texts.taken_button(holder) if holder else texts.TAKE_BUTTON,
+            callback_data=f"{TAKE}{order_id}:{0 if holder else 1}",
+            style=ButtonStyle.SUCCESS if holder else None,
+        )])
+    elif order_id:
         after = [InlineKeyboardButton(
             text=texts.PITCHED_BUTTON if marked else texts.PITCH_BUTTON,
             callback_data=f"{PITCH}{order_id}:{0 if marked else 1}",
@@ -1048,6 +1063,7 @@ def product_numbers(first_day: str, last_day: str, data: dict[str, dict[str, int
         "commands": store.command_stats(first_day, last_day),
         "delivery": store.delivery_stats(first_day, last_day),
         "undelivered": sum(counters.get("undelivered", 0) for counters in data.values()),
+        "groups": store.group_counts(first_day, last_day),
     }
 
 
@@ -1158,6 +1174,9 @@ def render_product(header: str, product: dict) -> list:
         RichTextBold(text="За период: "),
         f"карточка пришла {u['got_cards']} · сами заходили {u.get('used', 0)} · "
         f"отмечали «Отписал» {marked}"]))
+    if (g := product.get("groups")) and (g["total"] or g["waiting"]):
+        blocks.append(InputRichBlockParagraph(text=[
+            RichTextBold(text="Группы (Team): "), texts.groups_summary(g, "за период")]))
     moves = product.get("moves", {})
     blocks.append(InputRichBlockParagraph(text=[
         RichTextBold(text="Уходы и возвраты, раз: "),
@@ -1509,16 +1528,54 @@ def _plain(node: object) -> str:
 
 # --- delivery ----------------------------------------------------------------
 
-def _destinations(payload: dict) -> list[int]:
-    """The users a card goes to, by id — which is also their DM's chat id:
-    every user who gets cards at all (store.active_users: set up, and not
-    paused, stopped, banned or unreachable) whose settings the post matches
-    (core/match.py). The one place that decides who a card is for."""
+def _readers(payload: dict, came_from: list[str] | None = None) -> list[users.User]:
+    """The readers a card goes to: every user who gets cards at all
+    (store.active_users: set up, and not paused, stopped, banned or
+    unreachable), and every group on a group's plan the bot may write in
+    (store.active_groups), one of whose profiles the post matches
+    (core/match.py), for a post that came from `came_from` (where it did, by
+    default). The one place that decides who a card is for; how soon and how
+    many a day is their plan's (`_queue`)."""
     if not match.deliverable(payload):
         return []
-    came_from = _places_of(payload)
-    return [user.id for user in store.active_users()
-            if match.wants(user, payload, account.places_for(user, came_from))]
+    came_from = _places_of(payload) if came_from is None else came_from
+    read = _host_places()
+    return [reader for reader in [*store.active_users(), *store.active_groups()]
+            if match.wants(reader, payload, came_from, read)]
+
+
+def _destinations(payload: dict) -> list[int]:
+    """The readers a card goes to (`_readers`), by chat id — a user's DM, a
+    group's chat."""
+    return [user.id for user in _readers(payload)]
+
+
+def _host_places() -> list[str]:
+    """The places this host reads (account.places), which a profile that
+    keeps none of them is matched without."""
+    return account.places()
+
+
+def _queue(order_id: int, readers: list[users.User]) -> int:
+    """The card of `order_id` owed to `readers`, each as their plan has it:
+    at once, or after the plan's delay — and never past its cards a day. A
+    card over that is counted `capped` in the reader's numbers, and the first
+    of a day queues the line that says so, after the cards it follows. How
+    many cards were queued; the sender is woken by the caller."""
+    at, batch, queued = time.time(), f"order:{order_id}", 0
+    later: dict[int, list[int]] = {}
+    for reader in readers:
+        allows = reader.allows
+        if allows.daily is not None and not store.owed(order_id, reader.id) \
+                and store.cards_on(reader.id, at + allows.delay) >= allows.daily:
+            store.capped(reader.id, billing.message(texts.capped_notice(allows.daily)),
+                         at + allows.delay)
+            continue
+        later.setdefault(allows.delay, []).append(reader.id)
+    for delay, ids in later.items():
+        queued += store.outbox_add(ids, batch=batch, order_id=order_id,
+                                   not_before=at + delay if delay else 0)
+    return queued
 
 
 async def _send(
@@ -1604,9 +1661,16 @@ async def alert(text: str) -> None:
 def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = ()
           ) -> tuple[str, InlineKeyboardMarkup | None]:
     """The card of a stored order as `viewer` sees it: their own «Отписал»,
-    and on an admin's card what only admins see and «Блок». `notes`: lines
-    /last adds under the tags."""
+    and on an admin's card what only admins see and «Блок». A group's chat
+    (a negative id) sees «Беру», or who took the order, instead. `notes`:
+    lines /last adds under the tags."""
     payload, links = json.loads(row["payload"]), json.loads(row["links"])
+    if viewer < 0:
+        held = store.taken(viewer, order_id)
+        holder = held["name"] if held else None
+        text = render(payload, links, row["text"],
+                      notes=[*notes, *([texts.taken_line(holder)] if holder else [])])
+        return text, _keyboard(order_id, payload, links, group=True, holder=holder)
     admin = viewer in ADMINS
     ban = _ban(payload) if admin else None
     text = render(payload, links, row["text"], admin=admin, ban=ban, notes=notes)
@@ -1621,7 +1685,8 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
     turn comes, for its reader: their own «Отписал», an admin's «Блок», and
     every link the order has by then."""
     tier = payload.get("tier", "a")
-    people = _destinations(payload)
+    readers = _readers(payload)
+    people = [reader.id for reader in readers]
     if cfg.dry_run:
         row = store.get_order(order_id)
         text = render(payload, links, row["text"] if row else None)
@@ -1630,13 +1695,13 @@ async def deliver(order_id: int, payload: dict, links: list[str]) -> None:
         return
     # A card finished after a restart (pipeline._resume) may be owed or sent
     # to some of these already: outbox_add leaves those as they are.
-    queued = store.outbox_add(people, batch=f"order:{order_id}", order_id=order_id)
+    queued = _queue(order_id, readers)
     _poke()
     if queued:
         log.info("order %s (tier %s) queued for %d user(s)", order_id, tier, queued)
     elif people:
         log.info("order %s: every user it matches has it or is owed it", order_id)
-    elif not store.active_users():
+    elif not store.active_users() and not store.active_groups():
         # Everything upstream worked and the card went nowhere: with nobody
         # set up, silence looks exactly like "no orders today".
         log.warning("order %s (tier %s) reached no user — /start in private and set up",
@@ -1666,16 +1731,17 @@ async def reposted(order_id: int, source: str) -> None:
                              if isinstance(also, list) else []))
     if place in others or place not in came_from:
         return
-    people = [user.id for user in store.active_users()
-              if match.wants(user, payload, account.places_for(user, came_from))
-              and not match.wants(user, payload, account.places_for(user, others))]
+    read = _host_places()
+    readers = [user for user in _readers(payload, came_from)
+               if not match.wants(user, payload, others, read)]
+    people = [reader.id for reader in readers]
     if not people:
         return
     if cfg.dry_run:
         log.info("[dry-run] would send order %s to %d user(s) its repost from %s reaches",
                  order_id, len(people), source)
         return
-    queued = store.outbox_add(people, batch=f"order:{order_id}", order_id=order_id)
+    queued = _queue(order_id, readers)
     _poke()
     if queued:
         log.info("order %s: its repost from %s queued for %d user(s) who left out where it"
@@ -1700,15 +1766,59 @@ async def _post(chat_id: int, text: str, markup: InlineKeyboardMarkup | None) ->
     return msg.message_id
 
 
+async def _post_to(reader: users.User, text: str, markup: InlineKeyboardMarkup | None
+                   ) -> tuple[int, int]:
+    """_post to a reader: (the chat it went to, the message's id). A group's
+    chat answers for itself — a person's is the outbox's to judge: one made
+    a supergroup is moved to its new id and sent there; one the bot was
+    removed from or may not write in is marked so, its owner told, and what
+    was queued for it dropped (groups.flags)."""
+    chat_id = reader.id
+    if not reader.group:
+        return chat_id, await _post(chat_id, text, markup)
+    try:
+        return chat_id, await _post(chat_id, text, markup)
+    except TelegramMigrateToChat as exc:
+        new = exc.migrate_to_chat_id
+        groups.moved(chat_id, new)
+        # Sent to the new id as a group's again, so a refusal there is the
+        # group's to answer for too.
+        moved = store.reader(new)
+        if moved is not None and moved.group and moved.id == new:
+            return await _post_to(moved, text, markup)
+        return new, await _post(new, text, markup)
+    except TelegramForbiddenError:
+        groups.flags(chat_id, False, False)
+        raise outbox.Skip("the bot is no longer in the group") from None
+    except TelegramBadRequest as exc:
+        why = str(exc).lower()
+        if "chat not found" in why:
+            groups.flags(chat_id, False, False)
+        elif any(word in why for word in _MUTED):
+            groups.flags(chat_id, True, False)
+        else:
+            raise
+        raise outbox.Skip("the group cannot be written to") from None
+
+
+# What Telegram says when the bot is in a group and may not write there: no
+# right to send messages, or a forum whose general topic is closed.
+_MUTED = ("rights", "not enough", "chat_write_forbidden", "topic_closed")
+
+
 async def _send_row(row: sqlite3.Row) -> None:
     """Send one row of the outbox (outbox.Sender's `send`). A card is drawn
     now, for its reader, and written down as delivered — counted in their
     own numbers and taken off the queue — in one transaction."""
     chat_id = row["chat_id"]
+    if chat_id < 0:
+        # A group made a supergroup since the row was read moved it with
+        # itself: sent where it is owed now, not skipped as nobody's.
+        chat_id = store.outbox_chat(row["id"]) or chat_id
     if row["order_id"] is None:
         # Queued while they took it; stopped, banned or found to have blocked
         # the bot since — or, for the line over the first cards, paused.
-        reader = store.user(chat_id)
+        reader = store.reader(chat_id)
         if reader is None or not (reader.gets_cards if row["batch"].startswith("sample:")
                                   else reader.takes_messages):
             raise outbox.Skip("no longer takes it")
@@ -1720,15 +1830,16 @@ async def _send_row(row: sqlite3.Row) -> None:
             log.info("[dry-run] would send %s to %s:\n%s\n", row["batch"], chat_id, body.get("text"))
             return
         buttons = body.get("markup")
-        await _post(chat_id, str(body.get("text") or ""),
-                    InlineKeyboardMarkup.model_validate(buttons) if buttons else None)
+        await _post_to(reader, str(body.get("text") or ""),
+                       InlineKeyboardMarkup.model_validate(buttons) if buttons else None)
         return
     order_id = row["order_id"]
     order = store.get_order(order_id)
     if order is None:
         raise outbox.Skip("the order is gone")
-    # Queued while they got cards; paused, stopped or banned since.
-    reader = store.user(chat_id)
+    # Queued while they got cards; paused, stopped or banned since — or, a
+    # group, its Team ended or the bot removed from it.
+    reader = store.reader(chat_id)
     if reader is None or not reader.gets_cards:
         raise outbox.Skip("no longer gets cards")
     if store.delivered(order_id, chat_id):
@@ -1738,16 +1849,18 @@ async def _send_row(row: sqlite3.Row) -> None:
     # Queued under the settings they had then; narrowed since — a niche or a
     # section dropped, the budget raised, a country or a place left out — it
     # is no longer theirs, however long it waited.
-    if not match.wants(reader, payload, account.places_for(reader, _places_of(payload))):
+    if not match.wants(reader, payload, _places_of(payload), _host_places()):
         raise outbox.Skip("no longer matches their settings")
     text, markup = _card(order_id, order, chat_id)
     if cfg.dry_run:
         log.info("[dry-run] would send order %s to %s:\n%s\n", order_id, chat_id, text)
         return
-    message_id = await _post(chat_id, text, markup)
+    chat_id, message_id = await _post_to(reader, text, markup)
+    # A plan that holds cards back on purpose is no slowness of the feed's.
     store.record_delivery(order_id, chat_id, 0, message_id,
-                          match.counted(reader.settings, payload, "cards", _place(payload)),
-                          outbox_id=row["id"], also=_lag(row, payload))
+                          match.counted(reader.wanted, payload, "cards", _place(payload)),
+                          outbox_id=row["id"],
+                          also=[] if reader.allows.delay else _lag(row, payload))
 
 
 def _lag(row: sqlite3.Row, payload: dict) -> list[str]:
@@ -1865,8 +1978,7 @@ async def _sample(user: users.User) -> None:
         payload = json.loads(row["payload"])
         if not match.deliverable(payload):
             continue
-        reason = match.why_not(user.settings, payload, user.allows,
-                               account.places_for(user, _places_of(payload)))
+        reason = match.why_not_user(user, payload, _places_of(payload), _host_places())
         if reason in match.FILTERS:
             hidden += 1
         elif reason is None and not store.owed(row["id"], user.id):
@@ -1891,6 +2003,9 @@ async def _sample(user: users.User) -> None:
 
 account.after_setup = _sample
 account.support_team = support_team
+billing.alert = alert
+billing.poke = _poke
+groups.poke = _poke
 account.places_of = _places_of
 account.places = lambda: _places(source_reads())
 
@@ -1935,6 +2050,10 @@ async def _redraw(order_id: int, chat_id: int, message_id: int, viewer: int) -> 
         except (TelegramBadRequest, TelegramForbiddenError):
             log.debug("edit skipped for order %s in %s", order_id, chat_id)
         break
+    else:
+        # Throttled twice: the copy shows what it showed, and the next tap
+        # draws it right.
+        log.warning("order %s in %s: not redrawn, Telegram kept throttling", order_id, chat_id)
 
 
 # --- daily recap -------------------------------------------------------------
@@ -2007,6 +2126,11 @@ async def cb_pitch(q: CallbackQuery) -> None:
     because a thumb slips; it carries what it offers, so a tap on a copy drawn
     before the last change changes nothing and redraws that copy.
     """
+    if q.message and q.message.chat.id < 0 and store.group_at(q.message.chat.id) is not None:
+        # A group's card has «Беру», never «Отписал»: a mark drawn on it would
+        # turn the card everyone reads into one person's.
+        await q.answer(texts.STALE, show_alert=True)
+        return
     ref = _INTENT_REF.fullmatch(q.data.removeprefix(PITCH))
     row = store.get_order(int(ref[1])) if ref else None
     if row is None:
@@ -2015,7 +2139,7 @@ async def cb_pitch(q: CallbackQuery) -> None:
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user.id
     reader = store.user(who)
     payload = json.loads(row["payload"])
-    kinds = match.counted(reader.settings if reader else users.Settings(), payload, "pitched",
+    kinds = match.counted(reader.wanted if reader else users.Settings(), payload, "pitched",
                           _place(payload))
     changed = store.mark(order_id, who, wanted, kinds)
     if changed:
@@ -2030,6 +2154,51 @@ async def cb_pitch(q: CallbackQuery) -> None:
             # The mark and its count are stored: a card left as it was is the
             # whole cost, and the next tap or /last draws it right.
             log.exception("order %s: the tapped card could not be redrawn", order_id)
+
+
+@dp.callback_query(F.data.startswith(TAKE))
+async def cb_take(q: CallbackQuery) -> None:
+    """«Беру» on a group's card: whoever taps it first takes the order.
+
+    One row per card and group (store.take), so of two taps at once the
+    first wins and the second is told who has it. The card, which everyone
+    in the group sees, then says who took it, and its button lets it go —
+    for the one who took it alone. It carries what it offers, as «Отписал»
+    does: a tap on a copy drawn before the last change redraws it.
+    """
+    ref = _INTENT_REF.fullmatch((q.data or "").removeprefix(TAKE))
+    chat = q.message.chat.id if q.message else 0
+    if chat >= 0 or store.group_at(chat) is None:
+        # A group's button in a DM, or in a chat that has no feed.
+        await q.answer(texts.TAKE_DM if chat > 0 else texts.STALE, show_alert=True)
+        return
+    if ref is None or store.get_order(int(ref[1])) is None:
+        await q.answer(texts.order_gone(ORDER_DAYS, texts.TAKE_GONE), show_alert=True)
+        return
+    order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user
+    # The card tapped is this order's own in this group: a button that names
+    # another order would redraw the message as that one.
+    if not any(d["chat_id"] == chat and d["message_id"] == q.message.message_id
+               for d in store.list_deliveries(order_id)):
+        await q.answer(texts.STALE, show_alert=True)
+        return
+    changed, holder = store.take(chat, order_id, who.id,
+                                 who.full_name or who.username or str(who.id), wanted)
+    if changed:
+        answer = texts.TAKE_ON if wanted else texts.TAKE_OFF
+    elif holder is None:
+        answer = texts.TAKE_FREE
+    elif holder["user_id"] == who.id:
+        answer = texts.TAKE_MINE
+    else:
+        answer = texts.take_held(holder["name"])
+    await _answer(q, answer, alert=holder is not None and holder["user_id"] != who.id)
+    try:
+        await _redraw(order_id, chat, q.message.message_id, chat)
+    except Exception:
+        # Who took it is stored: a card left as it was is the whole cost,
+        # and the next tap draws it right.
+        log.exception("order %s: the tapped group card could not be redrawn", order_id)
 
 
 async def _redraw_admins(order_id: int) -> None:
@@ -2132,7 +2301,7 @@ async def cb_stale(q: CallbackQuery) -> None:
 # spoken to, so it stays quiet there.
 _leftovers.message.register(account.unknown, F.chat.type == ChatType.PRIVATE)
 
-dp.include_routers(account.router, _leftovers)
+dp.include_routers(billing.router, groups.router, account.router, _leftovers)
 
 # The users' commands: the settings and the feed (account.py), and /help.
 PUBLIC_COMMANDS = texts.COMMANDS
@@ -2155,7 +2324,7 @@ ADMIN_COMMANDS = (
     ("user", "id | @username — настройки, план и карточки пользователя"),
     ("ban", "id | @username — закрыть пользователю доступ к боту"),
     ("unban", "id | @username — вернуть доступ"),
-    ("plan", "id | @username [план] — план пользователя; пока есть только free"),
+    ("plan", "id | @username | -chat id [план [дней]] — тариф: free, plus, pro; группе — team"),
     ("broadcast", "текст — рассылка всем пользователям, сначала предпросмотр"),
 )
 
@@ -2203,11 +2372,10 @@ async def _publish_commands() -> None:
     """
     public = [BotCommand(command=n, description=d) for n, d in PUBLIC_COMMANDS]
     everything = public + [BotCommand(command=n, description=d) for n, d in ADMIN_COMMANDS]
-    name, about = texts.GROUP_COMMAND
     try:
         await bot.set_my_commands(public, scope=BotCommandScopeAllPrivateChats())
         await bot.set_my_commands(
-            [BotCommand(command=name, description=about)],
+            [BotCommand(command=n, description=d) for n, d in texts.GROUP_COMMANDS],
             scope=BotCommandScopeAllGroupChats(),
         )
     except TelegramAPIError:
@@ -2220,6 +2388,35 @@ async def _publish_commands() -> None:
             # An admin who has never written to the bot has no chat to scope to.
             # One of them must not cost the others their menu.
             log.warning("no command menu for admin %s", user_id)
+
+
+# Seconds between two tries at the bot's own name, while Telegram cannot say.
+NAME_AGAIN = 30.0
+# The task asking it, held so it is not collected mid-wait.
+_naming: set[asyncio.Task] = set()
+
+
+async def _ask_name() -> None:
+    """Ask until Telegram answers: without the name a paid group has no link
+    to add the bot by, and the screens leave the button out."""
+    while True:
+        try:
+            account.bot_name = (await bot.get_me()).username or ""
+            return
+        except TelegramAPIError as exc:
+            log.warning("the bot's username is not known yet, no link adds it to a group: %s",
+                        exc)
+            await asyncio.sleep(NAME_AGAIN)
+
+
+@dp.startup()
+async def _learn_name() -> None:
+    """The bot's @username, which the links that add it to a group and open
+    a group's settings in the DM are made of (account.bot_name) — asked in
+    the background, so a slow answer holds nothing else up."""
+    task = asyncio.create_task(_ask_name())
+    _naming.add(task)
+    task.add_done_callback(_naming.discard)
 
 
 @dp.startup()
@@ -3186,18 +3383,21 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
 # --- the owner's view: the users, a ban, a plan, a broadcast -------------------
 
 def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, Counter]]:
-    """How many of `people` chose each section, and each niche; and how they
-    set each filter — the budget and «без бюджета» of those with orders on,
+    """How many of `people` chose each section, and each niche, a user once;
+    and how their profiles set each filter — the budget and «без бюджета» of those with orders on,
     the salary, «без зарплаты» and the formats left out of those with
     vacancies on, the countries and the places left out of everyone."""
     sections: Counter = Counter()
     chosen: Counter = Counter()
     filters = {key: Counter()
                for key in ("budget", "salary", "formats", "markets", "places", "hide")}
+    people = list(people)
     for user in people:
-        s = user.settings
-        sections.update(s.sections)
-        chosen.update(n.key for n in s.chosen())
+        # Once a user, whatever number of their profiles chose it.
+        wanted = user.wanted
+        sections.update(wanted.sections)
+        chosen.update(n.key for n in wanted.chosen())
+    for user, s in ((u, s) for u in people for s in u.active_profiles):
         if not user.allows.filters:
             continue
         if "order" in s.sections:
@@ -3240,7 +3440,8 @@ async def cmd_users(m: Message, command: CommandObject | None = None) -> None:
     sections, chosen, filters = _spread(store.active_users())
     await m.answer(texts.users_html(
         store.user_counts(week, today), store.user_counts(today, today),
-        sections, chosen, store.latest_users(texts.LATEST_USERS), filters))
+        sections, chosen, store.latest_users(texts.LATEST_USERS), filters,
+        store.group_counts(week, today)))
 
 
 async def _named(m: Message, command: CommandObject, name: str) -> users.User | None:
@@ -3266,7 +3467,8 @@ async def cmd_user(m: Message, command: CommandObject) -> None:
         return
     spans, kept = account.own_numbers(user)
     await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS,
-                                   places=account.places_apply()))
+                                   places=account.places_apply(),
+                                   groups=store.groups_of(user.id)))
 
 
 @dp.message(Command(re.compile(r"user_(\d+)")))
@@ -3319,9 +3521,11 @@ async def cmd_unban(m: Message, command: CommandObject) -> None:
 
 @dp.message(Command("plan"))
 async def cmd_plan(m: Message, command: CommandObject) -> None:
-    """A user's plan, shown or set — the groundwork of a paid one. Only a
-    plan users.plans() names is set, and what it allows is users.allows'
-    alone: nothing here reads the name."""
+    """A user's plan, shown or set — the groundwork of a paid one — or a
+    group's, by its chat id. Only a plan users.plans() names is set, and what
+    it allows is users.allows' alone: nothing here reads the name. A group's
+    plan goes to a group only, and a person's to a person; the default plan
+    to either, which ends a plan."""
     if not await _admin_only(m):
         return
     words = (command.args or "").split()
@@ -3331,17 +3535,39 @@ async def cmd_plan(m: Message, command: CommandObject) -> None:
     if len(words) > 1 and words[1].lower() not in users.plans():
         await m.answer(texts.plan_unknown(words[1]))
         return
-    if (user := store.find_user(words[0])) is None:
+    if words[0].startswith("-"):
+        ref = words[0][1:]
+        user = store.group_at(-int(ref)) if ref.isascii() and ref.isdigit() and len(ref) <= 18 \
+            else None
+        if user is None:
+            await m.answer(texts.group_not_found(words[0]))
+            return
+    elif (user := store.find_user(words[0])) is None:
         await m.answer(texts.user_not_found(words[0]))
         return
     if len(words) == 1:
         await m.answer(texts.plan_shown(user))
         return
     plan = words[1].lower()
-    changed = store.set_plan(user.id, plan)
+    days = words[2] if len(words) > 2 else ""
+    if days and not (days.isdigit() and 1 <= int(days) <= 3650) or len(words) > 3:
+        await m.answer(texts.PLAN_DAYS)
+        return
+    if users.ends(plan) and users.allows(plan).group != bool(user.group):
+        await m.answer(texts.plan_wrong_kind(user))
+        return
+    # The default plan has no end; any other ends in `days`, or never.
+    until = store.now() + int(days) * users.DAY if days and users.ends(plan) else None
+    if user.group:
+        changed = store.set_group_plan(user.group, plan, until)
+        after = store.group(user.group)
+    else:
+        changed = store.set_plan(user.id, plan, until)
+        after = store.user(user.id)
     if changed:
-        log.info("user %s: plan %s -> %s, by %s", user.id, user.plan, plan, m.from_user.id)
-    await m.answer(texts.plan_set(user, plan, changed))
+        log.info("%s %s: plan %s -> %s until %s, by %s", "group" if user.group else "user",
+                 user.group or user.id, user.plan, plan, until, m.from_user.id)
+    await m.answer(texts.plan_set(after or user, changed))
 
 
 # Callback data of the broadcast preview's buttons: `bc:<broadcast id>:<1 to

@@ -221,6 +221,12 @@ class Config:
     # the week before. 0 keeps no journal at all.
     journal_days = int(os.environ.get("JOURNAL_DAYS", "14"))
 
+    # --- payments (delivery/billing.py) ---
+    # Heleket's merchant id and payment API key. Either empty: payments are a
+    # stub — users are told they come soon, admins get a test invoice.
+    heleket_merchant = os.environ.get("HELEKET_MERCHANT", "").strip()
+    heleket_key = os.environ.get("HELEKET_KEY", "").strip()
+
     # --- daily recap, to the admins ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")

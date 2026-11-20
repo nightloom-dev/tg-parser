@@ -5,8 +5,12 @@ alert, recap and broadcast goes out through it, and the owner's commands —
 `/users`, `/user`, `/ban`, `/unban`, `/plan`, `/broadcast` — are at its end. `account.py` is the users' side of it —
 `/start` and the setup, `/settings`, `/me`, `/pause`, `/resume`, `/stop`, the gate
 that turns a banned user away, the old subscribers' invitation — on a router
-`telegram.py` includes, and imports nothing of `telegram.py`; `texts.py` is
-every word a user reads; `outbox.py` sends whatever is owed to users out of
+`telegram.py` includes, and imports nothing of `telegram.py`; `billing.py` is
+`/tariff`'s buttons, the invoice and the loop that settles payments and ends
+plans ([billing.md](../../../docs/billing.md)), on a router of its own;
+`groups.py` is a Team group's chat — bound by a payment's link, the bot
+removed, muted or moved there, `/settings` in a group — on a router of its
+own; `texts.py` is every word a user reads; `outbox.py` sends whatever is owed to users out of
 the `outbox` table, at Telegram's pace (`SEND_RATE`). The core reaches the bot only through the hooks in
 `core/notify.py` (`deliver`, `alert`), which `__main__._wire`
 fills in; nothing in `core/` imports this package. Commands,
@@ -35,8 +39,11 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   in bot.md, with who may use it.
 - **Cards go to the users who get cards** (`store.active_users`: set up, not
   paused, stopped, banned or unreachable) and whose settings the post matches
-  (`core/match.py`), decided in `_destinations` and nowhere else; there are
-  no group feeds.
+  (`core/match.py`), and to the Team groups the bot may write in
+  (`store.active_groups`), matched the same way — decided in `_readers` and
+  nowhere else; how soon and how many a day is the plan's, in `_queue`. A
+  reader is a person or a group (`store.reader`, by the chat id's sign);
+  nothing past `_card` and `_post_to` asks which.
 - **Nothing is sent to many users but through the outbox.** `deliver` queues
   (`store.outbox_add`, then `_poke`); `outbox.Sender` sends, drawing a card
   for its reader when its turn comes (`_send_row`). Anything else for many
@@ -48,7 +55,7 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   restart. **Alerts, the recap and a broadcast's report go to the admins
   only,** and a failed alert is logged rather than raised. A user who
   blocked the bot is marked unreachable and counted, never alerted.
-- **A settings button carries what it offers too** (`u:<w|e>:<verb>:<args>`),
+- **A settings button carries what it offers too** (`u:<w|e|g<group>>:<verb>:<args>`),
   under 64 bytes, and nothing about a walk lives in memory: every screen is
   drawn from the store, so a tap after a restart works. Every tap is answered.
   A new handler for buttons goes before `_leftovers`, the catch-all router.
@@ -59,10 +66,11 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   the settings screens still answer.
 - **A card is its reader's:** `render` draws it in one place, `_card` for one
   viewer — their own «Отписал» (`store.marks`), and on an admin's card «Блок»
-  and what only admins see. A tap redraws the tapped copy, and a block the
+  and what only admins see; a group's chat sees «Беру» and who took it
+  (`store.taken`) instead. A tap redraws the tapped copy, and a block the
   admins' copies; nothing edits every copy of a card, and a repost edits none.
 - **A card button carries what it offers** (`pitch:<id>:1` or `:0`,
-  `ban:<id>:1` or `:0`), not a toggle, so a tap on a stale copy only brings
+  `ban:<id>:1` or `:0`, `take:<id>:1` or `:0`), not a toggle, so a tap on a stale copy only brings
   that copy up to date.
 - **Nothing secret in a message:** `/status` says whether a secret is set,
   never its value.

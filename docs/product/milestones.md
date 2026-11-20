@@ -279,3 +279,70 @@ One review of the whole branch, against this file:
 
 Then the fixes, the full self-check, a `DRY_RUN` replay of the captured posts,
 and a draft pull request with a report for the owner.
+
+---
+
+## M6 — Plans and paying for them
+
+The owner set them on 2026-11-20; how it works is in
+[billing.md](../billing.md), and what was decided along the way in
+[decisions.md](decisions.md#plans-and-paying-for-them).
+
+- Free (one profile, three cards a day, two hours late), Plus (one profile,
+  everything at once, $10 / $25 / $100 for 1 / 3 / 12 months) and Pro (up to
+  five profiles, $20 / $50 / $200). A new user gets Plus for five days from
+  the first «Готово».
+- A profile is a section, a niche and the filters; a user is matched on as
+  many as the plan allows, the oldest first.
+- `/tariff` pays through Heleket; without its keys, a stub that admins can
+  pay with a test button. A plan ends back on Free, with a reminder the day
+  before.
+- `/plan <user> <plan> [days]` gives a plan by hand.
+
+**Acceptance**
+
+- [x] A payment extends the plan once, however often its status is read.
+- [x] Free's cards wait two hours and stop at three a day; a payment sends
+      the held ones at once.
+- [x] A profile past the plan's number is kept and gets nothing.
+- [ ] A real Heleket invoice paid end to end — waits for the keys.
+
+## M7 — Team: a feed into a group
+
+The owner set it on 2026-11-20; how it works is in
+[billing.md](../billing.md#team-a-groups-plan) and
+[bot.md](../bot.md#team-a-feed-into-a-group), and what was decided along the
+way in [decisions.md](decisions.md#team-a-feed-into-a-group).
+
+- Team: up to five profiles, every card at once and with no limit, into a
+  Telegram group; $49 / $129 / $490 for 1 / 3 / 12 months, per group, paid
+  by the group's owner; no trial. The owner's own plan is apart.
+- Bought in `/tariff` → «Team для группы»; the payment gives a one-time
+  `t.me/<bot>?startgroup=<token>` link that binds the group it adds the bot
+  to. Added without one, the bot says how in the group.
+- The group's feed is set up in the owner's DM («Мои группы»), by the owner
+  and the group's admins; `/settings` in the group says who and where.
+- A group's card has «Беру»: the first tap takes it, the card shows who to
+  everyone, and only who took it lets it go.
+- The bot removed from a group, or its right to write taken, stops the feed
+  and tells the owner; a group made a supergroup moves to its new id.
+- `/users` and `/stats` have a line for the groups, `/user` the owner's
+  groups, `/plan <chat id> team [days]` gives one by hand.
+
+**Acceptance**
+
+- [x] A group is bound by its link, once; added without one, it is told how.
+- [x] The bot removed from a group sends nothing more there, and the owner
+      is told; let back, the feed goes again.
+- [x] A group made a supergroup keeps its feed, its queue, its cards and its
+      «Беру» under the new id.
+- [x] Of two «Беру» at once, one wins; let go, another can take it.
+- [x] Team paid once under the stub by an admin; its end stops the group's
+      feed and tells the owner and the group.
+- [x] A group's chat is sent no faster than one message in three seconds.
+- [x] A group's profile and its owner's are apart; another's group's button
+      is answered «уже нет».
+- [ ] Bound in a real group, with a real «Беру» tapped by two people —
+      waits for a deploy.
+- [ ] Forum topics — postponed.
+
