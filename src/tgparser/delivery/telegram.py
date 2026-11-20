@@ -209,11 +209,20 @@ def is_admin(m: Message) -> bool:
 
 async def _admin_only(m: Message) -> bool:
     """Say no out loud. A bare `return` made the command look non-existent, and
-    a new operator has no way to tell "not for you" from "typo"."""
-    if is_admin(m):
-        return True
-    await m.answer("Эта команда только для админов. /help - что доступно всем.")
-    return False
+    a new operator has no way to tell "not for you" from "typo".
+
+    An admin's command is answered in the admin's DM alone. An admin is often
+    in a customer's Team group, for support, and an answer goes to the chat
+    the command was typed in: /users or /user there would show the whole
+    group other users' names, plans and numbers, /last the admins' cards. So
+    in a group nothing is shown and nothing done, only where it works."""
+    if not is_admin(m):
+        await m.answer("Эта команда только для админов. /help - что доступно всем.")
+        return False
+    if m.chat.type != ChatType.PRIVATE:
+        await m.answer("Команды админов работают только в личке со мной.")
+        return False
+    return True
 
 
 # --- rendering ---------------------------------------------------------------

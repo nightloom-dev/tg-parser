@@ -759,6 +759,30 @@ def test_every_owner_command_is_for_admins_only():
     assert all(name not in names for name, _ in bot.PUBLIC_COMMANDS)
 
 
+def test_an_admin_command_in_a_group_prints_nothing_there():
+    """An admin is often in a customer's Team group, for support: a /users or
+    /user typed there by habit must not show the group anyone's name, plan or
+    numbers, nor /last the admins' cards. Every admin command answers in the
+    admin's DM alone; in a group, only that it works there."""
+    with alone():
+        _fixture()
+        typed = [f"/{name}" for name, _ in bot.ADMIN_COMMANDS] + [
+            "/users топ", "/user 9102", "/user @boris", "/user_9102", "/plan 9102 pro 30",
+            "/ban 9102", "/last 5", "/broadcast Привет"]
+        for kind in ("group", "supergroup"):
+            group = Phone(ADMIN, chat_type=kind)
+            for command in typed:
+                (answer,) = group.send(command)
+                assert "в личке" in answer, (kind, command, answer)
+                assert not any(word in answer for word in ("Борис", "boris", "9102", "free")), \
+                    (kind, command, answer)
+        boris = store.user(9102)
+        assert not boris.banned and boris.plan == "free", "nothing done from the group either"
+        assert not store.conn().execute("SELECT 1 FROM broadcasts").fetchone()
+        (answer,) = Phone(ADMIN).send("/user 9102")
+        assert "Борис" in answer, "the same command in the DM answers as before"
+
+
 # --- /broadcast -------------------------------------------------------------------
 
 def _readers(first: int, n: int, set_up_too: int) -> list[int]:

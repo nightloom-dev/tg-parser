@@ -46,7 +46,8 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   go out as escaped, paged plain text. A new rich message uses it too, and its
   numbers have to survive the fallback.
 - **Admin or anyone.** An admin command opens with `_admin_only(m)`, which
-  tells a non-admin so instead of staying silent; admins are `ADMIN_IDS`. The
+  tells a non-admin so instead of staying silent, and answers an admin only
+  in their DM, never in a group; admins are `ADMIN_IDS`. The
   menu and `/help` are built from `PUBLIC_COMMANDS` and `ADMIN_COMMANDS`, and
   admin commands are published only to each admin's own chat, never to a
   group. A new command goes into one of the two and into the Commands table
