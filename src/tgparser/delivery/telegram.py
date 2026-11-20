@@ -245,6 +245,7 @@ REJECT_LABELS = {
     "ours": "наш собственный пост",
     "no_topic": "письмо без id темы",
     "unpaid": "вопрос без упоминания оплаты",
+    "unsigned": "письмо форума без подписи форума",
     "li_unsigned": "LinkedIn без подписи DKIM",
     "li_template": "незнакомое письмо LinkedIn",
     "li_empty": "алерт LinkedIn без вакансий",

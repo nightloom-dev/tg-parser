@@ -9,8 +9,10 @@ Read-only twice over: the folder is opened with EXAMINE and every fetch uses
 BODY.PEEK, so no letter can be flagged, moved or deleted even by accident. The
 inbox is still read from a phone while the bot is young.
 
-What the headers can settle is settled here, for free: which forum, whether it
-is the first post of a topic, a contractor's [For Hire] tag, our own account.
+What the headers can settle is settled here, for free: that the forum itself
+signed the letter (auth.py: every other header is its sender's to write), which
+forum, whether it is the first post of a topic, a contractor's [For Hire] tag,
+our own account.
 Everything else is the models' question, exactly as for a Telegram chat — a
 first post becomes a Post and goes through the same two stages and the same
 dedup. It used to be the other way round, a word list and
@@ -53,7 +55,7 @@ from urllib.parse import urlsplit
 from ...core import notify, pipeline, registry, store
 from ...core.models import Post
 from ...core.registry import Sink
-from . import linkedin
+from . import auth, linkedin
 from . import store as mail_store
 
 log = logging.getLogger(__name__)
@@ -121,6 +123,13 @@ class Forum(NamedTuple):
     # Whose accounts post there. One sign-up covers every section of a forum,
     # so a handle is "<site>/<name>", and «Блок» on one section holds in all.
     site: str
+    # Whose DKIM signature vouches for the forum's mail (auth.signed_by): its
+    # own domain, or one under it. Every other header is the sender's to
+    # write, List-Id included. Never a mail provider's domain, whose signature
+    # anyone with an account there gets too. A letter it does not cover is
+    # `unsigned`, counted and journalled: check it against a real letter's
+    # Authentication-Results (scripts/mailprobe.py 5 --all) when that changes.
+    signer: str
     # Post.about: where it was posted, and so what a post there usually is,
     # the way a hiring thread's title goes with an HN comment.
     about: str
@@ -154,6 +163,7 @@ FORUMS = (
         subject=N8N_SUBJECT,
         base="https://community.n8n.io",
         site="n8n",
+        signer="n8n.io",
         about="A new topic in the Jobs category of the n8n Community forum,"
               " where people hire for n8n work and offer it.",
     ),
@@ -165,6 +175,7 @@ FORUMS = (
         subject=MAKE_SUBJECT,
         base="https://community.make.com",
         site="make",
+        signer="make.com",
         about="A new topic in the Hire a Pro / Hire Help category of the Make"
               " Community forum, where people hire for Make work and offer it.",
     ),
@@ -176,6 +187,7 @@ FORUMS = (
         subject=N8N_SUBJECT,
         base="https://community.n8n.io",
         site="n8n",
+        signer="n8n.io",
         about="A new topic in the Questions category of the n8n Community forum,"
               " where people ask how to do things in n8n and mostly want free advice."
               " A word in it looked like money; it is an order only if the author"
@@ -190,6 +202,7 @@ FORUMS = (
         subject=N8N_SUBJECT,
         base="https://community.n8n.io",
         site="n8n",
+        signer="n8n.io",
         about="A new topic in the Help me Build my Workflow category of the n8n"
               " Community forum, where people ask for help with a workflow and"
               " mostly want free advice. A word in it looked like money; it is an"
@@ -351,11 +364,20 @@ def paid_text(subject: str, msg: EmailMessage) -> str:
 
 
 def link_of(msg: EmailMessage, forum: Forum, topic_id: str) -> str:
-    """The topic's own page. List-Archive carries it; /t/<id> is what Discourse
-    itself redirects from, so it works when the header is missing. The board
-    itself when neither is there: an order card always has a source to open."""
+    """The topic's own page. List-Archive carries it, but only a link on the
+    forum's own site is taken from there: the header is the sender's to write,
+    and the link is the card's main button. /t/<id> is what Discourse itself
+    redirects from, so it works when the header is missing or points
+    elsewhere. The board itself when neither is there: an order card always
+    has a source to open."""
     if m := _URL.search(_get(msg, "List-Archive")):
-        return m.group(0)
+        try:
+            if urlsplit(m.group(0)).netloc.lower() == urlsplit(forum.base).netloc:
+                return m.group(0)
+        except ValueError:
+            pass
+        log.warning("%s: List-Archive is not on %s, the link is built instead",
+                    forum.title, forum.base)
     return f"{forum.base}/t/{topic_id}" if topic_id.isdigit() else forum.base
 
 
@@ -376,6 +398,7 @@ VERDICT_LABELS = {
     "ours": "наш собственный пост",
     "no_topic": "письмо без id темы",
     "unpaid": "вопрос без упоминания оплаты",
+    "unsigned": "письмо форума без подписи форума, не принято",
     "li_unsigned": "LinkedIn без подписи DKIM, не принято",
     "li_template": "незнакомое письмо LinkedIn без вакансий",
     "li_empty": "алерт LinkedIn без вакансий: формат поменялся?",
@@ -393,7 +416,9 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     A LinkedIn alert first, by its From — cheap, and its verdicts are
     linkedin.parse's, or `li_off` when reading them is switched off. Then the
     forums, whose verdicts are, in the order they are decided: `foreign` (not
-    one of the watched lists), `not_a_post` (a digest or forum admin mail),
+    one of the watched lists), `unsigned` (the forum's DKIM signature is not
+    on it, so none of its headers is believed), `not_a_post` (a digest or
+    forum admin mail),
     `reply` (a post inside an existing topic), `self_promo` (a contractor
     advertising), `ours` (our own account), `unpaid` (a question board's topic
     that never mentions pay), `no_topic` (nothing to deduplicate on) and `ok`,
@@ -420,6 +445,13 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     forum = forum_of(msg)
     if forum is None:
         return "foreign", None, []
+    if not auth.signed_by(msg, forum.signer):
+        # Before anything is read off it: what it says it is, its topic id and
+        # its link are all its sender's words. Queued, it would put a link of
+        # theirs on every matching card, and claim a topic id that the real
+        # topic would then be a repeat of, for good.
+        log.warning("letter for %s without the forum's signature, not read", forum.title)
+        return "unsigned", forum, []
     if reason := first_post(msg):
         return reason, forum, []
 
@@ -746,8 +778,11 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
 # a freelancer, or for someone after free advice, can be found. Replies, digests and
 # our own posts are what the headers settle beyond doubt. A LinkedIn letter
 # that was not read — unsigned, an unknown kind, or no jobs where there should
-# be some — is the same: the one to find by eye when the format changes.
-JOURNALLED = frozenset({"self_promo", "unpaid", "no_topic", "li_unsigned", "li_template", "li_empty"})
+# be some — is the same: the one to find by eye when the format changes. So is
+# a forum letter without the forum's signature: forged, or the forum signing
+# differently, and only the second is worth a look.
+JOURNALLED = frozenset({"self_promo", "unpaid", "no_topic", "unsigned",
+                        "li_unsigned", "li_template", "li_empty"})
 # mail_state keys: when the last LinkedIn letter was read, and when reading
 # them was switched on — the silence is counted from the later of the two.
 LI_LAST, LI_SINCE = "li_last", "li_since"

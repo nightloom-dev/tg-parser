@@ -28,6 +28,7 @@ A letter goes to the models when all of this holds:
 
 | Check | Why |
 |---|---|
+| the top `Authentication-Results` is Gmail's and has `dkim=pass` for the forum's own domain (`n8n.io`, `make.com`, or one under it) | every other header is the sender's to write, `List-ID` and the forum's own included: without it anyone who can mail the box puts a link of their choosing on every matching card, and pre-claims a real topic's id for good. Read as the LinkedIn check is (`sources/mail/auth.py`). A letter without it is `unsigned`: nothing claimed, counted and journalled, a `WARNING` in the log. The domain is pinned per `Forum` (`signer`): confirm it against a real letter's header with `mailprobe.py 5 --all`, since a forum that starts signing as someone else turns every topic into `unsigned` |
 | `X-Discourse-Post-Id` present, no `In-Reply-To` | the first post of a topic; replies carry the reference, digests carry no post id |
 | `List-ID` names a watched section | `jobs.community.n8n.io`, `hire-help.hire-a-pro.community.make.com`, `questions.community.n8n.io` or `help-me-build-my-workflow.community.n8n.io`, with `X-Discourse-Category` as the fallback when the forum's host is in `Message-Id` or `List-Archive` |
 | subject is not an advert | `[for hire]`, `[offer]`, `for hire`, `hire me` — contractors selling themselves, not clients buying |
@@ -42,8 +43,9 @@ and a forum changing its subject format must not quietly cost us orders. A
 subject that does not match is logged and read anyway.
 
 What passes is a `Post` like any other: the title, a blank line, the whole post
-with the forum's signature block cut off; the topic link from `List-Archive`;
-the forum handle as the author; the letter's `Date` as when it was posted; and
+with the forum's signature block cut off; the topic link from `List-Archive`
+when it is on the forum's own site, and `<forum>/t/<topic id>` otherwise, since
+it is the card's main button; the forum handle as the author; the letter's `Date` as when it was posted; and
 an `about` line naming the board, the way an HN comment carries its thread's
 title. It is shown to stage 2 as where the post was made and kept out of the
 `evidence` check: every post from the board carries the same words
@@ -67,7 +69,7 @@ Every section is a feed like any other (`📬` in `/list`, ids `mail:n8n`,
 `letters`, every letter from that section, then `seen`, the new topics that
 reached the models, and on from there. The gap between the first two is what the
 headers stopped, and each of those letters lands in a `rej:<verdict>` bucket —
-`reply`, `not_a_post`, `self_promo`, `ours`, `unpaid`, `no_topic` — next to stage 2's own
+`unsigned`, `reply`, `not_a_post`, `self_promo`, `ours`, `unpaid`, `no_topic` — next to stage 2's own
 reasons, so "forty letters, two orders" is a question `/stats` answers rather
 than one that needs the log. `dupes` also counts a second letter about a topic
 already queued.

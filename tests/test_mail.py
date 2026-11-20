@@ -92,6 +92,58 @@ def test_mail_needs_one_of_the_watched_sections():
     assert forum is None, "a category name alone does not say which forum"
 
 
+def test_mail_believes_a_forum_letter_only_when_the_forum_signed_it():
+    """Every header of a letter is its sender's to write, List-Id and the
+    forum's own included. One that only looks like the forum's would put a link
+    of its sender's choosing on every matching user's card, and the topic id it
+    names would silence the real topic for good (R06-001). So it is turned away
+    before anything is claimed, counted and journalled."""
+    gmail = "mx.google.com; dkim=pass header.i=@{} header.s=s1 header.b=abc"
+    for results in (
+        None,
+        gmail.format("gmail.com"),
+        gmail.format("n8n.io.evil.example"),
+        # One forum does not vouch for the other's board.
+        gmail.format("community.make.com"),
+        "mx.google.com; dkim=fail header.i=@community.n8n.io",
+        "evil.example; dkim=pass header.i=@community.n8n.io",
+    ):
+        assert mail.examine(letter(authentication_results=results)) == \
+            ("unsigned", mail.FORUMS[0], []), results
+    assert mail.examine(letter(authentication_results=gmail.format("n8n.io")))[0] == "ok", \
+        "the forum's own domain, or any under it"
+
+    async def handle(raw):
+        drain()
+        verdict = await mail._handle(raw, 0, pipeline.sink)
+        return verdict, drain()
+
+    source = mail.FORUMS[0].source
+    today = store.day()
+    before = store.stats_between(today, today).get(source, {}).get("rej:unsigned", 0)
+    forged = letter(x_discourse_topic_id="100000", authentication_results=None,
+                    list_archive="<https://phish.example/t/apply/100000>")
+    assert asyncio.run(handle(forged)) == ("unsigned", []), "nothing of it reaches the queue"
+    assert mail_store.unseen(f"{source}:100000"), "and it claims no topic"
+    assert store.stats_between(today, today)[source]["rej:unsigned"] == before + 1
+    row = journalled(source, "100000")
+    assert (row["outcome"], row["reason"]) == ("skipped", "unsigned"), "on record, to find by eye"
+    assert "phish.example" not in row["post"]["url"]
+
+    verdict, [real] = asyncio.run(handle(letter(x_discourse_topic_id="100000")))
+    assert verdict == "queued" and real.external_id == "100000", \
+        "the real topic with that id is still new"
+
+
+def test_mail_card_link_is_always_on_the_forums_own_site():
+    """List-Archive is the sender's to write like any header. A link to another
+    host is not the topic's, whoever signed the letter."""
+    _, _, [item] = mail.examine(letter(list_archive="<https://phish.example/t/need-help/12345>"))
+    assert item.url == "https://community.n8n.io/t/12345"
+    _, _, [item] = mail.examine(letter(list_archive="<https://community.n8n.io.evil.example/t/x/12345>"))
+    assert item.url == "https://community.n8n.io/t/12345"
+
+
 def test_mail_reads_the_make_board_too():
     verdict, forum, [item] = mail.examine(letter(
         subject="[Make Community] [Hire a Pro/Hire Help] Stripe webhook into a Make scenario",
@@ -575,6 +627,7 @@ def test_mail_reads_a_letter_shaped_the_way_discourse_sends_them():
     from email.message import EmailMessage
 
     msg = EmailMessage()
+    msg["Authentication-Results"] = "mx.google.com; dkim=pass header.i=@community.n8n.io header.s=s1 header.b=abc"
     msg["From"] = "n8n Community <noreply@community.n8n.io>"
     msg["Subject"] = "[n8n Community] [Jobs] Café API sur un n8n self-hosted"
     msg["List-Id"] = "n8n Community | Jobs <jobs.community.n8n.io>"
@@ -606,6 +659,7 @@ def test_mail_falls_back_to_the_html_part():
     from email.message import EmailMessage
 
     msg = EmailMessage()
+    msg["Authentication-Results"] = "mx.google.com; dkim=pass header.i=@community.n8n.io header.s=s1 header.b=abc"
     msg["Subject"] = "[n8n Community] [Jobs] Webhook work"
     msg["List-Id"] = "n8n Community | Jobs <jobs.community.n8n.io>"
     msg["X-Discourse-Post-Id"] = "3"
