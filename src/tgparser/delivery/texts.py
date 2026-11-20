@@ -651,6 +651,9 @@ def pay_button(usd: int) -> str:
 
 TEST_PAY = "✅ Оплачено (тест)"
 INVOICE_FAILED = "Не получилось выставить счёт - попробуй через пару минут."
+# billing.OPEN_MOST invoices are open: a new one is not made.
+INVOICES_OPEN = ("Уже открыто несколько счетов - оплати один из них или подожди, "
+                 "пока они истекут: каждый действует час.")
 INVOICE_GONE = "Этого счёта уже нет."
 NO_OFFER = "Этот тариф сейчас не купить."
 

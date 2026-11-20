@@ -1268,6 +1268,14 @@ def payment_waiting(user_id: int, plan: str, months: int, since: int,
         (user_id, plan, months, group_id, since)).fetchone()
 
 
+def payments_open(user_id: int, since: int) -> int:
+    """How many of the user's invoices made after `since` are still open:
+    those they could still pay, for billing.OPEN_MOST."""
+    return _db.execute(
+        "SELECT COUNT(*) FROM payments WHERE status = 'open' AND user_id = ? AND at > ?",
+        (user_id, since)).fetchone()[0]
+
+
 def payment_invoice(payment_id: int, invoice: str, url: str | None) -> None:
     with _db:
         _db.execute("UPDATE payments SET invoice = ?, url = ? WHERE id = ?",

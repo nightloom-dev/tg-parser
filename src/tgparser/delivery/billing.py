@@ -60,6 +60,14 @@ LIFETIME = 3600
 ACCURACY = 1
 # Seconds between two reads of the open invoices and the plans ending.
 POLL = 30.0
+# Invoices one user may have open at once, made within the last LIFETIME —
+# the ones still payable; past them a new one is refused and the user told
+# why. Each open invoice is a call to the provider every POLL, one after
+# another, and one user tapping every term of every plan held nine or more:
+# a few accounts doing it would hold a real payment's settling up behind
+# theirs. A tap on a term already open shows that invoice again whatever
+# the number, and nobody choosing a plan needs more than a few.
+OPEN_MOST = 3
 # An invoice still open this long after it was made is given up on, and told.
 GIVE_UP = 2 * users.DAY
 # Seconds between two reads of the invoices closed unpaid, until GIVE_UP after
@@ -213,16 +221,23 @@ def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
 
 # --- an invoice, opened and settled --------------------------------------------
 
+class TooMany(Exception):
+    """The user has OPEN_MOST invoices they can still pay: no other is made."""
+
+
 async def open_invoice(user: users.User, plan: str, months: int, group: int | None = None
                        ) -> sqlite3.Row | None:
     """A payment for `months` of `plan`, written down and then asked of the
     provider — a test invoice under the stub. A group's plan is for the
     group `group`, or with None a new one. None when the provider would not
-    make one: closed `failed`, and the admins told."""
+    make one: closed `failed`, and the admins told. TooMany when the user
+    has OPEN_MOST open already."""
     # A second tap within an invoice's life shows the same one again.
     if (waiting := store.payment_waiting(user.id, plan, months,
                                          int(time.time()) - LIFETIME + 300, group)) is not None:
         return waiting
+    if store.payments_open(user.id, int(time.time()) - LIFETIME) >= OPEN_MOST:
+        raise TooMany
     payment_id = store.payment_open(user.id, plan, months, users.PRICES[(plan, months)], group)
     if not live():
         store.payment_invoice(payment_id, f"{STUB}{payment_id}", None)
@@ -448,12 +463,7 @@ async def on_buy(q: CallbackQuery) -> None:
     if not live() and user.id not in account.ADMINS:
         await account.answer_tap(q, texts.pay_soon(account.support_team()), alert=True)
         return
-    row = await open_invoice(user, plan, int(months))
-    if row is None:
-        await account.answer_tap(q, texts.INVOICE_FAILED, alert=True)
-        return
-    await account.answer_tap(q)
-    await account._show(q, *invoice_screen(row))
+    await _invoice(q, user, plan, int(months))
 
 
 @router.callback_query(F.data.startswith(account.TEAM_BUY))
@@ -478,7 +488,18 @@ async def on_team(q: CallbackQuery) -> None:
     if not live() and user.id not in account.ADMINS:
         await account.answer_tap(q, texts.pay_soon(account.support_team()), alert=True)
         return
-    row = await open_invoice(user, plan, int(months), group.group if group else None)
+    await _invoice(q, user, plan, int(months), group.group if group else None)
+
+
+async def _invoice(q: CallbackQuery, user: users.User, plan: str, months: int,
+                   group: int | None = None) -> None:
+    """A term's tap, checked: its invoice in place of the terms, or why
+    there is none."""
+    try:
+        row = await open_invoice(user, plan, months, group)
+    except TooMany:
+        await account.answer_tap(q, texts.INVOICES_OPEN, alert=True)
+        return
     if row is None:
         await account.answer_tap(q, texts.INVOICE_FAILED, alert=True)
         return

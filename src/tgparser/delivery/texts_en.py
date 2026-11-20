@@ -611,6 +611,8 @@ def pay_button(usd: int) -> str:
 
 TEST_PAY = "✅ Paid (test)"
 INVOICE_FAILED = "Couldn't make the invoice - try again in a couple of minutes."
+INVOICES_OPEN = ("Several invoices are open already - pay one of them or wait "
+                 "until they run out: each lasts an hour.")
 INVOICE_GONE = "This invoice is gone."
 NO_OFFER = "This plan can't be bought right now."
 
