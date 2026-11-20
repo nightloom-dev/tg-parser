@@ -3557,9 +3557,13 @@ async def cmd_user(m: Message, command: CommandObject) -> None:
     if (user := await _named(m, command, "user")) is None:
         return
     spans, kept = account.own_numbers(user)
-    await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS,
-                                   places=account.places_apply(),
-                                   groups=store.groups_of(user.id)))
+    text = texts.user_html(user, spans, kept, admin=user.id in ADMINS,
+                           places=account.places_apply(), groups=store.groups_of(user.id))
+    # Paged: five full profiles of a Pro user, their groups and their numbers
+    # run past 4096 characters, and Telegram refuses the whole message — the
+    # admin got nothing at all. Every line of it is whole HTML.
+    for page in _pages(text.split("\n")):
+        await m.answer(page)
 
 
 @dp.message(Command(re.compile(r"user_(\d+)")))
