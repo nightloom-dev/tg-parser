@@ -2183,6 +2183,18 @@ async def cb_pitch(q: CallbackQuery) -> None:
         await q.answer(texts.order_gone(ORDER_DAYS), show_alert=True)
         return
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user.id
+    # The card tapped is this order's own in this chat, as with «Беру»: a
+    # button that names another order would redraw the message as that one,
+    # and order ids are counted up one by one, so a client that sends data no
+    # button carries would read every order there is, free. An admin's DM is
+    # let through: /last draws cards there with no delivery row, and an admin
+    # may read every order anyway.
+    chat, message_id = (q.message.chat.id, q.message.message_id) if q.message else (0, 0)
+    if not (who in ADMINS and chat == who) and not any(
+            d["chat_id"] == chat and d["message_id"] == message_id
+            for d in store.list_deliveries(order_id)):
+        await q.answer(texts.STALE, show_alert=True)
+        return
     reader = store.user(who)
     payload = json.loads(row["payload"])
     kinds = match.counted(reader.wanted if reader else users.Settings(), payload, "pitched",

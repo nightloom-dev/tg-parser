@@ -745,6 +745,12 @@ it): whoever wrote to the client presses it.
 * The button carries what it offers (`pitch:<id>:1` to mark, `:0` to take
   back), not a toggle: a tap on a copy drawn before the last change — one
   `/last` drew, say — changes nothing and brings that copy up to date.
+* A tap is taken only on the order's own card in that chat — the message its
+  delivery row names, as with «Беру» — or in an admin's DM, where `/last`
+  draws cards no delivery row has. Anything else is answered «Эта кнопка
+  больше не работает» and redraws nothing: order ids count up one by one,
+  and a client that sends button data of its own on any message of the bot
+  would otherwise have it drawn as any order there is, free plan or not.
 
 Marks live in the `marks` table, one row per order and user, written in one
 transaction with both counts. A mark keeps where it was counted — the feed,
