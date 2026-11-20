@@ -112,13 +112,23 @@ def clean(raw: object) -> dict[str, list[str]]:
     sub-niche is kept with an empty list, which says the post is in that niche
     and its sub-niche could not be told. Niches and sub-niches come out in
     catalog order, so the same answer is always stored the same way.
+
+    A niche named only for sub-niches the catalog files under another —
+    {"dev": ["uiux"]} — is not kept: they move to their own niche, and the one
+    left behind with [] would read as "any sub-niche" and send a web-design
+    order to every developer. One of its own, or one the catalog does not
+    know, keeps it.
     """
     pairs: list[tuple[str, str | None]] = []
     if isinstance(raw, dict):
         for niche, subs in raw.items():
             subs = subs if isinstance(subs, list | tuple) else [subs] if subs else []
-            pairs.append((_key(niche), None))
-            pairs += [(_key(niche), _key(s)) for s in subs if s]
+            niche = _key(niche)
+            named = [_key(s) for s in subs if s]
+            home = _OWNER.get(niche, niche)
+            if not named or any(_OWNER.get(s, home) == home for s in named):
+                pairs.append((niche, None))
+            pairs += [(niche, s) for s in named]
     elif isinstance(raw, list | tuple | str):
         for word in [raw] if isinstance(raw, str) else raw:
             if not isinstance(word, str):

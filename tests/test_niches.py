@@ -45,6 +45,26 @@ def test_a_niche_the_model_invents_is_dropped():
         assert niches.clean(nothing) == {}, nothing
 
 
+def test_a_niche_named_only_for_another_s_sub_niche_is_not_kept():
+    """A sub-niche filed under the wrong niche moves to its own, and the niche
+    it was filed under goes with it unless something of its own is left: kept
+    with [] it read as "this niche, any sub-niche", and a web-design order
+    filed as {"dev": ["uiux"]} reached every developer. The list form of the
+    same answer always said so."""
+    assert niches.clean({"dev": ["uiux"]}) == {"design": ["uiux"]}
+    assert niches.clean({"video": ["brand"]}) == {"design": ["brand"]}
+    assert niches.clean({"dev": "uiux"}) == {"design": ["uiux"]}, "a bare string"
+    assert niches.clean({"dev": ["uiux"]}) == niches.clean(["dev/uiux"]), "both spellings agree"
+    assert niches.clean({"dev": ["uiux", "frontend"]}) == {
+        "dev": ["frontend"], "design": ["uiux"]}, "a sub-niche of its own keeps it"
+    assert niches.clean({"dev": ["uiux", "landing"]}) == {"dev": [], "design": ["uiux"]}, \
+        "so does one the catalog does not know: the model saw development in it"
+    assert niches.clean({"dev": [], "design": ["uiux"]}) == {"dev": [], "design": ["uiux"]}, \
+        "a niche named with nothing under it is kept as it always was"
+    assert niches.clean({"uiux": ["brand"]}) == {"design": ["uiux", "brand"]}, \
+        "a sub-niche named as a niche, with a sub-niche of its own niche"
+
+
 def test_a_card_names_its_niche():
     assert niches.tags({"design": ["brand"]}) == "🎨 Дизайн: Логотипы и фирменный стиль"
     assert niches.tags({"dev": [], "video": ["editing", "motion"]}) == \

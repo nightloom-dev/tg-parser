@@ -162,7 +162,12 @@ cost the post its card. They are stored in the order's payload:
 and answers `{"design": ["brand"]}`; the code keeps only keys the catalog has
 (`niches.clean`), so a niche or sub-niche it invents never reaches the stored
 order. A sub-niche filed under the wrong niche moves to its own: sub-niche
-keys are unique across the catalog for that reason. A post that spans two
+keys are unique across the catalog for that reason. The niche it was filed
+under is kept only when the model named something else under it, a
+sub-niche of its own or one the catalog does not know: `{"dev": ["uiux"]}` is
+`{"design": ["uiux"]}`, as `["dev/uiux"]` always was. Left behind with `[]`
+it read as "development, any sub-niche", and a web-design order reached every
+developer. A post that spans two
 niches — a design and its layout, a video and its motion graphics — carries
 both. The niche is required: users are matched on it, so a post let through
 without one would reach nobody. An answer that lets a post through and names
