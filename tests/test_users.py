@@ -461,10 +461,10 @@ def test_pause_resume_stop_and_start_again_survive_a_restart():
         phone.send("/settings")
         menu = phone.last
         assert texts.STATUS_ON in phone.text()
-        assert phone.labels()[-2:] == [texts.STATS, texts.PAUSE], "the switch is the last row"
+        assert phone.labels()[-3:] == [texts.STATS, texts.SUPPORT, texts.PAUSE], "the switch is the last row"
         assert phone.tap(texts.PAUSE) == texts.PAUSED_TOAST
         assert texts.STATUS_PAUSED in phone.text() and "<b>" in texts.STATUS_PAUSED
-        assert phone.labels()[-2:] == [texts.STATS, texts.RESUME], "in the same place either way"
+        assert phone.labels()[-3:] == [texts.STATS, texts.SUPPORT, texts.RESUME], "in the same place either way"
         restart()
         assert state() == (True, False, False)
         assert phone.tap(texts.RESUME, menu) == texts.RESUMED_TOAST, \
@@ -586,7 +586,7 @@ def test_free_text_and_a_mistyped_command_get_told_where_things_are():
 # --- the ban -----------------------------------------------------------------
 
 def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
-    with nobody(6130), patched(account, "support_contact", lambda: ""):
+    with nobody(6130), patched(account, "support_team", lambda: []):
         set_up(6130)
         phone = Phone(6130)
         phone.send("/settings")
@@ -598,9 +598,12 @@ def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
         for said in ("/start", "/settings", "/pause", "/resume", "/stop", "/help",
                      "/status", "привет"):
             assert phone.send(said) == [texts.BANNED], said
-        with patched(account, "support_contact", lambda: "@help"):
+        with patched(account, "support_team", lambda: ["help_one", "help_two"]):
             assert phone.send("за что?") == ["Доступ к боту закрыт. Если это ошибка — "
-                                             "напиши @help."], "and whom to tell, if there is one"
+                                             "напиши @help_one или @help_two."], \
+                "and whom to tell, if there is one"
+            assert phone.send("/support") == [texts.BANNED + " Если это ошибка — напиши "
+                                              "@help_one или @help_two."], "support too"
         assert Phone(6130, chat_type="supergroup").send("/help") == [], \
             "nothing in a group: the refusal is theirs, not the chat's"
         edits = len(phone.edits)
@@ -626,6 +629,38 @@ def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
 
 
 # --- the old feed's subscribers ----------------------------------------------
+
+def test_support_names_the_team_with_a_button_for_each_and_leads_back():
+    """/support and «🛟 Поддержка» in the settings: the team by name, a
+    button that opens each one's chat, the warning about anyone posing as
+    them, and the way on — the settings once set up, the setup before."""
+    team = ["x0Naezo", "unwinned"]
+    with nobody(6140, 6141, 6142), patched(account, "support_team", lambda: team):
+        set_up(6140)
+        phone = Phone(6140)
+        phone.send("/settings")
+        assert texts.SUPPORT in phone.labels(), "the menu has the button"
+        assert phone.tap(texts.SUPPORT) == ""
+        text = phone.text()
+        assert "@x0Naezo" in text and "@unwinned" in text, text
+        assert "мошенник" in text and "единственные аккаунты" in text, text
+        links = [b.url for b in phone.buttons() if b.url]
+        assert links == ["https://t.me/x0Naezo", "https://t.me/unwinned"], links
+        phone.tap(texts.SETTINGS)
+        assert texts.MENU_HEAD in phone.text(), "and back to the settings"
+
+        (answer,) = phone.send("/support")
+        assert answer == text and texts.SETTINGS in phone.labels(), "the command is the screen"
+
+        newcomer = Phone(6141)
+        assert newcomer.send("/support") == [text]
+        assert newcomer.labels()[-1] == texts.START, "before setup, the way to it"
+        assert store.user(6141) is None, "and it makes nobody a user"
+
+        group = Phone(6142, chat_type="supergroup")
+        assert group.send("/support") == [text], "a group is answered too"
+        assert all(b.url for b in group.buttons()), "with the links alone"
+
 
 def test_the_old_subscribers_are_carried_over_and_invited_once():
     with tempfile.TemporaryDirectory() as tmp:
@@ -982,7 +1017,7 @@ def test_every_screen_fits_telegram_and_never_dead_ends():
     shown = {
         False: [(account.WIZARD, x) for x in ["hi", *questions, "sum", "done"]]
                + [(account.EDIT, x) for x in filters],
-        True: [(account.EDIT, x) for x in [*questions, *filters, "menu", "me"]],
+        True: [(account.EDIT, x) for x in [*questions, *filters, "menu", "me", "sup"]],
     }
     # The longest label that is not cut short in a row of this many buttons.
     room = {1: 40, 2: account.WIDE, 3: 10}
@@ -994,18 +1029,19 @@ def test_every_screen_fits_telegram_and_never_dead_ends():
             assert buttons, (mode, screen)
             for row in markup.inline_keyboard:
                 for b in row:
-                    assert len(b.callback_data.encode()) <= 64, b.callback_data
+                    # A link opens a chat and reaches no handler.
+                    assert b.url or len(b.callback_data.encode()) <= 64, b.callback_data
                     assert len(b.text) <= room[len(row)], (screen, [x.text for x in row])
             assert "tier" not in text and "payload" not in text
             labels = [b.text for b in buttons]
-            if mode == account.EDIT and screen not in ("menu", "me"):
+            if mode == account.EDIT and screen not in ("menu", "me", "sup"):
                 done = texts.PART_DONE if set_up_ else texts.PART_TO_SUMMARY
                 assert account._button(done, account.EDIT, "go", account.home(user)) in \
                     markup.inline_keyboard[-1], (screen, labels)
                 # A part of one screen: nothing to go «Назад» to that its
                 # «Готово» does not already reach.
                 assert (texts.BACK in labels) == screen.startswith("sub."), (screen, labels)
-            elif screen not in ("hi", "done", "menu", "me"):
+            elif screen not in ("hi", "done", "menu", "me", "sup"):
                 assert texts.BACK in labels, (mode, screen)
 
 
@@ -1157,7 +1193,7 @@ def test_the_user_record_keeps_who_they_are():
 
 def test_users_see_their_commands_and_admins_theirs_too():
     names = [name for name, _ in bot.PUBLIC_COMMANDS]
-    assert names == ["start", "settings", "me", "pause", "resume", "stop", "help"], \
+    assert names == ["start", "settings", "me", "pause", "resume", "stop", "support", "help"], \
         "the three that turn the feed off and on together, /help last"
     assert not set(names) & {n for n, _ in bot.ADMIN_COMMANDS}
 

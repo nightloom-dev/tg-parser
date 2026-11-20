@@ -23,7 +23,6 @@ os.environ.update(
     TG_API_ID="1", TG_API_HASH="x", TG_SESSION="", DB_PATH=":memory:", ADMIN_IDS="7",
     BOT_TOKEN="123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", LLM_API_KEY="x",
 )
-os.environ.setdefault("SUPPORT_CONTACT", "@support")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

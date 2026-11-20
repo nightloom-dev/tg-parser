@@ -404,6 +404,7 @@ def _commands(w: _Walk, a: Phone) -> None:
     w.say(a, "а где мои заказы?", "Текст от настроенного")
     w.say(a, "/orders", "Команда, которой нет")
     w.say(a, "/help", "/help")
+    w.say(a, "/support", "/support")
     group = Phone(ANNA, "Анна", chat_type="group")
     w.say(group, "/start", "/start в группе")
     w.say(group, "/settings", "/settings в группе")
@@ -610,7 +611,7 @@ def test_no_answer_in_the_dm_is_a_dead_end():
         if shot.kind not in (SCREEN, ANSWER):
             continue
         if shot.state == BANNED:
-            assert not shot.rows and shot.text == texts.banned_notice(bot.support_contact()), \
+            assert not shot.rows and shot.text == texts.banned_notice(bot.support_team()), \
                 shot.name
         elif shot.state == LEFT:
             assert not shot.rows and "/start" in shot.text, shot.name

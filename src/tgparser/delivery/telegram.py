@@ -90,11 +90,26 @@ ADMINS = config.ids("ADMIN_IDS")
 SEND_RATE_DEFAULT = 25.0
 
 
-def support_contact() -> str:
-    """SUPPORT_CONTACT: whom a user writes to with a question or a niche the
-    bot does not have — a @username, a link or an address — named in /help.
-    Empty, /help names nobody."""
-    return os.environ.get("SUPPORT_CONTACT", "").strip()
+# The team's own Telegram accounts, which /support, «🛟 Поддержка» in the
+# settings, /help and a banned user's notice send people to, unless
+# SUPPORT_CONTACT names others.
+SUPPORT_TEAM = ("x0Naezo", "unwinned")
+# A Telegram username as SUPPORT_CONTACT may write it: bare, with an @, or as
+# a t.me link. Telegram's own rule: 5 to 32 letters, digits and underscores,
+# starting with a letter.
+_HANDLE = re.compile(r"(?:@|(?:https?://)?t\.me/)?([A-Za-z][A-Za-z0-9_]{4,31})/?")
+
+
+def support_team() -> list[str]:
+    """Whom a user writes to with a question, a problem or a niche the bot
+    does not have: the usernames in SUPPORT_CONTACT, separated by spaces or
+    commas, or the team's own (SUPPORT_TEAM) when it names none. Each becomes
+    a button that opens their chat, so anything that is not a username — an
+    e-mail address, a typo — is left out rather than drawn as a dead link."""
+    raw = os.environ.get("SUPPORT_CONTACT", "")
+    named = [m.group(1) for part in re.split(r"[\s,]+", raw)
+             if part and (m := _HANDLE.fullmatch(part))]
+    return named or list(SUPPORT_TEAM)
 
 
 def send_rate() -> float:
@@ -1875,7 +1890,7 @@ async def _sample(user: users.User) -> None:
 
 
 account.after_setup = _sample
-account.support_contact = support_contact
+account.support_team = support_team
 account.places_of = _places_of
 account.places = lambda: _places(source_reads())
 
@@ -2149,7 +2164,7 @@ def help_text(admin: bool) -> str:
     """/help: what the bot does, its sections, the buttons on a card and the
     commands (texts.help_html), then, for an admin, theirs. Rich HTML: as
     eight paragraphs of plain text it was the one message nobody read."""
-    out = texts.help_html([_usage(c) for c in PUBLIC_COMMANDS], support_contact())
+    out = texts.help_html([_usage(c) for c in PUBLIC_COMMANDS], support_team())
     if admin:
         out += "".join([
             "<h4>Для админов</h4>",
