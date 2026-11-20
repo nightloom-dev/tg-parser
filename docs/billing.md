@@ -108,8 +108,11 @@ then the provider is asked for an invoice whose order id is
 `tgparser-<row id>-<row time>`, so neither a retry nor a database started
 afresh asks for one twice; a second tap on the same plan and term within the
 invoice's hour shows the same invoice again. The screen shows what it is for
-— the plan, the term and the sum — a button to the provider's page, and one
-back to the plan's terms. A provider that refuses closes the row `failed`, tells
+— its number (the row's id, what `/support` and the admins' alerts find it
+by), the plan, the term and the sum — that the whole sum has to arrive, the
+exchange's withdrawal fee on top, and to write to `/support` with the number
+if something goes wrong; a button to the provider's page, and one back to
+the plan's terms. A provider that refuses closes the row `failed`, tells
 the admins and answers the tap «Не получилось выставить счёт».
 
 **The provider** is Heleket, a crypto gateway: `POST /v1/payment` makes an
@@ -139,7 +142,14 @@ and the admins are told it came after the invoice expired; money that moved
 on it and bought nothing goes to them as below. Money that moved with no plan
 of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), or an
 invoice still open after two days — closed `failed`, and the admins told its
-number: sorting it out is theirs, with `/plan`. A status that cannot be read
+number: sorting it out is theirs, with `/plan`. When money moved, whoever
+paid is told too, in the same transaction and in their language: that the
+payment came and the plan did not — less than the sum, most likely an
+exchange's fee taken out of it, or held or returned by the provider — that
+the team knows, and to write to `/support` with the invoice's number
+(`texts.payment_trouble_notice`, with a button to support); the admins'
+alert says they were told. An invoice merely never settled is the admins'
+alone: it may never have been paid. A status that cannot be read
 is tried again on the next pass. A payment whose invoice id never got
 written down — a restart between asking and writing — is read by its order
 id, and closed only when the provider still does not know it two days on.

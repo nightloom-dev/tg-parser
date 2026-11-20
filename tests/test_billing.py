@@ -180,6 +180,45 @@ def test_a_payment_confirmed_after_its_invoice_expired_still_buys_the_plan():
             "read again for a while, not for ever"
 
 
+def test_money_that_bought_no_plan_is_told_to_whoever_paid_it():
+    """Paying $10 from an exchange that takes its fee out of the sum lands
+    short: the invoice is closed for the admins to sort out, and the payer
+    is told too, in their language, with the number to quote to support,
+    which the invoice's own screen shows."""
+    from src.tgparser.delivery import texts_en
+
+    async def told(text: str) -> None:
+        pass
+
+    statuses = {"short": "wrong_amount", "held": "locked"}
+
+    async def status(row) -> str:
+        return statuses[row["invoice"]]
+
+    with nobody(8018, 8019), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            patched(billing, "alert", told), patched(billing, "poke", lambda: None):
+        for who in (8018, 8019):
+            set_up(who)
+            store.set_plan(who, "free")
+        store.set_lang(8019, "en")
+        short = store.payment_open(8018, "plus", 1, 10)
+        store.payment_invoice(short, "short", "https://pay.example")
+        held = store.payment_open(8019, "plus", 1, 10)
+        store.payment_invoice(held, "held", "https://pay.example")
+        assert f"№{short}" in billing.invoice_screen(store.payment(short))[0], \
+            "the invoice says its number"
+
+        asyncio.run(billing.check())
+        asyncio.run(billing.check())
+        assert store.payment(short)["status"] == store.payment(held)["status"] == "failed"
+        assert store.user(8018).plan == store.user(8019).plan == "free"
+        (ru,) = _said(8018)
+        assert f"№{short}" in ru and "/support" in ru and "меньше $10" in ru, ru
+        (en,) = _said(8019)
+        assert en == texts_en.payment_trouble_notice(held, 10, "locked") and f"#{held}" in en
+
+
 def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_open():
     alerts: list[str] = []
 

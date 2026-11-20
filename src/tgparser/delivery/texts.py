@@ -615,13 +615,18 @@ def buy_button(plan: str, months: int) -> str:
     return f"{_term(months)} - ${users.PRICES[(plan, months)]}"
 
 
-def invoice_text(plan: str, months: int, usd: int, test: bool = False) -> str:
-    head = f"🧾 <b>Счёт: {plan_name(plan)} на {buy_button(plan, months)}</b>"
+def invoice_text(plan: str, months: int, usd: int, payment_id: int, test: bool = False) -> str:
+    """An invoice, by its number - what support finds it by. An exchange
+    takes its withdrawal fee out of the sum sent, and what arrives short
+    buys nothing by itself: said before it is paid, not after."""
+    head = f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {buy_button(plan, months)}</b>"
     if test:
         return (f"{head}\n\n🧪 Оплата ещё не подключена - это тестовый счёт. Кнопка ниже "
                 "проводит его так, будто деньги пришли.")
-    return (f"{head}\n\nОплата криптовалютой по кнопке ниже, счёт действует час. Как только "
-            "платёж подтвердится, тариф включится сам и я напишу.")
+    return (f"{head}\n\nОплата криптовалютой по кнопке ниже, счёт действует час. Переведи "
+            "сумму целиком, а комиссию биржи за вывод добавь сверху: если придёт меньше, "
+            "тариф сам не включится. Как только платёж подтвердится, тариф включится и я "
+            "напишу.\n\nЧто-то пошло не так - напиши в /support и назови номер счёта.")
 
 
 def pay_button(usd: int) -> str:
@@ -641,6 +646,20 @@ def pay_soon(team: list[str]) -> str:
 def paid_notice(user: users.User) -> str:
     return (f"✅ <b>Оплата получена!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
             + ("\nДобавить профили - /settings." if user.allows.profiles > 1 else ""))
+
+
+def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
+    """To whoever paid: money came on their invoice and no plan of it -
+    short of the sum (`wrong_amount`), held or returned by the provider, or
+    paid and not settled. The admins are told too (payment_trouble), and the
+    number is what support finds it by."""
+    why = {"wrong_amount": f"Пришло меньше ${usd}: скорее всего, биржа вычла из суммы свою "
+                           "комиссию за вывод.\n\n",
+           "paid": "", "paid_over": ""}.get(
+        status, "Платёжный сервис задержал платёж или вернул его.\n\n")
+    return (f"⚠️ <b>Оплата по счёту №{payment_id} пришла, но тариф сам не включился.</b>\n\n"
+            f"{why}Мы уже знаем и разберёмся. Чтобы было быстрее, напиши в /support и назови "
+            f"номер счёта - №{payment_id}.")
 
 
 def ending_notice(user: users.User) -> str:
@@ -1588,11 +1607,14 @@ def invoice_not_made(payment_id: int, error: str) -> str:
     return f"⚠️ Heleket не выставил счёт #{payment_id}: {html.escape(error)}"
 
 
-def payment_trouble(payment_id: int, user_id: int, status: str) -> str:
-    """To the admins: money moved on an invoice, and no plan came of it."""
+def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = False) -> str:
+    """To the admins: money moved on an invoice, and no plan came of it -
+    and whether the payer was told so (payment_trouble_notice)."""
     return (f"⚠️ Счёт #{payment_id} пользователя {user_id}: статус «{html.escape(status)}» - "
             "тариф не продлён. Разберись в кабинете Heleket и, если надо, выдай тариф "
-            "через /plan.")
+            "через /plan."
+            + (" Пользователю написано, что тариф не включился и что писать в /support с "
+               "номером счёта." if told else ""))
 
 
 # --- /broadcast ----------------------------------------------------------------

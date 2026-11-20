@@ -150,11 +150,11 @@ async def _status(row: sqlite3.Row) -> str:
 # --- messages ----------------------------------------------------------------
 
 def message(text: str, target: str = "plan", group: users.User | None = None) -> dict:
-    """An outbox body: `text`, and the button to `target` — the plans, or
-    the settings; of `group`, when given: its plan, or its menu, with the
-    link that adds the bot to it while it is not added."""
+    """An outbox body: `text`, and the button to `target` — the plans,
+    support (`sup`), or the settings; of `group`, when given: its plan, or
+    its menu, with the link that adds the bot to it while it is not added."""
     if group is None:
-        label = texts.TARIFF if target == "plan" else texts.SETTINGS
+        label = {"plan": texts.TARIFF, "sup": texts.SUPPORT}.get(target, texts.SETTINGS)
         rows = [[account._button(label, account.EDIT, "go", target)]]
     else:
         label = texts.GROUP_RENEW if target == "plan" else texts.GROUP_OPEN
@@ -189,7 +189,7 @@ def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
         back = (account._button(texts.TO_PLANS, f"g{row['group_id']}", "go", "plan")
                 if row["group_id"] else account._button(texts.TO_PLANS, account.EDIT, "go", "addgroup"))
     rows = [[pay], [back]]
-    return (texts.invoice_text(row["plan"], row["months"], row["usd"], test),
+    return (texts.invoice_text(row["plan"], row["months"], row["usd"], row["id"], test),
             InlineKeyboardMarkup(inline_keyboard=rows))
 
 
@@ -242,10 +242,21 @@ async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.Use
 
 async def _trouble(row: sqlite3.Row, status: str, late: bool = False) -> None:
     """Money moved on an invoice and no plan came of it, or it was never
-    settled: closed `failed`, once, and the admins told its number."""
-    if store.payment_close(row["id"], "failed", status, late=late):
+    settled: closed `failed`, once, and the admins told its number. Whoever
+    paid is told too when money moved — that the plan did not come, and to
+    write to support with the number — rather than left to wonder; an
+    invoice the provider never settled may never have been paid, and is
+    the admins' alone."""
+    payer = store.user(row["user_id"]) if status in TROUBLE | PAID else None
+    notice = None
+    if payer is not None:
+        with texts.use(payer.lang):
+            notice = message(texts.payment_trouble_notice(row["id"], row["usd"], status), "sup")
+    if store.payment_close(row["id"], "failed", status, late=late, notice=notice):
         log.warning("invoice #%s of %s closed as %s", row["id"], row["user_id"], status)
-        await alert(texts.payment_trouble(row["id"], row["user_id"], status))
+        if notice is not None:
+            poke()
+        await alert(texts.payment_trouble(row["id"], row["user_id"], status, notice is not None))
 
 
 async def check(at: float | None = None) -> None:

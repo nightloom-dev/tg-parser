@@ -1288,16 +1288,24 @@ def late_payments(since: int) -> list[sqlite3.Row]:
         " ORDER BY id", (since,)).fetchall()
 
 
-def payment_close(payment_id: int, status: str, detail: str = "", late: bool = False) -> bool:
+def payment_close(payment_id: int, status: str, detail: str = "", late: bool = False,
+                  notice: dict | None = None) -> bool:
     """An open invoice that will never be paid — `failed` or `expired` —
     with the provider's word on why; with `late`, one closed `expired` that
-    the provider has a new word on. True when it was so."""
+    the provider has a new word on. `notice`, the message that tells whoever
+    paid, is queued in the same transaction, so it is said once. True when
+    it was so."""
     with _db:
-        return _db.execute(
+        closed = _db.execute(
             "UPDATE payments SET status = ?, detail = ?, done = ?"
             " WHERE id = ? AND status IN ('open', ?)",
             (status, detail[:300], now(), payment_id, "expired" if late else "open")
         ).rowcount > 0
+        if closed and notice is not None:
+            (payer,) = _db.execute("SELECT user_id FROM payments WHERE id = ?",
+                                   (payment_id,)).fetchone()
+            _owe(payer, "plan", notice)
+        return closed
 
 
 def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",

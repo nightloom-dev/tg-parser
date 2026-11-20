@@ -591,14 +591,16 @@ def buy_button(plan: str, months: int) -> str:
     return f"{_term(months)} - ${users.PRICES[(plan, months)]}"
 
 
-def invoice_text(plan: str, months: int, usd: int, test: bool = False) -> str:
-    head = f"🧾 <b>Invoice: {plan_name(plan)} for {buy_button(plan, months)}</b>"
+def invoice_text(plan: str, months: int, usd: int, payment_id: int, test: bool = False) -> str:
+    head = f"🧾 <b>Invoice #{payment_id}: {plan_name(plan)} for {buy_button(plan, months)}</b>"
     if test:
         return (f"{head}\n\n🧪 Payment is not connected yet - this is a test invoice. The "
                 "button below settles it as if the money had come.")
     return (f"{head}\n\nPay in crypto with the button below; the invoice is valid for an "
-            "hour. As soon as the payment is confirmed, the plan turns on by itself and "
-            "I'll write to you.")
+            "hour. Send the whole sum and add the exchange's withdrawal fee on top: if less "
+            "arrives, the plan won't turn on by itself. As soon as the payment is confirmed, "
+            "the plan turns on and I'll write to you.\n\nIf something went wrong, write to "
+            "/support and quote the invoice number.")
 
 
 def pay_button(usd: int) -> str:
@@ -619,6 +621,16 @@ def pay_soon(team: list[str]) -> str:
 def paid_notice(user: users.User) -> str:
     return (f"✅ <b>Payment received!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
             + ("\nAdd profiles - /settings." if user.allows.profiles > 1 else ""))
+
+
+def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
+    why = {"wrong_amount": f"Less than ${usd} arrived: most likely the exchange took its "
+                           "withdrawal fee out of the sum.\n\n",
+           "paid": "", "paid_over": ""}.get(
+        status, "The payment service held the payment or returned it.\n\n")
+    return (f"⚠️ <b>A payment for invoice #{payment_id} arrived, but the plan didn't turn on "
+            f"by itself.</b>\n\n{why}We already know and will sort it out. To make it faster, "
+            f"write to /support and quote the invoice number - #{payment_id}.")
 
 
 def ending_notice(user: users.User) -> str:
