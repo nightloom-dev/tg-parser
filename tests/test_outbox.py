@@ -720,6 +720,29 @@ def test_a_card_owed_to_somebody_who_paused_is_skipped():
             _clean(reader)
 
 
+def test_a_card_whose_author_was_blocked_since_is_skipped():
+    """An admin presses «Блок» on a card as soon as it lands — a scam —
+    while its copies are still queued, a free user's for two hours: none of
+    them goes (R02-003). Counted skipped, like any card nobody is to get."""
+    readers = [720_410, 720_411]
+    author = "telegram:@scam_r02_003"
+    payload = dict(ORDER, **MATCHED, title="Заказ от мошенника", source="telegram:-1004040",
+                   author={"key": author, "name": "@scam_r02_003"})
+    order_id = store.insert_order(f"outbox scam {gibberish(91)}", payload, ["l"])
+    before = _today().get("delivery:skipped", 0)
+    with card_readers(*readers):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            store.block(author, {"name": "@scam_r02_003", "by": 7, "order_id": order_id})
+            assert [c for c, _, _ in flush() if c in readers] == [], \
+                "nothing of a blocked author's goes, however long it was queued"
+            assert _today().get("delivery:skipped", 0) == before + len(readers)
+            assert store.reach(order_id) == {"sent": 0, "queued": 0, "lost": 0}
+        finally:
+            store.block(author, None)
+            _clean(*readers)
+
+
 def test_a_card_owed_to_somebody_who_narrowed_their_settings_is_skipped():
     """Queued while the post matched their settings; by its turn they take
     vacancies only, or no order that names no budget, or nothing from

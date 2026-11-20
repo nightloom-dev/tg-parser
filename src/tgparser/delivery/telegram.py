@@ -1883,6 +1883,10 @@ async def _send_row(row: sqlite3.Row) -> None:
         store.outbox_done(row["id"])
         return
     payload = json.loads(order["payload"])
+    # Its author blocked since it was queued — an admin's «Блок» on a scam
+    # the moment its card landed — it goes to nobody, however long it waited.
+    if _ban(payload) is not None:
+        raise outbox.Skip("its author is blocked")
     # Queued under the settings they had then; narrowed since — a niche or a
     # section dropped, the budget raised, a country or a place left out — it
     # is no longer theirs, however long it waited.

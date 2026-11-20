@@ -318,8 +318,9 @@ transaction, and `delivery/outbox.py` sends them:
   waits, no try counted — except a group's own, which holds only that
   group's chat, so one busy group does not stop everyone's cards. A reader who blocked the bot is marked unreachable
   at the first refusal and whatever was owed to them is dropped
-  (`delivery:skipped`), as is a card owed to someone who paused, stopped or
-  was banned since, or whose settings it no longer matches — a card is
+  (`delivery:skipped`), as is a card whose author was blocked since, or
+  one owed to someone who paused, stopped or was banned since, or whose
+  settings it no longer matches — a card is
   matched again when its turn comes (`match.wants`), so one who narrowed
   their settings is not sent what was queued under the old ones — and a
   broadcast owed to someone who stopped, was banned or blocked the bot
@@ -782,6 +783,10 @@ next to «Отписал».
   on its way is dropped the same way at each step that costs something: before
   stage 2, once a stage-2 slot is free, and after stage 2 answers — a bot's
   burst of copies, all past stage 1 together, is exactly when a block lands.
+* A card of theirs still owed in the outbox goes to nobody: it is skipped
+  when its turn comes (`delivery:skipped`), a free user's delayed copy
+  included — a scam blocked the moment its card landed reaches no one else.
+  The copies already sent stay where they are.
 * A blocked author's order is nobody's to fold into: a bot that copied a real
   order got the card first, and the client posting it after gets a card of
   their own rather than a link on the bot's.
