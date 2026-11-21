@@ -1089,6 +1089,22 @@ def group_token(group_id: int) -> str | None:
     return row["token"] if row and users.allows(row["plan"]).group else None
 
 
+def group_of_link(token: str) -> users.User | None:
+    """The group a link's token adds the bot to, while the link is good —
+    paid for, not added yet, on a group's plan, as group_token has it."""
+    row = _db.execute("SELECT * FROM groups WHERE token = ? AND chat_id IS NULL",
+                      (token,)).fetchone()
+    return _group(row) if row and users.allows(row["plan"]).group else None
+
+
+def group_paid(group_id: int) -> int | None:
+    """The last invoice paid for a group: the number its owner names to
+    support."""
+    row = _db.execute("SELECT id FROM payments WHERE group_id = ? AND status = 'paid'"
+                      " ORDER BY done DESC, id DESC LIMIT 1", (group_id,)).fetchone()
+    return row[0] if row else None
+
+
 def active_groups() -> list[users.User]:
     """Every group anything is sent to: the bot is in it and may write, and
     its plan is a group's (users.User.gets_cards) — before what each one

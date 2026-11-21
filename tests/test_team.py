@@ -602,6 +602,37 @@ def test_an_ended_group_is_renewed_by_a_new_link_in_its_own_chat():
         assert member.send("/start") == [texts.GROUP_ALREADY]
 
 
+def test_a_link_used_where_a_feed_runs_binds_nothing_and_tells_its_payer():
+    """A member who is not the owner cannot renew the group they are in,
+    so «Team для группы» is the way they have; its link used in a chat whose
+    feed runs binds nothing there, and the group alone was told so — its
+    payer's term ran down unused (R14-005). The payer is told in the DM that
+    nothing changed there, that the link still works in another group, until
+    when the new group's term runs, and to write to support with the
+    invoice's number if a second feed was not what they wanted."""
+    owner_id, payer_id, chat = 8801, 8802, -100_880_100
+    with _team(owner_id, payer_id, chats=(chat,)), patched(groups, "poke", lambda: None):
+        set_up(owner_id)
+        set_up(payer_id)
+        group = _bound(owner_id, chat)
+        payment = store.payment_open(payer_id, "team", 1, users.PRICES[("team", 1)])
+        fresh = store.pay(payment, lambda g: {"text": "оплачено"}, "test")
+        token = store.group_token(fresh.group)
+        before = len(_owed(payer_id))
+        member = _in_group(payer_id, "Вера", chat)
+        assert member.send(f"/start {token}") == [texts.GROUP_ALREADY]
+        assert store.group(group.group).owner == owner_id, "the running feed is untouched"
+        assert store.group_token(fresh.group) == token, "and the link is not used up"
+        (notice,) = [json.loads(r["body"]) for r in _owed(payer_id)][before:]
+        assert notice["text"] == texts.team_link_held(store.group(fresh.group), TITLE, payment)
+        for said in (f"«{TITLE}»", f"#{payment}", texts._day(fresh.paid_until), "/support"):
+            assert said in notice["text"], (said, notice["text"])
+        assert f"startgroup={token}" in json.dumps(notice["markup"]), \
+            "with the button of the link that still works"
+        assert member.send("/start") == [texts.GROUP_ALREADY]
+        assert len(_owed(payer_id)) == before + 1, "a plain /start there tells nobody"
+
+
 def test_team_s_end_stops_the_group_and_tells_both():
     owner_id, chat, late_chat = 8751, -100_875_100, -100_875_200
     with _team(owner_id, chats=(chat, late_chat)), patched(billing, "poke", lambda: None):

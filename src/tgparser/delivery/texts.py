@@ -910,6 +910,18 @@ def group_bound_notice(group: users.User) -> str:
             f"я настроил как твой первый профиль; поменять - «{GROUP_OPEN}».")
 
 
+def team_link_held(group: users.User, chat: str | None, payment_id: int | None) -> str:
+    """A Team link used in a chat whose feed runs already: nothing changed
+    there, the link still works in another group, and the term paid for
+    runs from the payment."""
+    where = f"группе «{html.escape(chat)}»" if chat else "группе"
+    invoice = f" с номером счёта #{payment_id}" if payment_id else ""
+    return (f"⚠️ Ссылку Team открыли в {where}, но туда уже идёт лента - её я не менял. "
+            f"Ссылка по-прежнему работает: добавь меня в другую группу кнопкой «{GROUP_ADD}». "
+            f"Срок новой группы идёт с оплаты - до {_day(group.paid_until or 0)}. Если вторая "
+            f"лента не нужна, напиши в поддержку (/support){invoice}.")
+
+
 def group_removed_notice(group: users.User) -> str:
     return (f"📵 Меня убрали из группы {_title(group)} - карточки туда не идут. Вернуть - "
             "добавь меня в группу снова; срок Team при этом идёт.")

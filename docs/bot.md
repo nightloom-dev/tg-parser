@@ -820,7 +820,13 @@ else; with no `/start` at all, it says so `groups.GREET_AFTER` (5 s) after
 being added, unless the link's `/start` bound the chat meanwhile. A link
 used in the chat of a group whose Team ended renews that group — its
 profile, numbers and «Беру» kept — rather than making a second one for the
-same chat; in the chat of a group still on Team it binds nothing. The links
+same chat; in the chat of a group still on Team it binds nothing, the group
+is told its feed is connected, and the link's payer — often a member there,
+who cannot renew a group that is not theirs — is told in the DM that nothing
+changed there, that the link still works in another group (its button is
+under the message), until when the term they paid for runs, counted from the
+payment, and to write to support with the invoice's number if a second feed
+was not what they wanted (`groups._held`, `texts.team_link_held`). The links
 need the bot's username, asked of Telegram at startup and, if that fails,
 again every 30 s in the background until it answers.
 

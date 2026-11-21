@@ -261,7 +261,12 @@ for, each on its own term. A group whose Team ends before the bot is added
 loses its link — it would bind a feed that sends nothing — and gets it back
 with a renewal. A link used in the chat of a group whose Team ended renews
 that group instead: the payment moves to it, the group just made is gone,
-and the chat keeps one group, with its profile and numbers. A group given
+and the chat keeps one group, with its profile and numbers. A link used in
+the chat of a group still on Team binds nothing, and its term runs from the
+payment all the same: its payer is told in the DM that the link still works
+in another group, until when, and to write to support with the invoice's
+number (`texts.team_link_held`) — whether a group's term should start at its
+binding instead is the owner's question (R14-005). A group given
 Team with no end (`/plan`) has nothing on offer, and an old price button
 for it is refused.
 
