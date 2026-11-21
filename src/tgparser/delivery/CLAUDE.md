@@ -2,12 +2,14 @@
 
 `telegram.py` is the bot and the only output: every card, command answer,
 alert, recap and broadcast goes out through it, and the owner's commands —
-`/users`, `/user`, `/ban`, `/unban`, `/forget`, `/plan`, `/invoice`, `/broadcast` — are at its end. `account.py` is the users' side of it —
+`/users`, `/user`, `/ban`, `/unban`, `/forget`, `/plan`, `/invoice`, `/refund`, `/broadcast` — are at its end. `account.py` is the users' side of it —
 `/start` and the setup, `/settings`, `/me`, `/pause`, `/resume`, `/stop`, the gate
 that turns a banned user away, the old subscribers' invitation — on a router
 `telegram.py` includes, and imports nothing of `telegram.py`; `billing.py` is
-`/tariff`'s buttons, the invoice and the loop that settles payments and ends
-plans ([billing.md](../../../docs/billing.md)), on a router of its own;
+`/tariff`'s buttons, the invoice — in Telegram Stars, or in crypto — the
+Stars Telegram asks about, takes and gives back, and the loop that settles
+payments and ends plans ([billing.md](../../../docs/billing.md)), on a router
+of its own;
 `groups.py` is a Team group's chat — bound by a payment's link, the bot
 removed, muted or moved there, `/settings` in a group — on a router of its
 own; `texts.py` is every word a user reads; `outbox.py` sends whatever is owed to users out of

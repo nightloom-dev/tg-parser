@@ -3,8 +3,9 @@
 What a user pays for, what each plan allows, how a payment becomes a plan, and
 what happens when one ends. The code is `core/users.py` (the plans and their
 prices), `core/store.py` (the `profiles` and `payments` tables, `pay`,
-`end_plan`), `delivery/billing.py` (the provider, the loop, the buttons that
-buy), `delivery/account.py` (`/tariff` and the profile screens),
+`end_plan`), `delivery/billing.py` (the providers — Telegram Stars and
+Heleket — the loop, the buttons that buy), `delivery/account.py` (`/tariff`
+and the profile screens),
 `delivery/groups.py` (a Team group's chat) and `telegram._queue` (the
 default plan's limits).
 
@@ -16,6 +17,13 @@ default plan's limits).
 | `plus` | 1 | every one, at once | $10 a month, $25 for 3, $100 for 12 |
 | `pro` | up to 5 | every one, at once | $20 a month, $50 for 3, $200 for 12 |
 | `team` | up to 5 | every one, at once, into a Telegram group | $49 a month, $129 for 3, $490 for 12, per group |
+
+In Telegram Stars a price is its dollars times `STARS_PER_USD`, whole
+(`users.stars`): at the default 50, Plus's month is 500 ⭐ and Team's year
+24 500 ⭐. What a buyer pays Telegram for Stars and what Telegram pays a bot
+out for them differ — the payout, through Fragment, was about $0.013 a Star
+when this was written, after a hold of some weeks — so the rate is the
+owner's to set between the two. 0 sells nothing in Stars.
 
 Every plan has every filter. What a plan allows is `users.PLANS` — an
 `Allows` of `profiles`, `filters`, `delay` (seconds), `daily` (cards a day,
@@ -108,7 +116,9 @@ the user is on, what each plan gives and costs a month, and a button per plan
 on offer (`account.offered`): every one but those cheaper a month than the
 plan running, whose days would only become fewer days of it — and nothing to
 a user whose plan has no end. A plan's button opens its own screen
-(`plan.<plan>`): what it gives and a button per term with its sum,
+(`plan.<plan>`): what it gives, how it is paid (`texts.pay_ways`: in Stars,
+in crypto, or either) and a button per term with its sum — in Stars and in
+dollars while Stars are sold, «1 месяц - 500 ⭐ ($10)» —
 `pay:buy:<plan>:<months>`, checked against what is on offer when tapped. The
 terms of a plan no longer on offer — a button drawn before a payment or
 `/plan` — land back on the plans, and say so. Team's terms are on its own
@@ -117,13 +127,21 @@ A term is named in months and counted in days (`users.TERMS`), so each of
 these screens says so before the tap (`texts.term_days`): «1 месяц» is 30
 days and 12 months are 365, in both languages.
 
-The tap opens an invoice (`billing.open_invoice`): a `payments` row first,
+The tap opens an invoice in Telegram Stars while they are sold ([In Telegram
+Stars](#in-telegram-stars), below), and in crypto otherwise — or from the
+button «₿ Оплатить криптовалютой» under one in Stars, while Heleket is set
+up, which is the same term's button with `:c` after it (`account.CRYPTO`).
+A button drawn before there were Stars has nothing there, and opens one in
+Stars. With neither, the stub ([below](#the-stub)).
+
+An invoice in crypto (`billing.open_invoice`) is a `payments` row first,
 then the provider is asked for an invoice whose order id is
 `tgparser-<row id>-<row time>`, so neither a retry nor a database started
 afresh asks for one twice; a second tap on the same plan and term within the
 invoice's hour (up to five minutes before its end) shows the same invoice
-again. A user holds three invoices they can still pay at most
-(`billing.OPEN_MOST`, open and made within the hour, a group's included):
+again. A user holds three invoices in crypto they can still pay at most
+(`billing.OPEN_MOST`, open and made within the hour, a group's included;
+those in Stars cost no call and are not counted):
 a tap on another term past them opens nothing and is answered «Уже открыто
 несколько счетов…» in a window (`texts.INVOICES_OPEN`), since every open
 invoice is a call to the provider every 30 seconds, one after another, and
@@ -142,6 +160,80 @@ work, and to write to `/support` with the number if something goes wrong; a
 button to the provider's page, and one back to the plan's terms. No coin is
 named: which are offered is the owner's setting in Heleket's cabinet. A provider that refuses closes the row `failed`, tells
 the admins and answers the tap «Не получилось выставить счёт».
+
+### In Telegram Stars
+
+While `STARS_PER_USD` is above 0 a term's tap opens an invoice in Stars: a
+`payments` row with its sum in `stars`, then a link to Telegram's own
+payment window (`createInvoiceLink`, currency `XTR`, one price, no provider
+token — the bot's token takes Stars) whose payload is the order id above,
+named and described in the payer's language. A second tap within the hour
+shows the same one, as in crypto. Its screen says the same as a crypto
+one's — the number, the plan, the term, the sum in Stars, until when — and
+how to pay: the button opens Telegram's window, which offers to buy the
+Stars there when there are too few, and the plan turns on as soon as it is
+paid; with Heleket set up, that the button under it pays in crypto; and to
+write to `/support` with the number, since Telegram's own support does not
+help with a bot's purchases (Telegram asks a bot to say so). A link Telegram
+will not make closes the row `failed` and tells the admins
+(`texts.stars_not_made`); the tap opens one in crypto instead when Heleket
+is set up, and is answered «Не получилось выставить счёт» otherwise.
+
+**Nothing is polled.** Telegram asks the bot before it takes the Stars
+(`pre_checkout_query`, `billing.on_checkout`, to be answered within ten
+seconds) and is told yes only for an invoice of this bot's in Stars, for its
+sum, still open and within its hour, the asker's own, from someone not
+banned — and for a group's plan, a group still theirs: everything
+`store.pay` would refuse later is refused here, before anything is taken.
+No is said in Telegram's window, in the payer's language (`texts.STARS_GONE`,
+`STARS_NOT_YOURS`, `BANNED`). Yes is written down first: the row's `detail`
+becomes `checkout` (`store.payment_checkout`), and such an invoice is never
+closed unpaid until its payment is found. Then Telegram sends the payment,
+a message with `successful_payment` (`billing.on_paid`, then `take`):
+Telegram's id of it is written into `charge` before anything else
+(`store.payment_charge`), so a refund can always name it, and it is settled
+as a crypto one is (`store.pay`: the plan, the held cards released, «Оплата
+получена», the admins told with the sum in Stars). A message about Stars is
+never held by the pace nor turned away by the gate (`account.money`):
+dropped with what its payer wrote, it would be Stars lost. An invoice in
+Stars nobody was told yes for is closed `expired` once its hour is out, and
+told to nobody: nothing can be on its way.
+
+**Stars that buy nothing go back by themselves** (`billing._give_back`,
+`refundStarPayment`), with the admins told why (`texts.stars_refunded`): a
+second payment of an invoice paid already — two windows opened at once —
+whose payer is told it went back (`texts.stars_back_notice`); a payment of
+an invoice the bot does not know or for another sum; and one `store.pay`
+refuses because what the yes saw changed since — the payer banned or
+erased, the group no longer theirs — closed `refunded`, its payer told in
+the same transaction (not one banned or who blocked the bot). The same
+payment found twice — its message, and the bot's list of Stars below — is
+settled once and given back never. When Telegram will not take Stars back,
+the invoice is closed `failed`, its payer told that the payment came and
+the plan did not (`texts.payment_trouble_notice`), and the admins told how
+to return them (`texts.stars_not_refunded`): `/refund <номер>`, or for a
+payment that is no invoice's own, Bot API's `refundStarPayment` with the
+payer's id and the payment's id the alert names.
+
+**A payment whose message was lost** — the bot confirms an update to
+Telegram as soon as it has it, and a restart between that and `take`
+writing it down loses it — is looked for in the bot's own list of Stars
+(`getStarTransactions`, `billing._look_for_stars`): while an invoice told
+yes is open, from the first pass after a start and every ten minutes
+(`LATE_POLL`) after, a page of a hundred at a time from the list's start —
+to its end, or, when the page runs newest first, to one that reaches back
+past the oldest such invoice; fifty pages at most. A payment found there is
+taken as its message would have been. One still not found two days after
+its invoice was made was never paid, and is closed `expired`, quietly —
+unless the list could not be read meanwhile: then whether it was is not
+known, and it is closed `failed` and told to the admins
+(`texts.stars_unsettled`), who see the bot's Stars in @BotFather.
+
+Recurring Stars (a subscription, which Telegram renews every 30 days by
+itself) are not used: a term is bought for itself, as in crypto, and
+`users.extend` adds it up the same way.
+
+### In crypto
 
 **The provider** is Heleket, a crypto gateway: `POST /v1/payment` makes an
 invoice and `POST /v1/payment/info` reads it, each signed
@@ -336,7 +428,8 @@ transaction that writes them, and an end moved meanwhile is left alone.
 
 ## The stub
 
-With `HELEKET_MERCHANT` or `HELEKET_KEY` unset there is no provider: a user's
+With `STARS_PER_USD` 0 and `HELEKET_MERCHANT` or `HELEKET_KEY` unset there
+is no provider: a user's
 tap on a plan is answered «Оплата скоро появится», with whom to write to
 meanwhile (the support team, as `/support` names it), and an admin's opens a test invoice (`stub-<id>`) whose «✅
 Оплачено (тест)» settles it down the path a real payment takes — the plan
@@ -354,6 +447,15 @@ Setting the default plan clears any end. A plan with no delay sends at once
 what the one before it held back, as a payment does. A plan given with an
 end is extended by a payment like any other; one given with no end has
 nothing on offer in `/tariff`.
+
+`/refund <номер>` gives back the Stars paid on an invoice — one paid, or
+closed `failed` with Stars on it — and marks it `refunded`: what a request
+to support, or Stars Telegram would not take back by themselves, comes to.
+The plan they bought is left as it is — what it was before cannot be told
+from what it is now — and `/plan` sets it if it should change. An invoice in
+crypto is returned in Heleket's cabinet; `/invoice` shows an invoice in
+Stars with its payload and Telegram's id of the payment, and the `/refund`
+that returns it.
 
 `/forget` ([bot.md](bot.md#personal-data-and-a-request-to-erase-it)), which
 erases a person on their request, keeps their payments for the accounts —
@@ -376,6 +478,12 @@ one that no longer runs, or was never added, goes with its owner.
   oldest are, for now.
 * **Payments in `/stats`** — the admins get an alert for each, and the
   `payments` table has them all.
-* **Telegram Stars.** Telegram's terms ask bots to sell digital goods and
-  services for Stars. A crypto gateway for a subscription may draw a
-  complaint; Stars would be the answer if it does.
+* **Crypto beside Stars.** Telegram's terms ask bots to sell digital goods
+  and services for Stars alone; crypto stays a button under an invoice in
+  Stars while Heleket is set up, and goes by unsetting its keys.
+* **A real payment in Stars**, end to end, has not been made yet: the
+  self-check feeds Telegram's updates through the real dispatcher with only
+  the HTTP calls faked (`tests/test_billing.py`). Telegram documents no
+  largest sum for an invoice in Stars; were Team's year (24 500 ⭐ at the
+  default rate) refused, the admins would be told, and the tap opens it in
+  crypto while Heleket is set up.

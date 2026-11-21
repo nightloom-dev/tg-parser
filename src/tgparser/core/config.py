@@ -228,10 +228,15 @@ class Config:
     journal_days = int(os.environ.get("JOURNAL_DAYS", "14"))
 
     # --- payments (delivery/billing.py) ---
-    # Heleket's merchant id and payment API key. Either empty: payments are a
-    # stub — users are told they come soon, admins get a test invoice.
+    # Heleket's merchant id and payment API key. Either empty: no crypto, and
+    # with no Stars either (below) payments are a stub — users are told they
+    # come soon, admins get a test invoice.
     heleket_merchant = os.environ.get("HELEKET_MERCHANT", "").strip()
     heleket_key = os.environ.get("HELEKET_KEY", "").strip()
+    # Telegram Stars a dollar of a plan's price (users.PRICES) is sold for:
+    # Plus's $10 is 500 at 50. Stars need no key - the bot's token takes
+    # them - and 0 sells nothing in Stars.
+    stars_per_usd = int(os.environ.get("STARS_PER_USD", "50"))
 
     # --- daily recap, to the admins ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
@@ -332,6 +337,8 @@ def validate() -> None:
         raise SystemExit(f"RECAP_HOUR must be 0-23, got {cfg.recap_hour}")
     if cfg.journal_days < 0:
         raise SystemExit(f"JOURNAL_DAYS is a number of days, 0 for none; got {cfg.journal_days}")
+    if cfg.stars_per_usd < 0:
+        raise SystemExit(f"STARS_PER_USD is Stars a dollar, 0 for none; got {cfg.stars_per_usd}")
     # The address itself is never repeated: it is the monitor's secret.
     if cfg.heartbeat_url and urlsplit(cfg.heartbeat_url).scheme not in ("http", "https"):
         raise SystemExit("HEARTBEAT_URL has to be the monitor's http(s) address")

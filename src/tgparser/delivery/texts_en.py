@@ -40,13 +40,16 @@ from .texts import (  # noqa: F401 - the public ones are read through this modul
     STOPPED_STATE,
     _applies,
     _clock,
+    _crypto,
     _group_terms,
+    _stars,
     _ul,
     checked,
     feed_state,
     money,
     part,
     plan_name,
+    stars_sum,
 )
 
 
@@ -601,9 +604,18 @@ def terms_screen(plan: str) -> str:
     return "\n".join([
         f"<b>{TARIFF}: {plan_name(plan)}</b>", "",
         f"{gives[:1].upper()}{gives[1:]}.", "",
-        f"Pick a term. {term_days()} Payment is in crypto. The term is added to the one you "
+        f"Pick a term. {term_days()} {pay_ways()} The term is added to the one you "
         "have, and when you move from Plus to Pro I convert the days left by price.",
     ])
+
+
+def pay_ways() -> str:
+    """How a plan is paid, as the screens of its terms say it."""
+    if config.cfg.stars_per_usd <= 0:
+        return "Payment is in crypto."
+    if _crypto():
+        return "Payment is in Telegram Stars or in crypto."
+    return "Payment is in Telegram Stars."
 
 
 def term_days() -> str:
@@ -619,14 +631,15 @@ def _term(months: int) -> str:
 
 
 def buy_button(plan: str, months: int) -> str:
-    """A term of a plan and its sum. The plan is not named: the button stands
-    on that plan's own screen."""
-    return f"{_term(months)} - ${users.PRICES[(plan, months)]}"
+    """A term of a plan and its sum - in Stars first while they are sold.
+    The plan is not named: the button stands on that plan's own screen."""
+    usd, stars = money(users.PRICES[(plan, months)]), _stars(plan, months)
+    return f"{_term(months)} - " + (f"{stars_sum(stars)} ({usd})" if stars else usd)
 
 
 def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float,
                  test: bool = False) -> str:
-    head = f"🧾 <b>Invoice #{payment_id}: {plan_name(plan)} for {buy_button(plan, months)}</b>"
+    head = f"🧾 <b>Invoice #{payment_id}: {plan_name(plan)} for {_term(months)} - {money(usd)}</b>"
     if test:
         return (f"{head}\n\n🧪 Payment is not connected yet - this is a test invoice. The "
                 "button below settles it as if the money had come.")
@@ -644,6 +657,50 @@ def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float
 
 def pay_button(usd: int) -> str:
     return f"💳 Pay ${usd}"
+
+
+def stars_invoice_text(plan: str, months: int, usd: int, stars: int, payment_id: int,
+                       until: float, crypto: bool) -> str:
+    head = (f"🧾 <b>Invoice #{payment_id}: {plan_name(plan)} for {_term(months)} - "
+            f"{stars_sum(stars)}</b>")
+    return (f"{head}\n\nPay in Telegram Stars; the invoice is valid until "
+            f"{_clock(until, MSK)}.\n\n"
+            f"1. Tap “{stars_pay_button(stars)}” below - Telegram opens its payment window.\n"
+            "2. Not enough Stars - Telegram offers to buy the rest right there.\n"
+            "3. The plan turns on as soon as it is paid, and I'll write to you.\n\n"
+            + (f"Rather pay in crypto - “{CRYPTO_PAY}”, {money(usd)}.\n\n" if crypto else "")
+            + "If something went wrong, write to /support and quote the invoice number: "
+            "Telegram's own support can't help with purchases in bots.")
+
+
+def stars_pay_button(stars: int) -> str:
+    return f"Pay {stars_sum(stars)}"
+
+
+CRYPTO_PAY = "₿ Pay in crypto"
+
+
+def stars_title(plan: str, months: int) -> str:
+    return f"{plan_name(plan)} · {_term(months)}"[:32]
+
+
+def stars_about(plan: str, months: int, payment_id: int) -> str:
+    days = users.TERMS[months]
+    return (f"{plan_name(plan)} plan for {days} {_plural(days, 'day', 'days')}: "
+            f"{plan_gives(plan)}. Invoice #{payment_id}.")[:255]
+
+
+STARS_GONE = "This invoice is closed - open a new one in /tariff."
+STARS_NOT_YOURS = "This invoice isn't yours - open your own in /tariff."
+
+
+def stars_back_notice(payment_id: int, stars: int, twice: bool) -> str:
+    if twice:
+        return (f"↩️ Invoice #{payment_id} was paid already, so I returned the second "
+                f"payment: {stars_sum(stars)} are yours again.")
+    return (f"↩️ <b>The payment for invoice #{payment_id} came, but the plan couldn't be "
+            f"turned on</b> - I returned {stars_sum(stars)}.\n\nWe know about it. If you "
+            f"need the plan, write to /support and quote the invoice number - #{payment_id}.")
 
 
 TEST_PAY = "✅ Paid (test)"
@@ -848,7 +905,7 @@ def group_plans_screen(group: users.User, offered: bool = True) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Price:</b> {prices}", "",
-        f"{term_days()} Payment is in crypto. The term is added to the one the group has; "
+        f"{term_days()} {pay_ways()} The term is added to the one the group has; "
         "your own plan stays as it is.",
     ])
 

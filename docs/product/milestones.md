@@ -294,9 +294,9 @@ The owner set them on 2026-11-20; how it works is in
   the first «Готово».
 - A profile is a section, a niche and the filters; a user is matched on as
   many as the plan allows, the oldest first.
-- `/tariff` pays through Heleket; without its keys, a stub that admins can
-  pay with a test button. A plan ends back on Free, with a reminder the day
-  before.
+- `/tariff` pays in Telegram Stars, and through Heleket in crypto; without
+  either, a stub that admins can pay with a test button. A plan ends back on
+  Free, with a reminder the day before.
 - `/plan <user> <plan> [days]` gives a plan by hand.
 
 **Acceptance**
@@ -306,6 +306,7 @@ The owner set them on 2026-11-20; how it works is in
       the held ones at once.
 - [x] A profile past the plan's number is kept and gets nothing.
 - [ ] A real Heleket invoice paid end to end — waits for the keys.
+- [ ] A real invoice in Stars paid end to end, and given back with `/refund`.
 
 ## M7 — Team: a feed into a group
 

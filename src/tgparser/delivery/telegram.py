@@ -2187,6 +2187,7 @@ async def _sample(user: users.User) -> None:
 account.after_setup = _sample
 account.support_team = support_team
 billing.poke = _poke
+billing.api = bot
 groups.poke = _poke
 account.places_of = _places_of
 account.places = lambda: _places(source_reads())
@@ -2525,7 +2526,8 @@ ADMIN_COMMANDS = (
     ("unban", "id | @username - вернуть доступ"),
     ("forget", "id | @username - стереть данные человека по его просьбе"),
     ("plan", "id | @username | -chat id [план [дней]] - тариф: free, plus, pro; группе - team"),
-    ("invoice", "номер - счёт по номеру: кто, за что, статус, заказ в Heleket"),
+    ("invoice", "номер - счёт по номеру: кто, за что, статус, заказ в Heleket или Stars"),
+    ("refund", "номер - вернуть звёзды, которыми оплачен счёт в Telegram Stars"),
     ("broadcast", "текст - рассылка всем пользователям, сначала предпросмотр"),
 )
 
@@ -3946,6 +3948,27 @@ async def cmd_invoice(m: Message, command: CommandObject) -> None:
     group = store.group(row["group_id"]) if row["group_id"] else None
     await m.answer(texts.invoice_html(row, store.user(row["user_id"]), group,
                                       billing._order_id(row)))
+
+
+@dp.message(Command("refund"))
+async def cmd_refund(m: Message, command: CommandObject) -> None:
+    """`/refund <номер>`: the Telegram Stars paid on an invoice back to its
+    payer — what a request to support, or a payment that bought nothing and
+    could not be given back by itself, comes to. The plan it bought is left
+    as it is: /plan sets it, if it should change."""
+    if not await _admin_only(m):
+        return
+    words = (command.args or "").split()
+    ref = words[0].lstrip("#№") if len(words) == 1 else ""
+    if not (ref.isascii() and ref.isdigit() and len(ref) <= 18):
+        await m.answer(texts.REFUND_USAGE)
+        return
+    if (row := store.payment(int(ref))) is None:
+        await m.answer(texts.invoice_not_found(ref))
+        return
+    answer = await billing.refund(bot, row)
+    log.info("/refund %s by %s: %s", row["id"], m.from_user.id, answer[:80])
+    await m.answer(answer)
 
 
 # Callback data of the broadcast preview's buttons: `bc:<broadcast id>:<1 to

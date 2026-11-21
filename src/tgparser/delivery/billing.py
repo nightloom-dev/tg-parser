@@ -31,6 +31,18 @@ admin is kept and said again by a later pass until one got it (notify.Owed).
 Polled, not a webhook: the bot polls Telegram, and there is no public address
 for the provider to call back. An open invoice is a call every half minute,
 and there are few.
+
+**Telegram Stars.** While STARS_PER_USD is above 0, a term's button opens an
+invoice in Stars — a link to Telegram's own payment window — and the same
+term in crypto is a button under it, while Heleket is set up. Nothing is
+polled for one: Telegram asks the bot before it takes the Stars, and the bot
+says yes only to its payer's own invoice, still open and for its sum
+(on_checkout); then Telegram sends the payment, which is settled as Heleket's
+are (take). Stars that came and can buy no plan — a second payment of one
+invoice, a payer banned since the yes — go back to whoever paid them by
+themselves (_give_back). An invoice Telegram was told yes to and whose
+payment never came — its message lost to a restart — is looked for in the
+bot's own list of Stars (_look_for_stars).
 """
 
 import asyncio
@@ -43,8 +55,16 @@ import time
 from collections.abc import Callable
 
 import aiohttp
-from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram import Bot, F, Router
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LabeledPrice,
+    Message,
+    PreCheckoutQuery,
+    TransactionPartnerUser,
+)
 
 from ..core import notify, store, users
 from ..core.config import cfg
@@ -102,11 +122,20 @@ TROUBLE = frozenset({"wrong_amount", "refund_paid", "refund_fail", "locked"})
 # A test invoice's id: `stub-<payment id>`, settled by an admin's button.
 STUB = "stub-"
 TEST_PAID = "pay:ok:"
+# Telegram Stars, as a currency.
+XTR = "XTR"
+# The bot's list of Stars is read STARS_PAGE transactions a call (Telegram's
+# most), and STARS_PAGES calls at most each time it is looked through.
+STARS_PAGE = 100
+STARS_PAGES = 50
 
 
 # The bot's hook (telegram.py fills it in): the outbox's sender woken for
 # what was queued.
 poke: Callable[[], None] = lambda: None
+# And the bot itself, for what the loop asks of Telegram rather than a tap
+# or a message does: the bot's list of Stars (_look_for_stars).
+api: Bot | None = None
 # The admins' alerts about money, through notify.alert, oldest first: one
 # that reached no admin — Telegram down, every admin's chat refusing it — is
 # kept and said before anything newer, at the next pass once the wait after
@@ -119,11 +148,22 @@ _late_seen: dict[int, float] = {}
 # Since when some open invoice's status has failed to be read in every pass,
 # and whether the admins were told (_watch_reads).
 _unread: dict = {"since": None, "told": False}
+# When the bot's list of Stars was last looked through (_look_for_stars), and
+# why it could not be read then, if it could not. From 0 at a start: the
+# first pass after a restart looks, for a payment the restart lost.
+_stars_read: dict = {"at": 0.0, "error": None}
 
 
 def live() -> bool:
-    """Whether a real provider takes the money, or the stub stands in."""
+    """Whether a real provider takes the money in crypto, or the stub stands
+    in for it."""
     return bool(cfg.heleket_merchant and cfg.heleket_key)
+
+
+def stars_on() -> bool:
+    """Whether plans are sold in Telegram Stars: STARS_PER_USD above 0. They
+    need no key of their own — the bot's token takes them."""
+    return cfg.stars_per_usd > 0
 
 
 class ProviderError(Exception):
@@ -224,7 +264,9 @@ def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
     it — the provider's page, or for a test invoice the button that settles
     it."""
     test = str(row["invoice"] or "").startswith(STUB)
-    pay = (InlineKeyboardButton(text=texts.TEST_PAY, callback_data=f"{TEST_PAID}{row['id']}")
+    pay = (InlineKeyboardButton(text=texts.stars_pay_button(row["stars"]), url=row["url"])
+           if row["stars"] else
+           InlineKeyboardButton(text=texts.TEST_PAY, callback_data=f"{TEST_PAID}{row['id']}")
            if test else InlineKeyboardButton(text=texts.pay_button(row["usd"]), url=row["url"]))
     # Back to where it was bought: the plan's terms, a group's plan, or Team's.
     back = account._button(texts.BACK, account.EDIT, "go", f"plan.{row['plan']}")
@@ -235,9 +277,27 @@ def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
     # Until when it can be paid: shown again within its life, it may have
     # minutes left. The row is written before the provider is asked, so its
     # end is never later than the provider's.
-    return (texts.invoice_text(row["plan"], row["months"], row["usd"], row["id"],
-                               row["at"] + LIFETIME, test),
+    until = row["at"] + LIFETIME
+    if not row["stars"]:
+        return (texts.invoice_text(row["plan"], row["months"], row["usd"], row["id"], until, test),
+                InlineKeyboardMarkup(inline_keyboard=rows))
+    # In Stars: the same term in crypto under it, while Heleket takes it —
+    # the term's own button, which says which.
+    crypto = live()
+    if crypto:
+        rows.insert(1, [InlineKeyboardButton(text=texts.CRYPTO_PAY,
+                                             callback_data=_term_data(row) + account.CRYPTO)])
+    return (texts.stars_invoice_text(row["plan"], row["months"], row["usd"], row["stars"],
+                                     row["id"], until, crypto),
             InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+def _term_data(row: sqlite3.Row) -> str:
+    """The button of the term a payment is for, as its plan's screen draws
+    it: a person's plan, or a group's — the group's own, or a new one."""
+    if users.allows(row["plan"]).group:
+        return f"{account.TEAM_BUY}{row['group_id'] or 0}:{row['plan']}:{row['months']}"
+    return f"{account.BUY}{row['plan']}:{row['months']}"
 
 
 # --- an invoice, opened and settled --------------------------------------------
@@ -246,17 +306,21 @@ class TooMany(Exception):
     """The user has OPEN_MOST invoices they can still pay: no other is made."""
 
 
-async def open_invoice(user: users.User, plan: str, months: int, group: int | None = None
-                       ) -> sqlite3.Row | None:
+async def open_invoice(user: users.User, plan: str, months: int, group: int | None = None,
+                       bot: Bot | None = None) -> sqlite3.Row | None:
     """A payment for `months` of `plan`, written down and then asked of the
-    provider — a test invoice under the stub. A group's plan is for the
-    group `group`, or with None a new one. None when the provider would not
-    make one: closed `failed`, and the admins told. TooMany when the user
-    has OPEN_MOST open already."""
+    provider — a test invoice under the stub; with `bot`, in Telegram Stars,
+    its link made through that bot. A group's plan is for the group `group`,
+    or with None a new one. None when the provider would not make one:
+    closed `failed`, and the admins told. TooMany when the user has
+    OPEN_MOST in crypto open already."""
     # A second tap within an invoice's life shows the same one again.
     if (waiting := store.payment_waiting(user.id, plan, months,
-                                         int(time.time()) - LIFETIME + 300, group)) is not None:
+                                         int(time.time()) - LIFETIME + 300, group,
+                                         stars=bot is not None)) is not None:
         return waiting
+    if bot is not None:
+        return await _open_stars(bot, user, plan, months, group)
     if store.payments_open(user.id, int(time.time()) - LIFETIME) >= OPEN_MOST:
         raise TooMany
     payment_id = store.payment_open(user.id, plan, months, users.PRICES[(plan, months)], group)
@@ -277,6 +341,34 @@ async def open_invoice(user: users.User, plan: str, months: int, group: int | No
     return store.payment(payment_id)
 
 
+async def _open_stars(bot: Bot, user: users.User, plan: str, months: int,
+                      group: int | None) -> sqlite3.Row | None:
+    """An invoice in Telegram Stars, written down and then its link asked of
+    Telegram. The payload the link carries is the order id — the row's id
+    and when it was made — which names it again when Telegram asks about the
+    payment and sends it. Its name and what it is for are in the payer's
+    language: the tap is theirs. None when Telegram would not make it:
+    closed `failed`, and the admins told."""
+    price = users.stars(plan, months, cfg.stars_per_usd)
+    payment_id = store.payment_open(user.id, plan, months, users.PRICES[(plan, months)], group,
+                                    stars=price)
+    row = store.payment(payment_id)
+    title = texts.stars_title(plan, months)
+    try:
+        url = await bot.create_invoice_link(
+            title=title, description=texts.stars_about(plan, months, payment_id),
+            payload=_order_id(row), currency=XTR, prices=[LabeledPrice(label=title, amount=price)])
+    except Exception as exc:
+        log.warning("invoice #%s for %s in Stars not made: %s", payment_id, user.id, exc)
+        store.payment_close(payment_id, "failed", str(exc))
+        await _owed.tell(texts.stars_not_made(payment_id, str(exc)))
+        return None
+    store.payment_invoice(payment_id, _order_id(row), url)
+    log.info("invoice #%s for %s: %s for %s month(s), %s Stars", payment_id, user.id, plan,
+             months, price)
+    return store.payment(payment_id)
+
+
 async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.User | None:
     """A payment the provider says is paid: the plan extended and the user
     told (store.pay), the admins told — that it came after its invoice was
@@ -294,7 +386,8 @@ async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.Use
     payer = store.user(row["user_id"])
     await _owed.tell(texts.payment_alert(user, row["plan"], row["months"], row["usd"],
                                          row["id"], late,
-                                         payer is not None and payer.takes_messages))
+                                         payer is not None and payer.takes_messages,
+                                         row["stars"]))
     return user
 
 
@@ -431,6 +524,7 @@ async def check(at: float | None = None) -> None:
     if live():
         await _late(at, reads)
     await _watch_reads(at, reads)
+    await _look_for_stars(at)
 
 
 async def _late(at: float, reads: list[str | None]) -> None:
@@ -469,6 +563,13 @@ async def _check_payment(row: sqlite3.Row, at: float, reads: list[str | None]) -
     invoice the provider made could not be read. One whose id never got
     written down may be unknown to it, and its failure says nothing of the
     key or the endpoint: it is left out."""
+    if row["stars"]:
+        # Nothing to ask: Telegram sends the payment. One it was never told
+        # yes to is closed once its hour is out — a later try is told no —
+        # and one it was is _look_for_stars's.
+        if row["detail"] != "checkout" and at - row["at"] > LIFETIME:
+            store.payment_close(row["id"], "expired", "never paid")
+        return
     if str(row["invoice"] or "").startswith(STUB) or not live():
         # A test invoice nobody pressed, or a payment of a provider since
         # switched off: nothing to ask.
@@ -543,9 +644,257 @@ async def _check_late(row: sqlite3.Row, status: str) -> None:
         await _trouble(row, status, late=True)
 
 
+# --- Telegram Stars ------------------------------------------------------------
+
+def _stars_row(payload: str) -> sqlite3.Row | None:
+    """The invoice in Stars a payload names — the order id its link was made
+    with — or None: not one of this bot's, or not in Stars."""
+    head, _, rest = payload.partition("-")
+    ref = rest.partition("-")[0]
+    if head != "tgparser" or not (ref.isascii() and ref.isdigit() and len(ref) <= 18):
+        return None
+    row = store.payment(int(ref))
+    return row if row is not None and row["stars"] and _order_id(row) == payload else None
+
+
+def _payable(row: sqlite3.Row | None, user_id: int, currency: str, amount: int) -> str:
+    """Why Telegram is told no for these Stars, in the payer's words — "" for
+    yes: an invoice of this bot's in Stars, for its sum, still open and
+    within its hour, its payer's own and not banned; for a group's plan,
+    a group still theirs. Whatever store.pay would refuse later is refused
+    here, before anything is taken."""
+    if row is None or currency != XTR or amount != row["stars"]:
+        return texts.STARS_GONE
+    if row["user_id"] != user_id:
+        return texts.STARS_NOT_YOURS
+    payer = store.user(user_id)
+    if payer is not None and payer.banned:
+        return texts.BANNED
+    group = store.group(row["group_id"]) if row["group_id"] else None
+    if payer is None or row["status"] != "open" or time.time() - row["at"] > LIFETIME \
+            or row["group_id"] and (group is None or group.owner != user_id):
+        return texts.STARS_GONE
+    return ""
+
+
+@router.pre_checkout_query()
+async def on_checkout(q: PreCheckoutQuery) -> None:
+    """Telegram about to take Stars for an invoice, asking the bot first —
+    within ten seconds, or it takes nothing. Yes is written down before it
+    is said: from then on the invoice is never closed unpaid until its
+    payment is found or GIVE_UP has gone by (_look_for_stars). No is said
+    in Telegram's window, with why, and nothing is taken."""
+    row = _stars_row(q.invoice_payload)
+    why = _payable(row, q.from_user.id, q.currency, q.total_amount)
+    if not why and not store.payment_checkout(row["id"]):
+        why = texts.STARS_GONE
+    if why:
+        log.info("Stars of %s for %r refused: %s", q.from_user.id, q.invoice_payload[:64], why)
+        await q.answer(ok=False, error_message=why)
+        return
+    log.info("invoice #%s of %s: Telegram told yes for %s Stars", row["id"], row["user_id"],
+             row["stars"])
+    await q.answer(ok=True)
+
+
+@router.message(F.successful_payment)
+async def on_paid(m: Message) -> None:
+    """Stars Telegram took for an invoice: settled, or given back. It reaches
+    this however fast its payer wrote before and whoever they are
+    (account.Pace, account.Gate let it by)."""
+    paid = m.successful_payment
+    if paid.currency != XTR:
+        # Nothing is sold in anything else: no invoice asks for it, and
+        # on_checkout says no to it, so none can come.
+        log.warning("a payment in %s from %s, not in Stars: nothing sold in it, ignored",
+                    paid.currency, m.from_user.id if m.from_user else "?")
+        return
+    await take(m.bot, m.from_user.id, paid.invoice_payload, paid.telegram_payment_charge_id,
+               paid.total_amount)
+
+
+@router.message(F.refunded_payment)
+async def on_refunded(m: Message) -> None:
+    """Telegram's word that Stars went back. Every refund is the bot's own
+    (_give_back, /refund) and was written down when it was made: logged,
+    and not answered as a message nobody understood."""
+    back = m.refunded_payment
+    log.info("Stars given back to %s: %s for %r", m.from_user.id if m.from_user else "?",
+             back.total_amount, back.invoice_payload[:64])
+
+
+async def take(bot: Bot, user_id: int, payload: str, charge: str, amount: int) -> None:
+    """Stars Telegram took from `user_id` for the invoice `payload` names,
+    as its payment `charge`: settled once, or given back. Telegram's id of
+    the payment is written down before anything else, so a refund can
+    always name it; one payment found twice — its message, and the bot's
+    list of Stars after a restart — is settled once and given back never."""
+    row = _stars_row(payload)
+    if row is None or row["user_id"] != user_id:
+        await _give_back(bot, user_id, charge, amount, "unknown")
+        return
+    if amount != row["stars"]:
+        await _give_back(bot, user_id, charge, amount, "amount", row)
+        return
+    if not store.payment_charge(row["id"], charge):
+        # Paid already, with other Stars: a second payment of one invoice.
+        await _give_back(bot, user_id, charge, amount, "twice", row)
+        return
+    row = store.payment(row["id"])
+    if row["status"] in ("paid", "refunded"):
+        return
+    if await settle(row, "stars", late=row["status"] != "open") is not None:
+        return
+    # Refused by the store, what _payable saw changed since the yes: the
+    # payer banned or erased, the group theirs no longer.
+    payer = store.user(user_id)
+    why = ("gone" if payer is None else "banned" if payer.banned
+           else "group" if users.allows(row["plan"]).group else "closed")
+    await _give_back(bot, user_id, charge, amount, why, row, close=True)
+
+
+def _notice(user_id: int, draw: Callable[[], str], target: str = "sup") -> dict | None:
+    """A message about their money for `user_id`, in their language — or
+    None for one who would never get it: who blocked the bot, or is banned,
+    to whom the bot is closed."""
+    payer = store.user(user_id)
+    if payer is None or not payer.reachable or payer.banned:
+        return None
+    with texts.use(payer.lang):
+        return message(draw(), target)
+
+
+async def _give_back(bot: Bot, user_id: int, charge: str, stars: int, why: str,
+                     row: sqlite3.Row | None = None, close: bool = False) -> None:
+    """Stars that came and can buy no plan, back to whoever paid them, and
+    the admins told why (`why`, a key of texts._STARS_WHY). With `close`
+    they were paid on `row` and bought nothing: it is closed `refunded`, or
+    `failed` when Telegram would not take them back, and its payer told in
+    the same transaction. Otherwise `row`, if any, is not theirs to close —
+    another payment's (`twice`), or not for this sum — and the payer of a
+    second payment is told it went back. Whatever Telegram would not take
+    back is the admins', with how to return it."""
+    payment_id = row["id"] if row is not None else None
+    try:
+        await bot.refund_star_payment(user_id=user_id, telegram_payment_charge_id=charge)
+    except Exception as exc:
+        log.warning("Stars %s of %s (%s, invoice #%s) not given back: %s", charge, user_id, why,
+                    payment_id, exc)
+        notice = None
+        if close and row is not None:
+            notice = _notice(user_id, lambda: texts.payment_trouble_notice(row["id"], row["usd"],
+                                                                           "paid"))
+            if not store.payment_close(row["id"], "failed", why,
+                                       late=row["status"] == "expired", notice=notice) \
+                    and notice is not None:
+                # Closed already (`failed`, its link never made): its payer
+                # hears all the same.
+                store.outbox_add([user_id], batch=f"plan:{user_id}", body=notice)
+            if notice is not None:
+                poke()
+        await _owed.tell(texts.stars_not_refunded(payment_id, user_id, stars, charge, why,
+                                                  str(exc), notice is not None))
+        return
+    log.info("Stars %s of %s given back (%s, invoice #%s)", charge, user_id, why, payment_id)
+    notice = None
+    if row is not None and (close or why == "twice"):
+        notice = _notice(user_id, lambda: texts.stars_back_notice(row["id"], stars,
+                                                                  why == "twice"))
+    if close and row is not None:
+        store.payment_refunded(row["id"], why, notice)
+    elif notice is not None:
+        store.outbox_add([user_id], batch=f"plan:{user_id}", body=notice)
+    if notice is not None:
+        poke()
+    await _owed.tell(texts.stars_refunded(payment_id, user_id, stars, why, notice is not None))
+
+
+async def refund(bot: Bot, row: sqlite3.Row) -> str:
+    """/refund: the Stars paid on an invoice back to its payer, and what the
+    admin is answered. The plan they bought is left as it is: what it was
+    before cannot be told from what it is now, and /plan sets it."""
+    if not row["stars"] or not row["charge"] or row["status"] not in ("paid", "failed"):
+        return texts.refund_refused(row)
+    try:
+        await bot.refund_star_payment(user_id=row["user_id"],
+                                      telegram_payment_charge_id=row["charge"])
+    except Exception as exc:
+        log.warning("invoice #%s: Stars not given back: %s", row["id"], exc)
+        return texts.refund_failed(row, str(exc))
+    store.payment_refunded(row["id"], "refund")
+    log.info("invoice #%s: %s Stars given back to %s", row["id"], row["stars"], row["user_id"])
+    return texts.refund_done(row)
+
+
+async def _stars_paid(bot: Bot, since: float) -> dict[str, tuple[int, str, int]]:
+    """The payments in the bot's list of Stars, by the payload of the invoice
+    each paid: (who paid, Telegram's id of the payment, how many Stars).
+    Telegram calls the list chronological and does not say which end comes
+    first, so it is read a page at a time from its start: to its end — or,
+    newest first, to a page that reaches back past `since` — STARS_PAGES
+    at most."""
+    found: dict[str, tuple[int, str, int]] = {}
+    for page in range(STARS_PAGES):
+        got = (await bot.get_star_transactions(offset=page * STARS_PAGE,
+                                               limit=STARS_PAGE)).transactions
+        for tx in got:
+            source = tx.source
+            if isinstance(source, TransactionPartnerUser) and source.invoice_payload:
+                found[source.invoice_payload] = (source.user.id, tx.id, tx.amount)
+        if len(got) < STARS_PAGE or (got[0].date > got[-1].date
+                                     and got[-1].date.timestamp() < since):
+            return found
+    log.warning("the bot's Stars: %s pages read, and the list goes on", STARS_PAGES)
+    return found
+
+
+async def _look_for_stars(at: float) -> None:
+    """The invoices in Stars Telegram was told yes to whose payment never
+    came — its message lost to a restart between Telegram sending it and
+    the bot writing it down — looked for in the bot's own list of Stars,
+    every LATE_POLL while there are any: found, each is taken as its
+    message would have been. One still not found GIVE_UP after it was made
+    was never paid, and is closed `expired`; when the list could not be
+    read meanwhile, whether it was is not known: closed `failed`, and the
+    admins told."""
+    waiting = [row for row in store.open_payments()
+               if row["stars"] and row["detail"] == "checkout"]
+    if not waiting or api is None:
+        return
+    if at - _stars_read["at"] >= LATE_POLL:
+        _stars_read["at"] = at
+        try:
+            found = await _stars_paid(api, min(row["at"] for row in waiting))
+            _stars_read["error"] = None
+        except Exception as exc:
+            log.warning("the bot's Stars not read: %s", exc)
+            _stars_read["error"], found = str(exc), {}
+        for row in waiting:
+            if (paid := found.get(_order_id(row))) is not None:
+                log.warning("invoice #%s: its payment found in the bot's Stars, not in a "
+                            "message", row["id"])
+                try:
+                    await take(api, paid[0], _order_id(row), paid[1], paid[2])
+                except Exception:
+                    log.exception("invoice #%s: Stars found, and not settled", row["id"])
+    for row in waiting:
+        row = store.payment(row["id"])
+        if row["status"] != "open" or at - row["at"] <= GIVE_UP:
+            continue
+        if _stars_read["error"] is None:
+            store.payment_close(row["id"], "expired", "no payment")
+            log.info("invoice #%s of %s: told yes, and never paid", row["id"], row["user_id"])
+        elif store.payment_close(row["id"], "failed", f"unread: {_stars_read['error']}"):
+            await _owed.tell(texts.stars_unsettled(row["id"], row["user_id"],
+                                                   _stars_read["error"]))
+
+
 async def loop() -> None:
     """`check`, every POLL seconds for as long as the bot runs."""
-    log.info("billing: %s", "Heleket" if live() else "stub (HELEKET_MERCHANT, HELEKET_KEY unset)")
+    log.info("billing: %s; %s",
+             "Heleket" if live() else "no crypto (HELEKET_MERCHANT, HELEKET_KEY unset)",
+             f"Telegram Stars, {cfg.stars_per_usd} a dollar" if stars_on() else
+             "no Stars (STARS_PER_USD 0)" + ("" if live() else ": the stub"))
     while True:
         try:
             await check()
@@ -560,19 +909,17 @@ async def loop() -> None:
 
 @router.callback_query(F.data.startswith(account.BUY))
 async def on_buy(q: CallbackQuery) -> None:
-    """A term's button on a plan's screen: its invoice, in place of the terms. Only
-    what `account.offered` offers this user now is sold; with no provider,
-    a user is told payment comes soon and an admin gets a test invoice."""
+    """A term's button on a plan's screen: its invoice, in place of the terms
+    — in Stars, or in crypto from under one (account.CRYPTO). Only what
+    `account.offered` offers this user now is sold."""
     user = store.user(q.from_user.id)
-    plan, _, months = (q.data or "").removeprefix(account.BUY).partition(":")
-    if user is None or not user.set_up or not (months.isascii() and months.isdigit()) \
-            or (plan, int(months)) not in account.offered(user):
+    plan, _, rest = (q.data or "").removeprefix(account.BUY).partition(":")
+    months, crypto = _how(rest)
+    if user is None or not user.set_up or months is None \
+            or (plan, months) not in account.offered(user):
         await account.answer_tap(q, texts.NO_OFFER, alert=True)
         return
-    if not live() and user.id not in account.ADMINS:
-        await account.answer_tap(q, texts.pay_soon(account.support_team()), alert=True)
-        return
-    await _invoice(q, user, plan, int(months))
+    await _sell(q, user, plan, months, None, crypto)
 
 
 @router.callback_query(F.data.startswith(account.TEAM_BUY))
@@ -581,31 +928,57 @@ async def on_team(q: CallbackQuery) -> None:
     owner's to pay — or for a new group (0), which the payment makes."""
     user = store.user(q.from_user.id)
     ref, _, rest = (q.data or "").removeprefix(account.TEAM_BUY).partition(":")
-    plan, _, months = rest.partition(":")
+    plan, _, rest = rest.partition(":")
+    months, crypto = _how(rest)
     group = (store.group(int(ref)) if ref.isascii() and ref.isdigit() and ref != "0"
              and len(ref) <= 18 else None)
-    if user is None or not user.set_up or not (months.isascii() and months.isdigit()) \
-            or (plan, int(months)) not in account.group_offers() or (ref != "0" and group is None):
+    if user is None or not user.set_up or months is None \
+            or (plan, months) not in account.group_offers() or (ref != "0" and group is None):
         await account.answer_tap(q, texts.NO_OFFER, alert=True)
         return
     if group is not None and group.owner != user.id:
         await account.answer_tap(q, texts.GROUP_PAY_OWNER, alert=True)
         return
-    if group is not None and (plan, int(months)) not in account.group_offered(group):
+    if group is not None and (plan, months) not in account.group_offered(group):
         await account.answer_tap(q, texts.NO_OFFER, alert=True)
         return
-    if not live() and user.id not in account.ADMINS:
+    await _sell(q, user, plan, months, group.group if group else None, crypto)
+
+
+def _how(rest: str) -> tuple[int | None, bool]:
+    """A term's button past its plan: the months — None for what this
+    version cannot read — and whether it asks for crypto (account.CRYPTO).
+    A button drawn before there were Stars has nothing after the months."""
+    months, _, how = rest.partition(":")
+    if not (months.isascii() and months.isdigit() and len(months) <= 3) \
+            or how not in ("", account.CRYPTO[1:]):
+        return None, False
+    return int(months), bool(how)
+
+
+async def _sell(q: CallbackQuery, user: users.User, plan: str, months: int,
+                group: int | None, crypto: bool) -> None:
+    """A term checked, and how it is paid: in Stars while they are sold — a
+    button in crypto that Heleket no longer takes too — in crypto while
+    Heleket is set up, and with neither a user is told payment comes soon
+    and an admin gets a test invoice."""
+    if stars_on() and not (crypto and live()):
+        await _invoice(q, user, plan, months, group, q.bot)
+    elif live() or user.id in account.ADMINS:
+        await _invoice(q, user, plan, months, group)
+    else:
         await account.answer_tap(q, texts.pay_soon(account.support_team()), alert=True)
-        return
-    await _invoice(q, user, plan, int(months), group.group if group else None)
 
 
 async def _invoice(q: CallbackQuery, user: users.User, plan: str, months: int,
-                   group: int | None = None) -> None:
-    """A term's tap, checked: its invoice in place of the terms, or why
-    there is none."""
+                   group: int | None = None, bot: Bot | None = None) -> None:
+    """A term's tap, checked: its invoice in place of the terms — in Stars
+    with `bot`, or in crypto when Telegram would not make that one and
+    Heleket would — or why there is none."""
     try:
-        row = await open_invoice(user, plan, months, group)
+        row = await open_invoice(user, plan, months, group, bot)
+        if row is None and bot is not None and live():
+            row = await open_invoice(user, plan, months, group)
     except TooMany:
         await account.answer_tap(q, texts.INVOICES_OPEN, alert=True)
         return

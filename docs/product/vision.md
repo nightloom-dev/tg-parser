@@ -136,7 +136,8 @@ statistics, the alerts. On top of that:
 Three plans: Free (one profile, three cards a day, two hours late), Plus (one
 profile, everything at once, $10 a month) and Pro (up to five profiles, $20),
 cheaper for three and twelve months; a new user gets Plus for five days. A
-profile is a section, a niche and the filters. Paid in crypto through Heleket.
+profile is a section, a niche and the filters. Paid in Telegram Stars, or in
+crypto through Heleket.
 One place in the product decides what a plan allows. How it works is in
 [billing.md](../billing.md); AI features come later.
 

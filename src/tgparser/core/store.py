@@ -147,7 +147,9 @@ CREATE TABLE IF NOT EXISTS takes (
 -- (`failed`, `expired`); an `expired` one is read again for a while, since a
 -- payment confirmed after its invoice ran out still turns it paid. A group's plan (users.Allows.group) is paid for the
 -- group `group_id` names, or with NULL for a new one, which the payment makes
--- and writes in.
+-- and writes in. An invoice in Telegram Stars has `stars`, and once paid the
+-- `charge` Telegram names the payment by, which a refund needs: `refunded`
+-- when its Stars went back.
 CREATE TABLE IF NOT EXISTS payments (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id  INTEGER NOT NULL,
@@ -157,10 +159,12 @@ CREATE TABLE IF NOT EXISTS payments (
     usd      INTEGER NOT NULL,
     invoice  TEXT,                         -- the provider's id of it
     url      TEXT,                         -- where it is paid
-    status   TEXT NOT NULL DEFAULT 'open', -- open | paid | failed | expired
+    status   TEXT NOT NULL DEFAULT 'open', -- open | paid | failed | expired | refunded
     detail   TEXT,                         -- the provider's last word on it
     at       INTEGER NOT NULL,             -- opened
-    done     INTEGER                       -- paid, or given up on
+    done     INTEGER,                      -- paid, or given up on
+    stars    INTEGER,                      -- its sum in Telegram Stars; NULL in crypto
+    charge   TEXT                          -- Telegram's id of the Stars paid on it
 );
 CREATE INDEX IF NOT EXISTS payments_open ON payments (status);
 
@@ -533,6 +537,8 @@ def connect() -> sqlite3.Connection:
         ("users", "lang", "TEXT NOT NULL DEFAULT 'ru'"),
         ("users", "given", "INTEGER"),
         ("payments", "group_id", "INTEGER"),
+        ("payments", "stars", "INTEGER"),
+        ("payments", "charge", "TEXT"),
     ):
         if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -1293,33 +1299,37 @@ def group_counts(first_day: str, last_day: str) -> dict[str, int]:
 # --- payments ----------------------------------------------------------------
 
 def payment_open(user_id: int, plan: str, months: int, usd: int,
-                 group_id: int | None = None) -> int:
+                 group_id: int | None = None, stars: int | None = None) -> int:
     """An invoice about to be asked of the provider: its id, which is the
     provider's order id too, so a retry never makes a second one. A group's
-    plan is for the group `group_id`, or with None for a new one."""
+    plan is for the group `group_id`, or with None for a new one. With
+    `stars`, it is paid in Telegram Stars, that many."""
     with _db:
         return _db.execute(
-            "INSERT INTO payments (user_id, group_id, plan, months, usd, at) VALUES (?,?,?,?,?,?)",
-            (user_id, group_id, plan, months, usd, now())).lastrowid or 0
+            "INSERT INTO payments (user_id, group_id, plan, months, usd, stars, at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (user_id, group_id, plan, months, usd, stars, now())).lastrowid or 0
 
 
 def payment_waiting(user_id: int, plan: str, months: int, since: int,
-                    group_id: int | None = None) -> sqlite3.Row | None:
+                    group_id: int | None = None, stars: bool = False) -> sqlite3.Row | None:
     """The user's open invoice for the same plan, term and group made since
-    `since`, if any: a second tap shows it again rather than asking the
-    provider for another."""
+    `since`, in Stars or not as `stars` says, if any: a second tap shows it
+    again rather than asking the provider for another."""
     return _db.execute(
         "SELECT * FROM payments WHERE user_id = ? AND plan = ? AND months = ? AND status = 'open'"
-        " AND group_id IS ? AND invoice IS NOT NULL AND at >= ? ORDER BY id DESC LIMIT 1",
-        (user_id, plan, months, group_id, since)).fetchone()
+        " AND group_id IS ? AND invoice IS NOT NULL AND at >= ? AND (stars IS NOT NULL) = ?"
+        " ORDER BY id DESC LIMIT 1",
+        (user_id, plan, months, group_id, since, stars)).fetchone()
 
 
 def payments_open(user_id: int, since: int) -> int:
-    """How many of the user's invoices made after `since` are still open:
-    those they could still pay, for billing.OPEN_MOST."""
+    """How many of the user's invoices in crypto made after `since` are
+    still open: those they could still pay, for billing.OPEN_MOST. One in
+    Stars is never asked of a provider, and is not counted."""
     return _db.execute(
-        "SELECT COUNT(*) FROM payments WHERE status = 'open' AND user_id = ? AND at > ?",
-        (user_id, since)).fetchone()[0]
+        "SELECT COUNT(*) FROM payments WHERE status = 'open' AND user_id = ? AND at > ?"
+        " AND stars IS NULL", (user_id, since)).fetchone()[0]
 
 
 def payment_invoice(payment_id: int, invoice: str, url: str | None) -> None:
@@ -1373,12 +1383,14 @@ def open_payments() -> list[sqlite3.Row]:
 
 
 def late_payments(since: int) -> list[sqlite3.Row]:
-    """Invoices made since `since` and closed unpaid when they ran out: the
-    provider may say yet that they were paid (billing.check reads them
-    again), the oldest first."""
+    """Invoices in crypto made since `since` and closed unpaid when they ran
+    out: the provider may say yet that they were paid (billing.check reads
+    them again), the oldest first. One in Stars that ran out was never paid:
+    Telegram asks the bot before it takes the Stars, and the bot says no to
+    a closed one."""
     return _db.execute(
         "SELECT * FROM payments WHERE status = 'expired' AND invoice IS NOT NULL AND at >= ?"
-        " ORDER BY id", (since,)).fetchall()
+        " AND stars IS NULL ORDER BY id", (since,)).fetchall()
 
 
 def payment_moved_on(payment_id: int) -> bool:
@@ -1409,6 +1421,46 @@ def payment_close(payment_id: int, status: str, detail: str = "", late: bool = F
             _hears(payer, own_feed=False)
             _owe(payer, "plan", notice)
         return closed
+
+
+def payment_checkout(payment_id: int) -> bool:
+    """An open invoice in Stars that Telegram is about to take the Stars for,
+    the bot having said yes: marked so (its `detail`), and never closed
+    unpaid since, until the payment is found or GIVE_UP has gone by
+    (billing). True when it was open."""
+    with _db:
+        return _db.execute(
+            "UPDATE payments SET detail = 'checkout' WHERE id = ? AND status = 'open'"
+            " AND stars IS NOT NULL", (payment_id,)).rowcount > 0
+
+
+def payment_charge(payment_id: int, charge: str) -> bool:
+    """Telegram's id of the Stars paid on an invoice, written down before
+    anything else is done with them, so a refund can always name them. False
+    when the invoice was paid with other Stars already: a second payment."""
+    with _db:
+        _db.execute("UPDATE payments SET charge = ? WHERE id = ? AND charge IS NULL",
+                    (charge, payment_id))
+        row = _db.execute("SELECT charge FROM payments WHERE id = ?", (payment_id,)).fetchone()
+        return row is not None and row["charge"] == charge
+
+
+def payment_refunded(payment_id: int, detail: str, notice: dict | None = None) -> bool:
+    """An invoice whose Stars went back to its payer: `refunded`, with why;
+    `notice`, the message that tells them, queued in the same transaction.
+    The plan it bought, if any, is left as it is: what it was before cannot
+    be told from what it is now. True when it was not refunded already."""
+    with _db:
+        done = _db.execute(
+            "UPDATE payments SET status = 'refunded', detail = ?, done = ?"
+            " WHERE id = ? AND status != 'refunded'",
+            (detail[:300], now(), payment_id)).rowcount > 0
+        if done and notice is not None:
+            (payer,) = _db.execute("SELECT user_id FROM payments WHERE id = ?",
+                                   (payment_id,)).fetchone()
+            _hears(payer, own_feed=False)
+            _owe(payer, "plan", notice)
+        return done
 
 
 def payments_expire(user_id: int, detail: str) -> int:

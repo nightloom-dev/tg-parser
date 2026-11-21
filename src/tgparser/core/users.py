@@ -319,6 +319,12 @@ PRICES: dict[tuple[str, int], int] = {
 TERMS = {1: 30, 3: 90, 12: 365}
 
 
+def stars(plan: str, months: int, rate: int) -> int:
+    """A term's price in Telegram Stars at `rate` Stars a dollar
+    (STARS_PER_USD): its dollars, turned into whole Stars."""
+    return max(1, round(PRICES[(plan, months)] * rate))
+
+
 def plans() -> tuple[str, ...]:
     """The plans there are, by name: what /plan may set. Which of them allows
     what is `allows`'s alone."""

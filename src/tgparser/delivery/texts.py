@@ -127,6 +127,23 @@ def money(amount: int) -> str:
     return f"${amount:,}".replace(",", " ")
 
 
+def stars_sum(amount: int) -> str:
+    """«2 450 ⭐»: Telegram Stars, the thousands apart as money's are."""
+    return f"{amount:,} ⭐".replace(",", " ")
+
+
+def _stars(plan: str, months: int) -> int | None:
+    """A term's price in Telegram Stars, or None while Stars sell nothing
+    (STARS_PER_USD 0)."""
+    rate = config.cfg.stars_per_usd
+    return users.stars(plan, months, rate) if rate > 0 else None
+
+
+def _crypto() -> bool:
+    """Whether a plan can be paid in crypto: Heleket is set up."""
+    return bool(config.cfg.heleket_merchant and config.cfg.heleket_key)
+
+
 def budget_button(amount: int) -> str:
     """A threshold as its button names it - «$300», no «от»: the screen's
     title asks «от какого», and three to a row leave room for little else."""
@@ -643,9 +660,21 @@ def terms_screen(plan: str) -> str:
     return "\n".join([
         f"<b>{TARIFF} {plan_name(plan)}</b>", "",
         f"{gives[:1].upper()}{gives[1:]}.", "",
-        f"Выбери срок. {term_days()} Оплата - криптовалютой. Срок прибавится к текущему, "
+        f"Выбери срок. {term_days()} {pay_ways()} Срок прибавится к текущему, "
         "а при переходе с Plus на Pro оставшиеся дни пересчитаю по цене.",
     ])
+
+
+def pay_ways() -> str:
+    """How a plan is paid, as the screens of its terms say it: in Telegram
+    Stars, in crypto, or either - whichever the owner turned on. With
+    neither, the stub's test invoice stands in for crypto, as it always
+    has."""
+    if config.cfg.stars_per_usd <= 0:
+        return "Оплата - криптовалютой."
+    if _crypto():
+        return "Оплата - звёздами Telegram (Stars) или криптовалютой."
+    return "Оплата - звёздами Telegram (Stars)."
 
 
 def term_days() -> str:
@@ -662,9 +691,11 @@ def _term(months: int) -> str:
 
 
 def buy_button(plan: str, months: int) -> str:
-    """A term of a plan and its sum. The plan is not named: the button stands
-    on that plan's own screen."""
-    return f"{_term(months)} - ${users.PRICES[(plan, months)]}"
+    """A term of a plan and its sum - in Stars first while they are sold,
+    since the button opens an invoice in them. The plan is not named: the
+    button stands on that plan's own screen."""
+    usd, stars = money(users.PRICES[(plan, months)]), _stars(plan, months)
+    return f"{_term(months)} - " + (f"{stars_sum(stars)} ({usd})" if stars else usd)
 
 
 def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float,
@@ -675,7 +706,7 @@ def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float
     which are offered is the owner's Heleket setting. An exchange takes its
     withdrawal fee out of the sum sent, and what arrives short buys nothing
     by itself: said before it is paid, not after."""
-    head = f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {buy_button(plan, months)}</b>"
+    head = f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {_term(months)} - {money(usd)}</b>"
     if test:
         return (f"{head}\n\n🧪 Оплата ещё не подключена - это тестовый счёт. Кнопка ниже "
                 "проводит его так, будто деньги пришли.")
@@ -693,6 +724,69 @@ def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float
 
 def pay_button(usd: int) -> str:
     return f"💳 Оплатить ${usd}"
+
+
+def stars_invoice_text(plan: str, months: int, usd: int, stars: int, payment_id: int,
+                       until: float, crypto: bool) -> str:
+    """An invoice in Telegram Stars, by its number - what support finds it
+    by - and until when it can be paid. Stars are bought in Telegram's own
+    payment window when there are too few, so a first-timer is told where
+    they come from; the plan turns on as soon as Telegram says they were
+    paid. With `crypto`, that the button under it pays in crypto instead.
+    Telegram asks a bot to say that its own support does not help with a
+    bot's purchases: whom to write to is said with it."""
+    head = (f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {_term(months)} - "
+            f"{stars_sum(stars)}</b>")
+    return (f"{head}\n\nОплата звёздами Telegram (Stars), счёт действует до "
+            f"{_clock(until, MSK)}.\n\n"
+            f"1. Нажми «{stars_pay_button(stars)}» ниже - Telegram откроет окно оплаты.\n"
+            "2. Не хватает звёзд - Telegram предложит докупить их там же.\n"
+            "3. Тариф включится сразу после оплаты, и я напишу.\n\n"
+            + (f"Удобнее криптовалютой - «{CRYPTO_PAY}», {money(usd)}.\n\n" if crypto else "")
+            + "Что-то пошло не так - напиши в /support и назови номер счёта: поддержка "
+            "Telegram с покупками в ботах не помогает.")
+
+
+def stars_pay_button(stars: int) -> str:
+    return f"Оплатить {stars_sum(stars)}"
+
+
+# Under an invoice in Stars: the same term in crypto instead.
+CRYPTO_PAY = "₿ Оплатить криптовалютой"
+
+
+def stars_title(plan: str, months: int) -> str:
+    """An invoice in Stars as Telegram's payment window names it: 32
+    characters at most."""
+    return f"{plan_name(plan)} · {_term(months)}"[:32]
+
+
+def stars_about(plan: str, months: int, payment_id: int) -> str:
+    """What Telegram's payment window says an invoice in Stars is for: the
+    plan, its term in days and what it gives, and the invoice's number. 255
+    characters at most."""
+    days = users.TERMS[months]
+    return (f"Тариф {plan_name(plan)} на {days} {plural(days, 'день', 'дня', 'дней')}: "
+            f"{plan_gives(plan)}. Счёт №{payment_id}.")[:255]
+
+
+# Telegram's payment window, when the bot says no before the Stars are taken:
+# an invoice closed, run out or not this one's, or not this person's.
+STARS_GONE = "Этот счёт уже закрыт - открой новый в /tariff."
+STARS_NOT_YOURS = "Этот счёт выставлен не тебе - свой открой в /tariff."
+
+
+def stars_back_notice(payment_id: int, stars: int, twice: bool) -> str:
+    """To whoever paid: Stars that came on their invoice and bought no plan
+    went back to them - a second payment of an invoice paid already, or one
+    the plan could not be given for. The admins are told too, and the
+    number is what support finds it by."""
+    if twice:
+        return (f"↩️ Счёт №{payment_id} уже был оплачен, поэтому вторую оплату вернул: "
+                f"{stars_sum(stars)} снова у тебя.")
+    return (f"↩️ <b>Оплата по счёту №{payment_id} пришла, но тариф по ней включить не "
+            f"получилось</b> - {stars_sum(stars)} вернул.\n\nМы уже знаем. Если тариф нужен, "
+            f"напиши в /support и назови номер счёта - №{payment_id}.")
 
 
 TEST_PAY = "✅ Оплачено (тест)"
@@ -910,8 +1004,7 @@ def group_plans_screen(group: users.User, offered: bool = True) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Цена:</b> {prices}", "",
-        f"{term_days()} Оплата - криптовалютой. Срок прибавится к текущему; личный тариф "
-        "не меняется.",
+        f"{term_days()} {pay_ways()} Срок прибавится к текущему; личный тариф не меняется.",
     ])
 
 
@@ -1607,7 +1700,7 @@ def reach_line(kept: dict[str, int]) -> str:
 USER_INVOICES = 5
 # An invoice's status (store's `payments.status`), in /user and /invoice.
 _INVOICE_STATUS = {"open": "открыт", "paid": "оплачен", "expired": "истёк",
-                   "failed": "не засчитан"}
+                   "failed": "не засчитан", "refunded": "возвращён"}
 INVOICE_USAGE = ("Так: /invoice номер - счёт по номеру, который называет плательщик "
                  "(«счёт №17»): кто, за что, статус и как найти его в кабинете Heleket. "
                  "Последние счета человека - в /user.")
@@ -1624,7 +1717,8 @@ def _invoice_status(row: sqlite3.Row) -> str:
     """«истёк (cancel)»: the status, and for one closed unpaid the
     provider's last word on it."""
     status = _INVOICE_STATUS.get(row["status"], html.escape(row["status"]))
-    detail = row["detail"] if row["status"] in ("expired", "failed") else None
+    detail = row["detail"] if row["status"] in ("expired", "failed", "refunded") else None
+    detail = _STARS_WHY.get(detail, detail) if detail and row["stars"] else detail
     return f"{status} ({html.escape(detail[:40])})" if detail else status
 
 
@@ -1637,7 +1731,8 @@ def _invoice_what(row: sqlite3.Row, group: users.User | None) -> str:
         where = (f", группа {_title(group)}" if group and group.name else
                  ", новая группа" if group or row["group_id"] is None else
                  ", группа, уже не его")
-    return f"{plan_name(row['plan'])} на {row['months']} мес., ${row['usd']}{where}"
+    paid = (f"{stars_sum(row['stars'])} (${row['usd']})" if row["stars"] else f"${row['usd']}")
+    return f"{plan_name(row['plan'])} на {row['months']} мес., {paid}{where}"
 
 
 def invoices_lines(rows: list[sqlite3.Row], count: int,
@@ -1676,6 +1771,12 @@ def invoice_html(row: sqlite3.Row, payer: users.User | None, group: users.User |
         lines.append(f"Последний ответ: <code>{html.escape(row['detail'][:300])}</code>")
     if str(row["invoice"] or "").startswith("stub-"):
         lines.append("Тестовый счёт: без Heleket, оплачивается кнопкой админа.")
+    elif row["stars"]:
+        lines.append(f"В Telegram Stars: payload <code>{html.escape(order_id)}</code>"
+                     + (f" · платёж <code>{html.escape(row['charge'])}</code>" if row["charge"]
+                        else " · не оплачен"))
+        if row["status"] == "paid" and row["charge"]:
+            lines.append(f"Вернуть звёзды - /refund {row['id']}")
     else:
         lines.append(f"В кабинете Heleket: заказ <code>{html.escape(order_id)}</code>"
                      + (f" · uuid <code>{html.escape(row['invoice'])}</code>" if row["invoice"]
@@ -1911,12 +2012,13 @@ def plan_set(user: users.User, changed: bool) -> str:
 
 
 def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int,
-                  late: bool = False, told: bool = True) -> str:
-    """To the admins: a plan paid for - `late`, after its invoice ran out and
-    was closed unpaid - and whether its payer can be told so: not when they
-    blocked the bot."""
+                  late: bool = False, told: bool = True, stars: int | None = None) -> str:
+    """To the admins: a plan paid for - in Telegram Stars, `stars` of them;
+    `late`, after its invoice ran out and was closed unpaid - and whether
+    its payer can be told so: not when they blocked the bot."""
+    paid = f"{stars_sum(stars)} (${usd})" if stars else f"${usd}"
     return (f"💳 Оплата: {who(user)} ({user.id}) - {plan_name(plan)} на {months} мес., "
-            f"${usd}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}."
+            f"{paid}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}."
             + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан"
                + (", пользователю написано." if told else ".") if late else "")
             + ("" if told else " Сообщить об этом пользователю не выйдет: он заблокировал бота."))
@@ -1925,6 +2027,92 @@ def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id
 def invoice_not_made(payment_id: int, error: str) -> str:
     """To the admins: the provider refused to make an invoice."""
     return f"⚠️ Heleket не выставил счёт #{payment_id}: {html.escape(error)}"
+
+
+def stars_not_made(payment_id: int, error: str) -> str:
+    """To the admins: Telegram refused to make an invoice in Stars."""
+    return f"⚠️ Telegram не выставил счёт #{payment_id} в Stars: {html.escape(error[:300])}"
+
+
+# Why Stars that came went back, or should have (billing._give_back): the
+# code billing writes into the invoice's `detail`, and what it means.
+_STARS_WHY = {
+    "unknown": "счёта с таким номером в боте нет",
+    "amount": "пришло не столько звёзд, сколько в счёте",
+    "twice": "счёт уже был оплачен - это вторая оплата",
+    "banned": "плательщик в бане",
+    "gone": "плательщика больше нет в боте",
+    "group": "группа, которую он продлевал, уже не его",
+    "closed": "счёт уже закрыт",
+}
+
+
+def stars_refunded(payment_id: int | None, user_id: int, stars: int, why: str,
+                   told: bool) -> str:
+    """To the admins: Stars that came and bought no plan went back to their
+    payer by themselves - and whether the payer was told so."""
+    invoice = f"счёт #{payment_id}" if payment_id else "счёт не найден"
+    return (f"↩️ Вернул {stars_sum(stars)} пользователю {user_id} ({invoice}): "
+            f"{html.escape(_STARS_WHY.get(why, why))}. Тариф не выдан."
+            + (" Пользователю написано." if told else ""))
+
+
+def stars_not_refunded(payment_id: int | None, user_id: int, stars: int, charge: str,
+                       why: str, error: str, told: bool) -> str:
+    """To the admins: Stars that came and bought no plan, and Telegram would
+    not take them back: by the invoice's number with /refund - or, with no
+    invoice of theirs to name them, by Telegram's id of the payment."""
+    head = (f"⚠️ {stars_sum(stars)} от пользователя {user_id} пришли, тариф не выдан "
+            f"({html.escape(_STARS_WHY.get(why, why))}), и вернуть их не вышло: "
+            f"{html.escape(error[:300])}\n")
+    if payment_id and why not in ("twice", "unknown", "amount"):
+        fix = (f"Верни командой /refund {payment_id} - или, если тариф ему положен, выдай "
+               "его через /plan.")
+    else:
+        fix = ("Вернуть по номеру счёта нельзя: это не его оплата. Верни через Bot API, "
+               f"refundStarPayment: user_id {user_id}, telegram_payment_charge_id "
+               f"<code>{html.escape(charge)}</code>.")
+    return head + fix + (" Пользователю написано, что тариф не включился и что писать в "
+                         "/support с номером счёта." if told else "")
+
+
+def stars_unsettled(payment_id: int, user_id: int, error: str) -> str:
+    """To the admins: Telegram was told yes to an invoice in Stars, and for
+    two days no payment of it could be found - its list of the bot's Stars
+    would not be read, so whether they came is not known."""
+    return (f"⚠️ Счёт #{payment_id} пользователя {user_id} в Stars: Telegram получил "
+            "согласие на оплату, но платёж так и не пришёл, а список платежей бота не "
+            f"читается: {html.escape(error[:300])}\nСчёт закрыт. Если звёзды пришли (баланс "
+            "бота - в @BotFather), выдай тариф через /plan.")
+
+
+REFUND_USAGE = ("Так: /refund номер - вернуть звёзды, которыми оплачен счёт в Telegram "
+                "Stars. Тариф при этом не меняется: если нужно, поправь его через /plan.")
+
+
+def refund_done(row: sqlite3.Row) -> str:
+    """/refund: the Stars went back. A plan they bought is left: what it was
+    before cannot be told from what it is now."""
+    kept = (f" Тариф, который он купил, не тронут: если нужно, поправь /plan {row['user_id']}"
+            + (" (группе - /plan с id её чата)." if users.allows(row["plan"]).group else ".")
+            if row["status"] == "paid" else "")
+    return (f"↩️ Вернул {stars_sum(row['stars'])} по счёту #{row['id']} пользователю "
+            f"{row['user_id']}.{kept}")
+
+
+def refund_refused(row: sqlite3.Row) -> str:
+    """/refund on an invoice there is nothing to give back for."""
+    if not row["stars"]:
+        return (f"Счёт #{row['id']} - в криптовалюте: вернуть оплату можно только в кабинете "
+                "Heleket.")
+    if row["status"] == "refunded":
+        return f"Звёзды по счёту #{row['id']} уже возвращены."
+    return f"Счёт #{row['id']} не оплачен - возвращать нечего."
+
+
+def refund_failed(row: sqlite3.Row, error: str) -> str:
+    return (f"⚠️ Telegram не вернул звёзды по счёту #{row['id']}: "
+            f"{html.escape(error[:300])}")
 
 
 def payments_unread(count: int, minutes: int, error: str) -> str:

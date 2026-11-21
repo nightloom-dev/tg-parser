@@ -679,6 +679,10 @@ def group_offered(group: users.User) -> list[tuple[str, int]]:
 BUY = "pay:buy:"
 # And a group's: `pay:grp:<group id, 0 for a new one>:<plan>:<months>`.
 TEAM_BUY = "pay:grp:"
+# Either, with this after the months: the same term in crypto, from under an
+# invoice in Stars (billing.invoice_screen). Without it, in Stars while they
+# are sold — and a button drawn before there were Stars has nothing there.
+CRYPTO = ":c"
 
 
 def offered(user: users.User) -> list[tuple[str, int]]:
@@ -1286,6 +1290,15 @@ async def unknown(m: Message) -> None:
 
 # --- the gate ----------------------------------------------------------------
 
+def money(event: Any) -> bool:
+    """Whether an update is Telegram's word on Stars — taken for an invoice,
+    or given back — rather than something a person wrote: never held by the
+    pace nor turned away by the gate, whoever it is from and however fast
+    they wrote before it. Stars taken and dropped here would be lost; billing
+    settles them or gives them back, a banned payer's too."""
+    return isinstance(event, Message) and bool(event.successful_payment or event.refunded_payment)
+
+
 class Gate(BaseMiddleware):
     """Before any handler, for every message and tap: whoever it is from, if
     they are a user, was active just now and is reachable again. A banned one
@@ -1296,7 +1309,7 @@ class Gate(BaseMiddleware):
     async def __call__(self, handler: Callable[[Any, dict], Awaitable[Any]],
                        event: Any, data: dict) -> Any:
         who = getattr(event, "from_user", None)
-        if who is None or who.is_bot:
+        if who is None or who.is_bot or money(event):
             return await handler(event, data)
         message = event if isinstance(event, Message) else getattr(event, "message", None)
         in_dm = message is None or message.chat.type == ChatType.PRIVATE
@@ -1348,7 +1361,7 @@ class Pace(BaseMiddleware):
                        event: Any, data: dict) -> Any:
         who = getattr(event, "from_user", None)
         message = event if isinstance(event, Message) else getattr(event, "message", None)
-        if (who is None or who.is_bot or who.id in ADMINS
+        if (who is None or who.is_bot or who.id in ADMINS or money(event)
                 or (message is not None and message.chat.type != ChatType.PRIVATE)):
             return await handler(event, data)
         now = self.clock()

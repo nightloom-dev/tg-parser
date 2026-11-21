@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 
 from src.tgparser.core import niches as catalog
 from src.tgparser.core import store, users
+from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, texts
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.hn import store as hn_store
@@ -369,7 +370,11 @@ def _settings(w: _Walk, a: Phone) -> None:
     # A second profile: past what the trial's plan allows, then on Pro.
     w.tap(a, texts.NEW_PROFILE, "Новый профиль на Plus: тарифы")
     w.tap(a, texts.plan_button("pro"), "Тариф Pro: срок")
-    w.tap(a, texts.buy_button("pro", 1), "Оплата ещё не подключена")
+    with patched(cfg, "stars_per_usd", 0):
+        # Neither Stars nor Heleket: a user is told payment comes soon.
+        w.press(a, f"{account.BUY}pro:1", "Оплата ещё не подключена",
+                f"тап «{texts.buy_button('pro', 1)}» без Stars и Heleket")
+    w.tap(a, texts.buy_button("pro", 1), "Счёт в Stars")
     store.set_plan(ANNA, "pro", store.now() + 30 * users.DAY)
     w.say(a, "/tariff", "/tariff на Pro")
     a.tap(texts.TO_MENU)

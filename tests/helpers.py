@@ -22,7 +22,16 @@ import httpx2
 import openai
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.types import (
+    CallbackQuery,
+    Chat,
+    Message,
+    PreCheckoutQuery,
+    StarTransactions,
+    SuccessfulPayment,
+    Update,
+    User,
+)
 
 from src.tgparser.core import llm, notify, pipeline, store, users
 from src.tgparser.core import niches as catalog
@@ -507,6 +516,14 @@ class Phone:
         self.edits: list[int] = []     # the ids of the messages edited
         self.last = 0                  # the screen a tap lands on by default
         self.fail_edit: str | None = None
+        # Telegram Stars: the invoices whose links were made, the bot's
+        # answers before Stars are taken — (yes, why not) — the refunds
+        # asked for, and the bot's list of Stars as Telegram would give it.
+        self.links: list = []
+        self.checkouts: list[tuple[bool, str | None]] = []
+        self.refunds: list[tuple[int, str]] = []
+        self.fail_refund: str | None = None
+        self.stars_list: list = []
         self._ids = 100
         phone = self
 
@@ -532,6 +549,18 @@ class Phone:
                 elif kind == "AnswerCallbackQuery":
                     phone.toasts.append(method.text or "")
                     phone.alerts.append(bool(method.show_alert))
+                elif kind == "CreateInvoiceLink":
+                    phone.links.append(method)
+                    return f"https://t.me/$invoice{len(phone.links)}"
+                elif kind == "AnswerPreCheckoutQuery":
+                    phone.checkouts.append((method.ok, method.error_message))
+                elif kind == "RefundStarPayment":
+                    if phone.fail_refund:
+                        raise TelegramBadRequest(method=method, message=phone.fail_refund)
+                    phone.refunds.append((method.user_id, method.telegram_payment_charge_id))
+                elif kind == "GetStarTransactions":
+                    offset, limit = method.offset or 0, method.limit or 100
+                    return StarTransactions(transactions=phone.stars_list[offset:offset + limit])
                 return True
 
         self.bot = FakeBot(token=os.environ["BOT_TOKEN"])
@@ -549,6 +578,27 @@ class Phone:
         self._feed(Update(update_id=1, message=Message(
             message_id=1, date=datetime.now(UTC), chat=self.chat, from_user=self.who, text=text,
             entities=entities)))
+        return self.sent[before:]
+
+    def checkout(self, payload: str, amount: int, currency: str = "XTR") -> tuple[bool, str | None]:
+        """Telegram asking the bot before it takes `amount` Stars for the
+        invoice `payload` names: the bot's answer, (yes, why not)."""
+        before = len(self.checkouts)
+        self._feed(Update(update_id=1, pre_checkout_query=PreCheckoutQuery(
+            id="1", from_user=self.who, currency=currency, total_amount=amount,
+            invoice_payload=payload)))
+        assert len(self.checkouts) == before + 1, "the question was answered once"
+        return self.checkouts[-1]
+
+    def pay(self, payload: str, amount: int, charge: str) -> list[str]:
+        """Telegram's message that it took `amount` Stars for the invoice
+        `payload` names, as the payment `charge`: what the bot said to it."""
+        before = len(self.sent)
+        self._feed(Update(update_id=1, message=Message(
+            message_id=1, date=datetime.now(UTC), chat=self.chat, from_user=self.who,
+            successful_payment=SuccessfulPayment(
+                currency="XTR", total_amount=amount, invoice_payload=payload,
+                telegram_payment_charge_id=charge, provider_payment_charge_id=""))))
         return self.sent[before:]
 
     def buttons(self, message_id: int | None = None) -> list:

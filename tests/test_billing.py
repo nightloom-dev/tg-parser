@@ -1,6 +1,7 @@
 """Plans and paying for them: what a payment extends, an invoice paid once,
 the provider's answers, the trial, the default plan's delay and daily cap,
-a plan's end, profiles past what a plan allows, and the stub's test invoice.
+a plan's end, profiles past what a plan allows, the stub's test invoice, and
+paying in Telegram Stars.
 
 Run through test_pipeline.py at the repo root.
 """
@@ -419,7 +420,7 @@ def test_an_invoice_shown_again_says_when_it_runs_out():
         return f"uuid-{row['id']}", "https://pay.example/inv"
 
     with nobody(8026), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
-            patched(billing, "_create", made):
+            patched(billing, "_create", made), patched(cfg, "stars_per_usd", 0):
         set_up(8026)
         store.set_plan(8026, "free")
         phone = Phone(8026)
@@ -447,7 +448,8 @@ def test_an_invoice_tells_a_first_timer_how_to_pay():
     from src.tgparser.delivery import texts_en
 
     row = {"id": 41, "plan": "pro", "months": 1, "usd": 20, "at": store.now(),
-           "invoice": "uuid-41", "url": "https://pay.example/41", "group_id": None}
+           "invoice": "uuid-41", "url": "https://pay.example/41", "group_id": None,
+           "stars": None}
     ru = billing.invoice_screen(row)[0]
     with texts.use("en"):
         en = billing.invoice_screen(row)[0]
@@ -480,7 +482,7 @@ def test_one_user_holds_a_few_open_invoices_at_most():
 
     terms = [("plus", 1), ("plus", 3), ("plus", 12), ("pro", 1), ("pro", 3)]
     with nobody(8027), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
-            patched(billing, "_create", create):
+            patched(billing, "_create", create), patched(cfg, "stars_per_usd", 0):
         set_up(8027)
         store.set_plan(8027, "free")
         phone = Phone(8027)
@@ -726,7 +728,11 @@ def test_a_plan_is_chosen_first_and_its_term_next():
         assert phone.tap(texts.plan_button("pro")) == ""
         assert phone.labels() == [texts.buy_button("pro", m) for m in (1, 3, 12)] + [
             texts.TO_PLANS], "the plan's terms, each with its sum"
-        assert phone.labels()[:3] == ["1 месяц - $20", "3 месяца - $50", "12 месяцев - $200"]
+        assert phone.labels()[:3] == ["1 месяц - 1 000 ⭐ ($20)", "3 месяца - 2 500 ⭐ ($50)",
+                                      "12 месяцев - 10 000 ⭐ ($200)"], "in Stars, and in dollars"
+        assert "звёздами Telegram (Stars)" in phone.text()
+        with patched(cfg, "stars_per_usd", 0):
+            assert texts.buy_button("pro", 3) == "3 месяца - $50", "no Stars, no Stars named"
         assert "Pro" in phone.text() and "до 5 профилей" in phone.text().lower()
         assert phone.tap(texts.TO_PLANS) == "" and phone.labels()[0] == texts.plan_button("plus")
 
@@ -746,8 +752,8 @@ def test_the_stub_sells_to_admins_alone_with_a_test_invoice():
         alerts.append(text)
 
     with nobody(user_id, admin_id), _admins(told), \
-            patched(account, "ADMINS", {admin_id}):
-        assert not billing.live()
+            patched(account, "ADMINS", {admin_id}), patched(cfg, "stars_per_usd", 0):
+        assert not billing.live() and not billing.stars_on()
         for who in (admin_id, user_id):
             set_up(who)
             store.set_plan(who, "free")
@@ -813,19 +819,24 @@ def test_a_live_provider_s_invoice_is_its_page():
         phone.tap(texts.plan_button("plus"))
         with patched(billing, "_create", made):
             assert phone.tap(texts.buy_button("plus", 3)) == ""
+            assert phone.labels() == [texts.stars_pay_button(1250), texts.CRYPTO_PAY, texts.BACK], \
+                "in Stars, and the same term in crypto under it"
+            assert phone.tap(texts.CRYPTO_PAY) == ""
         (button, back) = phone.buttons()
         assert button.text == texts.pay_button(25) and button.url == "https://pay.example/inv"
         assert back.text == texts.BACK and "Plus на 3 месяца - $25" in phone.text()
-        (row,) = _open(8012)
+        (row,) = [r for r in _open(8012) if not r["stars"]]
         assert row["invoice"] == f"uuid-{row['id']}" and row["usd"] == 25
 
+        (stars,) = [r for r in _open(8012) if r["stars"]]
         phone.tap(texts.BACK)
         phone.tap(texts.TO_PLANS)
         phone.tap(texts.plan_button("pro"))
-        with patched(billing, "_call", refused):
-            assert phone.tap(texts.buy_button("pro", 1)) == texts.INVOICE_FAILED
-        assert phone.alerts[-1] and len(_open(8012)) == 1, "the refused one is closed"
+        with patched(billing, "_call", refused), patched(cfg, "stars_per_usd", 0):
+            assert phone.press(f"{account.BUY}pro:1") == texts.INVOICE_FAILED
+        assert phone.alerts[-1] and len(_open(8012)) == 2, "the refused one is closed"
         assert alerts == [texts.invoice_not_made(row["id"] + 1, "HTTP 401: <b>no</b>")]
+        assert stars["id"] < row["id"], "the Stars one was made first"
         assert "&lt;b&gt;" in alerts[0], "what the provider said is escaped"
 
 
@@ -1563,3 +1574,254 @@ def test_an_invoice_its_payer_never_saw_is_not_told_to_them():
         asyncio.run(billing.check())
         assert [store.payment(at)["status"] for at in ids] == ["expired", "expired"]
         assert not _said(people[0]) and not _said(people[1]), [_said(who) for who in people]
+
+
+# --- Telegram Stars ------------------------------------------------------------
+
+def _stars_row(user_id: int):
+    """The newest invoice in Stars of a user."""
+    return store.conn().execute(
+        "SELECT * FROM payments WHERE user_id = ? AND stars IS NOT NULL ORDER BY id DESC LIMIT 1",
+        (user_id,)).fetchone()
+
+
+def test_a_plan_is_paid_in_stars_through_telegram_s_own_window():
+    """A term's button opens an invoice in Stars: a link to Telegram's own
+    window, its one price in XTR and the order id as its payload. Telegram
+    asks before it takes the Stars and is told yes; the payment it sends is
+    settled as Heleket's are — the plan, the payer told, the admins told in
+    Stars — and the same message twice settles once and gives nothing back."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    with nobody(8101), _admins(told):
+        assert billing.stars_on() and not billing.live(), "Stars by default, no Heleket"
+        set_up(8101)
+        store.set_plan(8101, "free")
+        phone = Phone(8101)
+        phone.send("/tariff")
+        phone.tap(texts.plan_button("plus"))
+        assert phone.tap(texts.buy_button("plus", 1)) == ""
+        row = _stars_row(8101)
+        assert row["stars"] == 500 and row["usd"] == 10 and row["status"] == "open"
+        (link,) = phone.links
+        assert link.currency == "XTR" and link.payload == billing._order_id(row) \
+            and [(p.label, p.amount) for p in link.prices] == [(texts.stars_title("plus", 1), 500)]
+        assert not link.provider_token and len(link.title) <= 32 and len(link.description) <= 255
+        assert f"№{row['id']}" in link.description
+        (pay, back) = phone.buttons()
+        assert pay.text == texts.stars_pay_button(500) and pay.url == "https://t.me/$invoice1"
+        assert back.text == texts.BACK, "no crypto under it: Heleket is not set up"
+        assert f"№{row['id']}" in phone.text() and "/support" in phone.text() \
+            and "500 ⭐" in phone.text()
+        phone.tap(texts.BACK)
+        phone.tap(texts.buy_button("plus", 1))
+        assert len(phone.links) == 1 and _stars_row(8101)["id"] == row["id"], "the same one again"
+
+        payload = billing._order_id(row)
+        assert phone.checkout(payload, 500) == (True, None)
+        assert _stars_row(8101)["detail"] == "checkout"
+        phone.pay(payload, 500, "charge-1")
+        user, row = store.user(8101), _stars_row(8101)
+        assert user.plan == "plus" and abs(user.paid_until - store.now() - 30 * DAY) < 60
+        assert row["status"] == "paid" and row["charge"] == "charge-1"
+        assert any("Оплата получена" in said for said in _said(8101))
+        assert len(alerts) == 1 and "500 ⭐ ($10)" in alerts[0] and f"#{row['id']}" in alerts[0]
+
+        phone.pay(payload, 500, "charge-1")
+        assert store.user(8101).paid_until == user.paid_until and not phone.refunds \
+            and len(alerts) == 1, "the same payment twice: settled once, nothing given back"
+        assert phone.checkout(payload, 500) == (False, texts.STARS_GONE), "paid: no more yes"
+
+        # A second payment of the one invoice — two windows opened at once —
+        # buys nothing twice: its Stars go back, and its payer is told so.
+        phone.pay(payload, 500, "charge-2")
+        assert phone.refunds == [(8101, "charge-2")]
+        assert store.user(8101).paid_until == user.paid_until
+        assert _stars_row(8101)["charge"] == "charge-1" and _stars_row(8101)["status"] == "paid"
+        assert texts.stars_back_notice(row["id"], 500, True) in _said(8101)
+        assert len(alerts) == 2 and "вторая оплата" in alerts[1]
+
+
+def test_telegram_is_told_no_before_stars_are_taken_for_what_cannot_be_sold():
+    """Telegram asks before it takes the Stars, and nothing is taken on a
+    no: another's invoice, another sum or currency, an invoice the bot does
+    not know, one closed or past its hour, a banned payer — said in the
+    payer's language."""
+    from src.tgparser.delivery import texts_en
+
+    with nobody(8102, 8103):
+        set_up(8102)
+        store.set_plan(8102, "free")
+        # A stranger whose Telegram is in English, with someone else's link.
+        phone, other = Phone(8102), Phone(8103, lang="en")
+        phone.press(f"{account.BUY}pro:3")
+        row = _stars_row(8102)
+        payload = billing._order_id(row)
+        assert row["stars"] == 2500
+        assert other.checkout(payload, 2500) == (False, texts_en.STARS_NOT_YOURS)
+        assert phone.checkout(payload, 2499) == (False, texts.STARS_GONE)
+        assert phone.checkout(payload, 2500, currency="USD") == (False, texts.STARS_GONE)
+        assert phone.checkout(f"tgparser-{row['id'] + 1000}-{row['at']}", 2500)[0] is False
+        assert phone.checkout(f"tgparser-{row['id']}-{row['at'] + 1}", 2500)[0] is False
+        assert phone.checkout("not ours", 1)[0] is False
+        assert _stars_row(8102)["detail"] is None, "nothing said yes to"
+
+        store.ban(8102)
+        assert phone.checkout(payload, 2500) == (False, texts.BANNED)
+        store.ban(8102, False)
+        store.conn().execute("UPDATE payments SET at = at - ? WHERE id = ?",
+                             (billing.LIFETIME + 1, row["id"]))
+        store.conn().commit()
+        assert phone.checkout(payload, 2500) == (False, texts.STARS_GONE), "past its hour"
+        asyncio.run(billing.check())
+        assert _stars_row(8102)["status"] == "expired", "closed by the pass, told nobody"
+        assert not _said(8102), "an invoice in Stars that ran out is no news"
+
+
+def test_stars_that_can_buy_no_plan_go_back_by_themselves():
+    """A payer banned between Telegram's yes and the payment: the plan is
+    not given, and the Stars go back by themselves. When Telegram will not
+    take them back, the invoice is closed `failed` and the admins told how
+    to return them — /refund, which leaves any plan as it is."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    with nobody(8104, 8105), _admins(told):
+        for who in (8104, 8105):
+            set_up(who)
+            store.set_plan(who, "free")
+        phone = Phone(8104)
+        phone.press(f"{account.BUY}plus:1")
+        row = _stars_row(8104)
+        assert phone.checkout(billing._order_id(row), 500) == (True, None)
+        store.ban(8104)
+        phone.pay(billing._order_id(row), 500, "charge-b")
+        assert phone.refunds == [(8104, "charge-b")] and store.user(8104).plan == "free"
+        assert _stars_row(8104)["status"] == "refunded" and _stars_row(8104)["detail"] == "banned"
+        assert not _said(8104), "a banned payer is told nothing"
+        assert alerts == [texts.stars_refunded(row["id"], 8104, 500, "banned", False)]
+
+        # Telegram will not give them back: the admins' to do, with /refund.
+        alerts.clear()
+        payer = Phone(8105)
+        payer.press(f"{account.BUY}plus:1")
+        row = _stars_row(8105)
+        assert payer.checkout(billing._order_id(row), 500) == (True, None)
+        store.conn().execute("UPDATE payments SET status = 'failed' WHERE id = ?", (row["id"],))
+        store.conn().commit()
+        payer.fail_refund = "Bad Request: CHARGE_ALREADY_REFUNDED"
+        payer.pay(billing._order_id(row), 500, "charge-c")
+        assert not payer.refunds and _stars_row(8105)["status"] == "failed"
+        assert _stars_row(8105)["charge"] == "charge-c", "written down for /refund"
+        assert texts.payment_trouble_notice(row["id"], 10, "paid") in _said(8105)
+        assert len(alerts) == 1 and f"/refund {row['id']}" in alerts[0] \
+            and "Пользователю написано" in alerts[0], alerts
+
+        admin = Phone(ADMIN)
+        (answer,) = admin.send(f"/refund №{row['id']}")
+        assert admin.refunds == [(8105, "charge-c")] and answer == texts.refund_done(row)
+        assert _stars_row(8105)["status"] == "refunded"
+        assert admin.send(f"/refund {row['id']}") == [texts.refund_refused(_stars_row(8105))]
+        assert admin.send("/refund") == [texts.REFUND_USAGE]
+        assert len(admin.refunds) == 1, "given back once"
+
+
+def test_a_payment_whose_message_was_lost_is_found_in_the_bot_s_stars():
+    """Telegram was told yes, and its message with the payment never got
+    written down — a restart between the two. The bot's own list of Stars
+    is looked through, from the first pass after a start and every
+    LATE_POLL while such an invoice is open: found, it is settled as the
+    message would have. One never found is closed two days on: quietly when
+    the list was read, and told to the admins when it could not be."""
+    from aiogram.types import StarTransaction, TransactionPartnerUser
+    from aiogram.types import User as TgUser
+
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    def paid(payload: str, charge: str, user_id: int, amount: int, at: float):
+        return StarTransaction(id=charge, amount=amount, date=int(at),
+                               source=TransactionPartnerUser(
+                                   transaction_type="invoice_payment", invoice_payload=payload,
+                                   user=TgUser(id=user_id, is_bot=False, first_name="x")))
+
+    with nobody(8106, 8107), _admins(told):
+        for who in (8106, 8107):
+            set_up(who)
+            store.set_plan(who, "free")
+        phone, quiet = Phone(8106), Phone(8107)
+        phone.press(f"{account.BUY}pro:1")
+        quiet.press(f"{account.BUY}plus:1")
+        row, never = _stars_row(8106), _stars_row(8107)
+        assert phone.checkout(billing._order_id(row), 1000) == (True, None)
+        assert quiet.checkout(billing._order_id(never), 500) == (True, None)
+        # Newest first, and older payments past them: the list is read until
+        # it reaches back past the invoices it looks for.
+        phone.stars_list = [paid(billing._order_id(row), "charge-l", 8106, 1000, store.now())] + [
+            paid(f"tgparser-{n}-1", f"old-{n}", 9, 1, 1_000_000 + n) for n in range(250)]
+        reads: list[int] = []
+        real = phone.bot.get_star_transactions
+
+        async def counted(**kw):
+            reads.append(kw.get("offset", 0))
+            return await real(**kw)
+
+        with patched(billing, "api", phone.bot), patched(phone.bot, "get_star_transactions",
+                                                          counted), \
+                patched(billing, "_stars_read", {"at": 0.0, "error": None}):
+            asyncio.run(billing.check())
+            assert reads == [0], "one page: it reached back past the invoice"
+            assert store.user(8106).plan == "pro" and _stars_row(8106)["charge"] == "charge-l"
+            assert any("Оплата получена" in said for said in _said(8106)) and len(alerts) == 1
+            asyncio.run(billing.check())
+            assert reads == [0], "not again before LATE_POLL"
+
+            # Two days on, the other was never paid: closed, nobody told.
+            asyncio.run(billing.check(at=never["at"] + billing.GIVE_UP + 1))
+            assert _stars_row(8107)["status"] == "expired" and len(alerts) == 1
+            assert not _said(8107)
+
+        # The same, and the list could not be read: the admins are told.
+        quiet.press(f"{account.BUY}plus:3")
+        lost = _stars_row(8107)
+        assert quiet.checkout(billing._order_id(lost), 1250) == (True, None)
+
+        async def unreadable(bot, since):
+            raise RuntimeError("Telegram is down")
+
+        with patched(billing, "api", quiet.bot), patched(billing, "_stars_paid", unreadable), \
+                patched(billing, "_stars_read", {"at": 0.0, "error": None}):
+            asyncio.run(billing.check(at=lost["at"] + billing.GIVE_UP + 1))
+        assert _stars_row(8107)["status"] == "failed"
+        assert alerts[-1] == texts.stars_unsettled(lost["id"], 8107, "Telegram is down")
+
+
+def test_a_payment_message_is_neither_held_nor_turned_away():
+    """Telegram's message with the Stars is not a person writing: a payer
+    held by the pace, or banned since the yes, still has it handled —
+    settled or given back — never dropped with what they wrote."""
+    async def told(text: str) -> None:
+        pass
+
+    with nobody(8108), _admins(told):
+        set_up(8108)
+        store.set_plan(8108, "free")
+        phone = Phone(8108)
+        phone.press(f"{account.BUY}plus:1")
+        row = _stars_row(8108)
+        assert phone.checkout(billing._order_id(row), 500) == (True, None)
+        account.pace.seen[8108] = (0.0, 0.0, float("inf"))
+        try:
+            assert phone.send("/me") == [], "what they write is held"
+            phone.pay(billing._order_id(row), 500, "charge-p")
+        finally:
+            account.pace.seen.pop(8108, None)
+        assert store.user(8108).plan == "plus" and _stars_row(8108)["status"] == "paid"
+

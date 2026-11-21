@@ -32,7 +32,8 @@
 | `/ban <id\|@username>`, `/unban …` | DM | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (the support team) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
 | `/forget <id\|@username>` | DM | admin | erase one person's data on their request: first what goes and what stays — a plan running among what goes, until when and whether paid, and their payments, paid and open — with «🗑 Стереть» and «Отмена», which erases nothing if their record, plan, payments, groups or ban changed since the preview; then their record, settings, own numbers, «Отписал», the cards written down as theirs and what was owed to them, their «Беру», and a Team group of theirs that no longer runs. Their payments stay, without the link to the provider's page; a banned person keeps the id and the ban. Refused for an admin, and while they pay for a group whose feed runs (see [Personal data](#personal-data-and-a-request-to-erase-it)) |
 | `/plan <id\|@username\|chat id> [plan] [days]` | DM | admin | a user's plan and when it ends, shown or set — for `days`, or with no end; a group's by its chat id (negative), which takes a group's plan only; a plan that is not in `users.plans()` is refused with the list (see [billing.md](billing.md#the-admins)) |
-| `/invoice <number>` | DM | admin | one invoice, by the number every notice about money tells its payer to name to support (`17`, `#17` or `№17`): the payer with their `/user_<id>`, plan, term and sum — and the group, for Team — the status with the provider's last word, when it was opened and paid or closed, and the order id and uuid Heleket's cabinet finds it by; never the payment page's link (see [The owner's view](#the-owners-view)) |
+| `/invoice <number>` | DM | admin | one invoice, by the number every notice about money tells its payer to name to support (`17`, `#17` or `№17`): the payer with their `/user_<id>`, plan, term and sum — and the group, for Team — the status with the provider's last word, when it was opened and paid or closed, and the order id and uuid Heleket's cabinet finds it by — or, in Telegram Stars, its payload and Telegram's id of the payment; never the payment page's link (see [The owner's view](#the-owners-view)) |
+| `/refund <number>` | DM | admin | the Telegram Stars paid on an invoice back to its payer, and the invoice marked `refunded`; the plan they bought is left as it is, for `/plan` to set (see [billing.md](billing.md#the-admins)) |
 | `/broadcast <text>` | DM | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
 | 🚫 «Блок» on a card | anywhere | admin | on an admin's own card only: the author is a bot, nothing they post on that platform is read from now on, and every admin's card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
@@ -557,7 +558,9 @@ sum, and for Team the group and its chat id; the status, the provider's last
 word on it, when it was opened and when paid or closed; and what Heleket's
 cabinet finds it by — the order id (`tgparser-<number>-<unix time>`) and the
 uuid, or that the uuid was never written down and the order id is what the
-provider knows it by. Never the link to the payment page, which can show the
+provider knows it by; for one in Telegram Stars, its payload and Telegram's
+id of the payment, and `/refund <number>` while it is paid. Never the link
+to the payment page, which can show the
 payer's wallet. It is how "I paid, №17, nothing happened" is answered
 without a shell on the server.
 
@@ -641,7 +644,7 @@ with each:
 | «Отписал», the cards sent and owed to them | `marks`, `deliveries`, `outbox` | with the order, a week | goes; what was owed is counted `delivery:skipped` |
 | «Беру» in a group, with the name the card shows | `takes` | with the order | let go: the card is free again there, and the group's `took` loses it |
 | The Team groups they pay for: chat id, title, link, plan, and under the chat id its settings, numbers and cards | `groups`, `profiles`, `user_days`, `deliveries`, `outbox`, `takes` | until erased | a group that no longer runs, or was never added, goes with them; one whose feed runs stops the erasure |
-| Payments: plan, term, sum, invoice number and link, the provider's status | `payments` | for the accounts | kept under the id; the link to the provider's page, which can show the payer's wallet, goes, and an open invoice is closed `expired` |
+| Payments: plan, term, sum (and in Stars), invoice number and link, the provider's status, Telegram's id of a payment in Stars | `payments` | for the accounts | kept under the id; the link to the provider's page, which can show the payer's wallet, goes, and an open invoice is closed `expired` |
 | The old feed's subscribers | `subscribers` | until erased | their row goes; every start reads the table into `users` again |
 | Log lines with their id | memory (300 lines), journald | until a restart; journald's own retention | not touched |
 

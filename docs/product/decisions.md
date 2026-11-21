@@ -956,6 +956,17 @@ The owner set the plans, the prices, the trial and Free's limits on
 - **Money that moved with no plan of it is the admins'**: an underpayment,
   a refund, a hold, an invoice open for two days — closed and alerted by
   number, sorted out with `/plan`. No automatic partial credit.
+- **Plans are sold in Telegram Stars first, crypto under them.** — Telegram's
+  terms ask bots to sell digital goods for Stars, which a buyer pays in the
+  app, by card too, where crypto takes an exchange; Stars need no key and
+  no polling, since Telegram asks the bot before it takes them. A price in
+  Stars is the dollars times `STARS_PER_USD`, so the two stay one price.
+  Change: `STARS_PER_USD`, or 0 for crypto alone.
+- **Stars that can buy no plan go back by themselves** — a second payment
+  of an invoice, a payer banned since Telegram was told yes. — Unlike
+  crypto, a refund in Stars is one call and certain; whatever Telegram will
+  not take back is the admins', with `/refund`. A refund leaves the plan as
+  it is: what it was before cannot be told from what it is now.
 - **The old `users.settings` column is left in place** after it is moved
   into a first profile. — A rollback of the code alone then still finds
   every user's settings; nothing reads the column now.

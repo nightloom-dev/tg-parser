@@ -33,6 +33,7 @@ from aiogram.types import (
 )
 
 from src.tgparser.core import notify, store, users
+from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, billing, groups, outbox, texts
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
@@ -167,6 +168,7 @@ def test_team_is_paid_once_by_an_admin_under_the_stub_and_bound_by_its_link():
         return True
 
     with _team(owner_id, chats=(chat, stray)), patched(account, "ADMINS", {owner_id}), \
+            patched(cfg, "stars_per_usd", 0), \
             patched(notify, "alert", told), patched(billing, "_owed", notify.Owed()):
         assert not billing.live()
         set_up(owner_id)
@@ -795,3 +797,29 @@ def test_another_s_group_is_not_theirs_to_change():
         with patched(fake, "__call__", down):
             assert other.press(f"u:g{group.group}:go:menu") == texts.GROUP_CHECK_FAILED
             assert other.send(f"/start g{group.group}")[0] == texts.GROUP_CHECK_FAILED
+
+
+def test_team_for_a_new_group_is_paid_in_stars():
+    """Team in Stars, as in crypto: the payment makes the group, and its
+    owner gets the link that adds the bot to it."""
+    owner = 8109
+
+    async def told(text: str) -> bool:
+        return True
+
+    with _team(owner), patched(notify, "alert", told), patched(billing, "_owed", notify.Owed()):
+        set_up(owner)
+        phone = Phone(owner)
+        assert phone.press(f"{account.TEAM_BUY}0:team:1") == ""
+        row = store.conn().execute(
+            "SELECT * FROM payments WHERE user_id = ? AND stars IS NOT NULL", (owner,)).fetchone()
+        assert row["stars"] == 2450 and row["group_id"] is None
+        assert phone.labels() == [texts.stars_pay_button(2450), texts.TO_PLANS]
+        assert phone.checkout(billing._order_id(row), 2450) == (True, None)
+        phone.pay(billing._order_id(row), 2450, "charge-t")
+        (group,) = store.groups_of(owner)
+        assert group.plan == "team" and store.payment(row["id"])["group_id"] == group.group
+        assert store.user(owner).plan != "team", "the owner's own plan is apart"
+        assert any(texts.GROUP_ADD in json.dumps(json.loads(r["body"]), ensure_ascii=False)
+                   for r in store.conn().execute("SELECT body FROM outbox WHERE chat_id = ?",
+                                                 (owner,)) if r["body"]), "the link to add it"

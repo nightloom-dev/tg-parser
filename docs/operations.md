@@ -368,7 +368,8 @@ back first (`rclone copy offsite:tgparser-backups/<name> ~/tgparser-backups/`).
 The start runs the migrations on the copy as on any database. What happened since the copy is
 gone: users who came, settings changed, the cards sent — and payments. An
 invoice paid since is not in `payments` and is settled by nobody: find it in
-Heleket's cabinet and give the plan with `/plan`. The invoice numbers made
+Heleket's cabinet — or, in Stars, in the bot's balance in @BotFather — and
+give the plan with `/plan`. The invoice numbers made
 since the copy are issued again, so a payer who writes about «№57» may mean
 a №57 that `/user` now shows as somebody else's: find a lost payment in
 Heleket by its order id, `tgparser-<number>-<unix time it was opened>`, not
