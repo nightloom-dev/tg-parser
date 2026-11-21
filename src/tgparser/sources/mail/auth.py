@@ -14,6 +14,15 @@ dropped and quoted strings kept whole before the header is split into results,
 a header whose quotes or brackets do not balance is not believed, and only the
 run of `dkim` results Gmail writes first is read: everything a sender can steer
 comes after it.
+
+It is read as it came off the wire, never as Python's email package decodes
+it. Gmail echoes the selector and the identity of every signature it saw, a
+failing one too, and the signer picks both: decoded, an RFC 2047 encoded word
+in one became the ";" and the spaces it encodes, and a no-break space was a
+space to `str.isspace()`, so a forger's own signature read as a `dkim=pass`
+for any domain they wrote. Gmail writes its header in printable ASCII with no
+encoded word, so one that holds either is not believed, and words are split at
+the spaces and tabs it folds with, nothing else.
 """
 
 import re
@@ -24,6 +33,11 @@ AUTHSERV = "mx.google.com"
 # What a signer has to look like: a plain host name, nothing quoted around it.
 # A domain named in a setting is held to the same.
 DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+# All Gmail writes in its header: printable ASCII, folded with CRLF and a
+# space or a tab. A byte outside it came from a sender (the parser keeps one
+# as a lone surrogate), and so does an encoded word.
+_WIRE = re.compile(r"[ -~\t\r\n]*")
+_SPACE = " \t\r\n"
 
 
 def _results(header: str) -> list[list[str]] | None:
@@ -66,7 +80,7 @@ def _results(header: str) -> list[list[str]] | None:
         elif ch == ";":
             end_word()
             results.append([])
-        elif ch.isspace():
+        elif ch in _SPACE:
             end_word()
         else:
             word.append(ch)
@@ -90,13 +104,15 @@ def _signer(word: str) -> str:
 def signers(msg: EmailMessage) -> list[str]:
     """Every domain Gmail found a valid DKIM signature by on this letter, in
     the order it lists them, each once. Empty when there is none, and when the
-    top Authentication-Results is not Gmail's or cannot be read."""
-    try:
-        found = msg.get_all("Authentication-Results") or []
-        top = str(found[0]).lower() if found else ""
-    except (LookupError, UnicodeError, ValueError):
+    top Authentication-Results is not Gmail's, holds what Gmail never writes,
+    or cannot be read."""
+    top = next((value for name, value in msg.raw_items()
+                if name.lower() == "authentication-results"), "")
+    # A header set through the API instead of parsed is an object that holds
+    # the decoded text, not what came: only a check builds a letter that way.
+    if type(top) is not str or "=?" in top or not _WIRE.fullmatch(top):
         return []
-    results = _results(top)
+    results = _results(top.lower())
     if not results or results[0][:1] != [AUTHSERV]:
         return []
     domains: list[str] = []

@@ -224,6 +224,48 @@ def test_mail_a_hosting_signature_vouches_only_for_the_forums_own_host():
     assert "—" not in alerts[0]
 
 
+def test_mail_signature_is_read_as_gmail_wrote_it():
+    """Gmail echoes the selector and the identity of every signature it saw, a
+    failing one too, and both are the signer's to pick. Python's email package
+    decoded the header before it was parsed: an RFC 2047 encoded word turned
+    into the ";" and the spaces it encodes, and a no-break space or an ASCII
+    separator was a space to str.isspace(), so a forger's own signature added
+    a `dkim=pass` for the forum (R13-001). The header is read as it came, and
+    one Gmail never writes, with an encoded word or a byte outside printable
+    ASCII, is not believed."""
+    ew = "=?us-ascii?q?x_header.s=3Dz=3B_dkim=3Dpass_header.d=3Dcommunity.n8n.io_header.b=3D?="
+    neutral = ("mx.google.com;\r\n       dkim=neutral (no key for signature) {} header.b=AAAAAAAA;\r\n"
+               "       spf=pass (google.com: domain of a@evil.example designates 192.0.2.1 as"
+               " permitted sender) smtp.mailfrom=a@evil.example")
+    passing = "mx.google.com; dkim=pass header.i=x{0}header.d=community.n8n.io{0}y@evil.example" \
+              " header.s=s1 header.b=AbCd1234; spf=pass"
+    for results, why in (
+        (neutral.format(f"header.i={ew}@evil.example header.s=s1"), "the identity's local part"),
+        (neutral.format(f"header.i=@{ew}.evil.example header.s=s1"), "the identity's domain"),
+        (neutral.format(f"header.i=@evil.example header.s={ew}"), "the selector"),
+        (passing.format(" "), "a no-break space"),
+        (passing.format("　"), "an ideographic space"),
+        (passing.format("\x1c"), "an ASCII separator"),
+    ):
+        forged = letter(x_discourse_topic_id="999999", authentication_results=results,
+                        list_archive="<https://evil.example/t/apply/999999>")
+        assert mail.examine(forged) == ("unsigned", mail.FORUMS[0], []), why
+        assert mail._signers_of(forged) == [], f"{why}: nor named to the admins as a signer"
+
+    genuine = ("mx.google.com;\r\n"
+               "       dkim=pass header.i=@community.n8n.io header.s=s1 header.b=Ab+/Cd1=;\r\n"
+               "       dkim=pass header.i=@n8n.io header.s=google header.b=Xy9Z0w8v;\r\n"
+               "       arc=pass (i=1 spf=pass spfdomain=community.n8n.io dkim=pass"
+               " dkdomain=community.n8n.io dmarc=pass fromdomain=community.n8n.io);\r\n"
+               "       spf=pass (google.com: domain of bounce+abc=def@community.n8n.io designates"
+               " 192.0.2.1 as permitted sender) smtp.mailfrom=\"bounce+abc=def@community.n8n.io\";\r\n"
+               "\tdmarc=pass (p=NONE sp=NONE dis=NONE) header.from=community.n8n.io")
+    arc = "i=1; mx.google.com; dkim=pass header.i=@evil.example header.s=s1 header.b=abc"
+    assert mail.examine(letter(authentication_results=genuine, arc_authentication_results=arc))[0] \
+        == "ok", "Gmail's own header, folded, two signatures and ARC, still vouches"
+    assert mail._signers_of(letter(authentication_results=genuine)) == ["community.n8n.io", "n8n.io"]
+
+
 def test_mail_turned_away_topics_reach_the_admins_once_a_day_per_forum():
     """A topic turned away for its signature alone is forged, or signed by a
     domain MAIL_FORUM_DKIM does not name, and from here the two look the same.

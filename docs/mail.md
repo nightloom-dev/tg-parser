@@ -260,7 +260,7 @@ is: the role is folded across letters by `mail_seen` already.
 
 | Check | Verdict when it fails |
 |---|---|
-| top `Authentication-Results` is Gmail's (`mx.google.com`) and has `dkim=pass` for `linkedin.com` or a subdomain — without it a forged `From` would become an order. The header is parsed, not searched: Gmail copies the envelope sender into it, so comments and quoted strings are set aside, a header that does not balance is not believed, and only the `dkim` results Gmail writes first are read (`sources/mail/auth.py`) | `li_unsigned`: nothing queued, its alert id not believed |
+| top `Authentication-Results` is Gmail's (`mx.google.com`) and has `dkim=pass` for `linkedin.com` or a subdomain — without it a forged `From` would become an order. The header is parsed, not searched: Gmail copies the envelope sender into it, so comments and quoted strings are set aside, a header that does not balance is not believed, and only the `dkim` results Gmail writes first are read. It is read as it came, never as Python's email package decodes it: Gmail echoes every signature's selector and identity, which the signer picks, a failing one's too, and decoded, an RFC 2047 encoded word or a no-break space in one became a `;` and a space that added a `dkim=pass` of the forger's naming. Gmail writes neither, nor any byte outside printable ASCII, so a header that holds one is not believed, and words are split only at spaces and tabs (`sources/mail/auth.py`) | `li_unsigned`: nothing queued, its alert id not believed |
 | at least one job block in the letter | `li_empty` for a known template (the format changed — a `WARNING`), `li_template` for an unknown one |
 
 A block of anything but the three lines — a banner above the title, a new flag,
