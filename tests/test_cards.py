@@ -391,6 +391,7 @@ def test_vacancies_reach_the_users():
 
         async def catch(text):
             told.append(text)
+            return True
 
         vacancy = dict(ORDER, **MATCHED, title="Go-разработчик в штат")
         vacancy.update(tier="v", section="vacancy")
@@ -685,6 +686,7 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
 
     async def catch(body):
         told.append(body)
+        return True
 
     saved = llm.parse, notify.deliver, bot.alert, cfg.dry_run, bot._unsent_told
     llm.parse, notify.deliver = parse_by_turn, bot.deliver

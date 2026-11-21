@@ -230,6 +230,7 @@ def test_a_failure_is_tried_again_and_a_card_that_never_goes_is_counted():
 
     async def alert(text):
         told.append(text)
+        return True
 
     before = _today()
     with card_readers(reader, reader + 1), patched(bot, "alert", alert):
@@ -263,6 +264,83 @@ def test_a_failure_is_tried_again_and_a_card_that_never_goes_is_counted():
             _clean(reader, reader + 1)
             store.conn().execute("DELETE FROM stats WHERE source = ?", (feed,))
             store.conn().commit()
+
+
+def test_a_loss_told_to_nobody_is_told_once_an_admin_can_be_told():
+    """A card given up on is told to the admins once, restart or not, and so
+    is the database refusing writes: an alert of either that reaches no
+    admin, Telegram down or every admin's chat refusing it, would tell the
+    loss to nobody. Kept, oldest first, and tried again every ALERT_AGAIN
+    until one got it; and once it got there, never again."""
+    reader = 720_030
+    lost, _ = _order("не разобрать никому")
+    other, _ = _order("не разобрать потом")
+    tried, up = [], [False]
+
+    async def telegram(chat_id, text, markup):
+        raise TelegramBadRequest(METHOD, "Bad Request: can't parse entities")
+
+    async def alert(text):
+        tried.append(text)
+        return up[0]
+
+    async def until(n: int) -> None:
+        for _ in range(500):
+            if len(tried) >= n:
+                return
+            await asyncio.sleep(0.01)
+
+    async def go() -> None:
+        await bot._stuck("OperationalError: database or disk is full")
+        assert len(tried) == 2 and tried[1] == tried[0], \
+            f"what is owed goes first, and reached nobody again: {tried}"
+        up[0] = True
+        await until(4)
+        assert tried[2] == tried[0] and "запись" in tried[3], \
+            f"tried again later, in order, with nothing new to trigger it: {tried}"
+        await asyncio.sleep(0.1)
+        assert len(tried) == 4, f"and once each, once they got there: {tried}"
+
+    with card_readers(reader), patched(bot, "alert", alert), \
+            patched(bot, "ALERT_AGAIN", 0.01):
+        try:
+            store.outbox_add([reader], batch=f"order:{lost}", order_id=lost)
+            flush(telegram, lost=bot._lost)
+            assert len(tried) == 1 and f"#{lost}" in tried[0], tried
+            asyncio.run(go())
+            store.outbox_add([reader], batch=f"order:{other}", order_id=other)
+            flush(telegram, lost=bot._lost)
+            assert len(tried) == 5 and f"#{other}" in tried[4], \
+                f"the next loss is told alone: {tried}"
+        finally:
+            _clean(reader)
+
+
+def test_cards_with_nowhere_to_go_are_told_until_an_admin_got_it():
+    """Once a day, the admins hear that cards reach nobody because nobody is
+    set up. One that reached no admin is said again with the next card that
+    goes nowhere, rather than taken as told for the rest of the day."""
+    order_id, payload = _order("никому не дойдёт")
+    tried, up = [], [False]
+
+    async def alert(text):
+        tried.append(text)
+        return up[0]
+
+    def deliver():
+        asyncio.run(bot.deliver(order_id, payload, ["l"]))
+
+    with patched(bot, "alert", alert), patched(bot, "_unsent_told", None), \
+            patched(cfg, "dry_run", False), patched(store, "active_users", list), \
+            patched(store, "active_groups", list):
+        deliver()
+        deliver()
+        assert len(tried) == 2 and all("/start" in text for text in tried), \
+            f"it reached nobody: said again with the next card: {tried}"
+        up[0] = True
+        deliver()
+        deliver()
+        assert len(tried) == 3, f"and once a day, once it got there: {tried}"
 
 
 def test_retry_after_holds_every_send():
@@ -617,6 +695,7 @@ def test_a_card_telegram_took_is_not_sent_again_while_the_database_refuses_write
 
     async def alert(text):
         told.append(text)
+        return True
 
     def owed() -> int:
         marks = ",".join("?" * len(readers))

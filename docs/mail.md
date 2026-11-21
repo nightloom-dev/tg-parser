@@ -16,8 +16,8 @@ Switch it on by adding `mail` to `SOURCES` and filling the `MAIL_*` block in
 `.env.example` (Gmail: IMAP enabled in settings, 2FA on, an **app password** —
 the account password will not do). The connection checks the server's
 certificate against the system's store before that password is sent:
-`imaplib`'s own default checks none, so the adapter and `mailprobe.py` pass a
-verifying context. It is a source like the others: not listed in
+`imaplib`'s own default checks none, so the adapter, `mailprobe.py` and
+`dump_all.py` pass a verifying context. It is a source like the others: not listed in
 `SOURCES` it is never loaded, so a host with no mailbox still runs the Telegram
 side, and a mailbox that will not open takes down its own adapter and nothing
 else.
@@ -57,7 +57,11 @@ sections) in `mail_state` under `unsigned:<site>`, by the `dkim=pass` domains
 Gmail's own `Authentication-Results` shows on it, and the first of a day sends
 the admins the tally since the last such alert: how many, signed by what or
 not at all, the section of the last one, and the `MAIL_FORUM_DKIM` entry to add.
-Once a day per forum, never per letter. The alert names domains but never
+Once a day per forum, never per letter. The day is marked before the alert
+goes, so a letter read again does not send it twice; an alert that reaches no
+admin (Telegram down) is kept and sent again with every cycle until one gets
+it (`notify.Owed`). Kept in memory, as the other sources keep theirs: a
+restart forgets it, and the bot has logged it whole. The alert names domains but never
 offers one as the fix: a forger signs with a domain of their own just as
 well, so a domain is added only after it is checked against a letter that is
 the forum's beyond doubt. The tally keeps eight signatures apart and counts
@@ -126,7 +130,11 @@ cycles with an `ERROR` naming the uid. A mailbox that stops answering reaches
 the admins exactly like a dead LLM provider does: after `MAIL_ALERT_AFTER`
 failed cycles, repeated every `MAIL_ALERT_EVERY` seconds — and the alert says
 whether it was the mailbox or something after it, so a full disk does not send
-anyone looking at their app password.
+anyone looking at their app password. The interval counts from the last alert
+an admin got: one that reached nobody is tried again with the next failed
+cycle, and «✅ Почтовый ящик снова читается» after one that got there is
+tried with every clean cycle until it gets there too. A mailbox nobody was
+told was down is not said to be back.
 
 A letter is anyone's to write and a post its author's, so reading one costs
 time in proportion to it and no more, and never the bot's. Every pattern that
@@ -293,7 +301,7 @@ LinkedIn reading was switched on (the first start with it, or `MAIL_LINKEDIN`
 back from 0) if none has been since, so a forward broken
 from day one counts and weeks of it being off do not. `/status` says how long
 ago the last one came, with a ⚠️ past 36 hours, and the admins get one message
-per silence.
+per silence — tried again after every cycle until an admin got it.
 
 To see what the gates make of real letters without sending anything — the
 number of roles that get past each stage, say after a prompt change:

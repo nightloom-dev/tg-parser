@@ -430,6 +430,7 @@ def test_the_log_answers_why_a_source_produced_nothing():
 
     async def catch(text):
         told.append(text)
+        return True
 
     saved = llm.parse, notify.deliver, bot._destinations, bot.alert, bot._unsent_told
     llm.parse, notify.deliver, bot.alert, bot._unsent_told = fake_parse, bot.deliver, catch, None
