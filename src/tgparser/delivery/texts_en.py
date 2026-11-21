@@ -622,11 +622,16 @@ def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float
     if test:
         return (f"{head}\n\n🧪 Payment is not connected yet - this is a test invoice. The "
                 "button below settles it as if the money had come.")
-    return (f"{head}\n\nPay in crypto with the button below; the invoice is valid until "
-            f"{_clock(until, MSK)}. Send the whole sum and add the exchange's withdrawal fee on top: if less "
-            "arrives, the plan won't turn on by itself. As soon as the payment is confirmed, "
-            "the plan turns on and I'll write to you.\n\nIf something went wrong, write to "
-            "/support and quote the invoice number.")
+    return (f"{head}\n\nPay in crypto; the invoice is valid until {_clock(until, MSK)}.\n\n"
+            f"1. Tap “{pay_button(usd)}” below - the payment page opens.\n"
+            "2. Choose a coin and a network there.\n"
+            "3. Send exactly the sum the page shows, from an exchange or a wallet. Add the "
+            "exchange's withdrawal fee on top: if less arrives, the plan won't turn on by "
+            "itself.\n"
+            "4. The plan turns on by itself a few minutes after the network confirms the "
+            "transfer, and I'll write to you.\n\n"
+            "Cards are not accepted. If something went wrong, write to /support and quote "
+            "the invoice number.")
 
 
 def pay_button(usd: int) -> str:
@@ -661,6 +666,13 @@ def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
     return (f"⚠️ <b>A payment for invoice #{payment_id} arrived, but the plan didn't turn on "
             f"by itself.</b>\n\n{why}We already know and will sort it out. To make it faster, "
             f"write to /support and quote the invoice number - #{payment_id}.")
+
+
+def invoice_expired_notice(payment_id: int) -> str:
+    return (f"⌛ Invoice #{payment_id} has run out - no payment came for it. You can pay with "
+            "a new invoice in /tariff.\n\nIf you have already sent the payment and the network "
+            "is still confirming it, there is nothing to do: once it arrives, the plan turns "
+            "on by itself and I'll write to you.")
 
 
 def ending_notice(user: users.User) -> str:

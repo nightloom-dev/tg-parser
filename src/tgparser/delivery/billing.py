@@ -292,6 +292,27 @@ async def _trouble(row: sqlite3.Row, status: str, late: bool = False) -> None:
         await alert(texts.payment_trouble(row["id"], row["user_id"], status, notice is not None))
 
 
+def _ran_out(row: sqlite3.Row, status: str) -> None:
+    """An invoice the provider says will not be paid: closed `expired`. One
+    that ran out with nothing paid (`cancel`) is told to its payer, once, in
+    the transaction that closes it — not when they moved on from it (opened
+    another since, or paid one), and not to a payer who stopped the bot or
+    blocked it, whom a stop or a block keeps out of it: logged, never the
+    admins'. A payment the network confirms after it ran out is still
+    settled (_check_late), and says so."""
+    notice = None
+    if status == "cancel" and not store.payment_moved_on(row["id"]):
+        payer = store.user(row["user_id"])
+        if payer is not None and payer.takes_messages:
+            with texts.use(payer.lang):
+                notice = message(texts.invoice_expired_notice(row["id"]))
+        else:
+            log.info("invoice #%s of %s ran out unpaid: not told, they take no messages",
+                     row["id"], row["user_id"])
+    if store.payment_close(row["id"], "expired", status, notice=notice) and notice is not None:
+        poke()
+
+
 async def check(at: float | None = None) -> None:
     """One pass: the invoices closed unpaid lately read again, every
     LATE_POLL; every open invoice read back and settled, closed or given up
@@ -395,7 +416,7 @@ async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
             # be refused again, every pass for ever.
             await _trouble(row, status)
     elif status in UNPAID:
-        store.payment_close(row["id"], "expired", status)
+        _ran_out(row, status)
     elif status in TROUBLE or at - row["at"] > GIVE_UP:
         await _trouble(row, status)
     return None

@@ -660,18 +660,25 @@ def buy_button(plan: str, months: int) -> str:
 def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float,
                  test: bool = False) -> str:
     """An invoice, by its number - what support finds it by - and until
-    when it can be paid: shown again, it may have minutes left. An exchange
-    takes its withdrawal fee out of the sum sent, and what arrives short
-    buys nothing by itself: said before it is paid, not after."""
+    when it can be paid: shown again, it may have minutes left. How to pay,
+    in steps, for someone who never paid in crypto - no coin named, since
+    which are offered is the owner's Heleket setting. An exchange takes its
+    withdrawal fee out of the sum sent, and what arrives short buys nothing
+    by itself: said before it is paid, not after."""
     head = f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {buy_button(plan, months)}</b>"
     if test:
         return (f"{head}\n\n🧪 Оплата ещё не подключена - это тестовый счёт. Кнопка ниже "
                 "проводит его так, будто деньги пришли.")
-    return (f"{head}\n\nОплата криптовалютой по кнопке ниже, счёт действует до "
-            f"{_clock(until, MSK)}. Переведи "
-            "сумму целиком, а комиссию биржи за вывод добавь сверху: если придёт меньше, "
-            "тариф сам не включится. Как только платёж подтвердится, тариф включится и я "
-            "напишу.\n\nЧто-то пошло не так - напиши в /support и назови номер счёта.")
+    return (f"{head}\n\nОплата криптовалютой, счёт действует до {_clock(until, MSK)}.\n\n"
+            f"1. Нажми «{pay_button(usd)}» ниже - откроется страница оплаты.\n"
+            "2. Выбери там монету и сеть.\n"
+            "3. Переведи ровно ту сумму, что покажет страница, с биржи или кошелька. "
+            "Комиссию биржи за вывод добавь сверху: если придёт меньше, тариф сам не "
+            "включится.\n"
+            "4. Тариф включится сам через несколько минут после того, как сеть подтвердит "
+            "перевод, и я напишу.\n\n"
+            "Картой оплатить нельзя. Что-то пошло не так - напиши в /support и назови "
+            "номер счёта.")
 
 
 def pay_button(usd: int) -> str:
@@ -712,6 +719,15 @@ def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
     return (f"⚠️ <b>Оплата по счёту №{payment_id} пришла, но тариф сам не включился.</b>\n\n"
             f"{why}Мы уже знаем и разберёмся. Чтобы было быстрее, напиши в /support и назови "
             f"номер счёта - №{payment_id}.")
+
+
+def invoice_expired_notice(payment_id: int) -> str:
+    """To whoever opened it: an invoice ran out with nothing paid. A
+    payment the network confirms after that is still settled, and says so:
+    whoever sent one waits rather than pays twice."""
+    return (f"⌛ Счёт №{payment_id} истёк - оплата по нему не пришла. Оплатить можно новым "
+            "счётом в /tariff.\n\nЕсли ты уже отправил платёж, а сеть его ещё подтверждает, "
+            "ничего делать не нужно: как только он дойдёт, тариф включится сам и я напишу.")
 
 
 def ending_notice(user: users.User) -> str:

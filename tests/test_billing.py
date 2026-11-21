@@ -158,17 +158,18 @@ def test_a_payment_confirmed_after_its_invoice_expired_still_buys_the_plan():
         set_up(8017)
         store.set_plan(8017, "free")
         now = store.now()
-        late = store.payment_open(8017, "plus", 1, 10)
-        store.payment_invoice(late, "late", "https://pay.example")
         old = store.payment_open(8017, "plus", 1, 10)
         store.payment_invoice(old, "old", "https://pay.example")
         store.conn().execute("UPDATE payments SET at = ?, status = 'expired' WHERE id = ?",
                              (now - billing.GIVE_UP - 1, old))
         store.conn().commit()
+        late = store.payment_open(8017, "plus", 1, 10)
+        store.payment_invoice(late, "late", "https://pay.example")
 
         asyncio.run(billing.check(now))
-        assert store.payment(late)["status"] == "expired" and not alerts and not _said(8017), \
-            "an invoice that ran out is closed quietly"
+        assert store.payment(late)["status"] == "expired" and not alerts, \
+            "an invoice that ran out is closed, and is not the admins'"
+        assert _said(8017) == [texts.invoice_expired_notice(late)], "its payer is told"
 
         statuses["late"] = "paid"
         asyncio.run(billing.check(now + 3600))
@@ -365,6 +366,33 @@ def test_an_invoice_shown_again_says_when_it_runs_out():
         end = datetime.fromtimestamp(opened + billing.LIFETIME, config.tz())
         assert f"до {end:%H:%M}" in phone.text() and "действует час" not in phone.text(), \
             phone.text()
+
+
+def test_an_invoice_tells_a_first_timer_how_to_pay():
+    """Most who pay have never paid in crypto (R09-002): the invoice says
+    how, in steps and in their language - a coin and a network chosen on
+    the provider's page, the exact sum sent from an exchange or a wallet,
+    no card - and that the plan comes by itself once the network confirms.
+    Which coins are offered is the owner's Heleket setting: none is named."""
+    from src.tgparser.delivery import texts_en
+
+    row = {"id": 41, "plan": "pro", "months": 1, "usd": 20, "at": store.now(),
+           "invoice": "uuid-41", "url": "https://pay.example/41", "group_id": None}
+    ru = billing.invoice_screen(row)[0]
+    with texts.use("en"):
+        en = billing.invoice_screen(row)[0]
+    for text, words in ((ru, ("1. ", "2. ", "3. ", "4. ", "монету и сеть", "с биржи или кошелька",
+                              "Картой оплатить нельзя", "сеть подтвердит", "включится сам",
+                              f"«{texts.pay_button(20)}»", "№41", "/support")),
+                        (en, ("1. ", "2. ", "3. ", "4. ", "a coin and a network",
+                              "from an exchange or a wallet", "Cards are not accepted",
+                              "network confirms", "turns on by itself",
+                              f"“{texts_en.pay_button(20)}”", "#41", "/support"))):
+        missing = [w for w in words if w not in text]
+        assert not missing, (missing, text)
+        assert not any(coin in text for coin in ("USDT", "TRON", "BTC", "TON")), text
+    assert "1. " not in billing.invoice_screen({**row, "invoice": f"{billing.STUB}41"})[0], \
+        "a test invoice is paid by its button alone"
 
 
 def test_one_user_holds_a_few_open_invoices_at_most():
@@ -1042,3 +1070,74 @@ def test_a_test_invoice_nobody_pressed_is_closed_two_days_on_and_never_asked_of_
             assert store.payment(dummy)["status"] == "expired"
         assert not [r for r in sent if r["asked"].get("uuid", "").startswith(billing.STUB)], \
             "a test invoice is never asked of Heleket"
+
+
+def test_an_invoice_that_ran_out_unpaid_is_told_to_its_payer_once():
+    """An invoice lasts an hour, and one that ran out unpaid closed in
+    silence (R09-002): its payer is told once, in their language and by its
+    number, that a new one is in /tariff - and that a payment the network
+    is still confirming needs nothing, since it is settled when it comes
+    (the late read), and says so. Not told: an invoice they moved on from -
+    another opened since, or one paid - one that failed rather than ran out,
+    and a payer who stopped the bot or blocked it."""
+    from src.tgparser.delivery import texts_en
+
+    sent: list[dict] = []
+    answers: dict[str, tuple[int, str]] = {}
+
+    async def told(text: str) -> None:
+        pass
+
+    def invoice(who: int, status: str, months: int = 1) -> int:
+        made = store.payment_open(who, "plus", months, users.PRICES[("plus", months)])
+        store.payment_invoice(made, f"uuid-{made}", f"https://pay.heleket.com/pay/uuid-{made}")
+        answers[f"uuid-{made}"] = _info(f"uuid-{made}", f"order-{made}", status)
+        return made
+
+    people = alone, english, moved, bought, stopped, blocked, failed = range(8033, 8040)
+    with nobody(*people), _live(answers, sent, told):
+        for who in people:
+            set_up(who)
+            store.set_plan(who, "free")
+        store.set_lang(english, "en")
+        store.set_flag(stopped, "stopped", True)
+        store.set_flag(blocked, "reachable", False)
+        ran_out = {who: invoice(who, "cancel") for who in (alone, english, stopped, blocked)}
+        invoice(failed, "fail")
+        # Another term tapped while the first was open, or the same one again
+        # with minutes left: a new invoice, and the first is no news.
+        older, newer = invoice(moved, "cancel"), invoice(moved, "check", 3)
+        # The first one paid, the second left to run out.
+        invoice(bought, "paid")
+        lapsed = invoice(bought, "cancel", 3)
+        now = store.now()
+
+        asyncio.run(billing.check(now))
+        (ru,) = _said(alone)
+        assert f"№{ran_out[alone]}" in ru and "/tariff" in ru and "истёк" in ru, ru
+        (body,) = [json.loads(r["body"]) for r in _owed(alone)]
+        assert [b["text"] for row in body["markup"]["inline_keyboard"] for b in row] == \
+            [texts.TARIFF], "and the button to the plans"
+        assert _said(english) == [texts_en.invoice_expired_notice(ran_out[english])]
+        assert not _said(failed), "a payment error is not an invoice that ran out"
+        assert store.payment(older)["status"] == "expired" and not _said(moved), \
+            "a newer invoice is open: the older one is no news"
+        assert store.payment(lapsed)["status"] == "expired" and \
+            [t for t in _said(bought) if "Оплата получена" in t] == _said(bought), \
+            "paid with another: not told the one left over ran out"
+        assert not _said(stopped) and not _said(blocked)
+        assert store.user(stopped).stopped and not store.user(stopped).paused, \
+            "a stop is theirs: nothing about an invoice lifts it"
+
+        answers[f"uuid-{newer}"] = _info(f"uuid-{newer}", f"order-{newer}", "cancel")
+        asyncio.run(billing.check(now + billing.POLL))
+        (last,) = _said(moved)
+        assert f"№{newer}" in last and f"№{older}" not in last
+        assert len(_said(alone)) == 1, "told once"
+
+        # The network confirmed it after the invoice ran out: settled all the
+        # same, and said so after.
+        answers[f"uuid-{ran_out[alone]}"] = _info(f"uuid-{ran_out[alone]}", "order", "paid")
+        asyncio.run(billing.check(now + billing.LATE_POLL + 1))
+        assert store.payment(ran_out[alone])["status"] == "paid"
+        assert [t.split("\n")[0] for t in _said(alone)][1:] == ["✅ <b>Оплата получена!</b>"]

@@ -1325,6 +1325,15 @@ def late_payments(since: int) -> list[sqlite3.Row]:
         " ORDER BY id", (since,)).fetchall()
 
 
+def payment_moved_on(payment_id: int) -> bool:
+    """Whether the payer of this invoice opened another after it, or paid
+    one since it was made: that it ran out unpaid is no news to them."""
+    return _db.execute(
+        "SELECT 1 FROM payments p JOIN payments q ON q.user_id = p.user_id AND q.id != p.id"
+        " WHERE p.id = ? AND (q.id > p.id OR (q.status = 'paid' AND q.done >= p.at)) LIMIT 1",
+        (payment_id,)).fetchone() is not None
+
+
 def payment_close(payment_id: int, status: str, detail: str = "", late: bool = False,
                   notice: dict | None = None) -> bool:
     """An open invoice that will never be paid — `failed` or `expired` —
