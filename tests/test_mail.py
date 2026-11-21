@@ -129,6 +129,7 @@ def test_mail_believes_a_forum_letter_only_when_the_forum_signed_it():
 
     async def alert(text):
         alerts.append(text)
+        return True
 
     with patched(notify, "alert", alert):
         assert asyncio.run(handle(forged)) == ("unsigned", []), "nothing of it reaches the queue"
@@ -184,6 +185,7 @@ def test_mail_turned_away_topics_reach_the_admins_once_a_day_per_forum():
 
     async def alert(text):
         alerts.append(text)
+        return True
 
     signed = "mx.google.com; dkim=pass header.i=@{} header.s=s1 header.b=abc"
     for site in {forum.site for forum in mail.FORUMS}:
@@ -229,6 +231,40 @@ def test_mail_turned_away_topics_reach_the_admins_once_a_day_per_forum():
     assert all(mail_store.unseen(f"mail:{key}") for key in
                ("n8n:61001", "n8n:61002", "n8n-questions:61004", "make:61003", "n8n:61005")), \
         "and nothing claimed"
+
+
+def test_mail_turned_away_topics_are_told_once_an_admin_can_be_told():
+    """The day's alert is marked sent before it goes, so a letter read again
+    does not send it twice. One that reached no admin, Telegram down, is kept
+    and sent again with every cycle until one got it, rather than with the
+    next day's first unsigned letter; and once it got there, never again."""
+    alerts, up = [], [False]
+
+    async def alert(text):
+        alerts.append(text)
+        return up[0]
+
+    for site in {forum.site for forum in mail.FORUMS}:
+        mail_store.set_state(f"unsigned:{site}", "")
+
+    def handle(topic_id):
+        return asyncio.run(mail._handle(
+            letter(x_discourse_topic_id=topic_id, authentication_results=None), 0, collecting([])))
+
+    def cycle():
+        asyncio.run(mail._cycle(collecting([])))
+
+    with patched(notify, "alert", alert), \
+            patched(mail, "_fetch_new", lambda known, last_uid: (known, last_uid, [])):
+        assert handle("63001") == "unsigned" and len(alerts) == 1, "tried at once"
+        cycle()
+        assert len(alerts) == 2 and alerts[1] == alerts[0], "and again with the next cycle"
+        up[0] = True
+        cycle()
+        assert len(alerts) == 3 and alerts[2] == alerts[0], "until an admin got it"
+        cycle()
+        assert handle("63002") == "unsigned"
+        assert len(alerts) == 3, "and never twice once one did, nor again that day"
 
 
 def test_mail_card_link_is_always_on_the_forums_own_site():
@@ -1045,3 +1081,53 @@ def test_mail_cycle_after_a_stop_waits_for_the_one_still_in_its_thread():
     with patched(mail, "_read_new", slow):
         asyncio.run(go())
     assert most[0] == 1, "two threads were on the connection at once"
+
+
+def test_mail_a_dead_mailbox_is_told_once_an_admin_can_be_told():
+    """The alert that the mailbox stopped answering, and the one that it is
+    back, are each kept until an admin got it: tried again with the next cycle
+    rather than marked sent whatever came of it, which told nobody for
+    MAIL_ALERT_EVERY or, the second, for good. Once one got there, not again
+    before MAIL_ALERT_EVERY; and a mailbox nobody heard was down is not said
+    to be back."""
+    alerts, up = [], [False]
+
+    async def alert(text):
+        alerts.append(text)
+        return up[0]
+
+    down = OSError("connection reset")
+
+    def cycle(exc):
+        asyncio.run(mail._health(exc))
+
+    with patched(notify, "alert", alert), patched(mail, "_fails", 0), \
+            patched(mail, "_alerted_at", None):
+        for _ in range(mail.ALERT_AFTER):
+            cycle(down)
+        assert len(alerts) == 1 and "Почта не читается" in alerts[0], alerts
+        cycle(down)
+        assert len(alerts) == 2, "it reached nobody: tried again with the next cycle"
+        up[0] = True
+        cycle(down)
+        assert len(alerts) == 3
+        cycle(down)
+        assert len(alerts) == 3, "it got there: not again before MAIL_ALERT_EVERY"
+
+        up[0] = False
+        cycle(None)
+        assert len(alerts) == 4 and "снова читается" in alerts[3], alerts
+        cycle(None)
+        assert len(alerts) == 5 and "снова читается" in alerts[4], \
+            "an admin told it is down is told it is back, however long that takes"
+        up[0] = True
+        cycle(None)
+        cycle(None)
+        assert len(alerts) == 6, "and once"
+
+        up[0] = False
+        for _ in range(mail.ALERT_AFTER):
+            cycle(down)
+        cycle(None)
+        assert len(alerts) == 7 and "снова" not in alerts[-1], \
+            "down and back before anyone heard of it: nothing to say"

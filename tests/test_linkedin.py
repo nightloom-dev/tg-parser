@@ -575,11 +575,13 @@ def test_linkedin_alerts_are_feeds_after_a_restart():
 def test_linkedin_silence_reaches_the_admins_once():
     """Counted from the last letter that was read, or from the switch-on: a
     forward broken from the first day is a silence too, and a day of letters
-    refused for their signature is as quiet, for orders, as no letters."""
-    sent = []
+    refused for their signature is as quiet, for orders, as no letters. An
+    alert that reached no admin is said again with the next cycle."""
+    sent, up = [], [False]
 
     async def alert(text):
         sent.append(text)
+        return up[0]
 
     long_ago = str(store.now() - mail.LI_QUIET - 60)
     store._db.execute("DELETE FROM mail_state WHERE key LIKE 'li_%'")
@@ -592,8 +594,12 @@ def test_linkedin_silence_reaches_the_admins_once():
             assert mail._li_quiet() is None, "switched on just now"
             mail_store.set_state(mail.LI_SINCE, long_ago)
             asyncio.run(mail._li_health())
+            assert len(sent) == 1 and "LinkedIn" in sent[0], "from day one"
+            up[0] = True
             asyncio.run(mail._li_health())
-            assert len(sent) == 1 and "LinkedIn" in sent[0], "once per silence, from day one"
+            asyncio.run(mail._li_health())
+            assert len(sent) == 2 and "LinkedIn" in sent[1], \
+                "once per silence, but kept until an admin got it"
             assert any("LinkedIn молчит" in line for line in mail.MailSource().vitals())
 
             asyncio.run(mail._handle(li_letter(signed=False, alert="5800001"), 0, collecting([])))

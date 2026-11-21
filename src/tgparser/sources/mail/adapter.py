@@ -927,14 +927,15 @@ async def _unsigned_alert(forum: Forum, raw: bytes) -> None:
         mail_store.set_state(key, json.dumps({**tally, "seen": seen}))
         return
     # Saved before the alert is sent, so a letter read again after a failure
-    # further on does not send it twice.
+    # further on does not send it twice. One that reaches no admin is kept
+    # (_owed) and sent again with the next cycle, not with tomorrow's letter.
     mail_store.set_state(key, json.dumps({"since": today, "alerted": today, "seen": {}}))
     shown = "\n".join(
         f"• {html.escape(label) if label not in ('', '*') else _NO_LABEL[label]}: {count}"
         for label, count in sorted(seen.items(), key=lambda item: -item[1])
     )
     accepted = ", ".join(SIGNERS.get(forum.site, ())) or "ни одного"
-    await notify.alert(
+    await _owed.tell(
         f"⚠️ <b>Почта: темы форума {html.escape(forum.site)} не приняты</b> - на письмах"
         f" нет подписи DKIM, которую разрешает MAIL_FORUM_DKIM ({html.escape(accepted)}).\n"
         f"Отклонено с {html.escape(str(tally.get('since', today)))}: {sum(seen.values())},"
@@ -993,6 +994,9 @@ def _li_skipped(msg: EmailMessage, feed: linkedin.Alert, subject: str, uid: int)
 
 
 async def _cycle(sink: Sink) -> None:
+    # What an earlier cycle could not get through to the admins, first: a
+    # mailbox that will not answer has nothing to do with Telegram.
+    await _owed.tell()
     known = int(mail_store.state("uidvalidity") or 0)
     last_uid = _cursor()
     validity, baseline, letters = await asyncio.to_thread(_fetch_new, known, last_uid)
@@ -1034,6 +1038,10 @@ _last_lag: float | None = None
 # Whether the admins have been told LinkedIn went quiet. In memory: after a
 # restart a silence still going is worth one more message.
 _li_alerted = False
+# The unsigned topics' alerts that reached no admin, sent again with every
+# cycle until one did (notify.Owed). In memory, like the two above: a restart
+# forgets them, and the bot has logged each whole.
+_owed = notify.Owed()
 
 
 def _mailbox_error(exc: BaseException) -> bool:
@@ -1043,7 +1051,12 @@ def _mailbox_error(exc: BaseException) -> bool:
 
 async def _health(exc: BaseException | None) -> None:
     """A dead mailbox looks exactly like a quiet one — same as the LLM, so the
-    same treatment: a run of failures reaches the admins, silence does not."""
+    same treatment: a run of failures reaches the admins, silence does not.
+
+    `_alerted_at` is when an admin last got the alert, and stays as it was
+    while one reaches nobody: the next cycle tries again, and an admin who
+    was told the mailbox is down is told it is back, however many cycles
+    that takes. Nobody told it was down is told nothing when it is back."""
     global _fails, _alerted_at
     now = asyncio.get_running_loop().time()
     if exc is None:
@@ -1051,28 +1064,27 @@ async def _health(exc: BaseException | None) -> None:
             # Only on the way back up: this runs after every clean cycle.
             log.info("mailbox readable again after %d failed cycle(s)", _fails)
         _fails = 0
-        if _alerted_at is not None:
+        if _alerted_at is not None and await notify.alert("✅ Почтовый ящик снова читается."):
             _alerted_at = None
-            await notify.alert("✅ Почтовый ящик снова читается.")
         return
     _fails += 1
     if _fails < ALERT_AFTER:
         return
     if _alerted_at is not None and now - _alerted_at < ALERT_EVERY:
         return
-    _alerted_at = now
     mailbox = _mailbox_error(exc)
     hint = (
         f"Проверь app-пароль и IMAP у {html.escape(USER)}"
         if mailbox
         else "Ошибка не почтовая - письма читаются, встало что-то после. Смотри логи."
     )
-    await notify.alert(
+    if await notify.alert(
         f"🚨 <b>{'Почта не читается' if mailbox else 'Разбор почты падает'}</b>\n"
         f"{_fails} ошибок подряд, заказы с форумов стоят.\n\n"
         f"<blockquote expandable>{html.escape(f'{type(exc).__name__}: {exc}'[:600])}"
         f"</blockquote>\n\n{hint}"
-    )
+    ):
+        _alerted_at = now
 
 
 def _li_quiet() -> float | None:
@@ -1101,16 +1113,18 @@ def _li_arm() -> None:
 
 async def _li_health() -> None:
     """Silence from LinkedIn is the forwarding broken, and nobody asks /status
-    about a feed that is merely quiet. Once per silence, again after it."""
+    about a feed that is merely quiet. Once per silence, again after it; an
+    alert that reached no admin is said again after the next cycle."""
     global _li_alerted
     quiet = _li_quiet()
-    if quiet is not None and not _li_alerted:
-        await notify.alert(
+    if quiet is None:
+        _li_alerted = False
+    elif not _li_alerted:
+        _li_alerted = await notify.alert(
             f"🚨 <b>LinkedIn: ни одного прочитанного письма</b> {registry.span(quiet)}.\n"
             "Алерты приходят каждый день - проверь пересылку из личного Gmail"
             f" в {html.escape(USER)} и /mail: письма могут приходить и отсеиваться."
         )
-    _li_alerted = quiet is not None
 
 
 class MailSource:
