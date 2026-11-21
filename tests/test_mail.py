@@ -688,6 +688,35 @@ def test_mail_connect_checks_the_servers_certificate():
     assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
 
 
+def test_mail_dump_checks_the_servers_certificate_too():
+    """scripts/dump_all.py logs in to the same mailbox with the same app
+    password, so it checks the certificate as the adapter does (R06-002)."""
+    import importlib.util
+    import pathlib
+    import ssl
+    import types
+
+    spec = importlib.util.spec_from_file_location(
+        "dump_all", pathlib.Path(__file__).parent.parent / "scripts" / "dump_all.py")
+    dump = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dump)
+    asked = {}
+
+    class Asked(Exception):
+        pass
+
+    def connect(host, port, **kw):
+        asked.update(kw)
+        raise Asked
+
+    with patched(mail.imaplib, "IMAP4_SSL", connect), patched(mail, "USER", "u"), \
+            patched(mail, "PASSWORD", "p"), contextlib.suppress(Asked):
+        dump._mail(dump.Known(), sqlite3.connect(":memory:"), types.SimpleNamespace(days=7))
+    context = asked.get("ssl_context")
+    assert context is not None, "the default context is the one that checks nothing"
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+
+
 def test_mail_topic_ids_do_not_collide_between_the_two_boards():
     """Topic ids are per forum and both boards are in the same low range, so a
     bare id as the ledger key would let one board silence the other."""

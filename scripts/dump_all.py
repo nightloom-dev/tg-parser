@@ -470,6 +470,7 @@ def _mail(known: Known, db: sqlite3.Connection, args) -> tuple[dict, list[dict]]
     that is no forum's and no LinkedIn's is counted and nothing more. A
     connection that drops part-way keeps what was read up to it."""
     import imaplib
+    import ssl
 
     from src.tgparser.sources.mail import adapter as mail
     from src.tgparser.sources.mail import linkedin
@@ -487,7 +488,10 @@ def _mail(known: Known, db: sqlite3.Connection, args) -> tuple[dict, list[dict]]
     letters: Counter = Counter()
     rows: list[dict] = []
     report: dict = {"cursor": cursor}
-    conn = imaplib.IMAP4_SSL(mail.HOST, mail.PORT, timeout=mail.TIMEOUT)
+    # A context of our own, as the adapter's: imaplib's default checks no
+    # certificate, and LOGIN hands the app password to whoever answers.
+    conn = imaplib.IMAP4_SSL(mail.HOST, mail.PORT, ssl_context=ssl.create_default_context(),
+                             timeout=mail.TIMEOUT)
     try:
         conn.login(mail.USER, mail.PASSWORD)
         typ, _ = conn.select(mail.FOLDER, readonly=True)
