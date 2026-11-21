@@ -503,6 +503,7 @@ def test_a_chat_that_cannot_be_read_is_counted_and_alerted_once():
 
     async def alert(text):
         alerts.append(text)
+        return True
 
     async def sink(post):
         return True
@@ -550,6 +551,70 @@ def test_a_chat_that_cannot_be_read_is_counted_and_alerted_once():
         tg_store.remove_source(fine)
 
 
+def test_a_chat_alert_that_reached_no_admin_is_kept_until_one_did():
+    """The reader's "chat cannot be read" alert was marked told before it was
+    sent and the answer ignored: with Telegram down when a chat crossed the
+    line, it was logged and never sent, unlike every other source's (I2-007).
+    It is kept until an admin got it, and sent once then; the "reads again"
+    one the same way."""
+    from telethon.errors import ChannelPrivateError
+
+    kicked = -1001111111119
+    tg_store.add_source(kicked, "Чат, где админов не дозваться", None, "poll", 1)
+    everything = tg_store.list_sources
+
+    class Client:
+        reads = 0
+        locked_out = True
+
+        def iter_messages(self, peer, min_id, reverse, limit):
+            Client.reads += 1
+
+            async def gen():
+                if Client.locked_out:
+                    raise ChannelPrivateError(request=None)
+                return
+                yield
+            return gen()
+
+    alerts: list[str] = []
+    up = [False]
+
+    async def alert(text):
+        alerts.append(text)
+        return up[0]
+
+    source = reader.TelegramSource()
+    source._client = Client()
+    saved = dict(registry.health)
+    try:
+        with patched(tg_store, "list_sources",
+                     lambda: [s for s in everything() if s["tg_id"] == kicked]), \
+                patched(notify, "alert", alert):
+            _drive(source._poll_loop, lambda: Client.reads > 3)
+            assert alerts and "где админов не дозваться" in alerts[0], alerts
+            tried = len(alerts)
+            up[0] = True
+            Client.reads = 0
+            _drive(source._poll_loop, lambda: Client.reads > 3)
+            assert len(alerts) == tried + 1 and alerts[-1] == alerts[0], \
+                f"the alert that reached nobody is sent again: {alerts}"
+            _drive(source._poll_loop, lambda: Client.reads > 6)
+            assert len(alerts) == tried + 1, "and once an admin got it, never again"
+
+            up[0], Client.locked_out, Client.reads = False, False, 0
+            _drive(source._poll_loop, lambda: Client.reads > 1)
+            assert "✅" in alerts[-1], alerts
+            tried = len(alerts)
+            up[0] = True
+            _drive(source._poll_loop, lambda: Client.reads > 3)
+            assert len(alerts) == tried + 1 and "✅" in alerts[-1], "the way back too"
+    finally:
+        registry.health.clear()
+        registry.health.update(saved)
+        tg_store.remove_source(kicked)
+
+
 def test_a_reader_whose_every_read_fails_is_not_called_healthy():
     """Every chat failing in a round is not a clean cycle, so it is no beat;
     the chats that cross the line together are told in one alert, not one
@@ -579,6 +644,7 @@ def test_a_reader_whose_every_read_fails_is_not_called_healthy():
 
     async def alert(text):
         alerts.append(text)
+        return True
 
     source = reader.TelegramSource()
     source._client = Client()

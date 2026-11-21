@@ -211,6 +211,10 @@ class TelegramSource:
         # The titles of chats the admins were told could not be read and that
         # read again since, for the next _tell.
         self._back: list[str] = []
+        # Those alerts that reached no admin, Telegram down, for the next
+        # round (_tell). On the source, which the supervisor keeps across
+        # restarts of the reader; a restart of the process forgets them.
+        self._owed = notify.Owed()
         # Until when Telegram asked the account to wait (FloodWaitError): a
         # long one stops a loop for its length, which /status says.
         self._flood_until = 0.0
@@ -528,13 +532,17 @@ class TelegramSource:
     async def _tell(self) -> None:
         """One alert for the chats that crossed CHAT_ALERT_AFTER since the
         last, and the ones told about that read again. Once each: a chat that
-        is gone stays gone, and /status and /list keep saying it."""
+        is gone stays gone, and /status and /list keep saying it. One that
+        reaches no admin is kept and sent with the next round, before anything
+        newer (notify.Owed)."""
         news = [s for s in tg_store.failing(CHAT_ALERT_AFTER) if not s["alerted"]]
         back, self._back = self._back, []
         if not news and not back:
+            await self._owed.tell()
             return
-        # Marked before it is sent, as the supervisor's own alert is: one
-        # that cannot go out is logged, and the next round does not try again.
+        # Marked as it is handed to the Owed, which keeps it until an admin
+        # got it: marked only once sent, the rounds meanwhile would each have
+        # built it again. It used to be dropped when it reached nobody.
         tg_store.mark_alerted([s["tg_id"] for s in news])
         lines = []
         if news:
@@ -552,10 +560,7 @@ class TelegramSource:
             titles = ", ".join(f"«{html.escape(title)}»" for title in back)
             lines.append(f"✅ Снова читается: {titles}" if len(back) == 1
                          else f"✅ Снова читаются: {titles}")
-        try:
-            await notify.alert("\n".join(lines))
-        except Exception:
-            log.exception("could not alert about chats that cannot be read")
+        await self._owed.tell("\n".join(lines))
 
     async def _poll_loop(self) -> None:
         """Round-robin over poll-mode sources, pacing requests across the interval."""
