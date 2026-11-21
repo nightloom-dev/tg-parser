@@ -205,10 +205,15 @@ the team knows, and to write to `/support` with the invoice's number
 alert says they were told. Not one who blocked the bot, who would never get
 it, nor one banned (below). An invoice merely never settled is the admins'
 alone: it may never have been paid. A status that cannot be read
-is tried again on the next pass; when some open invoice's read has failed in
-every pass for ten minutes (`UNREAD`) — a revoked key or a broken endpoint,
-with which nothing settles — the admins are told once, with how many failed
-and why, and told again only after a pass that read them all. An invoice
+is tried again on the next pass; when some read has failed in every pass
+that read any for ten minutes (`UNREAD`) — a revoked key or a broken
+endpoint, with which nothing settles — the admins are told once, with how
+many failed and why, and told again only after a pass that read them all.
+The late reads of the invoices closed `expired` count as the open ones' do,
+and a pass with nothing to read neither starts that nor ends it: with no
+invoice open, as at night, only the late reads ask, one every ten minutes,
+and Heleket down until a payment confirmed late was past its two days would
+otherwise have been missed with nobody told. An invoice
 still unread two days after it was made is closed `failed` and told by its
 number, as one never settled is: whether it was paid is for the admins to
 see in Heleket's cabinet. A payment whose invoice id never got

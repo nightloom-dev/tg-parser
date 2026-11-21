@@ -365,14 +365,12 @@ async def check(at: float | None = None) -> None:
     await _owed.tell()
     # One payment or user that fails is logged and left for the next pass;
     # it never stops the rest of this one.
-    unread: list[str] = []
+    reads: list[str | None] = []
     for row in store.open_payments():
         try:
-            if (error := await _check_payment(row, at)) is not None:
-                unread.append(error)
+            await _check_payment(row, at, reads)
         except Exception:
             log.exception("invoice #%s not checked", row["id"])
-    await _watch_reads(at, unread)
     queued = 0
     for user in store.plans_ended(int(at)):
         try:
@@ -419,14 +417,16 @@ async def check(at: float | None = None) -> None:
     if queued:
         poke()
     if live():
-        await _late(at)
+        await _late(at, reads)
+    await _watch_reads(at, reads)
 
 
-async def _late(at: float) -> None:
+async def _late(at: float, reads: list[str | None]) -> None:
     """The invoices closed unpaid within GIVE_UP read again: those not read
     for LATE_POLL, the longest unread first, LATE_MOST a pass. However many
     one account left to run out, each still comes round, and no open
-    invoice waits for them: they are read after it, a few at a time."""
+    invoice waits for them: they are read after it, a few at a time. Each
+    read is put in `reads` as the open ones' are: None, or why it failed."""
     rows = [row for row in store.late_payments(int(at - GIVE_UP))
             if not str(row["invoice"]).startswith(STUB)]
     for gone in set(_late_seen) - {row["id"] for row in rows}:
@@ -439,22 +439,30 @@ async def _late(at: float) -> None:
         # the back, and holds no other up.
         _late_seen[row["id"]] = at
         try:
-            await _check_late(row)
+            status = await _status(row)
         except Exception as exc:
             log.warning("invoice #%s not read again: %s", row["id"], exc)
+            reads.append(str(exc))
+            continue
+        reads.append(None)
+        try:
+            await _check_late(row, status)
+        except Exception:
+            log.exception("invoice #%s read again, and not settled", row["id"])
 
 
-async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
+async def _check_payment(row: sqlite3.Row, at: float, reads: list[str | None]) -> None:
     """One open payment read back from the provider and settled, closed or
-    given up on. Why the status of an invoice the provider made could not be
-    read, if it could not: one whose id never got written down may be
-    unknown to it, and says nothing of the key or the endpoint."""
+    given up on; the read put in `reads`: None, or why the status of an
+    invoice the provider made could not be read. One whose id never got
+    written down may be unknown to it, and its failure says nothing of the
+    key or the endpoint: it is left out."""
     if str(row["invoice"] or "").startswith(STUB) or not live():
         # A test invoice nobody pressed, or a payment of a provider since
         # switched off: nothing to ask.
         if at - row["at"] > GIVE_UP:
             store.payment_close(row["id"], "expired", "never paid")
-        return None
+        return
     try:
         status = await _status(row)
     except Exception as exc:
@@ -468,7 +476,10 @@ async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
                 # Never made, as far as the provider can say: an order id it
                 # does not know, two days on.
                 store.payment_close(row["id"], "expired", "never made")
-        return str(exc) if row["invoice"] else None
+        if row["invoice"]:
+            reads.append(str(exc))
+        return
+    reads.append(None)
     if status in PAID:
         if await settle(row, status) is None:
             # Paid, and the store would not settle it: its payer is gone, or
@@ -479,18 +490,24 @@ async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
         await _ran_out(row, status)
     elif status in TROUBLE or at - row["at"] > GIVE_UP:
         await _trouble(row, status)
-    return None
 
 
-async def _watch_reads(at: float, unread: list[str]) -> None:
-    """The admins told once when some open invoice's status has failed to
-    be read in every pass for UNREAD seconds — a revoked key, a broken
-    endpoint: nothing settles meanwhile — with how many failed this pass
-    and why. A pass with no failed read ends it, and the next one is told
-    again. Told means handed to the keeper (_owed), which says it again
-    until an admin got it."""
+async def _watch_reads(at: float, reads: list[str | None]) -> None:
+    """The admins told once when the provider's statuses have failed to be
+    read for UNREAD seconds — a revoked key, a broken endpoint: nothing
+    settles meanwhile — with how many failed in the last pass and why: some
+    read failed in every pass that read any, an open invoice's or one read
+    again after it ran out (_late). A pass that read and failed none ends
+    it, and the next one is told again; a pass with nothing to read leaves
+    it as it was: with no invoice open, as at night, only the late reads
+    ask, one every LATE_POLL, and the provider down until a payment
+    confirmed late is past GIVE_UP would be told to nobody. Told means
+    handed to the keeper (_owed), which says it again until an admin got
+    it."""
+    unread = [error for error in reads if error is not None]
     if not unread:
-        _unread.update(since=None, told=False)
+        if reads:
+            _unread.update(since=None, told=False)
         return
     if _unread["since"] is None:
         _unread["since"] = at
@@ -502,13 +519,11 @@ async def _watch_reads(at: float, unread: list[str]) -> None:
                                                unread[-1]))
 
 
-async def _check_late(row: sqlite3.Row) -> None:
-    """An invoice closed unpaid when it ran out, read again: paid since, it
-    is settled as any other, and the admins told it came late; money that
-    moved on it and bought nothing is theirs, as an open invoice's is."""
-    if str(row["invoice"] or "").startswith(STUB):
-        return
-    status = await _status(row)
+async def _check_late(row: sqlite3.Row, status: str) -> None:
+    """An invoice closed unpaid when it ran out, read again (_late) and
+    found `status`: paid since, it is settled as any other, and the admins
+    told it came late; money that moved on it and bought nothing is theirs,
+    as an open invoice's is."""
     if status in PAID:
         if await settle(row, status, late=True) is None:
             await _trouble(row, status, late=True)

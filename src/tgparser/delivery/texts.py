@@ -1789,13 +1789,16 @@ def invoice_not_made(payment_id: int, error: str) -> str:
 
 
 def payments_unread(count: int, minutes: int, error: str) -> str:
-    """To the admins: the open invoices' statuses have not been read for a
-    while - a key or an endpoint, since nothing settles meanwhile."""
-    invoices = plural(count, "открытого счёта", "открытых счетов", "открытых счетов")
-    return (f"⚠️ Heleket уже {minutes} мин не отдаёт статус {count} {invoices}: "
-            f"{html.escape(error[:300])}\nПока так, оплаты не засчитываются - проверь "
-            "HELEKET_MERCHANT, HELEKET_KEY и кабинет Heleket. Счёт, который не прочитается "
-            "двое суток, закроется, и о нём придёт отдельное сообщение.")
+    """To the admins: the invoices' statuses - the open ones', and those
+    read again after they ran out - have not been read for a while: a key
+    or an endpoint, since nothing settles meanwhile. `count` failed in the
+    last pass that read any."""
+    return (f"⚠️ Heleket уже {minutes} мин не отдаёт статус счетов (в последний раз не "
+            f"прочитано: {count}): {html.escape(error[:300])}\nПока так, оплаты не "
+            "засчитываются - проверь HELEKET_MERCHANT, HELEKET_KEY и кабинет Heleket. Открытый "
+            "счёт, который не прочитается двое суток, закроется, и о нём придёт отдельное "
+            "сообщение. Истёкшие счета перечитываются двое суток после выставления: оплату, "
+            "которая подтвердится позже, ищи в кабинете Heleket.")
 
 
 def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = False) -> str:
