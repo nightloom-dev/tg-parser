@@ -61,7 +61,13 @@ same hosting at `community.n8n.io.evil.example`, whose `List-Id` names
 `jobs.community.n8n.io` in passing, was the n8n board. With such a domain that
 `Message-Id` and the link, taken only from the forum's host (`link_of`), are
 all that tie a letter to the forum; before adding one, check in a real letter
-of the forum that `From`, `List-Id` and `Message-Id` all name its host.
+of the forum that `From`, `List-Id` and `Message-Id` all name its host. That
+holds only for a hosting that writes those headers itself and lets no
+customer pick the forum's host. A mail service shared by its customers (the
+`d=` of a SendGrid, Mailgun or SparkPost pool), or a Discourse anyone sets up
+with the forum's hostname behind the same service, signs letters whose
+`Message-Id` the sender writes too, so such a domain ties nothing to the forum:
+losing that forum's topics is safer than adding it.
 
 A wrong value turns every topic of that forum into `unsigned`, so `unsigned`
 is decided only after every header check that turns a letter away for good
