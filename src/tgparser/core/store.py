@@ -1366,7 +1366,8 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
     apart: neither is carried into the other. Only an open invoice is paid —
     or with `late`, one closed `expired` that the provider says was paid
     after all — so a status read twice extends nothing twice. The user or
-    the group as they are now; None when it was not open."""
+    the group as they are now; None when it was not open, or was refused
+    (below), and then left as it was for the caller to close."""
     at = now()
     with _db:
         row = _db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
@@ -1376,12 +1377,14 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
         before = payer
         if for_group:
             # A group's term is its owner's to buy: a payment naming someone
-            # else's group stays open, in front of the admins.
+            # else's group is refused, and billing._trouble closes it
+            # `failed` and tells the admins and the payer.
             before = (users.DEFAULT_PLAN, None) if row["group_id"] is None else _db.execute(
                 "SELECT plan, paid_until FROM groups WHERE id = ? AND owner = ?",
                 (row["group_id"], row["user_id"])).fetchone()
-        # A payment of a user — or a group — who is gone stays open, and so
-        # in front of the admins, rather than paid for nothing.
+        # A payment of a user — or a group — who is gone is refused rather
+        # than paid for nothing: billing._trouble closes it `failed` and
+        # tells the admins, who sort it out with /plan or a refund.
         if not payer or not before or _db.execute(
                 "UPDATE payments SET status = 'paid', detail = ?, done = ?"
                 " WHERE id = ? AND status IN ('open', ?)",
