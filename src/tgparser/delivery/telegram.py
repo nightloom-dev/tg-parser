@@ -2001,8 +2001,10 @@ def _lag(row: sqlite3.Row, payload: dict) -> list[str]:
 # The outbox's alerts that reached no admin, oldest first. Each is told once
 # and never again — a card given up on, the database refusing writes — so one
 # that reached nobody is the loss told to nobody: kept and tried again every
-# ALERT_AGAIN seconds until an admin got it. In memory, as the sources keep
-# theirs (notify.Owed): a restart forgets them, and alert() logged each whole.
+# ALERT_AGAIN seconds until an admin got it. So is the day's «Карточкам
+# некуда идти», which the next card would otherwise have to say again. In
+# memory, as the sources keep theirs (notify.Owed): a restart forgets them,
+# and alert() logged each whole.
 ALERT_AGAIN = 60.0
 _owed: list[str] = []
 _owed_retry: asyncio.Task | None = None
@@ -2192,19 +2194,20 @@ _unsent_told: str | None = None
 
 async def _nobody_subscribed() -> None:
     """A card that reached nobody, said to the admins once a day: the log
-    alone is nobody's, and every card after this one goes nowhere too —
-    which is also what says it again when it reached no admin."""
+    alone is nobody's, and every card after this one goes nowhere too. One
+    that reached no admin is kept and tried again on its own (_tell), not by
+    the next card: with Telegram down every card would wait out the network
+    for each admin, and with an admin who never opened the bot every card
+    would cost a refused request."""
     global _unsent_told
     if _unsent_told == (today := store.day()):
         return
-    # Set before the send, so a card delivered meanwhile does not say it too;
-    # given back if it reached no admin, for the next card to say again.
+    # Set before the send, so a card delivered meanwhile does not say it too.
     _unsent_told = today
-    if not await alert(
+    await _tell(
         "⚠️ <b>Карточкам некуда идти</b>\nНи у кого нет включённой ленты: заказы и "
         "вакансии сохраняются, но никуда не уходят.\n\nНастрой свою: /start в личке."
-    ):
-        _unsent_told = None
+    )
 
 
 async def _redraw(order_id: int, chat_id: int, message_id: int, viewer: int) -> None:

@@ -318,8 +318,10 @@ def test_a_loss_told_to_nobody_is_told_once_an_admin_can_be_told():
 
 def test_cards_with_nowhere_to_go_are_told_until_an_admin_got_it():
     """Once a day, the admins hear that cards reach nobody because nobody is
-    set up. One that reached no admin is said again with the next card that
-    goes nowhere, rather than taken as told for the rest of the day."""
+    set up. One that reached no admin is kept and tried again on its own every
+    ALERT_AGAIN, not by every next card that goes nowhere: with Telegram down
+    each card waited out the network for every admin, and with an admin who
+    never opened the bot each cost a refused request (I1-003)."""
     order_id, payload = _order("никому не дойдёт")
     tried, up = [], [False]
 
@@ -327,20 +329,26 @@ def test_cards_with_nowhere_to_go_are_told_until_an_admin_got_it():
         tried.append(text)
         return up[0]
 
-    def deliver():
-        asyncio.run(bot.deliver(order_id, payload, ["l"]))
+    async def go() -> None:
+        await bot.deliver(order_id, payload, ["l"])
+        await bot.deliver(order_id, payload, ["l"])
+        assert len(tried) == 1, f"the next card asks Telegram nothing: {tried}"
+        up[0] = True
+        for _ in range(500):
+            if len(tried) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        await bot.deliver(order_id, payload, ["l"])
+        await asyncio.sleep(0.05)
+        assert len(tried) == 2 and all("/start" in text for text in tried), \
+            f"tried again on its own until it got there, and once a day then: {tried}"
 
     with patched(bot, "alert", alert), patched(bot, "_unsent_told", None), \
+            patched(bot, "_owed", []), patched(bot, "_owed_retry", None), \
+            patched(bot, "ALERT_AGAIN", 0.01), \
             patched(cfg, "dry_run", False), patched(store, "active_users", list), \
             patched(store, "active_groups", list):
-        deliver()
-        deliver()
-        assert len(tried) == 2 and all("/start" in text for text in tried), \
-            f"it reached nobody: said again with the next card: {tried}"
-        up[0] = True
-        deliver()
-        deliver()
-        assert len(tried) == 3, f"and once a day, once it got there: {tried}"
+        asyncio.run(go())
 
 
 def test_retry_after_holds_every_send():

@@ -53,8 +53,10 @@ menu until they do, which is the same reason alerts cannot reach them either.
 Cards go to the DMs of the users who get cards (below) and whose settings the
 post matches, and into the groups on Team whose settings it matches
 ([Team](#team-a-feed-into-a-group)). With nobody set up a card is stored
-and counted and reaches no one, and the admins are told so once a day —
-again with the next such card when that alert reached no admin.
+and counted and reaches no one, and the admins are told so once a day; an
+alert of it that reached no admin is kept and tried again on its own, as the
+outbox's are ([below](#users-setup-settings-and-who-gets-cards)), not by the
+next card, which would wait out a Telegram that is down for every admin.
 
 ## Users: setup, settings and who gets cards
 
