@@ -205,6 +205,22 @@ def test_an_answer_with_no_niche_sends_the_post_to_the_next_model():
         with chain_of(not_ours):
             data = asyncio.run(llm.parse([], "Нужен копирайтер на 10 статей"))
             assert calls == [FREE] and data["reject"] == "not_niche", (calls, data)
+
+        # A vacancy named as a reason, the way the prompt used to ask, lets
+        # the post through like any vacancy: with no niche, it is no answer
+        # either (R15-007).
+        calls.clear()
+        hire = {**order, "is_order": False, "reject": "vacancy", "title": "Дизайнер в штат"}
+
+        async def the_old_way(link, **kw):
+            calls.append(link)
+            return answered(json.dumps(hire if link == FREE
+                                       else {**hire, "niches": {"design": ["brand"]}}))
+
+        with chain_of(the_old_way):
+            data = asyncio.run(llm.parse([], "Ищем дизайнера логотипов в штат, Acme"))
+            assert calls == [FREE, PAID], calls
+            assert data["section"] == "vacancy" and data["niches"] == {"design": ["brand"]}, data
     finally:
         cfg.model_smart = saved
 

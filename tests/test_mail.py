@@ -1043,7 +1043,7 @@ def test_mail_letter_is_read_off_the_event_loop():
         time.sleep(0.3)
         return real(raw)
 
-    async def handle():
+    async def handle(raw):
         ticks = 0
 
         async def tick():
@@ -1053,12 +1053,27 @@ def test_mail_letter_is_read_off_the_event_loop():
                 ticks += 1
 
         ticker = asyncio.create_task(tick())
-        await mail._handle(letter(x_discourse_topic_id="88001"), 0, collecting([]))
+        await mail._handle(raw, 0, collecting([]))
         ticker.cancel()
         return ticks
 
     with patched(mail, "examine", slow):
-        assert asyncio.run(handle()) >= 10, "the loop ran on while the letter was read"
+        assert asyncio.run(handle(letter(x_discourse_topic_id="88001"))) >= 10, \
+            "the loop ran on while the letter was read"
+
+    # A letter turned away is read once more, for the journal: in a thread
+    # too (R15-007).
+    real_skipped = mail._skipped
+
+    def slow_skipped(raw, uid, feed):
+        time.sleep(0.3)
+        return real_skipped(raw, uid, feed)
+
+    promo = letter(subject="[n8n Community] [Jobs] [For Hire] Senior n8n developer",
+                   x_discourse_topic_id="88002")
+    with patched(mail, "_skipped", slow_skipped):
+        assert asyncio.run(handle(promo)) >= 10, \
+            "the loop ran on while a letter turned away was read for the journal"
 
 
 def test_mail_falls_back_to_the_html_part():
