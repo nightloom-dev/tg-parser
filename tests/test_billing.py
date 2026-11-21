@@ -1256,3 +1256,65 @@ def test_a_money_alert_that_reached_no_admin_is_kept_until_one_did():
         assert [a for a in heard if "не отдаёт статус" in a], heard
         asyncio.run(billing.check(now + billing.UNREAD + 2 * billing.POLL))
         assert len(heard) == 2, ("each once", heard)
+
+
+def test_a_banned_payer_s_money_buys_nothing_and_is_the_admins_to_return():
+    """A payment of someone banned - the invoice's page still open in their
+    browser, or the network confirming it late - put the plan on an account
+    that cannot use the bot, told the payer nothing (a ban drops every
+    message) and reached the admins as an ordinary sale (R14-001). /ban
+    closes the person's open invoices; one paid all the same is refused and
+    closed, and the admins told plainly: return it in Heleket, or /unban and
+    /plan. The same for a banned person erased since (/forget keeps their
+    bare row). An alert says the payer was written to only when they can be:
+    not when they blocked the bot."""
+    alerts: list[str] = []
+    statuses: dict[str, str] = {}
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        return statuses[row["invoice"]]
+
+    people = banned, before, erased, blocked, short = range(8043, 8048)
+    with nobody(*people), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            _admins(told), patched(billing, "poke", lambda: None), \
+            patched(billing, "_late_seen", {}):
+        ids = {}
+        for who in people:
+            set_up(who)
+            store.set_plan(who, "free")
+            ids[who] = store.payment_open(who, "plus", 1, 10)
+            store.payment_invoice(ids[who], f"inv-{who}", "https://pay.example")
+            statuses[f"inv-{who}"] = "check"
+        Phone(ADMIN).send(f"/ban {banned}")
+        # Banned before /ban closed anything: an invoice still open.
+        store.ban(before)
+        store.ban(erased)
+        assert store.forget(erased) is not None
+        for who in (blocked, short):
+            store.set_flag(who, "reachable", False)
+        statuses.update({f"inv-{banned}": "paid", f"inv-{before}": "paid",
+                         f"inv-{erased}": "paid", f"inv-{blocked}": "cancel",
+                         f"inv-{short}": "wrong_amount"})
+        now = store.now()
+
+        asyncio.run(billing.check(now))
+        assert store.payment(ids[before])["status"] == "failed", "refused, not settled"
+        assert store.user(before).plan == "free" and not _said(before)
+        assert store.payment(ids[banned])["status"] == "expired", "/ban closed it"
+
+        statuses[f"inv-{blocked}"] = "paid"
+        asyncio.run(billing.check(now + billing.LATE_POLL + 1))
+        for who in (banned, before, erased):
+            assert store.payment(ids[who])["status"] == "failed", (who, store.payment(ids[who]))
+            assert store.user(who).plan == "free" and not _said(who), who
+            (alert,) = [a for a in alerts if f"#{ids[who]}" in a]
+            assert "бан" in alert and f"/unban {who}" in alert and "Heleket" in alert, alert
+            assert "написано" not in alert, alert
+        assert store.user(blocked).plan == "plus", "a block is no ban: the plan is theirs"
+        for who in (blocked, short):
+            (alert,) = [a for a in alerts if f"#{ids[who]}" in a]
+            assert "написано" not in alert, ("nobody can write to them", alert)

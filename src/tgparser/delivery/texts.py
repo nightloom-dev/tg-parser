@@ -1762,13 +1762,15 @@ def plan_set(user: users.User, changed: bool) -> str:
 
 
 def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int,
-                  late: bool = False) -> str:
+                  late: bool = False, told: bool = True) -> str:
     """To the admins: a plan paid for - `late`, after its invoice ran out and
-    was closed unpaid."""
+    was closed unpaid - and whether its payer can be told so: not when they
+    blocked the bot."""
     return (f"💳 Оплата: {who(user)} ({user.id}) - {plan_name(plan)} на {months} мес., "
             f"${usd}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}."
-            + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан, "
-               "пользователю написано." if late else ""))
+            + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан"
+               + (", пользователю написано." if told else ".") if late else "")
+            + ("" if told else " Сообщить об этом пользователю не выйдет: он заблокировал бота."))
 
 
 def invoice_not_made(payment_id: int, error: str) -> str:
@@ -1803,6 +1805,16 @@ def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = Fal
             "через /plan."
             + (" Пользователю написано, что тариф не включился и что писать в /support с "
                "номером счёта." if told else ""))
+
+
+def payment_banned(payment_id: int, user_id: int, status: str) -> str:
+    """To the admins: money moved on the invoice of someone banned, and no
+    plan came of it - the bot is closed to them, and so is anything it would
+    say to them."""
+    return (f"⚠️ Счёт #{payment_id} пользователя {user_id}, который в бане: статус "
+            f"«{html.escape(status)}» - тариф не выдан, и сам он об этом не узнает: бот ему "
+            "закрыт. Верни оплату в кабинете Heleket - или сними бан (/unban "
+            f"{user_id}) и выдай тариф через /plan.")
 
 
 # --- /broadcast ----------------------------------------------------------------

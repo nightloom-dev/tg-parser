@@ -271,8 +271,10 @@ async def open_invoice(user: users.User, plan: str, months: int, group: int | No
 async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.User | None:
     """A payment the provider says is paid: the plan extended and the user
     told (store.pay), the admins told — that it came after its invoice was
-    closed unpaid, when `late`. The user, or the group it was for; None when
-    it was settled already."""
+    closed unpaid, when `late` — and whether its payer can be told: not one
+    who blocked the bot, whose notice the outbox drops. The user, or the
+    group it was for; None when it was settled already, or refused (a payer
+    gone or banned, a group someone else's)."""
     user = store.pay(row["id"], _paid, detail, late=late)
     if user is None:
         return None
@@ -280,8 +282,10 @@ async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.Use
     log.info("payment #%s of %s settled (%s%s): %s until %s%s", row["id"], row["user_id"], detail,
              ", late" if late else "", user.plan, user.paid_until,
              f", group {user.group}" if user.group else "")
+    payer = store.user(row["user_id"])
     await _owed.tell(texts.payment_alert(user, row["plan"], row["months"], row["usd"],
-                                         row["id"], late))
+                                         row["id"], late,
+                                         payer is not None and payer.takes_messages))
     return user
 
 
@@ -291,18 +295,23 @@ async def _trouble(row: sqlite3.Row, status: str, late: bool = False) -> None:
     paid is told too when money moved — that the plan did not come, and to
     write to support with the number — rather than left to wonder; an
     invoice the provider never settled may never have been paid, and is
-    the admins' alone."""
-    payer = store.user(row["user_id"]) if status in TROUBLE | PAID else None
+    the admins' alone. Nor is a payer told who would never get it: one who
+    blocked the bot, or one banned, to whom the bot is closed — whose money
+    the admins return, or lift the ban and give the plan, and are told so."""
+    moved = status in TROUBLE | PAID
+    payer = store.user(row["user_id"]) if moved else None
     notice = None
-    if payer is not None:
+    if payer is not None and payer.reachable and not payer.banned:
         with texts.use(payer.lang):
             notice = message(texts.payment_trouble_notice(row["id"], row["usd"], status), "sup")
     if store.payment_close(row["id"], "failed", status, late=late, notice=notice):
         log.warning("invoice #%s of %s closed as %s", row["id"], row["user_id"], status)
         if notice is not None:
             poke()
-        await _owed.tell(texts.payment_trouble(row["id"], row["user_id"], status,
-                                               notice is not None))
+        await _owed.tell(
+            texts.payment_banned(row["id"], row["user_id"], status)
+            if payer is not None and payer.banned else
+            texts.payment_trouble(row["id"], row["user_id"], status, notice is not None))
 
 
 def _ran_out(row: sqlite3.Row, status: str) -> None:

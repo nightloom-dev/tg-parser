@@ -3741,8 +3741,8 @@ async def cmd_user_link(m: Message, command: CommandObject) -> None:
 async def cmd_ban(m: Message, command: CommandObject) -> None:
     """Close the bot to a user: no cards, no broadcast, «Доступ к боту закрыт»
     to everything (account.Gate). Whatever is queued for them is dropped now,
-    not when its turn comes. An admin is refused: a ban does not hold them,
-    and saying it did would be a lie."""
+    not when its turn comes, and their open invoices are closed. An admin is
+    refused: a ban does not hold them, and saying it did would be a lie."""
     if not await _admin_only(m):
         return
     if (user := await _named(m, command, "ban")) is None:
@@ -3755,8 +3755,11 @@ async def cmd_ban(m: Message, command: CommandObject) -> None:
         return
     dropped = store.outbox_skip(user.id)
     _poke()  # the sender reads the queue again, without their rows
-    log.info("user %s banned by %s: %d queued message(s) dropped", user.id, m.from_user.id,
-             dropped)
+    # Their open invoices too: a plan bought by an account that cannot use
+    # it is the admins' to return (billing reads them again, as any expired).
+    closed = store.payments_expire(user.id, "banned")
+    log.info("user %s banned by %s: %d queued message(s) dropped, %d open invoice(s) closed",
+             user.id, m.from_user.id, dropped, closed)
     await m.answer(texts.banned(user, dropped))
     # A broadcast whose last rows were theirs is done now.
     await _settled()

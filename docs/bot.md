@@ -533,7 +533,9 @@ queued for them at once (`delivery:skipped`), so the queue `/status` shows is
 what will go; a row the sender already holds is skipped when its turn comes.
 An unban gives the bot back to them and cards from the next order on; what was
 dropped stays dropped. An admin cannot be banned: the gate lets admins through
-anyway, and the answer says so.
+anyway, and the answer says so. A ban closes their open invoices too, and a
+payment of theirs that comes all the same buys nothing and is the admins' to
+return ([billing.md](billing.md#a-banned-payer)).
 
 **`/forget <id|@username>`** erases one person's data on their request
 (`store.forget`: what goes and what stays is in [Personal
