@@ -176,6 +176,54 @@ def test_mail_forum_signing_domains_are_a_setting():
                     raise AssertionError(f"{value!r} must stop the start")
 
 
+def test_mail_a_hosting_signature_vouches_only_for_the_forums_own_host():
+    """A domain the forum's host is not under is a hosting's or a provider's,
+    and every other forum on it signs with it too. The unsigned alert advised
+    adding "the Discourse hosting's" domain, and once added it vouched for any
+    site there: a neighbour forum at community.n8n.io.evil.example names
+    jobs.community.n8n.io in its List-Id, and was the n8n board (I2-002). Such
+    a domain vouches only for a letter whose Message-Id the hosting wrote on
+    the forum's own host; the forum's own domain still vouches alone."""
+    signed = "mx.google.com; dkim=pass header.i=@{} header.s=s1 header.b=abc"
+    hosting = signed.format("discoursemail.com")
+    neighbour = {"list_id": "Evil | Jobs <jobs.community.n8n.io.evil.example>",
+                 "message_id": "<topic/5/6@community.n8n.io.evil.example>",
+                 "list_archive": "<https://community.n8n.io.evil.example/t/x/5>"}
+    twice = letter(authentication_results=hosting).replace(
+        b"Message-Id:", b"Message-Id: <topic/5/6@forum.evil.example>\r\nMessage-Id:", 1)
+    with patched(mail, "SIGNERS", {"n8n": ("n8n.io", "discoursemail.com"), "make": ("make.com",)}):
+        assert mail.examine(letter(authentication_results=hosting))[0] == "ok", \
+            "the forum's own letter, signed by its hosting"
+        for raw, why in (
+            (letter(authentication_results=hosting, **neighbour), "a neighbour on the hosting"),
+            (letter(authentication_results=hosting, message_id="<topic/5/6@forum.evil.example>"),
+             "a Message-Id off the forum's host"),
+            (letter(authentication_results=hosting, message_id=None), "no Message-Id"),
+            (twice, "two Message-Ids"),
+        ):
+            assert mail.examine(raw)[0] == "unsigned", why
+        assert mail.examine(letter(authentication_results=signed.format("n8n.io"),
+                                   message_id="<abc@mail.n8n.io>"))[0] == "ok", \
+            "the forum's own domain needs nothing more"
+
+    alerts = []
+
+    async def alert(text):
+        alerts.append(text)
+        return True
+
+    mail_store.set_state("unsigned:n8n", "")
+    with patched(notify, "alert", alert):
+        asyncio.run(mail._handle(letter(x_discourse_topic_id="61101", authentication_results=hosting),
+                                 0, collecting([])))
+    assert len(alerts) == 1 and "discoursemail.com: 1" in alerts[0], alerts
+    assert "или хостинга Discourse)" not in alerts[0], "a hosting's domain is never the advice"
+    assert "не добавляй вслепую" in alerts[0], alerts[0]
+    assert "только домен самого форума" in alerts[0] and "community.n8n.io" in alerts[0], alerts[0]
+    assert "Message-ID" in alerts[0] and "List-Id" in alerts[0], "what else to check, and the guard"
+    assert "—" not in alerts[0]
+
+
 def test_mail_turned_away_topics_reach_the_admins_once_a_day_per_forum():
     """A topic turned away for its signature alone is forged, or signed by a
     domain MAIL_FORUM_DKIM does not name, and from here the two look the same.
@@ -754,14 +802,60 @@ def test_mail_fetches_at_most_a_megabyte_of_a_letter():
         _, _, letters = mail._fetch_new(mail._validity, 29)
         assert [uid for uid, _ in letters] == [30, 31]
         assert len(letters[0][1]) <= megabyte, "no more of a letter than that is held"
-        assert mail._cut == [30]
-        mail._cut.clear()  # that read was this check's own, not a cycle's
+        assert mail._cut == {30}
         asyncio.run(mail._cycle(collecting(sent)))
     assert [p.external_id for p in sent] == ["99101", "99102"], "the cut letter is still read"
     assert "\n\nWe need an n8n developer for a HubSpot sync." in sent[0].text
     assert store.platform_stats(today, today)["mail"]["too_big"] == before + 1
     assert any("больше 1 МБ" in line for line in mail.MailSource().vitals()), "/status says so"
     assert mail_store.state("last_uid") == "31"
+
+
+def test_mail_cut_letter_is_counted_once_however_often_it_is_read():
+    """A cycle that fails after the cut letter was fetched — the next letter's
+    fetch refused, or the queue down for the one after it — reads the batch
+    again a minute later, the cut letter with it. It was counted `too_big`
+    by every one of those reads (I2-009): a letter is cut once."""
+    megabyte = 1024 * 1024
+    big = letter("We need an n8n developer.\n\n" + "attachment " * (2 * megabyte // 11),
+                 x_discourse_topic_id="99201")
+    sent, today = [], store.day()
+    before = store.platform_stats(today, today).get("mail", {}).get("too_big", 0)
+    store._db.execute("DELETE FROM mail_state")
+    mail_store.set_state("uidvalidity", str(mail._validity))
+    mail_store.set_state("last_uid", "39")
+    store._db.commit()
+    conn = FakeIMAP({40: big, 41: letter(x_discourse_topic_id="99202"),
+                     42: letter(x_discourse_topic_id="99203")}, fails={41})
+    queue_down = True
+
+    async def sink(post):
+        if queue_down and post.external_id == "99203":
+            raise sqlite3.OperationalError("database is locked")
+        sent.append(post)
+        return True
+
+    saved = dict(mail._retries)
+    try:
+        with patched(mail, "_conn", conn):
+            # The fetch after the cut letter's is refused: the cycle fails.
+            with contextlib.suppress(mail.imaplib.IMAP4.error):
+                asyncio.run(mail._cycle(sink))
+            assert mail_store.state("last_uid") == "39"
+            # Fetched whole this time, and the queue fails on the letter after.
+            conn.fails = set()
+            with contextlib.suppress(sqlite3.OperationalError):
+                asyncio.run(mail._cycle(sink))
+            assert mail_store.state("last_uid") == "41"
+            queue_down = False
+            asyncio.run(mail._cycle(sink))
+    finally:
+        mail._retries.clear()
+        mail._retries.update(saved)
+    assert mail_store.state("last_uid") == "42"
+    assert [p.external_id for p in sent] == ["99201", "99202", "99203"]
+    assert store.platform_stats(today, today)["mail"]["too_big"] == before + 1, \
+        "one cut letter, read three times"
 
 
 def test_mail_cursor_never_passes_a_letter_it_could_not_read():

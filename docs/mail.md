@@ -35,7 +35,7 @@ A letter goes to the models when all of this holds:
 | `X-Discourse-Post-Id` present, no `In-Reply-To` | the first post of a topic; replies carry the reference, digests carry no post id |
 | subject is not an advert | `[for hire]`, `[offer]`, `for hire`, `hire me` — contractors selling themselves, not clients buying |
 | `X-Discourse-Sender` is not us | `MAIL_SELF`, default `nightloom` |
-| the top `Authentication-Results` is Gmail's and has `dkim=pass` for a domain `MAIL_FORUM_DKIM` accepts for that forum, or one under it | every other header is the sender's to write, `List-ID` and the forum's own included: without it anyone who can mail the box puts a link of their choosing on every matching card, and pre-claims a real topic's id for good. Read as the LinkedIn check is (`sources/mail/auth.py`), before the body. A letter without it is `unsigned`: nothing claimed or queued, counted and journalled, a `WARNING` in the log, and an alert to the admins (below) |
+| the top `Authentication-Results` is Gmail's and has `dkim=pass` for a domain `MAIL_FORUM_DKIM` accepts for that forum, or one under it; for a domain that is not the forum's own, a single `Message-Id` on the forum's host as well (below) | every other header is the sender's to write, `List-ID` and the forum's own included: without it anyone who can mail the box puts a link of their choosing on every matching card, and pre-claims a real topic's id for good. Read as the LinkedIn check is (`sources/mail/auth.py`), before the body. A letter without it is `unsigned`: nothing claimed or queued, counted and journalled, a `WARNING` in the log, and an alert to the admins (below) |
 | a question board's topic talks money | n8n `Questions` and `Help me Build my Workflow` only: an offer to pay, a budget or a sum, a hire, a freelancer (`PAID`). Most topics there are people after free advice; the rest are `unpaid`, counted and journalled |
 | `X-Discourse-Topic-Id` is new | claimed in `mail_seen`, which `prune_seen` never touches. The key names the feed too (`mail:n8n:4120`): topic ids are per forum and the boards are in the same range, so a bare id would let one board silence the other |
 
@@ -49,6 +49,20 @@ dot, or leaves a forum without a domain stops the start. Never a mail
 provider's own domain (`gmail.com`, a bulk sender's): anyone with an account
 there gets that signature too.
 
+Nor, blindly, a hosting's. If hosted Discourse signs with one domain of its
+own, every forum it hosts signs with it, and a real letter of the forum cannot
+tell that from a domain of the forum's. So only a domain the forum's host is
+under (`community.n8n.io`, `n8n.io`) is the forum's own and vouches alone; any
+other vouches only for a letter with a single `Message-Id` on the forum's host
+(`<…@community.n8n.io>`), which the hosting's software writes from the forum's
+address and a neighbour's forum cannot. It used to vouch alone, and the alert
+told the admins to add "the Discourse hosting's" domain: added, a site on the
+same hosting at `community.n8n.io.evil.example`, whose `List-Id` names
+`jobs.community.n8n.io` in passing, was the n8n board. With such a domain that
+`Message-Id` and the link, taken only from the forum's host (`link_of`), are
+all that tie a letter to the forum; before adding one, check in a real letter
+of the forum that `From`, `List-Id` and `Message-Id` all name its host.
+
 A wrong value turns every topic of that forum into `unsigned`, so `unsigned`
 is decided only after every header check that turns a letter away for good
 (`not_a_post`, `reply`, `self_promo`, `ours`): it is a topic lost to its
@@ -56,7 +70,9 @@ signature alone. Each one is tallied per forum (`n8n`, `make`, across its
 sections) in `mail_state` under `unsigned:<site>`, by the `dkim=pass` domains
 Gmail's own `Authentication-Results` shows on it, and the first of a day sends
 the admins the tally since the last such alert: how many, signed by what or
-not at all, the section of the last one, and the `MAIL_FORUM_DKIM` entry to add.
+not at all, the section of the last one, the `MAIL_FORUM_DKIM` entry and that
+only the forum's own domain goes there, and, for a forum that signs only with
+a hosting's, the checks above.
 Once a day per forum, never per letter. The day is marked before the alert
 goes, so a letter read again does not send it twice; an alert that reaches no
 admin (Telegram down) is kept and sent again with a later cycle until one
@@ -157,7 +173,9 @@ restart. Only the first megabyte of a letter is fetched (`LETTER_MAX`, a
 partial `BODY.PEEK[]<0.n>`, which is still a peek): a forum letter or an alert
 is tens of KB, and its headers and text come first, so a longer letter is cut
 and still read. The size asked for beside it says when one was cut: counted
-as `too_big` and shown in `/status`.
+as `too_big` and shown in `/status`. Counted when the cursor moves past it,
+which it does once: a batch read again after a failed cycle used to count
+it again with every read.
 
 Before trusting the filter against a real inbox, dump one:
 

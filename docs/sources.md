@@ -96,7 +96,11 @@ chats added that day and still on the list, so `/remove` gave a join back and
 a join whose read then failed was never counted — though both were joins to
 Telegram, and a dozen in an afternoon is the signature it exists to avoid.
 `/remove` still leaves the account in the chat: leaving en masse is a ban
-signal of its own.
+signal of its own. The first start on a database that had a chat list before
+the ledger starts it with the day's quota used, and says so in the log: the
+joins of the hours before are not on record, and an empty ledger let the day
+around the upgrade join the quota twice. So no chat is joined for a day after
+that upgrade; one the account is in already is added as ever.
 
 The cursor of a chat moves past every message read, text or not. It used to
 move only on a new message with text, so a hundred pictures or join notices in
@@ -118,7 +122,11 @@ good. Now each failed read is counted on the chat's row (`fails`, `error`,
 (`err:ChannelPrivateError`). After `CHAT_ALERT_AFTER` (3) in a row the admins
 get one alert naming the chat and what the error most likely means — the
 chats that cross together in one — and one more when it reads again, not one
-a round. `/list` marks it `⛔` with the error; `/status` lists it under
+a round. One that reaches no admin, Telegram down, is kept and tried again
+with a later round until one gets it (`notify.Owed`), as every source keeps its
+alerts; it used to be marked told before it went and dropped when it reached
+nobody. Kept in memory: a restart of the process forgets it, and the bot has
+logged it whole. `/list` marks it `⛔` with the error; `/status` lists it under
 telegram, with today's failed reads and a flood wait under way. The log has a
 line when it starts failing and one when it is told, not a traceback a round.
 A round in which no chat could be read is not a clean cycle, and does not beat.
@@ -145,6 +153,20 @@ reads, with nothing new in it, and the new one's messages belonged to a chat
 not on the list. The old history ends in a migration notice that names the
 supergroup, hash and all, so the row moves there and is read from the
 supergroup's first message.
+
+The reader before that read the notice as an empty message and moved the
+cursor past it, so a group that grew up then is never met that way: it stayed
+on the list under its old id, read clean and empty for ever. So every start
+asks Telegram, in one request for all the basic groups listed (none listed,
+no request), which of them became supergroups. One whose notice is behind its
+cursor moves to its supergroup read from the newest message there, not the
+first: what was said since the migration, months of it perhaps, read as new
+would be as many stale cards. The admins are told which moved and about how
+many messages went unread, kept until one gets it. One whose notice is still
+ahead is left to the read that meets it. A request or two more per group
+that moves, a second apart; a flood wait or an error leaves it all for the
+next start rather than hurrying an account that a burst of requests can get
+banned.
 
 ## Why Telegram sources store an access_hash
 

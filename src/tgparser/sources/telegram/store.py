@@ -5,9 +5,12 @@ cursors — which is exactly why it is not in core.store. The table and its
 migration are declared by `install()`, called once when the adapter is built.
 """
 
+import logging
 import sqlite3
 
 from ...core import store
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -51,11 +54,23 @@ _ADDED = {
 }
 
 
-def install() -> None:
+def install(quota: int = 0) -> None:
+    """The tables, and what a database from before them needs. `quota` is
+    the joins a day the ledger is held to (MAX_JOINS_PER_DAY)."""
+    db = store.conn()
+    tables = {r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     store.apply_schema(SCHEMA)
+    if "sources" in tables and "tg_joins" not in tables:
+        # The ledger starts on a database that had a chat list: which joins
+        # the last day made is not on record, since the list kept only the
+        # chats still on it. Started empty, the day around the upgrade
+        # allowed the quota twice; counted as spent, it allows none for a day.
+        db.executemany("INSERT INTO tg_joins (at, title) VALUES (?,?)",
+                       [(store.now(), "joins before the ledger")] * quota)
+        log.warning("joins ledger started: today's quota of %d counted as used, no join"
+                    " for 24 hours", quota)
     # CREATE TABLE IF NOT EXISTS never adds a column to a table that already
     # exists, so a database from before one was added needs saying out loud.
-    db = store.conn()
     columns = {r["name"] for r in db.execute("PRAGMA table_info(sources)")}
     for name, declared in _ADDED.items():
         if name not in columns:
@@ -154,15 +169,16 @@ def mark_alerted(tg_ids: list[int]) -> None:
     db.commit()
 
 
-def move_source(old_id: int, new_id: int, access_hash: int | None) -> None:
+def move_source(old_id: int, new_id: int, access_hash: int | None, cursor: int = 0) -> None:
     """A basic group that became a supergroup goes on under the supergroup's
-    id, read from its start: its message ids begin again at one. When the
-    supergroup was on the list already, the old row is only dropped."""
+    id, read from its start — its message ids begin again at one — or from
+    `cursor`. When the supergroup was on the list already, the old row is
+    only dropped."""
     db = store.conn()
     db.execute(
-        "UPDATE OR IGNORE sources SET tg_id=?, access_hash=?, cursor=0, fails=0,"
+        "UPDATE OR IGNORE sources SET tg_id=?, access_hash=?, cursor=?, fails=0,"
         " error=NULL, failing_since=NULL, alerted=0 WHERE tg_id=?",
-        (new_id, access_hash, old_id),
+        (new_id, access_hash, cursor, old_id),
     )
     db.execute("DELETE FROM sources WHERE tg_id=?", (old_id,))
     db.commit()

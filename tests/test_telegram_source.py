@@ -30,6 +30,37 @@ def test_join_throttle():
     assert tg_store.joins_today() == 0
 
 
+def test_the_day_the_join_ledger_starts_allows_no_more_than_the_quota():
+    """The quota counts a ledger of joins that the upgrade creates empty: three
+    joins in the morning, a deploy at noon, and three more were allowed in the
+    afternoon (I2-008). Which joins the morning made is not on record — the
+    list kept only the chats still on it — so a database that had a chat list
+    before the ledger starts it with the day's quota used. A new one starts
+    empty, and a restart adds nothing."""
+    import os
+    import tempfile
+
+    from tests.helpers import other_database
+
+    with tempfile.TemporaryDirectory() as tmp:
+        with other_database(os.path.join(tmp, "before.db")):
+            db = store.conn()
+            db.execute("CREATE TABLE sources (tg_id INTEGER PRIMARY KEY, title TEXT NOT NULL,"
+                       " username TEXT, mode TEXT NOT NULL DEFAULT 'poll',"
+                       " cursor INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL)")
+            db.execute("INSERT INTO sources (tg_id, title, mode, added_at) VALUES (?,?,?,?)",
+                       (-1003000000001, "Вступили утром", "live", store.now() - 4 * 3600))
+            db.commit()
+            reader.build()
+            assert tg_store.joins_today() == reader.MAX_JOINS_PER_DAY, \
+                "the joins before the ledger are not known, so the day's quota is spent"
+            reader.build()
+            assert tg_store.joins_today() == reader.MAX_JOINS_PER_DAY, "once, not per start"
+        with other_database(os.path.join(tmp, "new.db")):
+            reader.build()
+            assert tg_store.joins_today() == 0, "a new database has joined nothing"
+
+
 def test_a_join_counts_whatever_becomes_of_the_chat():
     """The quota of joins a day counted the live chats added in the last day
     that were still on the list: /remove gave a join back, and a join whose
@@ -503,6 +534,7 @@ def test_a_chat_that_cannot_be_read_is_counted_and_alerted_once():
 
     async def alert(text):
         alerts.append(text)
+        return True
 
     async def sink(post):
         return True
@@ -550,6 +582,74 @@ def test_a_chat_that_cannot_be_read_is_counted_and_alerted_once():
         tg_store.remove_source(fine)
 
 
+def test_a_chat_alert_that_reached_no_admin_is_kept_until_one_did():
+    """The reader's "chat cannot be read" alert was marked told before it was
+    sent and the answer ignored: with Telegram down when a chat crossed the
+    line, it was logged and never sent, unlike every other source's (I2-007).
+    It is kept until an admin got it, and sent once then; the "reads again"
+    one the same way."""
+    from telethon.errors import ChannelPrivateError
+
+    kicked = -1001111111119
+    tg_store.add_source(kicked, "Чат, где админов не дозваться", None, "poll", 1)
+    everything = tg_store.list_sources
+
+    class Client:
+        reads = 0
+        locked_out = True
+
+        def iter_messages(self, peer, min_id, reverse, limit):
+            Client.reads += 1
+
+            async def gen():
+                if Client.locked_out:
+                    raise ChannelPrivateError(request=None)
+                return
+                yield
+            return gen()
+
+    alerts: list[str] = []
+    up = [False]
+
+    async def alert(text):
+        alerts.append(text)
+        return up[0]
+
+    source = reader.TelegramSource()
+    source._client = Client()
+    saved = dict(registry.health)
+    # A later round tries it again; with a wait between tries (notify.AGAIN),
+    # none here, so the very next round is the later one.
+    no_wait = (patched(notify, "AGAIN", (0,)) if hasattr(notify, "AGAIN")
+               else contextlib.nullcontext())
+    try:
+        with patched(tg_store, "list_sources",
+                     lambda: [s for s in everything() if s["tg_id"] == kicked]), \
+                patched(notify, "alert", alert), no_wait:
+            _drive(source._poll_loop, lambda: Client.reads > 3)
+            assert alerts and "где админов не дозваться" in alerts[0], alerts
+            tried = len(alerts)
+            up[0] = True
+            Client.reads = 0
+            _drive(source._poll_loop, lambda: Client.reads > 3)
+            assert len(alerts) == tried + 1 and alerts[-1] == alerts[0], \
+                f"the alert that reached nobody is sent again: {alerts}"
+            _drive(source._poll_loop, lambda: Client.reads > 6)
+            assert len(alerts) == tried + 1, "and once an admin got it, never again"
+
+            up[0], Client.locked_out, Client.reads = False, False, 0
+            _drive(source._poll_loop, lambda: Client.reads > 1)
+            assert "✅" in alerts[-1], alerts
+            tried = len(alerts)
+            up[0] = True
+            _drive(source._poll_loop, lambda: Client.reads > 3)
+            assert len(alerts) == tried + 1 and "✅" in alerts[-1], "the way back too"
+    finally:
+        registry.health.clear()
+        registry.health.update(saved)
+        tg_store.remove_source(kicked)
+
+
 def test_a_reader_whose_every_read_fails_is_not_called_healthy():
     """Every chat failing in a round is not a clean cycle, so it is no beat;
     the chats that cross the line together are told in one alert, not one
@@ -579,6 +679,7 @@ def test_a_reader_whose_every_read_fails_is_not_called_healthy():
 
     async def alert(text):
         alerts.append(text)
+        return True
 
     source = reader.TelegramSource()
     source._client = Client()
@@ -750,3 +851,140 @@ def test_a_group_that_became_a_supergroup_is_followed_to_its_new_id():
     finally:
         tg_store.remove_source(old)
         tg_store.remove_source(new)
+
+
+def test_a_group_that_became_a_supergroup_before_the_upgrade_is_moved_at_the_start():
+    """The migration is followed when a read meets the old group's last word,
+    the notice. The code before it read the notice as an empty message and
+    moved the cursor past it, so a group that grew into a supergroup before
+    the upgrade stayed on the list under its old id, read clean and empty for
+    ever (I2-006). The reader asks Telegram at its start, one request for all
+    the basic groups listed: one whose notice is behind its cursor moves to
+    the supergroup there, read from its newest message — months of it read
+    as new would be months of stale cards — and the admins are told what was
+    not read. One whose notice is still ahead is left to the read that meets
+    it, and a flood wait leaves them all for the next start."""
+    from telethon.errors import FloodWaitError
+    from telethon.tl import functions
+    from telethon.tl import types as tl
+
+    passed, ahead, plain = -4339003401, -4339003402, -4339003403
+    channel, new = 4339003500, -1004339003500
+    tg_store.add_source(passed, "Выросла давно", None, "live")
+    tg_store.set_cursor(passed, 12)
+    tg_store.add_source(ahead, "Выросла только что", None, "poll")
+    tg_store.set_cursor(ahead, 10)
+    tg_store.add_source(plain, "Обычная группа", None, "poll")
+    tg_store.set_cursor(plain, 5)
+    everything = tg_store.list_sources
+    notice = {-passed: 12, -ahead: 12}
+    moved_to = {-passed: tl.InputChannel(channel, 7171), -ahead: tl.InputChannel(channel + 1, 7272)}
+
+    class Client:
+        asked: list = []
+        flood = False
+
+        def __init__(self):
+            self.connected = False
+
+        async def connect(self):
+            self.connected = True
+
+        def is_connected(self):
+            return self.connected
+
+        async def get_me(self):
+            return types.SimpleNamespace(username="reader", id=1)
+
+        async def run_until_disconnected(self):
+            while self.connected:
+                await asyncio.sleep(0)
+
+        async def disconnect(self):
+            self.connected = False
+
+        async def __call__(self, request):
+            assert isinstance(request, functions.messages.GetChatsRequest), request
+            Client.asked.append(sorted(request.id))
+            if Client.flood:
+                raise FloodWaitError(request=None, capture=3600)
+            return types.SimpleNamespace(chats=[
+                types.SimpleNamespace(id=chat_id, migrated_to=moved_to.get(chat_id))
+                for chat_id in request.id])
+
+        async def get_messages(self, peer, limit):
+            if isinstance(peer, tl.InputPeerChannel):
+                assert peer.access_hash == 7171, "the supergroup is read with its own hash"
+                return [types.SimpleNamespace(id=341)]
+            return [types.SimpleNamespace(
+                id=notice[peer.chat_id],
+                action=tl.MessageActionChatMigrateTo(channel_id=moved_to[peer.chat_id].channel_id))]
+
+        def iter_messages(self, peer, min_id, reverse, limit):
+            async def gen():
+                return
+                yield
+            return gen()
+
+    alerts: list[str] = []
+
+    async def alert(text):
+        alerts.append(text)
+        return True
+
+    got: list = []
+
+    async def sink(post):
+        got.append(post)
+        return True
+
+    def started(flood: bool) -> None:
+        Client.flood, Client.asked = flood, []
+        source = reader.TelegramSource()
+        client = source._client = Client()
+
+        async def go():
+            task = asyncio.create_task(source.run(sink))
+            for _ in range(2000):
+                if task.done() or (client.connected and Client.asked
+                                   and (flood or alerts)):
+                    break
+                await asyncio.sleep(0)
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+        with patched(reader, "asyncio", _NoWaiting()):
+            asyncio.run(go())
+
+    ours = (passed, ahead, plain, new)
+    saved = dict(registry.health)
+    try:
+        with patched(tg_store, "list_sources",
+                     lambda: [s for s in everything() if s["tg_id"] in ours]), \
+                patched(notify, "alert", alert):
+            started(flood=True)
+            assert Client.asked == [sorted([-passed, -ahead, -plain])], Client.asked
+            assert passed in _rows(passed), "a flood wait leaves it for the next start"
+
+            started(flood=False)
+            assert Client.asked == [sorted([-passed, -ahead, -plain])], "one request for all"
+            rows = _rows(*ours)
+            assert passed not in rows and new in rows, "moved to the supergroup"
+            assert rows[new]["cursor"] == 341 and rows[new]["access_hash"] == 7171
+            assert rows[new]["mode"] == "live" and rows[new]["title"] == "Выросла давно"
+            assert rows[ahead]["cursor"] == 10, "the read that meets its notice moves it"
+            assert rows[plain]["cursor"] == 5
+            assert got == [], "nothing of the supergroup's past is read as new"
+            assert len(alerts) == 1 and "Выросла давно" in alerts[0] and str(new) in alerts[0]
+            assert "340" in alerts[0], f"what was not read: {alerts[0]}"
+            assert "—" not in alerts[0]
+
+            started(flood=False)
+            assert Client.asked == [sorted([-ahead, -plain])], "and asked no more about it"
+            assert len(alerts) == 1
+    finally:
+        registry.health.clear()
+        registry.health.update(saved)
+        for tg_id in ours:
+            tg_store.remove_source(tg_id)
