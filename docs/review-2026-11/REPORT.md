@@ -129,7 +129,8 @@ Fragment) и/или оплата вне Telegram с офертой; крипта
    `sudo systemctl start tgparser-backup`).
 8. Права: `chmod 600 .env tgparser.db*`. Перевести сервис с root на
    отдельного пользователя (R08-007): остановить сервис; `chown -R` чекаут и
-   `~/.cache/uv` на этого пользователя; в unit `User=`, `NoNewPrivileges=yes`,
+   `~/.cache/uv` на этого пользователя; в шаблон `deploy/tgparser.service.in`
+   (коммитом, не в установленный unit: деплой перезапишет правку руками) — `User=`, `NoNewPrivileges=yes`,
    `ProtectSystem=strict`, `ReadWritePaths=<чекаут> <home>/.cache/uv`,
    `PrivateTmp=yes`, `UMask=0077`; sudo без пароля только для `systemctl`,
    `install`, `journalctl`; ключ деплоя — на этого пользователя; проверить
@@ -237,4 +238,5 @@ Fragment) и/или оплата вне Telegram с офертой; крипта
 
 ## Бэклог
 
-_Заполняется: P2 и P3, не исправленные этой ночью, по областям._
+Всё, что не исправлено на ветке и не вынесено выше, — в [BACKLOG.md](BACKLOG.md):
+по областям, от P1 к P3, со ссылками на находки и оценкой усилия.
