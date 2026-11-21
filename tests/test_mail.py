@@ -9,6 +9,7 @@ import json
 import re
 import sqlite3
 import time
+from datetime import date, timedelta
 
 from src.tgparser.core import llm, notify, pipeline, store
 from src.tgparser.sources.mail import adapter as mail
@@ -1194,42 +1195,47 @@ def test_mail_journal_reads_the_database_and_nothing_else():
 def test_mail_counts_its_cycles_strangers_and_replies():
     """The mailbox's own numbers: cycles and why they failed, letters that are
     no forum's at all, and what the headers stopped before a model saw it."""
+    # Counted on a day of its own: the checks that cut a letter or fail a
+    # cycle count into today as well, and their warnings came above the lines
+    # this one reads in any order but by name (R15-009).
+    def own_day(offset: int = 0) -> str:
+        return (date(2001, 9, 3) + timedelta(days=offset)).isoformat()
+
     sent = []
     sink = collecting(sent)
     source = mail.FORUMS[0].source
-    today = store.day()
-    before = store.stats_between(today, today).get(source, {})
-    ops_before = store.platform_stats(today, today).get("mail", {})
     saved = mail.POLL, mail._fails, mail._last_lag
-    try:
-        asyncio.run(mail._handle(letter(x_discourse_topic_id="77001"), 0, sink))
-        asyncio.run(mail._handle(letter(
-            x_discourse_topic_id="77001", in_reply_to="<topic/77001@community.n8n.io>",
-        ), 0, sink))
-        asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello", 0, sink))
+    with patched(store, "day", own_day):
+        today = store.day()
+        assert not store.platform_stats(today, today) and \
+            not store.stats_between(today, today), "a day nothing else counts on"
+        try:
+            asyncio.run(mail._handle(letter(x_discourse_topic_id="77001"), 0, sink))
+            asyncio.run(mail._handle(letter(
+                x_discourse_topic_id="77001", in_reply_to="<topic/77001@community.n8n.io>",
+            ), 0, sink))
+            asyncio.run(mail._handle(b"Subject: password reset\r\n\r\nhello", 0, sink))
 
-        cycles = []
+            cycles = []
 
-        async def cycle(sink):
-            cycles.append(1)
-            if len(cycles) == 1:
-                raise mail.imaplib.IMAP4.error("AUTHENTICATIONFAILED")
-            raise asyncio.CancelledError
+            async def cycle(sink):
+                cycles.append(1)
+                if len(cycles) == 1:
+                    raise mail.imaplib.IMAP4.error("AUTHENTICATIONFAILED")
+                raise asyncio.CancelledError
 
-        mail.POLL = 0
-        with contextlib.suppress(asyncio.CancelledError):
-            with patched(mail, "_cycle", cycle):
-                asyncio.run(mail.MailSource().run(None))
-        vitals = mail.MailSource().vitals()
-    finally:
-        mail.POLL, mail._fails, mail._last_lag = saved
+            mail.POLL = 0
+            with contextlib.suppress(asyncio.CancelledError):
+                with patched(mail, "_cycle", cycle):
+                    asyncio.run(mail.MailSource().run(None))
+            vitals = mail.MailSource().vitals()
+        finally:
+            mail.POLL, mail._fails, mail._last_lag = saved
+        delta = store.stats_between(today, today)[source]
+        ops_delta = store.platform_stats(today, today)["mail"]
 
-    after = store.stats_between(today, today)[source]
-    delta = {kind: n - before.get(kind, 0) for kind, n in after.items()}
     assert [p.external_id for p in sent] == ["77001"], "the reply stays out of the queue"
     assert delta["letters"] == 2 and delta["rej:reply"] == 1
-    ops = store.platform_stats(today, today)["mail"]
-    ops_delta = {kind: n - ops_before.get(kind, 0) for kind, n in ops.items()}
     assert ops_delta["letters"] == 3 and ops_delta["foreign"] == 1, \
         "a letter that is no forum's is counted, just not against a forum"
     assert ops_delta["cycle"] == 2 and ops_delta["cycle_fail"] == 1
