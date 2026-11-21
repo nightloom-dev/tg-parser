@@ -55,6 +55,16 @@ the docs read only for the settings and behaviours listed under "Checked".
   reject 0           (None, True, 'b')     ('unknown', True, 'b')
   reject 'no'        (None, True, 'b')     ('no', True, 'b')
   ```
+  And `scratchpad/i1/s/chain.py` — chain `nim:free-model openrouter:paid-model`,
+  the free model writing `"is_order": 1`, four clean orders:
+  ```
+  f15ce2c  calls: free ×4                         paused: []
+  8f71055  calls: free, paid, free, paid, free,   paused: ['nim:free-model']
+                  paid, paid
+  ```
+  Every post now costs a paid call, and after three the free model is set
+  aside as down: stage 2 runs on the reserve (and the reserve's alert
+  follows in production).
 - **Fix:** `_flag`: take an int 1/0 as True/False (not other numbers).
   `_word`/`_reason`: read the usual "no value" spellings as None — `n/a`,
   `na`, `-`, `no`, `нет`, `0`, `none_of_the_above` — and keep fail-closed
@@ -159,6 +169,32 @@ the docs read only for the settings and behaviours listed under "Checked".
 - **Fix:** call `on_settled` for each row `_write_down` completes. Effort: S.
 - **Confidence:** high
 
+### I1-008 [P3] One alert Telegram refuses for good holds every later alert of that source behind it
+- **Where:** `src/tgparser/core/notify.py:70` (`Owed.tell`), `src/tgparser/delivery/telegram.py:1960` (`_tell`) — e0cfe71 (R07-005), W2-4
+- **Category:** reliability
+- **What:** both keep what reached no admin at the head of the list and
+  stop at the first that fails, so a text Telegram will never take — over
+  4096 characters, or HTML it cannot parse — fails on every try, and no
+  alert of that source queued after it is ever sent until a restart. The
+  sources' texts are escaped, so the realistic trigger is length: the mail
+  adapter's "forum topics not accepted" alert lists one line per DKIM
+  signer seen that day (`sources/mail/adapter.py:933`), unbounded. Before
+  e0cfe71 such an alert was logged and lost, and the next one went out.
+- **Fix:** have `alert` tell "refused for good" (TelegramBadRequest) from
+  "not delivered"; drop or shorten a refused text instead of keeping it;
+  clip owed texts to 4096. Effort: S.
+- **Confidence:** high (reading); the trigger needs ~100 signer domains in a day.
+
+### I1-009 [P3] `store.pay` still says a payment it refuses "stays open, in front of the admins"
+- **Where:** `src/tgparser/core/store.py:1370`, `:1374` — a18f911 (R01-004)
+- **Category:** docs
+- **What:** since a18f911 `billing._check_payment` closes such a payment
+  `failed`, tells the payer and alerts the admins; the comments describe the
+  old behaviour, and a reader of `pay` alone would expect it to be read
+  again every pass.
+- **Fix:** reword both comments to point at `billing._trouble`. Effort: S.
+- **Confidence:** high
+
 ## Checked and found sound
 
 - **Schema on a live database.** Built a database with `f15ce2c`'s code
@@ -220,9 +256,11 @@ the docs read only for the settings and behaviours listed under "Checked".
   `.env.example` and their docs; OPEN_MOST, LATE_POLL, UNREAD (billing.md),
   PACE_*, WRITE_AGAIN, ANSWER_GRACE, STOP_GRACE, ALERT_AGAIN (bot.md),
   KEPT_FRESH, `no_niche`/`unknown` (stats.md, llm.md, pipeline.md) are
-  described. One stale comment: `store.pay` still says a payment of a user
-  or group who is gone "stays open, in front of the admins"; since a18f911
-  billing closes it `failed` and alerts.
+  described; billing.md's settling paragraph matches `check` as merged.
+  One stale comment in code (I1-009).
+- **Merges.** `git show --cc` of every merge commit since `f15ce2c` touches
+  this scope in one hunk only (`texts_en.BANNED` beside the new
+  `TOO_FAST`), resolved correctly. The self-check at `8f71055` passes.
 
 ## Questions for the owner
 
