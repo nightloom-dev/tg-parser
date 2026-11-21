@@ -24,7 +24,7 @@
 | FX-H деплой | R08-003, R08-005, R08-008, R08-010, R08-016 | deploy.sh, unit, CI | влито (303b785, efe03fd, 8d86664, a70ee32, da86f2b, 2e7ce25) |
 | W2-1 нагрузка и лимиты | R11-004, R11-001, R12-009, R12-010, R11-002 | store.py, account.py, middleware | влито (6e09440, f23efbe, f3a12bf, 5ef5f8a, 7f944fa) |
 | W2-2 тексты, /paysupport | /paysupport, REJECT_LABELS, R09-011, R09-010, R09-004, P3-тексты R09 | texts, account.py | влито (b86d7b0, e97d7ee, d6bfad0, e188e02, f253d4c, dab96ce) |
-| W2-3 эксплуатация | R08-002 бэкап + таймер, R08-004 heartbeat, R10-003 проверка запуска, R10-007 полночь | backup.py, deploy/, __main__ | идёт (вторая волна) |
+| W2-3 эксплуатация | R08-002 бэкап + таймер, R08-004 heartbeat, R10-003 проверка запуска, R10-007 полночь | backup.py, deploy/, __main__ | влито (7bd5909, 47643bb, 0343c1b, 1c60689) |
 | W2-4 алерты, которые должны дойти | почта `_health`/`_li_health`/`_unsigned_alert`, `_lost`/`_nobody_subscribed`/`_stuck`, IMAP в dump_all.py | mail/adapter.py, telegram.py | идёт (вторая волна) |
 | FX-I зависимости | R02-006 | uv.lock | влито: aiohttp 3.14.5, certifi 2026.10.23 (6483f37) |
 | 4. Итоговый отчёт | идёт: бэклог собирается в [BACKLOG.md](BACKLOG.md) |
