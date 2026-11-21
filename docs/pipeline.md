@@ -44,13 +44,15 @@ shows, it returns:
 
   A reason is read whatever its spelling: case, spaces, hyphens and
   punctuation, and the first of a list ("Self-Promo", `["self_promo"]` are
-  `self_promo`). A reason that is none of these is still a reason, never an
-  order: a model that writes "spam" or a reason with a sentence after it has
-  turned the post away, and it is counted under its own word (`rej:spam`, cut
-  to 40 characters) or as `rej:unknown` when the value is no word at all — a
-  number, `true`, an object. What a model writes for "nothing" is no reason:
-  null, false, 0, an empty string or list, a dash, and the words "null",
-  "none", "N/A", "no", «нет», "none of the above" and the like
+  `self_promo`), and a reason with a sentence after it is the reason it
+  starts with ("self_promo because the author…" is `self_promo`). A reason
+  that is none of these is still a reason, never an order: a model that
+  writes "spam", "advertisement", a number, `true` or an object has turned
+  the post away, and it is counted as `rej:unknown`. Not under the model's
+  own words: a counter per wording would fill `/stats` with sentences, and
+  the words are in the journal's `raw`. What a model writes for "nothing" is
+  no reason: null, false, 0, an empty string or list, a dash, and the words
+  "null", "none", "N/A", "no", «нет», "none of the above" and the like
   (`llm._NOTHING`); read as a reason, they turned clean orders away. An
   unknown reason used to be read as no reason, and a self-promotion that
   quoted its own work went out as a clean order.

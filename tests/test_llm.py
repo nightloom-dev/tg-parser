@@ -162,7 +162,7 @@ def test_a_reason_outweighs_is_order_false():
         assert parsed(is_order=False, reject=None, section="vacancy") is None, \
             "a section is no reason: a job seeker's CV is about a job too"
         assert pipeline.stage_2_outcome(parsed(is_order=False, reject="Spam")) == \
-            ("rejected", "spam"), "a reason it does not know is a reason, by its own name"
+            ("rejected", "unknown"), "a reason it does not know is a reason all the same"
         assert parsed(is_order=False, reject=None, evidence="process automation") is None, \
             "a quote is no reason: a question names the technology it asks about too"
     finally:
@@ -203,12 +203,11 @@ def test_a_reason_spelled_another_way_is_never_an_order():
                     ["self_promo", "ad"], [None, "", "self_promo"]):
         assert outcome(reject=spelled) == ("rejected", "self_promo"), spelled
     assert outcome(reject="Not-Dev") == ("rejected", "not_niche"), "an old name, spelled anyhow"
-    assert outcome(reject="spam") == ("rejected", "spam"), "a reason it does not know, by its name"
-    assert outcome(reject="self_promo (portfolio post)") == \
-        ("rejected", "self_promo_portfolio_post")
+    assert outcome(reject="spam") == ("rejected", "unknown"), "a reason it does not know"
+    assert outcome(reject="self_promo (portfolio post)") == ("rejected", "self_promo")
     for odd in (True, 1, {"reason": "self_promo"}, [{"reason": "ad"}], "!!!"):
         assert outcome(reject=odd) == ("rejected", "unknown"), odd
-    assert outcome(reject="spam", is_order=False) == ("rejected", "spam"), \
+    assert outcome(reject="spam", is_order=False) == ("rejected", "unknown"), \
         "a reason it does not know outweighs is_order false as a known one does"
     for nothing in ("", "null", "None", [], False):
         assert outcome(reject=nothing) == ("order", None), f"{nothing!r} is no reason"
@@ -252,9 +251,10 @@ def test_a_reason_spelled_another_way_is_never_an_order():
     assert (row["outcome"], row["reason"]) == ("rejected", "self_promo"), row
     assert row["stage2"]["answer"]["reject"] == "self_promo"
     assert row["stage2"]["raw"]["reject"] == "Self-Promo", row["stage2"]
-    assert journalled(chat, "r001-spam")["reason"] == "spam"
+    row = journalled(chat, "r001-spam")
+    assert row["reason"] == "unknown" and row["stage2"]["raw"]["reject"] == "spam", row
     today = store.day()
-    assert store.stats_between(today, today)[chat].get("rej:spam") == 1
+    assert store.stats_between(today, today)[chat].get("rej:unknown") == 1
 
 
 def test_stage_2_reads_a_verdict_in_the_shapes_it_always_took():
@@ -322,6 +322,51 @@ def test_stage_2_reads_a_verdict_in_the_shapes_it_always_took():
             assert paused() == [] and not alerts, (paused(), alerts)
     finally:
         cfg.model_smart = saved
+
+
+def test_a_reason_written_as_a_sentence_is_no_counter_of_its_own():
+    """A reason a model explains is counted under the reason it starts with,
+    and any other word under the one name for a reason the code does not
+    know: a counter per wording would fill /stats with sentences and hide
+    which reason it was. The words stay in the journal, as written."""
+    text = "Делаю сайты на Tilda под ключ, пишите в лс!"
+    base = {"is_order": True, "section": "order", "evidence": "сайты на Tilda",
+            "niches": {"dev": ["cms"]}, "title": "Сайт на Tilda", "description": "Сайты."}
+    chat = reader.source_key(-1006)
+    said = {
+        "self_promo because the author advertises a portfolio": "self_promo",
+        "Self-Promo: a designer's portfolio": "self_promo",
+        "ad for a course": "ad",
+        "no_pay - a free test task": "no_pay",
+        "Not-Dev, it is a marketing job": "not_niche",
+        "this is an advertisement of a design course": "unknown",
+        "advertisement": "unknown",
+        "spam": "unknown",
+        "adult content": "unknown",
+    }
+
+    async def create(**kw):
+        user = kw["messages"][1]["content"]
+        reject = next(words for i, words in enumerate(said) if f"#{i}." in user)
+        return answered(json.dumps(dict(base, reject=reject), ensure_ascii=False))
+
+    saved = pipeline._publish
+    pipeline._publish = lambda *a: (_ for _ in ()).throw(AssertionError("sent"))
+    try:
+        with provider(create):
+            for i in range(len(said)):
+                asyncio.run(pipeline._handle(post(chat, f"i1005-{i}", f"#{i}. {text}", "l")))
+    finally:
+        pipeline._publish = saved
+    for i, (words, reason) in enumerate(said.items()):
+        row = journalled(chat, f"i1005-{i}")
+        assert (row["outcome"], row["reason"]) == ("rejected", reason), (words, row["reason"])
+        assert row["stage2"]["raw"]["reject"] == words, "the model's words, in the journal"
+    today = store.day()
+    counted = {k: n for k, n in store.stats_between(today, today)[chat].items()
+               if k.startswith("rej:")}
+    assert counted == {"rej:self_promo": 2, "rej:ad": 1, "rej:no_pay": 1, "rej:not_niche": 1,
+                       "rej:unknown": 4}, counted
 
 
 def test_junk_is_never_delivered():
