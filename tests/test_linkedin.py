@@ -441,6 +441,43 @@ def test_linkedin_signature_is_gmails_verdict_not_the_senders_words():
         "Gmail's own header, folded as it arrives, still reads as signed"
 
 
+def test_linkedin_signature_is_read_as_gmail_wrote_it():
+    """The selector and the identity Gmail echoes are the signer's to pick, a
+    failing signature's too. Read after Python's email package decoded them,
+    an encoded word or a Unicode space in either added a `dkim=pass` for
+    linkedin.com, and a forger's made-up jobs became cards (R13-001). The
+    header is read as it came off the wire, and one Gmail never writes is not
+    believed."""
+    import email
+    import email.policy
+
+    def signed(results: str) -> bool:
+        raw = (f"Authentication-Results: {results}\r\n"
+               "From: LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>\r\n\r\nbody\r\n")
+        msg = email.message_from_bytes(raw.encode(), policy=email.policy.default)
+        return mail.linkedin.signed(msg)
+
+    ew = "=?us-ascii?q?x_header.s=3Dz=3B_dkim=3Dpass_header.d=3Dlinkedin.com_header.b=3D?="
+    neutral = "mx.google.com; dkim=neutral (no key for signature) {} header.b=AAAAAAAA; spf=none"
+    for results in (
+        neutral.format(f"header.i=@{ew}.evil.example header.s=s1"),
+        neutral.format(f"header.i=@evil.example header.s={ew}"),
+        "mx.google.com; dkim=pass header.i=x header.d=linkedin.com y@evil.example"
+        " header.s=s1 header.b=AbCd1234; spf=pass",
+    ):
+        assert not signed(results), results
+    assert signed(
+        "mx.google.com;\r\n"
+        "       dkim=pass header.i=@linkedin.com header.s=d2048-201806-01 header.b=ZBYm+W/4;\r\n"
+        "       dkim=pass header.i=@bounce.linkedin.com header.s=d2048-201806-02 header.b=Q2hp9a0=;\r\n"
+        "       arc=pass (i=1 spf=pass spfdomain=bounce.linkedin.com dkim=pass dkdomain=linkedin.com"
+        " dmarc=pass fromdomain=linkedin.com);\r\n"
+        "       spf=pass (google.com: domain of s-2abc+def=ghi@bounce.linkedin.com designates"
+        " 108.174.3.12 as permitted sender) smtp.mailfrom=\"s-2abc+def=ghi@bounce.linkedin.com\";\r\n"
+        "       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com"), \
+        "Gmail's own header, with both of LinkedIn's signatures and ARC, still reads as signed"
+
+
 def test_linkedin_letters_it_cannot_read_are_journalled():
     async def go(raw):
         with linkedin_on():
