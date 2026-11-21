@@ -642,9 +642,18 @@ def terms_screen(plan: str) -> str:
     return "\n".join([
         f"<b>{TARIFF} {plan_name(plan)}</b>", "",
         f"{gives[:1].upper()}{gives[1:]}.", "",
-        "Выбери срок. Оплата - криптовалютой. Срок прибавится к текущему, а при переходе "
-        "с Plus на Pro оставшиеся дни пересчитаю по цене.",
+        f"Выбери срок. {term_days()} Оплата - криптовалютой. Срок прибавится к текущему, "
+        "а при переходе с Plus на Pro оставшиеся дни пересчитаю по цене.",
     ])
+
+
+def term_days() -> str:
+    """What a term named in months is: counted in days (users.TERMS), so «1
+    месяц» bought on 1 March ends on 31 March. Said where a term is picked,
+    before it is paid."""
+    month, year = users.TERMS[1], users.TERMS[12]
+    return (f"Месяц - {month} {plural(month, 'день', 'дня', 'дней')}, 12 месяцев - "
+            f"{year} {plural(year, 'день', 'дня', 'дней')}.")
 
 
 def _term(months: int) -> str:
@@ -807,7 +816,7 @@ def team_screen(has_groups: bool) -> str:
         "остальные видят, кто.",
         "Платит один человек - владелец группы, цена за группу. Твой личный тариф "
         "от этого не меняется.", "",
-        f"<b>Цена:</b> {prices}", "",
+        f"<b>Цена:</b> {prices}", term_days(), "",
         "1. Оплати кнопкой ниже.",
         f"2. Нажми «{GROUP_ADD}» и выбери группу - ссылка одноразовая.",
         "3. Ленту группы сразу настрою как твой первый профиль. Поменять её можешь ты "
@@ -890,7 +899,8 @@ def group_plans_screen(group: users.User, offered: bool = True) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Цена:</b> {prices}", "",
-        "Оплата - криптовалютой. Срок прибавится к текущему; личный тариф не меняется.",
+        f"{term_days()} Оплата - криптовалютой. Срок прибавится к текущему; личный тариф "
+        "не меняется.",
     ])
 
 

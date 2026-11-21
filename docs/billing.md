@@ -113,6 +113,9 @@ a user whose plan has no end. A plan's button opens its own screen
 terms of a plan no longer on offer — a button drawn before a payment or
 `/plan` — land back on the plans, and say so. Team's terms are on its own
 screen the same way («👥 Team для группы»), and a group's on the group's plan.
+A term is named in months and counted in days (`users.TERMS`), so each of
+these screens says so before the tap (`texts.term_days`): «1 месяц» is 30
+days and 12 months are 365, in both languages.
 
 The tap opens an invoice (`billing.open_invoice`): a `payments` row first,
 then the provider is asked for an invoice whose order id is
