@@ -28,6 +28,7 @@ from tests.helpers import (
     post,
     provider,
 )
+from tests.test_llm_chain import CHAIN, FREE, chain_of
 
 # The two shapes that used to slip through: an ad with no code in it at all, and
 # a roundup where one entry happens to name a dev-adjacent role.
@@ -254,6 +255,73 @@ def test_a_reason_spelled_another_way_is_never_an_order():
     assert journalled(chat, "r001-spam")["reason"] == "spam"
     today = store.day()
     assert store.stats_between(today, today)[chat].get("rej:spam") == 1
+
+
+def test_stage_2_reads_a_verdict_in_the_shapes_it_always_took():
+    """Reading a reason in any spelling must not turn away what a model means
+    as no reason, nor take the verdict from an answer the code used to read:
+    is_order written 1 or "yes" is true, and a reason written "n/a", "-" or 0
+    is none. Read as no verdict, every post such a model answered was set
+    aside, cost a paid call, and three of them set the model aside as down;
+    read as a reason, a clean order was turned away."""
+    text = "Нужен лендинг на Tilda для кофейни, бюджет 300$"
+    base = {"is_order": True, "section": "order", "reject": None,
+            "evidence": "лендинг на Tilda", "niches": {"dev": ["cms"]},
+            "title": "Лендинг на Tilda", "description": "Лендинг для кофейни."}
+    calls = []
+
+    def outcome(**over) -> tuple[str, str | None] | str:
+        answer = dict(base, **over)
+        calls.clear()
+
+        async def create(**kw):
+            calls.append(1)
+            return answered(json.dumps(answer, ensure_ascii=False))
+
+        with provider(create):
+            try:
+                payload = asyncio.run(llm.parse((), text))
+            except Exception as exc:
+                return f"no verdict: {type(exc).__name__}"
+        return pipeline.stage_2_outcome(payload)
+
+    for yes in (1, 1.0, "1", "True", "yes", "Yes", "да"):
+        assert outcome(is_order=yes) == ("order", None), yes
+        assert calls == [1], (yes, "one call, as for true")
+    for no in (0, 0.0, "0", "False", "no", "нет"):
+        assert outcome(is_order=no) == ("not_order", None), no
+    for neither in (2, -1, "maybe", None, [True]):
+        assert outcome(is_order=neither).startswith("no verdict"), neither
+
+    for nothing in ("n/a", "N/A", "na", "-", "—", "no", "No", "нет", "none", "None",
+                    "null", "none of the above", "", " ", 0, False, None, [], ["n/a"]):
+        assert outcome(reject=nothing) == ("order", None), f"{nothing!r} is no reason"
+    for odd in (True, 1, {"reason": "ad"}):
+        assert outcome(reject=odd) == ("rejected", "unknown"), odd
+    assert outcome(reject="spam")[0] == "rejected", "a word it does not know still turns it away"
+    assert outcome(reject="no_pay") == ("rejected", "no_pay"), "no_pay is no 'no'"
+
+    # A free model that writes 1 for true, in front of a paid one: it answers
+    # every post itself, and nobody is set aside.
+    links = []
+
+    async def create(link, **kw):
+        links.append(link)
+        return answered(json.dumps(dict(base, is_order=1 if link == FREE else True)))
+
+    saved = cfg.model_smart
+    cfg.model_smart = CHAIN
+    try:
+        with chain_of(create) as alerts:
+            async def go():
+                return [await llm.parse((), f"{text} #{i}") for i in range(4)]
+
+            verdicts = asyncio.run(go())
+            assert [pipeline.stage_2_outcome(v) for v in verdicts] == [("order", None)] * 4
+            assert links == [FREE] * 4, links
+            assert paused() == [] and not alerts, (paused(), alerts)
+    finally:
+        cfg.model_smart = saved
 
 
 def test_junk_is_never_delivered():

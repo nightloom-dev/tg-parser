@@ -274,6 +274,18 @@ _REASON_NAME_MAX = 40
 # A section in the language of the post, which is the one the title is in.
 _SECTION_WORDS = {"вакансия": "vacancy", "заказ": "order"}
 _NOT_A_WORD = re.compile(r"[\W_]+")
+# The ways a model writes "nothing here" in place of null, spelled as _word
+# spells them. A reason written so is none: read as a reason, a clean order
+# answered "reject": "N/A" was turned away.
+_NOTHING = {"null", "none", "nil", "n_a", "na", "no", "нет", "0", "false",
+            "none_of_the_above", "no_reason", "not_applicable"}
+# A dash, or nothing but spaces, in place of a value.
+_DASH = re.compile(r"[\s\-\u2010-\u2015\u2212]*")
+# is_order as a model may write it besides a boolean: the old check took 1 and
+# 0 as well (1 == True in Python), and a model that writes them writes every
+# answer that way.
+_FLAGS = {"true": True, "yes": True, "1": True, "да": True,
+          "false": False, "no": False, "0": False, "нет": False}
 
 _WORD = re.compile(r"\w+")
 
@@ -1178,27 +1190,33 @@ def _word(value: object) -> str | None:
     """One of a key's few values as a model may write it, spelled the way the
     code spells its own: "Self-Promo", " self promo " and ["self_promo"] are
     all `self_promo`, and a list is its first value. None for no value at all:
-    null, false, an empty string or list, or null written as a word. "" for a
-    value that is no word: true, a number, an object."""
+    null, false, 0, an empty string or list, a dash, or "nothing" written as a
+    word ("none", "N/A", "no", «нет»: _NOTHING). "" for a value that is no
+    word: true, any other number, an object, punctuation."""
     if isinstance(value, list | tuple):
         words = [word for word in map(_word, value) if word is not None]
         return words[0] if words else None
     if value is None or value is False:
         return None
     if not isinstance(value, str):
-        return ""
-    if value.strip().lower() in ("", "null", "none"):
+        return None if value == 0 else ""
+    if _DASH.fullmatch(value):
         return None
-    return _NOT_A_WORD.sub("_", value.lower()).strip("_")
+    word = _NOT_A_WORD.sub("_", value.lower()).strip("_")
+    return None if word in _NOTHING else word
 
 
 def _flag(value: object) -> bool | None:
-    """is_order as a boolean, "true" and "false" in any case included; None
-    when it is neither, which is no verdict."""
+    """is_order as a boolean: true and false, 1 and 0, and the words for them
+    in any case (_FLAGS); None when it is neither, which is no verdict. The
+    old check took 1 and 0, and a model that writes them had every post set
+    aside and itself set aside as down when they were not."""
     if isinstance(value, bool):
         return value
+    if isinstance(value, int | float) and value in (0, 1):
+        return bool(value)
     if isinstance(value, str):
-        return {"true": True, "false": False}.get(value.strip().lower())
+        return _FLAGS.get(value.strip().lower())
     return None
 
 
