@@ -122,8 +122,8 @@ good. Now each failed read is counted on the chat's row (`fails`, `error`,
 (`err:ChannelPrivateError`). After `CHAT_ALERT_AFTER` (3) in a row the admins
 get one alert naming the chat and what the error most likely means — the
 chats that cross together in one — and one more when it reads again, not one
-a round. One that reaches no admin, Telegram down, is kept and sent with the
-next round until one gets it (`notify.Owed`), as every source keeps its
+a round. One that reaches no admin, Telegram down, is kept and tried again
+with a later round until one gets it (`notify.Owed`), as every source keeps its
 alerts; it used to be marked told before it went and dropped when it reached
 nobody. Kept in memory: a restart of the process forgets it, and the bot has
 logged it whole. `/list` marks it `⛔` with the error; `/status` lists it under

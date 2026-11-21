@@ -211,7 +211,7 @@ class TelegramSource:
         # The titles of chats the admins were told could not be read and that
         # read again since, for the next _tell.
         self._back: list[str] = []
-        # Those alerts that reached no admin, Telegram down, for the next
+        # Those alerts that reached no admin, Telegram down, for a later
         # round (_tell). On the source, which the supervisor keeps across
         # restarts of the reader; a restart of the process forgets them.
         self._owed = notify.Owed()
@@ -533,8 +533,8 @@ class TelegramSource:
         """One alert for the chats that crossed CHAT_ALERT_AFTER since the
         last, and the ones told about that read again. Once each: a chat that
         is gone stays gone, and /status and /list keep saying it. One that
-        reaches no admin is kept and sent with the next round, before anything
-        newer (notify.Owed)."""
+        reaches no admin is kept and tried again with a later round, before
+        anything newer (notify.Owed)."""
         news = [s for s in tg_store.failing(CHAT_ALERT_AFTER) if not s["alerted"]]
         back, self._back = self._back, []
         if not news and not back:
