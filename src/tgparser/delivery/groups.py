@@ -56,6 +56,14 @@ def _bound(group: users.User) -> dict:
         return billing.message(texts.group_bound_notice(group), "menu", group)
 
 
+def _kept(group: users.User) -> dict:
+    """The owner's notice of a chat's ended group renewed by their link: its
+    feed is the one it had — set up by whoever owned it before — not their
+    first profile, which store.group_bind copies only into a chat with none."""
+    with texts.use(group.lang):
+        return billing.message(texts.group_kept_notice(group), "menu", group)
+
+
 def _moved(group: users.User) -> dict:
     """The owner's notice of what became of the bot in their group."""
     with texts.use(group.lang):
@@ -107,7 +115,8 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
     if not token:
         await m.answer(texts.GROUP_HOW)
         return
-    group = store.group_bind(token, m.chat.id, m.chat.title, _bound)
+    group = store.group_bind(token, m.chat.id, m.chat.title,
+                             _kept if known is not None and known.profiles else _bound)
     if group is None:
         await m.answer(texts.GROUP_ENDED if known is not None else texts.GROUP_TOKEN_USED)
         return

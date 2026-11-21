@@ -820,7 +820,9 @@ else; with no `/start` at all, it says so `groups.GREET_AFTER` (5 s) after
 being added, unless the link's `/start` bound the chat meanwhile. A link
 used in the chat of a group whose Team ended renews that group — its
 profile, numbers and «Беру» kept — rather than making a second one for the
-same chat; in the chat of a group still on Team it binds nothing, the group
+same chat, and the payer is told its feed was kept as it was set up
+(`texts.group_kept_notice`), not made their first profile, which only a chat
+with none gets; in the chat of a group still on Team it binds nothing, the group
 is told its feed is connected, and the link's payer — often a member there,
 who cannot renew a group that is not theirs — is told in the DM that nothing
 changed there, that the link still works in another group (its button is

@@ -261,7 +261,9 @@ for, each on its own term. A group whose Team ends before the bot is added
 loses its link — it would bind a feed that sends nothing — and gets it back
 with a renewal. A link used in the chat of a group whose Team ended renews
 that group instead: the payment moves to it, the group just made is gone,
-and the chat keeps one group, with its profile and numbers. A link used in
+and the chat keeps one group, with its profile and numbers — the payer is
+told its feed was kept as it was set up, whoever set it up, not made their
+first profile. A link used in
 the chat of a group still on Team binds nothing, and its term runs from the
 payment all the same: its payer is told in the DM that the link still works
 in another group, until when, and to write to support with the invoice's

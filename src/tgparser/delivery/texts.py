@@ -910,6 +910,13 @@ def group_bound_notice(group: users.User) -> str:
             f"я настроил как твой первый профиль; поменять - «{GROUP_OPEN}».")
 
 
+def group_kept_notice(group: users.User) -> str:
+    """A link used in the chat of a group whose Team ended: that group
+    renewed, with the feed it had - whoever set it up."""
+    return (f"✅ Группа {_title(group)} снова подключена - карточки пойдут туда. Ленту "
+            f"группы оставил такой, какой её настроили раньше; поменять - «{GROUP_OPEN}».")
+
+
 def team_link_held(group: users.User, chat: str | None, payment_id: int | None) -> str:
     """A Team link used in a chat whose feed runs already: nothing changed
     there, the link still works in another group, and the term paid for
