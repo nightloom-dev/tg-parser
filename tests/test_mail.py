@@ -105,6 +105,9 @@ def test_mail_believes_a_forum_letter_only_when_the_forum_signed_it():
         None,
         gmail.format("gmail.com"),
         gmail.format("n8n.io.evil.example"),
+        # Under n8n.io is the forum's; only ending in its letters is anybody's
+        # to register and sign with (R15-002).
+        gmail.format("eviln8n.io"),
         # One forum does not vouch for the other's board.
         gmail.format("community.make.com"),
         "mx.google.com; dkim=fail header.i=@community.n8n.io",
