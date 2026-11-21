@@ -161,3 +161,4 @@ is right. Some of what they build on has since been removed (see
 - [hn-orders-plan.md](docs/hn-orders-plan.md) — Hacker News as a source of orders.
 - [linkedin-alerts-plan.md](docs/linkedin-alerts-plan.md) — LinkedIn job alerts, read through the mailbox.
 - [multi-provider-plan.md](docs/multi-provider-plan.md) — free providers in front, a paid OpenRouter model in reserve.
+- [research-2026-11.md](docs/product/research-2026-11.md) — research into new sources, features, competitors, traffic and payments, on November 2026 production numbers.
