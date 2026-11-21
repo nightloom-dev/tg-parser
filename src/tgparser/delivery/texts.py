@@ -797,6 +797,8 @@ INVOICES_OPEN = ("Уже открыто несколько счетов - опл
                  "пока они истекут: каждый действует час.")
 INVOICE_GONE = "Этого счёта уже нет."
 NO_OFFER = "Этот тариф сейчас не купить."
+# The plans opened while Pro is free for everyone (users.PROMO_UNTIL).
+PROMO = "🎁 Сейчас Pro бесплатно у всех - ты и так на Pro до 25.11, 16:00 МСК"
 
 
 def pay_soon(team: list[str]) -> str:

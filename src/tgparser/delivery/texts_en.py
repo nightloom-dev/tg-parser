@@ -709,6 +709,8 @@ INVOICES_OPEN = ("Several invoices are open already - pay one of them or wait "
                  "until they run out: each lasts an hour.")
 INVOICE_GONE = "This invoice is gone."
 NO_OFFER = "This plan can't be bought right now."
+# The plans opened while Pro is free for everyone (users.PROMO_UNTIL).
+PROMO = "🎁 Pro is free for everyone right now - you're already on Pro until Nov 25, 16:00 Moscow time"
 
 
 def pay_soon(team: list[str]) -> str:

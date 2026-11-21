@@ -236,6 +236,31 @@ def test_the_trial_is_called_one_with_its_days_and_what_comes_after():
         assert texts.done_text(given).endswith(texts.plan_line(given)), "no trial, no trial line"
 
 
+def test_pro_is_every_person_s_until_the_promo_ends_and_the_plans_tap_says_so():
+    """Until users.PROMO_UNTIL a person on a plan below Pro has what Pro
+    allows, and «Тарифы» says so in a toast; the plan they hold, what each
+    plan is sold as, a group's plan and a person on Pro already are as they
+    were, and past it nothing is left of it."""
+    pro = users.PLANS[users.PROMO_PLAN]
+    with nobody(6104, 6105), patched(users, "PROMO_UNTIL", time.time() + 3600):
+        set_up(6104)
+        set_up(6105)
+        store.set_plan(6104, users.DEFAULT_PLAN)
+        free, paid = store.user(6104), store.user(6105)
+        assert free.plan == users.DEFAULT_PLAN and free.allows == pro, free.allows
+        assert users.allows(users.DEFAULT_PLAN) != pro, "the plans are sold as they are"
+        assert account.go(free, account.EDIT, "plan")[2] == texts.PROMO
+        assert account.go(free, account.EDIT, "menu")[2] == "", "only the plans say it"
+        assert paid.allows == pro and not paid.promoted
+        assert account.go(paid, account.EDIT, "plan")[2] == "", "on Pro already: no toast"
+        team = dataclasses.replace(free, plan="team", group=-100)
+        assert not team.promoted and team.allows == users.allows("team")
+        with patched(users, "PROMO_UNTIL", time.time() - 1):
+            assert not free.promoted and free.allows == users.allows(users.DEFAULT_PLAN)
+            assert account.go(free, account.EDIT, "plan")[2] == ""
+    assert "—" not in texts.PROMO and "—" not in texts_en.PROMO
+
+
 def test_a_filter_opened_from_the_summary_comes_back_to_it():
     """The summary offers each filter as a button; one changed there comes
     back to the summary, which still waits for «Готово» — and a button of an

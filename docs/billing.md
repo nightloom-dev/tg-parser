@@ -55,6 +55,16 @@ gave, free all the same). Past «Готово» the plan line, the day-before
 reminder and the end notice name Plus as any Plus: there is no trial flag
 to tell them apart.
 
+**Pro for everyone, until 2026-11-25 16:00 Moscow time** (13:00 UTC), for
+the launch article (the owner, 2026-11-21): until `users.PROMO_UNTIL` a
+person whose own plan allows less than Pro has Pro's allowances
+(`User.allows`, `User.promoted`) — five profiles, every card at once, no
+limit a day. Nothing is written: the plan they hold, its end, its reminder,
+what each plan is sold as in `/tariff` and a group's plan stay as they are,
+and past the date nothing is left of it. A tap on «Тарифы» meanwhile says so
+in a toast (`texts.PROMO`); `/tariff` typed shows the plans with none. The
+self-check runs with it off (`test_pipeline.py`), and one check turns it on.
+
 ## Profiles
 
 A profile is one section (orders or vacancies), one niche with its

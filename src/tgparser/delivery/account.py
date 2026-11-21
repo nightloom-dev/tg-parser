@@ -769,6 +769,9 @@ def go(user: users.User, mode: str, target: str) -> tuple[str, str, str]:
         trial = store.finish_setup(user.id, users.TRIAL_PLAN, users.TRIAL_DAYS)
         log.info("user %s finished setup%s", user.id,
                  f", {users.TRIAL_PLAN} for {users.TRIAL_DAYS} days" if trial else "")
+    if target == "plan" and not said and user.promoted:
+        # The plans opened while Pro is everyone's: a toast says they have it.
+        said = texts.PROMO
     return mode, target, said
 
 

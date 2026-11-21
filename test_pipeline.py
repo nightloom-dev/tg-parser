@@ -50,6 +50,7 @@ from src.tgparser.core import (  # noqa: E402, F401
     pipeline,
     registry,
     store,
+    users,
 )
 from src.tgparser.core.models import Post  # noqa: E402, F401
 from src.tgparser.delivery import telegram as bot  # noqa: E402, F401
@@ -77,6 +78,9 @@ boards_store.install()
 # The spacing between requests to Reddit is real time. The tests that are about
 # it set their own; everywhere else it would only be minutes of sleeping.
 reddit.REQUEST_GAP = 0.0
+# Pro for everyone until a date (users.PROMO_UNTIL): the checks are about the
+# plans as they stand without it, and the one about it sets its own.
+users.PROMO_UNTIL = 0
 
 # The shared fakes, and the one patch they make, before any area's module.
 import tests.helpers  # noqa: E402, F401

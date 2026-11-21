@@ -61,6 +61,7 @@ matching takes either alike and never asks which it is.
 
 import json
 import logging
+import time
 from dataclasses import asdict, dataclass, field, replace
 
 from . import facts
@@ -310,6 +311,12 @@ PLANS: dict[str, Allows] = {
 # What a new user gets for nothing once they finish the setup, and for how
 # many days.
 TRIAL_PLAN, TRIAL_DAYS = "plus", 5
+# Pro for every person until PROMO_UNTIL, for the launch article (the owner,
+# 2026-11-21): 2026-11-25 16:00 Moscow time, 13:00 UTC. A person whose own
+# plan allows less has Pro's allowances meanwhile (`User.allows`); the plan
+# they hold, its end and what /tariff sells stay as they are, and a group's
+# plan is its own. Past it, nothing is left of it.
+PROMO_PLAN, PROMO_UNTIL = "pro", 1795611600
 # (plan, months): US dollars. A month is 30 days, a year 365.
 PRICES: dict[tuple[str, int], int] = {
     ("plus", 1): 10, ("plus", 3): 25, ("plus", 12): 100,
@@ -455,7 +462,14 @@ class User:
 
     @property
     def allows(self) -> Allows:
-        return allows(self.plan)
+        return PLANS[PROMO_PLAN] if self.promoted else allows(self.plan)
+
+    @property
+    def promoted(self) -> bool:
+        """Whether this person is on Pro for nothing until PROMO_UNTIL: a
+        person, not a group, whose own plan allows less than Pro."""
+        return (not self.group and time.time() < PROMO_UNTIL
+                and allows(self.plan) != PLANS[PROMO_PLAN])
 
     @property
     def every_profile(self) -> list[tuple[int, Settings]]:
