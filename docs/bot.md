@@ -30,6 +30,7 @@
 | `/users [тихие\|топ]` | DM | admin | how many users there are, joined today and this week, got set up; how many were sent a card this week and how many came to the bot themselves; whose feed is on, and who is paused, stopped, unreachable or banned; what the ones whose feed is on chose and how they set their filters; the ten newest, each with the `/user_<id>` that opens them. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week, and who was sent most cards (see [The owner's view](#the-owners-view)) |
 | `/user <id\|@username>`, `/user_<id>` | DM | admin | one user: their state, plan, when they joined and were last active, the Team groups they pay for — each with its chat id, plan and state — their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings; past one message — a Pro user's five full profiles can be — in parts, a whole line each. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
 | `/ban <id\|@username>`, `/unban …` | DM | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (the support team) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
+| `/forget <id\|@username>` | DM | admin | erase one person's data on their request: first what goes and what stays, with «🗑 Стереть» and «Отмена»; then their record, settings, own numbers, «Отписал», the cards written down as theirs and what was owed to them, their «Беру», and a Team group of theirs that no longer runs. Their payments stay, without the link to the provider's page; a banned person keeps the id and the ban. Refused for an admin, and while they pay for a group whose feed runs (see [Personal data](#personal-data-and-a-request-to-erase-it)) |
 | `/plan <id\|@username\|chat id> [plan] [days]` | DM | admin | a user's plan and when it ends, shown or set — for `days`, or with no end; a group's by its chat id (negative), which takes a group's plan only; a plan that is not in `users.plans()` is refused with the list (see [billing.md](billing.md#the-admins)) |
 | `/broadcast <text>` | DM | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
@@ -262,7 +263,8 @@ prices, the trial, paying and a plan's end are in [billing.md](billing.md).
 
 **The old feed's subscribers** (the `subscribers` table, before there were
 settings) are carried into `users` at every start — a row already there is
-left as it is, and `subscribers` itself is never written or dropped — marked
+left as it is, and `subscribers` itself is never written or dropped, but for
+the row of a person erased with `/forget`, which would bring them back — marked
 `legacy`, not set up, and so sent nothing. Each is sent one invitation to set
 up, with the same button as the greeting: at startup it is queued in the
 outbox at `OUTBOX_BULK` (batch `invite`), in the transaction that marks each
@@ -454,8 +456,8 @@ Russian words. A new text is written in both files.
 
 ## The owner's view
 
-The admins run the product from the same chat: who the users are, a ban, a
-plan, a broadcast. Every command here is admin-only — a user is told «Эта
+The admins run the product from the same chat: who the users are, a ban, an
+erasure, a plan, a broadcast. Every command here is admin-only — a user is told «Эта
 команда только для админов» — and is in the admins' menu and `/help` only.
 Their words are in `texts.py` with the users' screens, since they name users
 and settings the same way.
@@ -518,6 +520,18 @@ An unban gives the bot back to them and cards from the next order on; what was
 dropped stays dropped. An admin cannot be banned: the gate lets admins through
 anyway, and the answer says so.
 
+**`/forget <id|@username>`** erases one person's data on their request
+(`store.forget`: what goes and what stays is in [Personal
+data](#personal-data-and-a-request-to-erase-it)). It first shows what the store keeps of them
+(`store.footprint`) — what goes, with counts, and what stays — under «🗑
+Стереть» and «Отмена» (`forget:<id>:1` and `:0`: what it does is on the
+button, and the tap reads the store again, so a tap after a restart erases
+what is there then and a second tap erases nothing twice). The tap replaces
+the confirmation with what was done, by the id alone, so the admin's chat keeps
+no name either; the log line has the counts and the admin, and nothing of who
+it was. By id it also finds someone who never pressed `/start` — a group's
+member who pressed «Беру». An admin is refused: their rows are the team's work.
+
 **`/plan <id|@username> [plan] [days]`** shows a user's plan and when it
 ends, or sets it to one of `users.plans()` — for `days` (1 to 3650), or with
 no end; the default plan never has one. Any other name is refused with the
@@ -548,6 +562,49 @@ report went (`store.broadcast_reported`): one the network or Telegram
 failed is tried again a minute later (`REPORT_AGAIN`), or at the next start,
 and a failing report never stops the outbox. `/status` shows a broadcast
 going out. Under `DRY_RUN` nothing is queued and the text is logged.
+
+### Personal data and a request to erase it
+
+What the bot keeps about the people who use it, and what `/forget` does
+with each:
+
+| What | Where | Kept | `/forget` |
+|---|---|---|---|
+| Telegram id, name, @username, language, when they came and were last active, the flags, the plan | `users` | until erased | goes; a banned person keeps a bare row (below) |
+| Settings | `profiles` (`users.settings` from before profiles) | until erased | goes |
+| Their own numbers, a row a day and kind | `user_days` | never pruned | goes |
+| «Отписал», the cards sent and owed to them | `marks`, `deliveries`, `outbox` | with the order, a week | goes; what was owed is counted `delivery:skipped` |
+| «Беру» in a group, with the name the card shows | `takes` | with the order | let go: the card is free again there, and the group's `took` loses it |
+| The Team groups they pay for: chat id, title, link, plan, and under the chat id its settings, numbers and cards | `groups`, `profiles`, `user_days`, `deliveries`, `outbox`, `takes` | until erased | a group that no longer runs, or was never added, goes with them; one whose feed runs stops the erasure |
+| Payments: plan, term, sum, invoice number and link, the provider's status | `payments` | for the accounts | kept under the id; the link to the provider's page, which can show the payer's wallet, goes, and an open invoice is closed `expired` |
+| The old feed's subscribers | `subscribers` | until erased | their row goes; every start reads the table into `users` again |
+| Log lines with their id | memory (300 lines), journald | until a restart; journald's own retention | not touched |
+
+**A request to erase**, from whatever channel — support, a message — is
+an admin's `/forget <id>`: read what goes, tap «Стереть». It is one
+transaction, and nothing of anyone else's changes: the orders and the claim
+ledger, the other readers' cards and marks, and the counters of `/stats`,
+which hold no name ([stats.md](stats.md) says what changes in the numbers).
+A card in the air at that moment is not written down as theirs. Their
+payments stay for the accounts ([billing.md](billing.md#the-admins)).
+
+* **A banned person stays banned.** The ban is a row of `users`, and with
+  none their next `/start` would make a new user, with a new trial: their
+  row keeps the id, the ban, when they came, the plan, the language and the
+  flags — `set_up` among them, so no trial comes again — and loses the name,
+  @username, settings and the last visit.
+  What they write afterwards is written down as anyone's is.
+* **A Team group whose feed runs** — on Team and bound to a chat — is read
+  by other people, and the erasure is refused, naming the group and the
+  `/plan <chat id> free` that ends it. Tell the person their group's feed
+  stops, end it, and `/forget` again.
+* **Not touched:** what a person posted in a chat the bot reads is not their
+  use of the bot. It is in the orders (a week), the journal (`JOURNAL_DAYS`)
+  and, if blocked, `blocked`; and the cards in their own chat are theirs to
+  delete.
+
+Whether a user may erase themselves, and how long anything is kept once
+unused, is the owner's to decide (R12-004); `/stop` erases nothing.
 
 ## Is it running
 

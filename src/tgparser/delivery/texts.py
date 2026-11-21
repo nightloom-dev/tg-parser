@@ -5,9 +5,9 @@ banned user gets, the invitation the old feed's subscribers get, the words on
 a card and its buttons, the answers to «Отписал» and «Беру», a group's feed -
 its screens, the notices about it and what the bot says in the group -
 /help and the command menu.
-And the owner's view of the users - /users, /user, /ban, /unban, /plan,
-/broadcast - since it names users, their settings and their numbers in the
-very words of the screens above.
+And the owner's view of the users - /users, /user, /ban, /unban, /forget,
+/plan, /broadcast - since it names users, their settings and their numbers in
+the very words of the screens above.
 
 This file is the Russian; texts_en.py is the English of everything in it a
 user reads, under the same names, and the last section here - the language -
@@ -1615,6 +1615,88 @@ def unbanned(user: users.User) -> str:
 
 def not_banned(user: users.User) -> str:
     return f"{who(user)} не в бане."
+
+
+# /forget: one person's data erased on their request (store.forget). The
+# confirmation names them, so that the admin sees it is the right person; what
+# replaces it after the tap says the id alone, so the admin's chat keeps no name.
+FORGET_BUTTON = "🗑 Стереть"
+FORGET_CANCEL = "Отмена"
+FORGET_CANCELLED = "Отменено: ничего не стёрто."
+FORGET_ADMINS = "Стирать данные может только админ."
+# What goes, as store.footprint counts it: (key, what it is, what it means).
+_FORGET_GOES = (
+    ("profiles", "профили настроек", ""),
+    ("days", "его цифры по дням", "/me, /users, /stats и когорты его больше не считают"),
+    ("marks", "отметки «Отписал»", ""),
+    ("deliveries", "записи о присланных ему карточках", ""),
+    ("outbox", "сообщения ему в очереди", ""),
+    ("takes", "его «Беру» в группах", "эти карточки там снова свободны"),
+    ("groups", "его группы", "тариф Team кончился или бота туда ещё не добавили; с их "
+               "настройками, цифрами и очередью"),
+)
+
+
+def forget_admin(user_id: int) -> str:
+    return (f"<code>{user_id}</code> - админ (ADMIN_IDS), его не стираю: его записи в боте - "
+            "работа команды. Сначала убери его из ADMIN_IDS.")
+
+
+def forget_nothing(user_id: int) -> str:
+    return f"Про <code>{user_id}</code> ничего не хранится - стирать нечего."
+
+
+def forget_running(user_id: int, running: list[users.User]) -> str:
+    """/forget refused: they pay for a Team group whose feed goes to a chat,
+    which other people read."""
+    return "\n".join([
+        f"Не стираю <code>{user_id}</code>: он платит за группу на Team, её лента идёт в чат, "
+        "и её читают другие. Сначала заверши её тариф - лента группы остановится:",
+        *(f"• {_title(g)}{_plan_term(g)} - /plan {g.id} free" for g in running),
+        f"Потом снова /forget {user_id}.",
+    ])
+
+
+def forget_preview(user: users.User | None, user_id: int, found: dict[str, int]) -> str:
+    """/forget's confirmation: whom, what goes and what stays
+    (store.footprint)."""
+    head = f"{who(user)} · " if user else ""
+    gone = []
+    if found["user"]:
+        gone.append("имя, @username, настройки и когда заходил; запись с id и баном останется, "
+                    "иначе с /start он вернулся бы новым, с пробным Plus" if found["banned"]
+                    else "запись пользователя: имя, @username, язык, план, когда пришёл и заходил")
+    gone += [f"{label}: {found[key]}" + (f" - {about}" if about else "")
+             for key, label, about in _FORGET_GOES if found[key]]
+    if found["legacy"]:
+        gone.append("его строка в списке подписчиков старой ленты")
+    kept = []
+    if found["payments"]:
+        kept.append(f"платежи: {found['payments']} - для учёта, только по id: план, срок, сумма, "
+                    "номер счёта, статус и даты"
+                    + ("; ссылка на страницу оплаты сотрётся" if found["links"] else ""))
+    if found["open"]:
+        kept.append(f"открытый счёт: {found['open']} - закроется; если по нему всё же "
+                    "заплатят, придёт тревога с его номером")
+    kept.append("счётчики /stats по источникам и действиям - в них нет, кто это был")
+    return "\n".join([
+        f"🗑 <b>Стереть данные</b> {head}<code>{user_id}</code>?", "",
+        *(["<b>Сотру</b>", *(f"• {line}" for line in gone), ""] if gone else []),
+        "<b>Оставлю</b>", *(f"• {line}" for line in kept), "",
+        "Не трогаю посты, которые он сам писал в читаемых чатах: они уходят сами, со сроком "
+        "заказов и журнала. Карточки в его чате удаляет только он.",
+    ])
+
+
+def forget_done(user_id: int, done: dict[str, int]) -> str:
+    """What /forget erased (store.forget), by the id alone."""
+    parts = [f"{label}: {done[key]}" for key, label, _ in _FORGET_GOES if done[key]]
+    lines = [f"🗑 Данные <code>{user_id}</code> стёрты.", *([" · ".join(parts)] if parts else [])]
+    if done["banned"]:
+        lines.append("Бан держится: осталась запись с id, без имени и настроек.")
+    if done["payments"]:
+        lines.append(f"Платежи ({done['payments']}) оставлены для учёта, без ссылки на оплату.")
+    return "\n".join(lines)
 
 
 PLAN_USAGE = ("Так: /plan id или @username - какой план сейчас; /plan id план [дней] - "
