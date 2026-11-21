@@ -21,7 +21,7 @@
 | FX-F биллинг | R01-002, R01-003, R01-005=R10-001, R09-020, R01-004, R01-006, R09-001 | billing.py, texts | влито (0e85c7f, a16c06a, b6217e2, 8c48135, 5958964, a18f911, 89e5cbf, f0d0aee) |
 | FX-G команды и алерты | R12-008, R02-005, R07-005, /user >4096 | telegram.py, notify.py | влито (a6879b7, 2642c4e, e0cfe71, 5703aa9) |
 | FX-H деплой | R08-003, R08-005, R08-008, R08-010, R08-016 | deploy.sh, unit, CI | влито (303b785, efe03fd, 8d86664, a70ee32, da86f2b, 2e7ce25) |
-| W2-1 нагрузка и лимиты | R11-004, R11-001, R12-009, R12-010, R11-002 | store.py, account.py, middleware | идёт (вторая волна) |
+| W2-1 нагрузка и лимиты | R11-004, R11-001, R12-009, R12-010, R11-002 | store.py, account.py, middleware | влито (6e09440, f23efbe, f3a12bf, 5ef5f8a, 7f944fa) |
 | W2-2 тексты, /paysupport | /paysupport, REJECT_LABELS, R09-011, R09-010, R09-004, P3-тексты R09 | texts, account.py | влито (b86d7b0, e97d7ee, d6bfad0, e188e02, f253d4c, dab96ce) |
 | W2-3 эксплуатация | R08-002 бэкап + таймер, R08-004 heartbeat, R10-003 проверка запуска, R10-007 полночь | backup.py, deploy/, __main__ | идёт (вторая волна) |
 | W2-4 алерты, которые должны дойти | почта `_health`/`_li_health`/`_unsigned_alert`, `_lost`/`_nobody_subscribed`/`_stuck`, IMAP в dump_all.py | mail/adapter.py, telegram.py | идёт (вторая волна) |
