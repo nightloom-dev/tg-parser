@@ -13,7 +13,7 @@
 | `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already. On a plan with an end date the answer adds that the plan runs on until that day, its days not frozen (`texts.plan_runs`) |
 | `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place. On a plan with an end date the answer says until when it runs, as `/pause`'s does: a stopped user is not sent the reminder the day before it ends |
 | `/support`, `/paysupport` | anywhere | anyone | whom to write to — the team by name (`SUPPORT_CONTACT`, the team's own @x0Naezo and @unwinned when unset), a «Написать @…» button that opens each one's chat, what to write about — a payment, with its invoice number — and that these are the only accounts, that payment is only the invoice `/tariff` makes, and that they never ask for money in a private message, passwords, codes or access; under it, in the DM, «⚙️ Настройки» once set up and «🚀 Настроить ленту» before. The same screen as «🛟 Поддержка» in `/settings`. `/paysupport` is the same command: Telegram's terms for bots that sell (§6.2.1 of the Bot Developer Terms) want it answered. It makes nobody a user |
-| `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (the support team, and `/support`), the plans; plus the admin part if you are one |
+| `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (the support team, and `/support`), the plans; plus the admin part if you are one, in your DM only — in a group, an admin's `/help` is the group's |
 | `/status` | DM | admin | are the sources and the models alive, what is the queue, what is configured |
 | `/llm [days]` | DM | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
 | `/logs [service] [n]` | DM | admin | the last log lines, filtered by service |
@@ -42,7 +42,8 @@ The list is published to Telegram's own command menu at startup
 commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
 `/pause` and `/resume`, `/support`, `/paysupport` and `/help` last), a group sees
 `/settings` and `/help` (`texts.GROUP_COMMANDS`), and each id in `ADMIN_IDS` gets the users' commands and theirs in
-their own chat — so the admin commands are never advertised to a group.
+their own chat — so the admin commands are never advertised to a group,
+and `/help` adds the admins' part only in an admin's DM.
 Nor do they work in one: an admin is often in a customer's Team group, for
 support, and `/users`, `/user` or `/last` typed there by habit would show the
 whole group other users' names, plans and the admins' cards. `_admin_only`

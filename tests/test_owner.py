@@ -1028,6 +1028,22 @@ def test_an_admin_command_in_a_group_prints_nothing_there():
         assert "Борис" in answer, "the same command in the DM answers as before"
 
 
+def test_an_admin_s_help_in_a_group_is_the_group_s_help():
+    """/help works anywhere, and in a group it is everybody's: an admin who
+    types it in a customer's Team group shows the group the users' part
+    alone, never the admins' commands (R16-003). In the admin's DM, all of it."""
+    for kind in ("group", "supergroup"):
+        msg = Msg(user_id=ADMIN, chat_id=-1009, chat_type=kind)
+        asyncio.run(bot.cmd_help(msg))
+        (text,) = msg.replies
+        assert "Команды" in text and "/users" not in text and "/forget" not in text, \
+            (kind, text)
+        assert text == bot._plain(bot.help_text(admin=False)), kind
+    msg = Msg(user_id=ADMIN)
+    asyncio.run(bot.cmd_help(msg))
+    assert "/users" in msg.replies[-1] and "/forget" in msg.replies[-1]
+
+
 # --- /broadcast -------------------------------------------------------------------
 
 def _readers(first: int, n: int, set_up_too: int) -> list[int]:

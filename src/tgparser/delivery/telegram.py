@@ -2683,8 +2683,10 @@ async def _invite_old_subscribers() -> None:
 
 @dp.message(Command("help"))
 async def cmd_help(m: Message) -> None:
-    """Deliberately not private-only: in a group this is the only справка there is."""
-    await _answer_rich(m, help_text(is_admin(m)))
+    """Deliberately not private-only: in a group this is the only справка there is.
+    The admins' part is shown in an admin's DM alone: an admin is often in a
+    customer's Team group, and what /help says there the whole group reads."""
+    await _answer_rich(m, help_text(is_admin(m) and m.chat.type == ChatType.PRIVATE))
 
 
 # Between two sources of one /add: about the pace of typing them by hand. A
