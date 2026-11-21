@@ -294,7 +294,7 @@ class Sender:
         except TelegramForbiddenError:
             self._unreachable(chat)
         except TelegramBadRequest as exc:
-            if "chat not found" in str(exc).lower():
+            if no_chat(exc):
                 self._unreachable(chat)
             else:
                 # The request itself is wrong — a card Telegram cannot parse —
@@ -411,3 +411,10 @@ def _what(row) -> str:
 
 def _why(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:300]
+
+
+def no_chat(exc: TelegramBadRequest) -> bool:
+    """Whether Telegram refused a send for knowing no chat by that id — a
+    person who never opened the bot, or deleted their account — rather than
+    for what was sent: the one refusal that is the reader's, not the text's."""
+    return "chat not found" in str(exc).lower()

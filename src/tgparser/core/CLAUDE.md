@@ -60,6 +60,6 @@ The platform-neutral middle: everything between a source handing over a
 - `registry.py` — the `Source` protocol, loading by name, the supervisor and `beat`,
   and the switch `/off` and `/on` turn (`switch`, `is_on`).
 - `notify.py` — `deliver`, `alert` and `reposted`, the hooks to the bot;
-  `alert` says whether an admin got it, and `Owed` keeps a source's alerts
-  that reached nobody until one does.
+  `alert` says whether an admin got it, and `Owed`, the one keeper, keeps
+  the alerts that reached nobody, a source's or the bot's, until one does.
 - `logs.py` — the log line rules and the ring buffer `/logs` reads.

@@ -591,7 +591,7 @@ def test_boards_say_so_once_when_a_board_goes_quiet():
     client = FakeClient(answer(listing("u1")))
 
     async def refuse(text):
-        raise RuntimeError("Telegram is down")
+        return False  # Telegram is down: no admin got it
 
     poll(source, client, lost)
     drain()

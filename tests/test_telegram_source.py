@@ -618,14 +618,12 @@ def test_a_chat_alert_that_reached_no_admin_is_kept_until_one_did():
     source = reader.TelegramSource()
     source._client = Client()
     saved = dict(registry.health)
-    # A later round tries it again; with a wait between tries (notify.AGAIN),
-    # none here, so the very next round is the later one.
-    no_wait = (patched(notify, "AGAIN", (0,)) if hasattr(notify, "AGAIN")
-               else contextlib.nullcontext())
     try:
+        # A later round tries it again; with a wait between tries (notify.AGAIN),
+        # none here, so the very next round is the later one.
         with patched(tg_store, "list_sources",
                      lambda: [s for s in everything() if s["tg_id"] == kicked]), \
-                patched(notify, "alert", alert), no_wait:
+                patched(notify, "alert", alert), patched(notify, "AGAIN", (0,)):
             _drive(source._poll_loop, lambda: Client.reads > 3)
             assert alerts and "где админов не дозваться" in alerts[0], alerts
             tried = len(alerts)

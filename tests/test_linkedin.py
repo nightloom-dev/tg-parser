@@ -613,7 +613,7 @@ def test_linkedin_silence_reaches_the_admins_once():
     """Counted from the last letter that was read, or from the switch-on: a
     forward broken from the first day is a silence too, and a day of letters
     refused for their signature is as quiet, for orders, as no letters. An
-    alert that reached no admin is said again with the next cycle."""
+    alert that reached no admin is kept and said again with a later cycle."""
     sent, up = [], [False]
 
     async def alert(text):
@@ -623,8 +623,9 @@ def test_linkedin_silence_reaches_the_admins_once():
     long_ago = str(store.now() - mail.LI_QUIET - 60)
     store._db.execute("DELETE FROM mail_state WHERE key LIKE 'li_%'")
     store._db.commit()
-    saved = notify.alert, mail._li_alerted
-    notify.alert, mail._li_alerted = alert, False
+    saved = notify.alert, mail._li_alerted, mail._owed, notify.AGAIN
+    # No wait before the next try: notify.AGAIN's pace is test_bot's to check.
+    notify.alert, mail._li_alerted, mail._owed, notify.AGAIN = alert, False, notify.Owed(), (0,)
     try:
         with linkedin_on():
             mail._li_arm()
@@ -634,8 +635,11 @@ def test_linkedin_silence_reaches_the_admins_once():
             assert len(sent) == 1 and "LinkedIn" in sent[0], "from day one"
             up[0] = True
             asyncio.run(mail._li_health())
+            assert len(sent) == 1, "not made again while it is owed"
+            asyncio.run(mail._owed.tell())  # what the next cycle starts with
             asyncio.run(mail._li_health())
-            assert len(sent) == 2 and "LinkedIn" in sent[1], \
+            asyncio.run(mail._owed.tell())
+            assert len(sent) == 2 and sent[1] == sent[0], \
                 "once per silence, but kept until an admin got it"
             assert any("LinkedIn молчит" in line for line in mail.MailSource().vitals())
 
@@ -654,7 +658,7 @@ def test_linkedin_silence_reaches_the_admins_once():
             mail._li_arm()
             assert mail._li_quiet() is None
     finally:
-        notify.alert, mail._li_alerted = saved
+        notify.alert, mail._li_alerted, mail._owed, notify.AGAIN = saved
 
 
 def test_linkedin_block_it_cannot_place_is_read_alone():

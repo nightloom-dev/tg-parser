@@ -1789,7 +1789,7 @@ async def _alert_to(user_id: int, text: str) -> bool | None:
         # None: the admin blocked the bot (_send_strict says so).
         return await _send_strict(user_id, 0, text) is not None
     except TelegramBadRequest as exc:
-        if "chat not found" in str(exc).lower():
+        if outbox.no_chat(exc):
             raise  # out of reach, which alert says
         log.warning("alert to %s refused as written, sent as plain text: %s", user_id, exc)
     plain = html.escape(_flat(_LINK.sub(r"\2 (\1)", text)))
@@ -2028,52 +2028,22 @@ def _lag(row: sqlite3.Row, payload: dict) -> list[str]:
     return [store.lag_kind(_place(payload), max(0.0, time.time() - posted))]
 
 
-# The outbox's alerts that reached no admin, oldest first. Each is told once
-# and never again — a card given up on, the database refusing writes — so one
-# that reached nobody is the loss told to nobody: kept and tried again until
-# an admin got it, after a minute and then less and less often, an hour
-# apart at the last (ALERT_AGAIN, the sources' pace). So is the day's
-# «Карточкам некуда идти», which the next card would otherwise have to say
-# again. In memory, as the sources keep theirs (notify.Owed): a restart
-# forgets them, and alert() logged each whole.
-ALERT_AGAIN = notify.AGAIN
-_owed: list[str] = []
-_owed_retry: asyncio.Task | None = None
-
-
-async def _tell(text: str | None = None) -> None:
-    """`text` to the admins after whatever the outbox still owes them, or
-    only that; what reaches nobody stays owed and is tried again later."""
-    global _owed_retry
-    if text is not None:
-        _owed.append(text)
-    while _owed:
-        # Taken off before the send and put back if it fails: rows settle
-        # side by side, and two must not send the same one.
-        first = _owed.pop(0)
-        if not await alert(first):
-            _owed.insert(0, first)
-            if _owed_retry is None or _owed_retry.done():
-                _owed_retry = asyncio.create_task(_tell_later())
-            return
-
-
-async def _tell_later() -> None:
-    # Not left to the next loss to bring along: there may never be one. A
-    # new one told meanwhile is tried at once (_tell), and leaves this pace
-    # as it is.
-    missed = 0
-    while _owed:
-        await asyncio.sleep(ALERT_AGAIN[min(missed, len(ALERT_AGAIN) - 1)])
-        missed += 1
-        await _tell()
+# What the bot owes the admins, oldest first: the outbox's alerts and the
+# day's «Карточкам некуда идти». Each is told once and never again — a card
+# given up on, the database refusing writes — so one that reached nobody is
+# the loss told to nobody: kept and tried again until an admin got it, by
+# the keeper itself (alone), since there may never be a next loss to bring
+# it along, at the sources' pace (notify.AGAIN). In memory, as the sources
+# keep theirs: a restart forgets them, and alert() logged each whole. Sent
+# by this module's alert, looked up at each try.
+_owed = notify.Owed(alone=True, send=lambda text: alert(text))
 
 
 async def _lost(row: sqlite3.Row, why: str) -> None:
     """The first message of an order or a batch the outbox gave up on, said
     to the admins — the outbox tells it once, restart or not, since a card
     that cannot be sent fails for everyone alike; kept until an admin got it
-    (_tell). A broadcast's are in its report instead."""
+    (_owed). A broadcast's are in its report instead."""
     order_id = row["order_id"]
     if order_id is not None:
         what = f"Карточка заказа #{order_id} не дошла до пользователя {row['chat_id']}"
@@ -2081,8 +2051,8 @@ async def _lost(row: sqlite3.Row, why: str) -> None:
         return
     else:
         what = f"Сообщение ({html.escape(row['batch'])}) не дошло до {row['chat_id']}"
-    await _tell(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
-                "Счёт за день - в /status, по источникам - в /stats.")
+    await _owed.tell(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
+                     "Счёт за день - в /status, по источникам - в /stats.")
 
 
 # Broadcasts whose report is being sent right now. Rows settle side by side,
@@ -2133,13 +2103,13 @@ async def _stuck(why: str) -> None:
     """The database refused to write down a message Telegram took
     (outbox.Sender's `stuck`): said to the admins once each time it starts,
     since nothing is sent until it passes, and kept until an admin got it
-    (_tell)."""
-    await _tell("⚠️ <b>База не принимает запись</b>\n"
-                f"Telegram принял сообщение, а записать это не удалось: "
-                f"<code>{html.escape(why[:200])}</code>\n"
-                "Отправка стоит и пойдёт сама, когда база снова примет запись; принятое "
-                "Telegram повторно не уйдёт. Проверьте место на диске: перезапуск до этого "
-                "отправит принятое ещё раз.")
+    (_owed)."""
+    await _owed.tell("⚠️ <b>База не принимает запись</b>\n"
+                     f"Telegram принял сообщение, а записать это не удалось: "
+                     f"<code>{html.escape(why[:200])}</code>\n"
+                     "Отправка стоит и пойдёт сама, когда база снова примет запись; принятое "
+                     "Telegram повторно не уйдёт. Проверь место на диске: перезапуск до этого "
+                     "отправит принятое ещё раз.")
 
 
 def make_sender(clock: outbox.Clock | None = None, rate: float | None = None) -> outbox.Sender:
@@ -2230,7 +2200,7 @@ _unsent_told: str | None = None
 async def _nobody_subscribed() -> None:
     """A card that reached nobody, said to the admins once a day: the log
     alone is nobody's, and every card after this one goes nowhere too. One
-    that reached no admin is kept and tried again on its own (_tell), not by
+    that reached no admin is kept and tried again on its own (_owed), not by
     the next card: with Telegram down every card would wait out the network
     for each admin, and with an admin who never opened the bot every card
     would cost a refused request."""
@@ -2239,7 +2209,7 @@ async def _nobody_subscribed() -> None:
         return
     # Set before the send, so a card delivered meanwhile does not say it too.
     _unsent_told = today
-    await _tell(
+    await _owed.tell(
         "⚠️ <b>Карточкам некуда идти</b>\nНи у кого нет включённой ленты: заказы и "
         "вакансии сохраняются, но никуда не уходят.\n\nНастрой свою: /start в личке."
     )

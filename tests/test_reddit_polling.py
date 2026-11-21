@@ -299,6 +299,34 @@ def test_reddit_says_once_when_subreddits_go_unread_and_when_they_are_back():
         assert ids(drain()) == ["s1"], "and what it missed is read"
 
 
+def test_reddit_says_an_unread_subreddit_once_an_admin_can_be_told():
+    """That subreddits go unread was said once and dropped when it reached
+    no admin, Telegram down: the stretch in which what they missed can still
+    be read went by with nobody told (R17-002). Kept, as every other alert
+    of a source is, and told by a later round."""
+    now = time.time()
+    busy = arctic.ArchiveError("HTTP 503", kind="5xx", status=503)
+    archive = FakeArchive([], fail={"newest": busy})
+    alerts, up = [], [False]
+
+    async def alert(text):
+        alerts.append(text)
+        return up[0]
+
+    # No wait before the next try: notify.AGAIN's pace is test_bot's to check.
+    with subreddits("mutea", at=int(now - 10 * 86400)), patched(notify, "alert", alert), \
+            patched(notify, "AGAIN", (0,)):
+        reddit_store.move("mutea", int(now - 2 * 3600))
+        source = reddit.RedditSource()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert len(alerts) == 1 and "не дочитывается" in alerts[0], alerts
+        up[0] = True
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert len(alerts) == 2 and alerts[1] == alerts[0], f"told by the next round: {alerts}"
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert len(alerts) == 2, "and once it got there, not again"
+
+
 def test_reddit_says_what_is_too_old_to_read_any_more():
     """A subreddit unread for longer than REDDIT_MAX_AGE: what was written then
     is not read as new, and the admins are told which hours, every time — by
@@ -353,7 +381,8 @@ def test_reddit_keeps_a_loss_until_the_admins_have_it():
     def kept() -> list[str]:
         return [row["name"] for row in reddit_store.losses()]
 
-    with subreddits("keptsub", at=int(now - 10 * 86400)):
+    # No wait before the next try: notify.AGAIN's pace is test_bot's to check.
+    with subreddits("keptsub", at=int(now - 10 * 86400)), patched(notify, "AGAIN", (0,)):
         reddit_store.move("keptsub", int(now - reddit.MAX_AGE - 7200))
         source = reddit.RedditSource()
         with patched(notify, "alert", down):
@@ -364,6 +393,20 @@ def test_reddit_keeps_a_loss_until_the_admins_have_it():
             asyncio.run(source._poll(archive, pipeline.sink))
             assert [a for a in alerts if "потеряна" in a and "r/keptsub: с " in a], alerts
         assert kept() == [], "told, and not again"
+
+        # A restart forgets what the keeper held, never the store: the
+        # source built anew tells it again.
+        store.conn().execute("UPDATE reddit_cursor SET at = ? WHERE name = 'keptsub'",
+                             (int(now - reddit.MAX_AGE - 7200),))
+        store.conn().commit()
+        with patched(notify, "alert", down):
+            asyncio.run(source._poll(archive, pipeline.sink))
+        assert kept() == ["keptsub"]
+        with reddit_alerts() as alerts:
+            asyncio.run(reddit.RedditSource()._poll(archive, pipeline.sink))
+            assert [a for a in alerts if "потеряна" in a and "r/keptsub: с " in a], alerts
+        assert kept() == [], "told by the new one"
+        drain()
 
 
 def test_reddit_starts_where_the_atom_reader_stopped():

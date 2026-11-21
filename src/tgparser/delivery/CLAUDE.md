@@ -35,7 +35,9 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
 - **No long dash in anything the bot says**, to a user or an admin, in
   either language: a plain hyphen, «заказ - твой». `render` writes stage 2's
   dashes the same way (`_hyphens`); the post's own words are quoted as
-  posted. `tests/test_ux.py` (`NEVER`) and `tests/test_lang.py` fail on one.
+  posted. `tests/test_ux.py` (`NEVER`) and `tests/test_lang.py` fail on one,
+  and `test_no_alert_says_a_long_dash` on one in any Russian text built in
+  `src/`, the alerts of `core/` and the adapters among them.
 - **A text is in its reader's language** ([bot.md](../../../docs/bot.md#languages-russian-and-english)).
   Callers read `texts.NAME` and name no language: the dispatcher's middleware
   sets it for whoever made the update. Anything written for somebody else — a

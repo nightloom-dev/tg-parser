@@ -363,8 +363,9 @@ transaction, and `delivery/outbox.py` sends them:
   twice. This alert and «База не принимает запись» are each told once and
   never again, so one that reached no admin would be the loss told to
   nobody: it is kept, oldest first, and tried again until an admin got
-  it, at the sources' pace (`notify.AGAIN`, below) — in memory, as the
-  sources keep theirs, so a restart forgets it and the log has it whole.
+  it, by the keeper the sources use (`notify.Owed`, below), which tries
+  the bot's again by itself — in memory, as the sources keep theirs, so a
+  restart forgets it and the log has it whole.
   `/last` shows it on the order. A broadcast's losses are in its
   report, not alerted. A group's chat answers for itself
   (`telegram._post_to`): one the bot was removed from, or may not write in,
@@ -380,18 +381,26 @@ commands' answers, alerts, `/last`, the daily recap and a broadcast's report
 do not: they go to one chat, or to the admins, who are a handful. An alert
 says whether at least one admin got it (`alert`, the core's `notify.alert`)
 and never raises; one that reached nobody — Telegram down, every admin's chat
-refusing it — is logged whole, and a source that owes the admins a loss keeps
-it until one did: Reddit's `reddit_lost` rows, the boards', HN's and the
-mailbox's `notify.Owed`, sent again with a later read; the mailbox's own
-health alerts are tried again with every cycle ([mail.md](mail.md)); and the
-outbox's, a card given up on or the database refusing writes, on their own
-(above). What `notify.Owed` and the outbox keep is tried again less often
-the longer no admin can be reached — an admin who never opened the bot, or
-blocked it, can be out of reach for days: after 1, 2, 5, 10 and 30 minutes,
-then every hour (`notify.AGAIN`), from the start again once one got through;
-a new alert is tried at once all the same. Each try that reaches nobody is
-one line in the log, with why for each admin and no traceback, and the alert
-whole only the first time. Only what an admin may yet get is kept: a text
+refusing it — is logged whole, and what owes the admins a loss keeps it
+until one did, in one keeper, `notify.Owed`: each source's, sent again with
+a later read (Reddit's built again out of its `reddit_lost` rows after a
+restart, which forgets the keeper), and the bot's, a card given up on, the
+database refusing writes or cards with nowhere to go, which tries again by
+itself (above). An alert is let go only once an admin got it: a send cut
+off half-way, a source switched off or the process stopping, leaves it
+owed. What is kept is tried again less often the longer no admin can be
+reached — an admin who never opened the bot, or blocked it, can be out of
+reach for days: after 1, 2, 5, 10 and 30 minutes, then every hour
+(`notify.AGAIN`), from the start again once everything owed got through;
+a new alert is tried at once all the same. A keeper holds at most ten
+(`notify.KEPT`): an outage longer than the outbox's backoff gives up on every
+card due, each with an alert of its own, and the admins got dozens of
+«Не доставлено» in a row once Telegram was back. Past ten, an alert is
+logged whole and counted, and once the ten got through one more message
+says how many more there were and that they are in the log. Each try that
+reaches nobody is one line in the log, with why for each admin and no
+traceback, and the alert whole only the first time. Only what an admin may
+yet get is kept: a text
 Telegram refuses as written — over 4096 characters, as the mailbox's list of
 DKIM signers of a busy day, or HTML it cannot parse — would be refused on
 every try and hold every alert kept behind it, so it goes at once as escaped
