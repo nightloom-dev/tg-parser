@@ -1637,6 +1637,19 @@ async def _send(
     chat_id: int, thread_id: int, text: str, markup: InlineKeyboardMarkup | None = None,
 ) -> Message | None:
     try:
+        return await _send_strict(chat_id, thread_id, text, markup)
+    except TelegramBadRequest:
+        log.exception("send failed for %s/%s", chat_id, thread_id)
+    return None
+
+
+async def _send_strict(
+    chat_id: int, thread_id: int, text: str, markup: InlineKeyboardMarkup | None = None,
+) -> Message | None:
+    """_send, but a request Telegram refuses as such is raised
+    (TelegramBadRequest) rather than logged: for alert, which has to tell a
+    text Telegram will never take from an admin it cannot reach now."""
+    try:
         return await bot.send_message(
             chat_id, text,
             message_thread_id=thread_id or None,
@@ -1649,7 +1662,7 @@ async def _send(
         log.warning("throttled by Telegram on %s/%s, waiting %ss",
                     chat_id, thread_id, exc.retry_after)
         await asyncio.sleep(exc.retry_after + 1)
-        return await _send(chat_id, thread_id, text, markup)
+        return await _send_strict(chat_id, thread_id, text, markup)
     except TelegramForbiddenError:
         # The user blocked the bot, or it was kicked from a group a command was
         # answered in. A user is marked unreachable and sent nothing more until
@@ -1661,8 +1674,6 @@ async def _send(
             log.info("user %s blocked the bot: nothing is sent to them now", chat_id)
         else:
             log.warning("Telegram refused a message to %s/%s", chat_id, thread_id)
-    except TelegramBadRequest:
-        log.exception("send failed for %s/%s", chat_id, thread_id)
     return None
 
 
@@ -1705,21 +1716,61 @@ async def alert(text: str) -> bool:
     Delivery failures here are swallowed on purpose: an alert that cannot be
     sent must not take down the caller that was already reporting a problem.
     One that reached nobody is logged whole, since nobody read it.
+
+    Only what an admin may yet get is reported as not got, since that is what
+    a caller keeps: a text Telegram refuses as written — over 4096
+    characters, HTML it cannot parse — would be refused on every try, and,
+    kept, would hold every alert owed behind it for good. It goes at once as
+    escaped plain text instead (_alert_to); one Telegram takes in no form is
+    logged whole and dropped, as got.
     """
     if cfg.dry_run:
         log.info("[dry-run] alert: %s", text)
         return True
-    told = False
+    told = refused = False
     for user_id in ADMINS:
         try:
-            # None: refused, or the admin blocked the bot (_send says which).
-            if await _send(user_id, 0, text) is not None:
-                told = True
+            got = await _alert_to(user_id, text)
         except Exception:
             log.exception("alert to %s failed", user_id)
-    if not told:
-        log.error("an alert reached no admin: %s", text)
-    return told
+            continue
+        told, refused = told or got is True, refused or got is None
+    if told:
+        return True
+    if refused:
+        log.error("Telegram takes this alert in no form, dropped: %s", text)
+        return True
+    log.error("an alert reached no admin: %s", text)
+    return False
+
+
+# A link in an alert, kept as its words and its address in the plain text an
+# alert falls back to: the address of a listing lost is how it is read by hand.
+_LINK = re.compile(r'<a\s[^>]*?href="([^"]*)"[^>]*>(.*?)</a>', re.DOTALL)
+
+
+async def _alert_to(user_id: int, text: str) -> bool | None:
+    """`text` to one admin: whether they got it, or None when Telegram takes
+    it in no form. Refused as written, it goes again as escaped plain text,
+    in as many messages as it takes. An admin Telegram knows no chat of —
+    one who never opened the bot — is only out of reach for now."""
+    try:
+        # None: the admin blocked the bot (_send_strict says so).
+        return await _send_strict(user_id, 0, text) is not None
+    except TelegramBadRequest as exc:
+        if "chat not found" in str(exc).lower():
+            log.warning("alert to %s: %s", user_id, exc)
+            return False
+        log.warning("alert to %s refused as written, sent as plain text: %s", user_id, exc)
+    plain = html.escape(_flat(_LINK.sub(r"\2 (\1)", text)))
+    try:
+        for page in _pages(plain.split("\n")):
+            if await _send_strict(user_id, 0, page) is None:
+                return False
+    except TelegramBadRequest as exc:
+        log.warning("alert to %s refused as plain text too: %s", user_id, exc)
+        return None
+    return True
 
 
 def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = ()

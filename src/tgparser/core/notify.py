@@ -36,6 +36,8 @@ deliver: Callable[[int, dict, list[str]], Awaitable[None]] = _unwired
 # whether at least one admin got it, and never raises for one that did not:
 # the caller is reporting trouble already, and only one that owes the admins
 # something — a loss, the hours it lost — needs to know, to keep it (Owed).
+# A text Telegram takes in no form says yes, logged whole: kept, it would be
+# refused on every try and hold every later one behind it.
 alert: Callable[[str], Awaitable[bool]] = _unwired
 
 

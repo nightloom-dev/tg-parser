@@ -233,6 +233,73 @@ def test_an_alert_says_whether_an_admin_got_it():
         bot.log.removeHandler(keep)
 
 
+def test_an_alert_telegram_refuses_as_written_holds_nothing_up():
+    """A text Telegram will never take as written — over 4096 characters, as
+    the mail's list of DKIM signers on a busy day, or HTML it cannot parse —
+    failed on every try and stayed owed at the head of the list, so no later
+    alert of that source, or of the outbox, ever went (I1-008). It goes at
+    once as escaped plain text, in pages, links kept; one Telegram takes in
+    no form is logged whole and dropped. What stays owed is only what an
+    admin may yet get: an admin who cannot be reached now."""
+    import types as _types
+
+    from aiogram.exceptions import TelegramBadRequest
+
+    got: list[str] = []
+    state = {"reachable": True, "plain": True}
+
+    async def telegram(chat_id, text, **kw):
+        if not state["reachable"]:
+            raise TelegramBadRequest(method=None, message="Bad Request: chat not found")
+        if len(text) > 4096:
+            raise TelegramBadRequest(method=None, message="Bad Request: message is too long")
+        if text.count("<b>") != text.count("</b>") or not state["plain"]:
+            raise TelegramBadRequest(method=None, message="Bad Request: can't parse entities")
+        got.append(text)
+        return object()
+
+    signers = "⚠️ <b>Почта: темы форума x.example не приняты</b>\n" + "\n".join(
+        f"• signer{i}.example.com: {i}" for i in range(200))
+    broken = '⚠️ <b>Доска A & B: <a href="https://example.org/job/1?a=1&amp;b=2">вакансия</a>'
+
+    lines: list[str] = []
+    keep = logging.Handler()
+    keep.emit = lambda record: lines.append(record.getMessage())
+    saved = bot.bot, notify.alert
+    bot.bot, notify.alert = _types.SimpleNamespace(send_message=telegram), bot.alert
+    bot.log.addHandler(keep)
+    try:
+        owed = notify.Owed()
+        assert asyncio.run(owed.tell(signers)), "the long one went, as it could"
+        assert len(got) == 2 and all(len(page) <= 4096 for page in got) and \
+            "signer0." in got[0] and "signer199." in got[1] and "<b>" not in got[0], got
+        got.clear()
+        assert asyncio.run(owed.tell(broken)) and asyncio.run(owed.tell("✅ следующее")), \
+            "nothing is held behind a text Telegram cannot parse"
+        assert got == ["⚠️ Доска A &amp; B: вакансия (https://example.org/job/1?a=1&amp;b=2)",
+                       "✅ следующее"], got
+
+        with patched(bot, "_owed", []), patched(bot, "_owed_retry", None):
+            got.clear()
+            asyncio.run(bot._tell(signers))
+            asyncio.run(bot._tell("🚨 и это"))
+            assert not bot._owed and len(got) == 3 and got[-1] == "🚨 и это", \
+                "nor behind one of the outbox's"
+
+        state["reachable"] = False
+        assert not asyncio.run(owed.tell("🚨 потом")), "an admin out of reach still keeps it owed"
+        state["reachable"] = True
+        assert asyncio.run(owed.tell()) and got[-1] == "🚨 потом", "and it goes once one is not"
+
+        state["plain"] = False
+        lines.clear()
+        assert asyncio.run(owed.tell("🚨 никак")), "one taken in no form is dropped, not owed"
+        assert any("🚨 никак" in line for line in lines), "and logged whole"
+    finally:
+        bot.bot, notify.alert = saved
+        bot.log.removeHandler(keep)
+
+
 def test_help_names_every_command_and_works_in_a_group():
     text = bot.help_text(admin=True)
     for name, _ in bot.PUBLIC_COMMANDS + bot.ADMIN_COMMANDS:
