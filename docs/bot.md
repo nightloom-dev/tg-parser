@@ -53,7 +53,8 @@ menu until they do, which is the same reason alerts cannot reach them either.
 Cards go to the DMs of the users who get cards (below) and whose settings the
 post matches, and into the groups on Team whose settings it matches
 ([Team](#team-a-feed-into-a-group)). With nobody set up a card is stored
-and counted and reaches no one, and the admins are told so once a day.
+and counted and reaches no one, and the admins are told so once a day —
+again with the next such card when that alert reached no admin.
 
 ## Users: setup, settings and who gets cards
 
@@ -338,7 +339,12 @@ transaction, and `delivery/outbox.py` sends them:
   counted `undelivered` under its order's feed and `delivery:lost` for the
   day, and the admins are told once per order — the first lost row of an
   order is what says so (`store.outbox_lost`), so a restart does not tell it
-  twice. `/last` shows it on the order. A broadcast's losses are in its
+  twice. This alert and «База не принимает запись» are each told once and
+  never again, so one that reached no admin would be the loss told to
+  nobody: it is kept, oldest first, and tried again every minute
+  (`telegram.ALERT_AGAIN`) until an admin got it — in memory, as the
+  sources keep theirs, so a restart forgets it and the log has it whole.
+  `/last` shows it on the order. A broadcast's losses are in its
   report, not alerted. A group's chat answers for itself
   (`telegram._post_to`): one the bot was removed from, or may not write in,
   is marked so at the first refusal, its owner told and what was queued for
@@ -356,7 +362,9 @@ and never raises; one that reached nobody — Telegram down, every admin's chat
 refusing it — is logged whole, and a source that owes the admins a loss keeps
 it until one did: Reddit's `reddit_lost` rows, the boards', HN's and the
 mailbox's `notify.Owed`, sent again with the next read; the mailbox's own
-health alerts are tried again with every cycle ([mail.md](mail.md)).
+health alerts are tried again with every cycle ([mail.md](mail.md)); and the
+outbox's, a card given up on or the database refusing writes, every minute
+(above).
 
 `/last` marks, under each card's tags, where it went: «📤 получили N · в
 очереди M · ⚠️ не доставлено K» — a Team group counted as one reader — or

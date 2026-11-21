@@ -1937,11 +1937,45 @@ def _lag(row: sqlite3.Row, payload: dict) -> list[str]:
     return [store.lag_kind(_place(payload), max(0.0, time.time() - posted))]
 
 
+# The outbox's alerts that reached no admin, oldest first. Each is told once
+# and never again — a card given up on, the database refusing writes — so one
+# that reached nobody is the loss told to nobody: kept and tried again every
+# ALERT_AGAIN seconds until an admin got it. In memory, as the sources keep
+# theirs (notify.Owed): a restart forgets them, and alert() logged each whole.
+ALERT_AGAIN = 60.0
+_owed: list[str] = []
+_owed_retry: asyncio.Task | None = None
+
+
+async def _tell(text: str | None = None) -> None:
+    """`text` to the admins after whatever the outbox still owes them, or
+    only that; what reaches nobody stays owed and is tried again later."""
+    global _owed_retry
+    if text is not None:
+        _owed.append(text)
+    while _owed:
+        # Taken off before the send and put back if it fails: rows settle
+        # side by side, and two must not send the same one.
+        first = _owed.pop(0)
+        if not await alert(first):
+            _owed.insert(0, first)
+            if _owed_retry is None or _owed_retry.done():
+                _owed_retry = asyncio.create_task(_tell_later())
+            return
+
+
+async def _tell_later() -> None:
+    # Not left to the next loss to bring along: there may never be one.
+    while _owed:
+        await asyncio.sleep(ALERT_AGAIN)
+        await _tell()
+
+
 async def _lost(row: sqlite3.Row, why: str) -> None:
     """The first message of an order or a batch the outbox gave up on, said
     to the admins — the outbox tells it once, restart or not, since a card
-    that cannot be sent fails for everyone alike. A broadcast's are in its
-    report instead."""
+    that cannot be sent fails for everyone alike; kept until an admin got it
+    (_tell). A broadcast's are in its report instead."""
     order_id = row["order_id"]
     if order_id is not None:
         what = f"Карточка заказа #{order_id} не дошла до пользователя {row['chat_id']}"
@@ -1949,7 +1983,7 @@ async def _lost(row: sqlite3.Row, why: str) -> None:
         return
     else:
         what = f"Сообщение ({html.escape(row['batch'])}) не дошло до {row['chat_id']}"
-    await alert(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
+    await _tell(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
                 "Счёт за день - в /status, по источникам - в /stats.")
 
 
@@ -2000,8 +2034,9 @@ async def _settle_later() -> None:
 async def _stuck(why: str) -> None:
     """The database refused to write down a message Telegram took
     (outbox.Sender's `stuck`): said to the admins once each time it starts,
-    since nothing is sent until it passes."""
-    await alert("⚠️ <b>База не принимает запись</b>\n"
+    since nothing is sent until it passes, and kept until an admin got it
+    (_tell)."""
+    await _tell("⚠️ <b>База не принимает запись</b>\n"
                 f"Telegram принял сообщение, а записать это не удалось: "
                 f"<code>{html.escape(why[:200])}</code>\n"
                 "Отправка стоит и пойдёт сама, когда база снова примет запись; принятое "
@@ -2096,15 +2131,19 @@ _unsent_told: str | None = None
 
 async def _nobody_subscribed() -> None:
     """A card that reached nobody, said to the admins once a day: the log
-    alone is nobody's, and every card after this one goes nowhere too."""
+    alone is nobody's, and every card after this one goes nowhere too —
+    which is also what says it again when it reached no admin."""
     global _unsent_told
     if _unsent_told == (today := store.day()):
         return
+    # Set before the send, so a card delivered meanwhile does not say it too;
+    # given back if it reached no admin, for the next card to say again.
     _unsent_told = today
-    await alert(
+    if not await alert(
         "⚠️ <b>Карточкам некуда идти</b>\nНи у кого нет включённой ленты: заказы и "
         "вакансии сохраняются, но никуда не уходят.\n\nНастрой свою: /start в личке."
-    )
+    ):
+        _unsent_told = None
 
 
 async def _redraw(order_id: int, chat_id: int, message_id: int, viewer: int) -> None:
