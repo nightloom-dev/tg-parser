@@ -848,7 +848,8 @@ were worth writing to. Every card carries a **📨 Отписал** button besid
 it): whoever wrote to the client presses it.
 
 * The mark is the user's own, and every place that names it says so: the
-  answer to the tap («Отмечено - видно только тебе»), `/help` (a mark for
+  answer to the tap («Отмечено: отклик отправлен. Видно только тебе. Нажми ещё
+  раз - сниму.»), `/help` (a mark for
   yourself that the reply has gone to the client), the menu's `/me` and the
   `/me` line «📨 «Отписал»: N». Only the card tapped is redrawn, and its button
   turns into **✅ Отписал**; nobody else's card changes, and no card names
