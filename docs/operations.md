@@ -97,6 +97,11 @@ stays stopped. With `SKIP_PULL=1`, or nothing new pulled, there is no earlier
 commit to go back to, and the deploy only fails. The next push to `main`
 deploys again from the commit it went back to. To go back by hand to a commit
 of your choice: `git reset --keep <sha> && SKIP_PULL=1 ./scripts/deploy.sh`.
+The self-check holds the deploy to all of this, the watch, the rollback, the
+frozen install and the unit's backoff below: it runs `deploy.sh` in a
+throwaway checkout one commit behind its remote, against stand-ins of `uv`,
+`sudo`, `systemctl` and `sleep` that touch nothing, through a good commit and
+each way of failing, and reads the units it renders (`tests/test_ops.py`).
 
 The deploy is the one step that installs packages, from the lock as committed
 (`uv sync --frozen`); the self-check and the unit run on that install as it

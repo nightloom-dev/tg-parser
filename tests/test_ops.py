@@ -598,6 +598,227 @@ def test_the_deploy_renders_every_unit_it_installs():
             assert (ROOT / script).is_file(), script
 
 
+# --- the deploy --------------------------------------------------------------
+
+# What scripts/deploy.sh drives on the VPS, stood in for first on its PATH:
+# each writes what it was asked, and the commit the checkout was on, into
+# $FAKE/calls, and none of them touches the machine. systemctl keeps one
+# service in $FAKE/state: its process, its restarts, whether it runs. Time
+# passes only in sleep, and by then a process started on a commit listed in
+# $FAKE/crash_on has died and been started again by systemd on a new pid
+# (Restart=always), the way a bad .env kills the bot seconds after its start.
+_DEPLOY_STUBS = {
+    "uv": """
+echo "uv $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+case "$1" in
+    sync) ! grep -qx "$(git rev-parse HEAD)" "$FAKE/sync_fails_on" ;;
+    run) ! grep -qx "$(git rev-parse HEAD)" "$FAKE/check_fails_on" ;;
+esac
+""",
+    "sudo": """
+echo "sudo $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+exec "$@"
+""",
+    "install": """
+echo "install $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+mkdir -p "$FAKE/etc"
+cp "${@: -2:1}" "$FAKE/etc/$(basename "${@: -1}")"
+""",
+    "journalctl": """
+echo "journalctl $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+echo "(the journal)"
+""",
+    "sleep": """
+echo "sleep $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+touch "$FAKE/state/later"
+""",
+    "systemctl": """
+head="$(git rev-parse HEAD)"
+echo "systemctl $* @$head" >> "$FAKE/calls"
+cd "$FAKE/state"
+pid=$(cat pid) restarts=$(cat restarts)
+if [ -e crashing ] && [ -e later ]; then pid=$((pid + 1)) restarts=$((restarts + 1)); fi
+case "$1" in
+    show) case "$3" in MainPID) echo "$pid" ;; NRestarts) echo "$restarts" ;; esac ;;
+    is-active) [ "$(cat active)" = 1 ] ;;
+    restart)
+        # A start by hand: a new process, and NRestarts back to nought.
+        echo $((pid + 10)) > pid
+        echo 0 > restarts
+        echo 1 > active
+        rm -f later crashing
+        if grep -qx "$head" "$FAKE/crash_on"; then touch crashing; fi ;;
+esac
+""",
+}
+
+
+def _deploy(crash_on: str = "", sync_fails_on: str = "", check_fails_on: str = "",
+            running: bool = True, service: str = "tgparser-deploy-check",
+            folder: str = "checkout", home: str = "home") -> types.SimpleNamespace | None:
+    """scripts/deploy.sh run in a throwaway checkout of commit A whose remote
+    is one commit ahead, B, against the stand-ins above, as the deploy key
+    runs it: nobody at the terminal. The commits named by letter crash within
+    the watch, fail `uv sync`, or fail the self-check; the bot runs on A
+    before it, or was stopped. `folder` and `home` name the checkout's folder
+    and HOME. None where there is no bash or no git to run it with.
+
+    What it said and did: its exit code, the commit it left the checkout on
+    ("A" or "B"), the commit of each restart and each `uv sync` in turn, every
+    call to a stand-in, what is uncommitted in the checkout, and the units it
+    installed, by name."""
+    if not (shutil.which("bash") and shutil.which("git")):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        stubs, fake = pathlib.Path(tmp, "bin"), pathlib.Path(tmp, "fake")
+        seed, remote = pathlib.Path(tmp, "seed"), pathlib.Path(tmp, "remote.git")
+        checkout = pathlib.Path(tmp, folder)
+        for path in (stubs, fake / "state", seed / "scripts", seed / "deploy",
+                     pathlib.Path(tmp, home)):
+            path.mkdir(parents=True)
+        for name, body in _DEPLOY_STUBS.items():
+            (stubs / name).write_text("#!/usr/bin/env bash\n" + body)
+            (stubs / name).chmod(0o755)
+        # Nothing of this process's environment but PATH: no GIT_DIR, no
+        # global git config, and a SERVICE no real unit has, should a stand-in
+        # ever be missed.
+        env = {"PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+               "HOME": str(pathlib.Path(tmp, home)), "FAKE": str(fake), "LANG": "C",
+               "SERVICE": service, "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "check", "GIT_AUTHOR_EMAIL": "check@example.invalid",
+               "GIT_COMMITTER_NAME": "check", "GIT_COMMITTER_EMAIL": "check@example.invalid"}
+
+        def git(*args: str, cwd: pathlib.Path = seed) -> str:
+            return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True,
+                                  text=True, timeout=60, check=True).stdout.strip()
+
+        shutil.copy(ROOT / "scripts" / "deploy.sh", seed / "scripts")
+        for template in (ROOT / "deploy").glob("*.in"):
+            shutil.copy(template, seed / "deploy")
+        (seed / ".gitignore").write_text(".env\n")
+        (seed / "version").write_text("A\n")
+        git("init", "-q", "-b", "main")
+        git("add", "-A")
+        git("commit", "-qm", "A")
+        git("init", "-q", "--bare", "-b", "main", str(remote))
+        git("push", "-q", str(remote), "main")
+        git("clone", "-q", str(remote), str(checkout))
+        (checkout / ".env").write_text("BOT_TOKEN=x\n")
+        (seed / "version").write_text("B\n")
+        git("commit", "-qam", "B")
+        git("push", "-q", str(remote), "main")
+        sha = {"A": git("rev-parse", "HEAD", cwd=checkout), "B": git("rev-parse", "HEAD")}
+        letter = {full: name for name, full in sha.items()}
+
+        for name, letters in (("crash_on", crash_on), ("sync_fails_on", sync_fails_on),
+                              ("check_fails_on", check_fails_on)):
+            (fake / name).write_text("".join(f"{sha[one]}\n" for one in letters))
+        (fake / "calls").touch()
+        for name, value in (("pid", 100), ("restarts", 0), ("active", int(running))):
+            (fake / "state" / name).write_text(f"{value}\n")
+
+        done = subprocess.run(["bash", "scripts/deploy.sh"], cwd=checkout, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=120, check=False)
+        calls = [line.rsplit(" @", 1) for line in (fake / "calls").read_text().splitlines()]
+        return types.SimpleNamespace(
+            code=done.returncode, said=done.stdout + done.stderr,
+            on=letter.get(git("rev-parse", "HEAD", cwd=checkout), "?"),
+            restarts=[letter[at] for call, at in calls if call.startswith("systemctl restart ")],
+            syncs=[letter[at] for call, at in calls if call.startswith("uv sync")],
+            calls=[call for call, _ in calls],
+            dirty=git("status", "--porcelain", cwd=checkout),
+            units={unit.name: unit.read_text() for unit in (fake / "etc").glob("*")},
+            root=os.path.realpath(checkout))
+
+
+def test_a_deploy_starts_only_what_it_installed_and_tested_and_watches_it_stay_up():
+    """The deploy enforces the gate, and its own rules had no check: each of
+    them could be undone with the self-check green, and found only by a bad
+    deploy to production (R15-001). Run against stand-ins of uv and systemd,
+    a deploy of a good commit installs it from the lock as committed, runs
+    the self-check on exactly that install, restarts the bot onto it once,
+    and then waits out a whole restart cycle before it says the bot is up:
+    a bot that dies of a bad .env seconds after the start (R08-003) is
+    caught by the check below. The unit it installs runs that install as it
+    is and backs off a crash loop (R08-008, R08-010); CI runs the same."""
+    run = _deploy()
+    if run is None:
+        return  # no bash or git here to run the deploy with
+    assert run.code == 0 and run.on == "B" and not run.dirty, run.said
+    assert run.restarts == ["B"] and run.syncs == ["B"], run.calls
+
+    # From the lock as committed, and the check and the bot on that install
+    # as it is: a plain `uv run` re-resolves a lock that disagrees with
+    # pyproject.toml, from PyPI, at every start of the service.
+    synced = [call.split() for call in run.calls if call.startswith("uv sync")]
+    ran = [call.split() for call in run.calls if call.startswith("uv run")]
+    assert synced and all("--frozen" in call for call in synced), synced
+    assert ran and all({"--frozen", "--no-sync"} <= set(call) for call in ran), ran
+
+    # In this order: installed, tested, restarted, watched, and only then the
+    # backup's timer, for a script the commit it may go back to may not have.
+    def first(prefix: str) -> int:
+        return next(i for i, call in enumerate(run.calls) if call.startswith(prefix))
+    order = ["uv sync", "uv run", "systemctl restart", "sleep",
+             "systemctl enable --now --quiet tgparser-deploy-check-backup.timer"]
+    assert sorted(order, key=first) == order, run.calls
+    # The watch outlasts a restart cycle: a bot that dies after its imports is
+    # restarted RestartSec later, and only a wait longer than that sees it.
+    template = (ROOT / "deploy" / "tgparser.service.in").read_text()
+    cycle = int(re.search(r"^RestartSec=(\d+)$", template, re.M)[1])
+    [watched] = [call.split() for call in run.calls if call.startswith("sleep")]
+    assert float(watched[1]) > cycle, f"the watch waits {watched[1]} s, a restart takes {cycle}"
+
+    unit = run.units["tgparser-deploy-check.service"]
+    for line in (f"WorkingDirectory={run.root}", f"EnvironmentFile={run.root}/.env",
+                 "Restart=always"):
+        assert re.search(rf"^{re.escape(line)}$", unit, re.M), (line, unit)
+    assert re.search(r"^ExecStart=/\S+/uv run --frozen --no-sync python -m src\.tgparser$",
+                     unit, re.M), unit
+    # A start that keeps failing waits longer each time, and is never the
+    # last: thousands of logins a day otherwise.
+    assert re.search(r"^RestartSteps=[1-9]\d*$", unit, re.M), unit
+    assert re.search(r"^RestartMaxDelaySec=[1-9]\d*$", unit, re.M), unit
+    backup = run.units["tgparser-deploy-check-backup.service"]
+    assert re.search(r"^ExecStart=/\S+/uv run --frozen --no-sync python scripts/backup\.py$",
+                     backup, re.M), backup
+    assert "tgparser-deploy-check-backup.timer" in run.units
+    for name, text in run.units.items():
+        assert not re.search(r"^[^#].*@[A-Z]+@", text, re.M), f"{name} has a placeholder left"
+
+    workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text()
+    assert re.search(r"^\s*run: uv run --frozen --no-sync python test_pipeline\.py$",
+                     workflow, re.M), "CI checks what it installed, as the deploy does"
+
+
+def test_a_deploy_that_fails_puts_the_bot_back_on_the_commit_it_found():
+    """A deploy that failed after the pull left the rejected commit on disk,
+    under a venv uv sync had replaced, for the next restart of any kind to
+    start (R08-005). Whatever fails — uv sync, the self-check, or a bot that
+    did not stay up — the checkout, its venv and the bot go back to the
+    commit the deploy found, and it exits non-zero. A bot somebody stopped
+    stays stopped; one that crashes on the old commit too is said to."""
+    # What fails; the commit of each restart; how many of them the watch
+    # caught dying; and whether the bot was seen back up on A.
+    for case, settings, restarts, died, back in (
+            ("uv sync fails", {"sync_fails_on": "B"}, ["A"], 0, True),
+            ("the self-check fails", {"check_fails_on": "B"}, ["A"], 0, True),
+            ("the bot dies within the watch", {"crash_on": "B"}, ["B", "A"], 1, True),
+            ("it dies on both commits", {"crash_on": "AB"}, ["B", "A"], 2, False),
+            ("the self-check fails, the bot stopped", {"check_fails_on": "B", "running": False},
+             [], 0, False)):
+        run = _deploy(**settings)
+        if run is None:
+            return  # no bash or git here to run the deploy with
+        assert run.code != 0 and run.on == "A" and not run.dirty, (case, run.on, run.said)
+        assert run.syncs == ["B", "A"], f"{case}: the venv is synced to A again: {run.calls}"
+        assert run.restarts == restarts, (case, run.calls)
+        assert run.said.count("did not stay up") == died, (case, run.said)
+        assert ("back up on" in run.said) == back, (case, run.said)
+        assert "rolling back to" in run.said, (case, run.said)
+
+
 # --- the checkout ------------------------------------------------------------
 
 
