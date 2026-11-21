@@ -36,6 +36,17 @@ press, not from `/start`, so a setup left half-done does not eat it. Only
 end, so it never comes twice. Users who were set up before plans existed —
 the team — get none: give them a plan with `/plan` (below).
 
+It is called a trial where a user meets it, with how long it lasts and what
+comes after: the greeting («🎁 Первые 5 дней - пробный Plus, бесплатно: …
+Потом лента продолжит работать на Free: … Plus - $10 в месяц.»), the old
+subscribers' invitation and `/help`; and «Готово» says «🎁 Пробный Plus до
+<дата> - бесплатно. Платить ничего не нужно.» with the same after it, in
+place of the plan line. «Готово» is drawn once and nothing can be paid
+before it, so a plan with an end date there is the trial (or days `/plan`
+gave, free all the same). Past «Готово» the plan line, the day-before
+reminder and the end notice name Plus as any Plus: there is no trial flag
+to tell them apart.
+
 ## Profiles
 
 A profile is one section (orders or vacancies), one niche with its
@@ -102,14 +113,34 @@ a user whose plan has no end. A plan's button opens its own screen
 terms of a plan no longer on offer — a button drawn before a payment or
 `/plan` — land back on the plans, and say so. Team's terms are on its own
 screen the same way («👥 Team для группы»), and a group's on the group's plan.
+A term is named in months and counted in days (`users.TERMS`), so each of
+these screens says so before the tap (`texts.term_days`): «1 месяц» is 30
+days and 12 months are 365, in both languages.
 
 The tap opens an invoice (`billing.open_invoice`): a `payments` row first,
 then the provider is asked for an invoice whose order id is
 `tgparser-<row id>-<row time>`, so neither a retry nor a database started
 afresh asks for one twice; a second tap on the same plan and term within the
-invoice's hour shows the same invoice again. The screen shows what it is for
-— the plan, the term and the sum — a button to the provider's page, and one
-back to the plan's terms. A provider that refuses closes the row `failed`, tells
+invoice's hour (up to five minutes before its end) shows the same invoice
+again. A user holds three invoices they can still pay at most
+(`billing.OPEN_MOST`, open and made within the hour, a group's included):
+a tap on another term past them opens nothing and is answered «Уже открыто
+несколько счетов…» in a window (`texts.INVOICES_OPEN`), since every open
+invoice is a call to the provider every 30 seconds, one after another, and
+one account tapping every term would hold a real payment's settling up
+behind its own. The screen shows what it is for — its number (the row's id, what
+`/support` and the admins' alerts find it by), the plan, the term and the
+sum — until when it can be paid («до 14:35 МСК», the row's time plus the
+hour, in `RECAP_TZ`: shown again, it may have minutes left, and the row is
+written before the provider is asked, so it never reads later than the
+provider's end), how to pay, in steps for someone who never paid in crypto —
+the button opens the provider's page, a coin and a network are chosen there,
+the exact sum it shows is sent from an exchange or a wallet with the
+exchange's withdrawal fee on top (less buys nothing by itself), and the plan
+turns on by itself minutes after the network confirms — that a card does not
+work, and to write to `/support` with the number if something goes wrong; a
+button to the provider's page, and one back to the plan's terms. No coin is
+named: which are offered is the owner's setting in Heleket's cabinet. A provider that refuses closes the row `failed`, tells
 the admins and answers the tap «Не получилось выставить счёт».
 
 **The provider** is Heleket, a crypto gateway: `POST /v1/payment` makes an
@@ -121,24 +152,114 @@ dollars, lives an hour, counts as paid up to 1% under its sum
 (`accuracy_payment_percent`: a wallet that sends the network fee short still
 bought the plan) and leads back to the bot from the provider's page
 (`url_return`, `url_success`). `HELEKET_MERCHANT` and `HELEKET_KEY` are the
-two settings; how its answers are read is from its public docs and has not
-been run against it yet.
+two settings. How its answers are read is from its public docs: the
+self-check feeds the docs' own `/payment/info` answers — each status, an
+invoice it does not know, its server error, and a page that is not JSON —
+through the real call and `billing.check`, with only the HTTP session faked
+(`tests/test_billing.py`), but none has been read from Heleket itself yet.
+One real invoice of the smallest sum, paid end to end, is what would confirm
+them.
 
 **Settling.** The bot polls Telegram and has no public address, so there is
 no webhook: every 30 seconds `billing.check` reads every open invoice back.
 Paid (`paid`, `paid_over`) — `store.pay`, in one transaction, marks it paid,
 extends the plan, releases the held cards and queues the message that says
 so; only an open invoice is paid, so a status read twice extends nothing
-twice. The admins are told of every payment. Not paid (`fail`, `cancel`,
-`system_fail`) — closed `expired`, quietly. Money that moved with no plan
-of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), or an
+twice. The admins are told of every payment, and whether its payer could be
+told: not one who blocked the bot. Not paid (`fail`, `cancel`,
+`system_fail`) — closed `expired`. A payment's error (`fail`, `system_fail`)
+may follow money the payer sent, as nothing paid does not: its payer is told
+in the transaction that closes it and in their language
+(`texts.payment_failed_notice`, with a button to support) — its number, that
+the payment did not go through, to write to `/support` with the number if
+money left them, and that a new invoice is in `/tariff` — moved on or not,
+but not one banned or who blocked the bot; and the admins are told its
+number, whether the payer was, and that it settles by itself if Heleket
+marks it paid later (below). One that ran out with
+nothing paid (`cancel`) is told to its payer once, in the transaction that
+closes it and in their language (`texts.invoice_expired_notice`): its number,
+that a new invoice is in `/tariff`, and that a payment the network is still
+confirming needs nothing — it is settled when it comes, below. Not told: an
+invoice its payer moved on from — another opened after it, as a tap on
+another term or on the same one with minutes left does, or one paid since
+(`store.payment_moved_on`) — nor a payer who stopped the bot or blocked it
+(logged; unlike a payment, it lifts no stop). Every invoice closed `expired`
+is read again every ten minutes (`LATE_POLL`) until two days after it was
+made — at the end of a pass, after the open invoices and the plans' ends,
+and ten a pass at most (`LATE_MOST`), the longest unread first: `OPEN_MOST`
+caps the invoices open at once, not the ones made, and one account tapping
+terms leaves a hundred and more within two days, which read first held
+every real payment behind them. Heleket's FAQ says an
+invoice that expires while its payment waits for the network's
+confirmations turns `paid` once they come, and its staff may mark one paid
+by hand. Paid then, it is settled as any other — the plan, the payer told —
+and the admins are told it came after the invoice expired; money that moved
+on it and bought nothing goes to them as below. Money that moved with no plan
+of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), a paid
+invoice `store.pay` refuses (its payer is gone or banned, or the group it
+renews is someone else's since — read again, it would be refused again), or an
 invoice still open after two days — closed `failed`, and the admins told its
-number: sorting it out is theirs, with `/plan`. A status that cannot be read
-is tried again on the next pass. A payment whose invoice id never got
+number: sorting it out is theirs, with `/plan`. When money moved, whoever
+paid is told too, in the same transaction and in their language: that the
+payment came and the plan did not — less than the sum, most likely an
+exchange's fee taken out of it, held or returned by the provider, or a
+refund of it that failed — that
+the team knows, and to write to `/support` with the invoice's number
+(`texts.payment_trouble_notice`, with a button to support); the admins'
+alert says they were told. Not one who blocked the bot, who would never get
+it, nor one banned (below). An invoice merely never settled is the admins'
+alone: it may never have been paid. A status that cannot be read
+is tried again on the next pass; when some read has failed in every pass
+that read any for ten minutes (`UNREAD`) — a revoked key or a broken
+endpoint, with which nothing settles — the admins are told once, with how
+many failed and why, and told again only after a pass that read them all.
+The late reads of the invoices closed `expired` count as the open ones' do,
+and a pass with nothing to read neither starts that nor ends it: with no
+invoice open, as at night, only the late reads ask, one every ten minutes,
+and Heleket down until a payment confirmed late was past its two days would
+otherwise have been missed with nobody told. An invoice
+still unread two days after it was made is closed `failed` and told by its
+number, as one never settled is: whether it was paid is for the admins to
+see in Heleket's cabinet. A payment whose invoice id never got
 written down — a restart between asking and writing — is read by its order
 id, and closed only when the provider still does not know it two days on.
+Its payer's tap was never answered with its page, so that it ran out or
+failed is not told to them: they never saw it, and nobody could have paid
+on it. Paid all the same, it is settled and told as any other.
 One payment or user that fails is logged and left for the next pass; the
 rest of the pass goes on.
+
+Each of the admins' alerts here — a payment, a payment's error, money that
+bought nothing, an invoice the provider would not make, reads that keep
+failing — is said once:
+the pass that settles or closes an invoice never reads it again. So one that
+reached no admin (Telegram down, no admin who has opened the bot yet) is
+kept and said again by a later pass, before anything newer, until one got
+it (`billing._owed`, a `notify.Owed`, at its pace: a minute, then less and
+less often). It is kept in memory: a restart forgets it, and the bot logged
+it whole.
+
+**A payer who had stopped the bot** (`/stop`, which holds every message)
+still hears of the payment, in the transaction that queues it
+(`store._hears`). Paid for their own plan, the stop is lifted, as «Готово»
+and `/start` lift it: paying asks for the feed. A pause from before the stop
+stays theirs to lift, and «Оплата получена» says so with «▶️ Включить ленту»
+above its button. Paid for a group's plan, or money that bought nothing
+(above), the stop becomes a pause instead: the notice — and a new group's
+link — reaches them, and their own cards stay off as they asked.
+
+**A banned payer.** `/ban` closes the person's open invoices `expired`
+(`banned`, `store.payments_expire`), but the provider's page of one still
+takes money for the rest of its hour, so it is read again for two days like
+any expired one. A payment of someone banned that comes all the same — on
+such an invoice, late, or on one opened before bans closed invoices — is
+refused by `store.pay` and closed `failed`: the plan would be on an account
+that cannot use the bot, and nothing said to them would reach them, since a
+ban drops every message. The payer is told nothing; the admins are told
+plainly (`texts.payment_banned`): return it in Heleket's cabinet, or lift
+the ban with `/unban` and give the plan with `/plan`. A banned person erased
+since with `/forget` keeps a bare row with the ban, and is refused the same
+way.
 
 **What a payment buys** (`users.extend`): the term is added to what is left
 of the plan running — the same plan's days as they are, another's at the
@@ -177,7 +298,9 @@ NULL for a new one. When it is paid, `store.pay` extends the group's plan —
 never the owner's own, which a Team payment neither reads nor changes — or,
 for a new one, makes the group with a one-time token and writes its id back
 to the payment, so a status read twice still makes one group. The owner is
-told with a button to `t.me/<bot>?startgroup=<token>`; Telegram adds the bot
+told with a button to `t.me/<bot>?startgroup=<token>` — or, settled before
+the bot knows its own name (the first pass after a restart), with the same
+button to the group's menu, which draws the link when tapped; Telegram adds the bot
 to the group they pick and sends `/start <token>` there, which binds the
 chat (`store.group_bind`): the token is used up, the owner's first profile is
 copied as the group's, and the owner is told. As many groups as are paid
@@ -185,7 +308,14 @@ for, each on its own term. A group whose Team ends before the bot is added
 loses its link — it would bind a feed that sends nothing — and gets it back
 with a renewal. A link used in the chat of a group whose Team ended renews
 that group instead: the payment moves to it, the group just made is gone,
-and the chat keeps one group, with its profile and numbers. A group given
+and the chat keeps one group, with its profile and numbers — the payer is
+told its feed was kept as it was set up, whoever set it up, not made their
+first profile. A link used in
+the chat of a group still on Team binds nothing, and its term runs from the
+payment all the same: its payer is told in the DM that the link still works
+in another group, until when, and to write to support with the invoice's
+number (`texts.team_link_held`) — whether a group's term should start at its
+binding instead is the owner's question (R14-005). A group given
 Team with no end (`/plan`) has nothing on offer, and an old price button
 for it is refused.
 
@@ -224,6 +354,18 @@ Setting the default plan clears any end. A plan with no delay sends at once
 what the one before it held back, as a payment does. A plan given with an
 end is extended by a payment like any other; one given with no end has
 nothing on offer in `/tariff`.
+
+`/forget` ([bot.md](bot.md#personal-data-and-a-request-to-erase-it)), which
+erases a person on their request, keeps their payments for the accounts —
+plan, term, sum, invoice number, status and dates, under their id — and takes
+out the link to the provider's page, which can show the payer's wallet. An
+open invoice of theirs is closed `expired`: one paid after all is read again
+for two days like any expired one, finds no payer to extend — or, for a
+banned person, whose bare row stays, a payer refused as banned
+([above](#a-banned-payer)) — and reaches the admins by its number as money
+that bought nothing. A Team group whose feed
+runs stops the erasure until its plan is ended with `/plan <chat id> free`;
+one that no longer runs, or was never added, goes with its owner.
 
 ## Not done yet
 

@@ -42,7 +42,8 @@ one file to copy off the box.
                   the journal names each by, and every version kept so far
   stats.jsonl     the daily counters, the funnel stage by stage
   manifest.json   per chat and per source: read, verdicts, errors; the commit,
-                  the settings (no secret's value) and the prompt versions
+                  the settings (a secret, a URL or a command by name only) and
+                  the prompt versions
 
 `prod` is read out of the production database, which is opened read-only:
 
@@ -145,8 +146,14 @@ LOST_SKIPS = frozenset({"too_old"})
 VERDICTS = ("order", "queued", "rejected", "skipped", "dup", "lost", "missed", "unread", "none")
 # Settings by these names are secrets, or say who somebody is: named in the
 # manifest as set or not, never with the value.
-SECRET = re.compile(r"KEY|PASS|SESSION|TOKEN|HASH|SECRET|^MAIL_USER$|^MAIL_SELF$|^ADMIN_IDS$"
-                    r"|^TG_API_ID$|^REDDIT_USER_AGENT$")
+SECRET = re.compile(r"KEY|PASS|SESSION|TOKEN|HASH|SECRET|URL$|COMMAND$|^MAIL_USER$|^MAIL_SELF$"
+                    r"|^ADMIN_IDS$|^TG_API_ID$|^REDDIT_USER_AGENT$")
+# And whatever its name, a setting whose value is a URL or a shell command: an
+# address can be its own key (HEARTBEAT_URL: whoever has it keeps the check
+# green), and a command can hold one inline (BACKUP_COMMAND's
+# `AWS_SECRET_ACCESS_KEY=… aws s3 cp`). Both went into the manifest in clear,
+# so the next such setting is held back before anyone adds its name above.
+SECRET_VALUE = re.compile(r"://|[$`|;&<>\"']")
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -470,6 +477,7 @@ def _mail(known: Known, db: sqlite3.Connection, args) -> tuple[dict, list[dict]]
     that is no forum's and no LinkedIn's is counted and nothing more. A
     connection that drops part-way keeps what was read up to it."""
     import imaplib
+    import ssl
 
     from src.tgparser.sources.mail import adapter as mail
     from src.tgparser.sources.mail import linkedin
@@ -487,7 +495,10 @@ def _mail(known: Known, db: sqlite3.Connection, args) -> tuple[dict, list[dict]]
     letters: Counter = Counter()
     rows: list[dict] = []
     report: dict = {"cursor": cursor}
-    conn = imaplib.IMAP4_SSL(mail.HOST, mail.PORT, timeout=mail.TIMEOUT)
+    # A context of our own, as the adapter's: imaplib's default checks no
+    # certificate, and LOGIN hands the app password to whoever answers.
+    conn = imaplib.IMAP4_SSL(mail.HOST, mail.PORT, ssl_context=ssl.create_default_context(),
+                             timeout=mail.TIMEOUT)
     try:
         conn.login(mail.USER, mail.PASSWORD)
         typ, _ = conn.select(mail.FOLDER, readonly=True)
@@ -702,8 +713,9 @@ def _config() -> tuple[dict, list[str]]:
         if example.exists() else set()
     names |= {k for k in os.environ if k.startswith("MODEL_")}
     present = sorted(k for k in names if k in os.environ)
-    return ({k: os.environ[k] for k in present if not SECRET.search(k)},
-            [k for k in present if SECRET.search(k) and os.environ[k]])
+    secret = {k for k in present if SECRET.search(k) or SECRET_VALUE.search(os.environ[k])}
+    return ({k: os.environ[k] for k in present if k not in secret},
+            [k for k in present if k in secret and os.environ[k]])
 
 
 def _commit() -> str | None:

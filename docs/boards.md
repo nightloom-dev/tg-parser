@@ -75,8 +75,10 @@ newer one came down and it moved up into the answer — and `listed_late` when
 it is dated before a clean read that did not show it: the board listed it late
 under the date it went up elsewhere. Otherwise it is `too_old`: it went up
 while the board could not be read and was too old once it could, a loss,
-counted (`lost`) and alerted with its link. A failed alert — Telegram down — is
-taken back and sent with the next read. Remotive shows a listing a day
+counted (`lost`) and alerted with its link. An alert that reaches no admin —
+Telegram down — is kept and sent with a later read of any board, less often
+the longer no admin can be reached ([bot.md](bot.md)), in memory:
+a restart forgets it, and the log has it whole. Remotive shows a listing a day
 after it went up, dated then (`Board.lag`), so `BOARDS_MAX_AGE` has to cover a
 day and six hours, which the bot checks at start.
 
@@ -129,14 +131,16 @@ feed gone, the key refused — is not retried at once and is alerted at once,
 with what to check; a board read with a key is not followed through a
 redirect, since web3.career answers a key it refuses with one to the page that
 sells keys, and that redirect is a refusal too. Either alert is written down
-and repeated only after the board has read cleanly in between. A bug in
+and repeated only after the board has read cleanly in between; one that
+reached no admin is taken back and said again with the next failed read. A bug in
 reading a board — a shape the reader never met — is that board's failed read,
 and an answer not one entry of which reads as a listing is one too (`parse`):
 the board changed its format. Entries that read as no listing among others
 are counted (`unreadable`). A board that shows nothing new for longer than
 its `quiet` — two days for Hashtag Web3 and web3.career, three for
 CryptoJobsList, a week for Remote OK, two weeks for Remotive — is alerted once
-per quiet spell, written down so a deploy does not repeat it: a feed nobody
+per quiet spell, written down so a deploy does not repeat it — taken back
+when it reached no admin, and said with the next read: a feed nobody
 updates answers 200 with the same listings, which is how remote3.co's had
 stood since August when it was looked at. Every failed attempt is counted in
 `/stats boards`.
@@ -145,7 +149,7 @@ To see what the boards would hand over before switching them on — or after,
 to check a board still reads — read them, read-only, and replay the posts
 through the pipeline. Neither needs the database; the replay needs the provider
 key from `.env`, and is safe with it sourced: `replay.py` always writes into
-`replay.db` (or `REPLAY_DB`) with `DRY_RUN` on. A probe is a read like any
+`replay-scratch.db` (or `REPLAY_DB`) with `DRY_RUN` on. A probe is a read like any
 other, and Remotive's four a day include it: `-b` reads one board.
 
 ```bash

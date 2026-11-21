@@ -4,11 +4,13 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+import re
+from datetime import date, timedelta
 
 from src.tgparser.core import llm, store
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.reddit import adapter as reddit
-from tests.helpers import ORDER, OTHER, Msg, args, plain_all
+from tests.helpers import ORDER, OTHER, Msg, args, patched, plain_all
 
 
 def test_a_day_that_only_drained_the_queue_still_shows_the_models():
@@ -18,25 +20,33 @@ def test_a_day_that_only_drained_the_queue_still_shows_the_models():
 
 
 def test_stats_accumulate_per_source():
+    # Counted on a day of its own rather than the clock's: the checks before
+    # this one count into today, and a run that crossed midnight in RECAP_TZ
+    # on its way here made their today this check's yesterday, which then had
+    # rows — a red deploy gate for half a minute a day.
+    def pinned(offset: int = 0) -> str:
+        return (date(2001, 6, 15) + timedelta(days=offset)).isoformat()
+
     one, two = "telegram:-1001", "reddit:forhire"
-    store.bump(one, "cheap", 20)
-    store.bump(one, "cheap")
-    store.bump(one, "smart", 3)
-    store.bump(two, "cheap", 5)
-    # Process bookkeeping, must never show up as a feed.
-    store.bump(store.GLOBAL, "recap")
+    with patched(store, "day", pinned):
+        store.bump(one, "cheap", 20)
+        store.bump(one, "cheap")
+        store.bump(one, "smart", 3)
+        store.bump(two, "cheap", 5)
+        # Process bookkeeping, must never show up as a feed.
+        store.bump(store.GLOBAL, "recap")
 
-    today = store.day()
-    data = store.stats_between(today, today)
-    assert data[one] == {"cheap": 21, "smart": 3}, "counters must add, not overwrite"
-    assert data[two]["cheap"] == 5, "a second platform counts alongside the first"
-    assert store.GLOBAL not in data, "the bookkeeping key is not feed traffic"
+        today = store.day()
+        data = store.stats_between(today, today)
+        assert data[one] == {"cheap": 21, "smart": 3}, "counters must add, not overwrite"
+        assert data[two]["cheap"] == 5, "a second platform counts alongside the first"
+        assert store.GLOBAL not in data, "the bookkeeping key is not feed traffic"
 
-    store.bump_many("passed", {one: 2, two: 1})
-    assert store.stats_between(today, today)[one]["passed"] == 2
+        store.bump_many("passed", {one: 2, two: 1})
+        assert store.stats_between(today, today)[one]["passed"] == 2
 
-    # Yesterday has no rows, so a range that excludes today must come back empty.
-    assert store.stats_between(store.day(-1), store.day(-1)) == {}
+        # Yesterday has no rows, so a range that excludes today must come back empty.
+        assert store.stats_between(store.day(-1), store.day(-1)) == {}
 
 
 def test_recap_is_claimed_once():
@@ -50,6 +60,10 @@ def test_every_reject_reason_reads_in_russian():
     reason the counters of older days still hold: `not_dev` from before there
     were three niches, `vacancy` from before vacancies were a section."""
     for reason in llm.REJECT_REASONS:
+        assert reason in bot.REJECT_LABELS, reason
+    # And the two the code counts on its own: no niche from any model, and a
+    # reason that is no word.
+    for reason in (llm.NO_NICHE, llm.UNKNOWN_REASON):
         assert reason in bot.REJECT_LABELS, reason
     counters = {"rej:not_niche": 5, "rej:no_pay": 4, "rej:closed": 3, "rej:not_dev": 2,
                 "rej:vacancy": 1, "orders": 9}
@@ -293,3 +307,27 @@ def test_recap_compares_platforms():
     only = {"telegram:-1001": {"seen": 40, "orders": 2}}
     assert "Платформа" not in bot._plain(bot.render_stats("Итоги", only, {}, [], {})[0]), \
         "one platform is the Итого line already"
+
+
+def test_the_owners_numbers_read_user_days_by_the_day():
+    """`user_days` is never pruned and its key starts with the user, so a
+    read of everyone's numbers over some days walked every row ever written
+    unless an index begins with the day: /stats for today, the recap and
+    /users slowed down every day the bot ran, on the loop that sends the
+    cards (R11-004). Each of their reads of it searches by the day, or one
+    user's (a group's) days at a time."""
+    seen = []
+    store._db.set_trace_callback(seen.append)
+    try:
+        today = store.day()
+        bot.product_numbers(store.day(-30), today, {})
+        store.top_users(today, today, 5)
+    finally:
+        store._db.set_trace_callback(None)
+    reads = [sql for sql in seen if "FROM user_days" in sql and "BETWEEN" in sql]
+    assert len(reads) >= 6, reads
+    for sql in reads:
+        plan = [row[3] for row in store._db.execute("EXPLAIN QUERY PLAN " + sql)]
+        walks = [step for step in plan if re.match(r"(SCAN|SEARCH) (user_days|d)\b", step)
+                 and not re.search(r"\((day>\?|user_id=\?)", step)]
+        assert not walks, (sql, plan)

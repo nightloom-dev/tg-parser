@@ -25,6 +25,7 @@ from tests.helpers import (
     args,
     balanced,
     drain,
+    journalled,
     paused,
     plain_all,
     post,
@@ -204,6 +205,80 @@ def test_an_answer_with_no_niche_sends_the_post_to_the_next_model():
         with chain_of(not_ours):
             data = asyncio.run(llm.parse([], "Нужен копирайтер на 10 статей"))
             assert calls == [FREE] and data["reject"] == "not_niche", (calls, data)
+
+        # A vacancy named as a reason, the way the prompt used to ask, lets
+        # the post through like any vacancy: with no niche, it is no answer
+        # either (R15-007).
+        calls.clear()
+        hire = {**order, "is_order": False, "reject": "vacancy", "title": "Дизайнер в штат"}
+
+        async def the_old_way(link, **kw):
+            calls.append(link)
+            return answered(json.dumps(hire if link == FREE
+                                       else {**hire, "niches": {"design": ["brand"]}}))
+
+        with chain_of(the_old_way):
+            data = asyncio.run(llm.parse([], "Ищем дизайнера логотипов в штат, Acme"))
+            assert calls == [FREE, PAID], calls
+            assert data["section"] == "vacancy" and data["niches"] == {"design": ["brand"]}, data
+    finally:
+        cfg.model_smart = saved
+
+
+def test_a_post_no_model_names_a_niche_for_is_turned_away_not_asked_all_week():
+    """When every try of the chain answers and none names a niche of the
+    catalog, that is the chain's verdict: the post is turned away as
+    `no_niche`, counted and journalled with what the model wrote. It used to
+    be set aside and asked again every six hours for the week the queue
+    keeps it, three calls a time, and end as nothing."""
+    calls = []
+    nameless = {"is_order": True, "section": "order", "reject": None,
+                "evidence": "тексты для сайта", "title": "Тексты для сайта",
+                "niches": {"copywriting": []}}
+
+    async def create(link, **kw):
+        calls.append(link)
+        return answered(json.dumps(nameless, ensure_ascii=False))
+
+    saved = cfg.model_smart
+    cfg.model_smart = CHAIN
+    try:
+        with chain_of(create):
+            data = asyncio.run(llm.parse([], "Нужны тексты для сайта студии, 10 000 ₽"))
+        assert calls == [FREE, PAID, PAID], calls
+        assert pipeline.stage_2_outcome(data) == ("rejected", llm.NO_NICHE), data
+        assert data["niches"] == {} and data["tier"] == "b", data
+
+        # A try that was no answer at all, and it is no verdict: set aside and
+        # asked again, as before.
+        calls.clear()
+
+        async def then_refused(link, **kw):
+            calls.append(link)
+            if len(calls) == 1:
+                return answered(json.dumps(nameless))
+            raise api_error(400, "bad request")
+
+        with chain_of(then_refused):
+            try:
+                asyncio.run(llm.parse([], "Нужны тексты для сайта студии, 10 000 ₽"))
+            except (json.JSONDecodeError, openai.APIError):
+                pass
+            else:
+                raise AssertionError("a refusal among the tries is no verdict")
+
+        # Through the pipeline: one try, a verdict, off the queue.
+        calls.clear()
+        source = "chain:nameless"
+        with chain_of(create):
+            asyncio.run(pipeline._handle(post(source, "1", "Нужны тексты для сайта, 10 000 ₽",
+                                              "https://t.me/c/78/1")))
+        assert len(calls) == 3, calls
+        row = journalled(source, "1")
+        assert (row["outcome"], row["reason"]) == ("rejected", llm.NO_NICHE), row
+        assert row["stage2"]["raw"]["niches"] == {"copywriting": []}, row["stage2"]
+        today = store.day()
+        assert store.stats_between(today, today)[source].get(f"rej:{llm.NO_NICHE}") == 1
     finally:
         cfg.model_smart = saved
 

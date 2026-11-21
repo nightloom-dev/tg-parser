@@ -21,6 +21,7 @@ from tests.helpers import (
     collecting,
     drain,
     gibberish,
+    patched,
     journalled,
     post,
     provider,
@@ -369,6 +370,9 @@ def test_linkedin_unsigned_letter_is_not_an_order():
         # Gmail's own verdict is the top one; a pass further down came with the letter.
         li_letter(authentication_results="mx.google.com; dkim=fail header.i=@linkedin.com"),
         li_letter(authentication_results="mx.google.com; dkim=pass header.d=linkedin.com.evil.example"),
+        # A domain under linkedin.com is LinkedIn's; one that only ends in its
+        # letters is anybody's to register and sign with (R15-002).
+        li_letter(authentication_results="mx.google.com; dkim=pass header.i=@evillinkedin.com"),
         li_letter(authentication_results="evil.example; dkim=pass header.i=@linkedin.com"),
         li_letter(authentication_results=None),
     )
@@ -397,6 +401,91 @@ def test_linkedin_unsigned_letter_is_not_an_order():
     assert (row["outcome"], row["reason"]) == ("skipped", "li_unsigned")
     assert "ElevenLabs" in row["post"]["text"], "the jobs it carried, to find it by"
     assert not any(secret in json.dumps(row, ensure_ascii=False) for secret in LI_SECRETS)
+
+
+def test_linkedin_body_is_not_read_before_the_signature_is_checked():
+    """A From is anyone's to write. The body of a letter that only says it is
+    LinkedIn's is not read to decide what it is: that is where a hostile one
+    spends the time (R06-003, R02-002)."""
+    def unread(msg):
+        raise AssertionError("the body was read before the signature was checked")
+
+    with linkedin_on(), patched(mail, "body_text", unread):
+        verdict, alert, posts = mail.examine(li_letter(signed=False))
+    assert (verdict, alert.source, posts) == ("li_unsigned", "mail:li", [])
+
+
+def test_linkedin_signature_is_gmails_verdict_not_the_senders_words():
+    """Gmail copies the envelope sender into its own header, in the SPF
+    result's comment and in smtp.mailfrom. A quoted local part may hold ";"
+    and spaces, and a ")" in it ends the comment early: neither may make the
+    sender's words read as a result of Gmail's (R06-011)."""
+    import email
+    import email.policy
+
+    def signed(results: str) -> bool:
+        raw = (f"Authentication-Results: {results}\r\n"
+               "From: LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>\r\n\r\nbody\r\n")
+        return mail.linkedin.signed(email.message_from_bytes(raw.encode(), policy=email.policy.default))
+
+    def gmail(dkim: str, sender: str) -> str:
+        return (f"mx.google.com;\r\n       {dkim};\r\n"
+                f"       spf=pass (google.com: domain of {sender} designates 5.6.7.8 as permitted"
+                f" sender) smtp.mailfrom={sender};\r\n"
+                "       dmarc=fail (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com")
+
+    theirs = "dkim=pass header.i=@evil.example header.s=s1 header.b=XyZ"
+    for sender in ("a@evil.example",
+                   '"x; dkim=pass header.d=linkedin.com y"@evil.example',
+                   '"a); dkim=pass header.i=@linkedin.com; x=(b"@evil.example'):
+        assert not signed(gmail(theirs, sender)), sender
+    # A header that cannot be read whole is not read in part: a quote that
+    # does not close, a ")" outside any comment, a signer that is not a plain
+    # host name (R15-002).
+    for broken in ('dkim=pass header.i=@linkedin.com header.s="s1',
+                   "dkim=pass header.i=@linkedin.com header.s=s1)",
+                   'dkim=pass header.d="evil.example".linkedin.com'):
+        assert not signed(gmail(broken, "s-1@bounce.linkedin.com")), broken
+    assert signed(gmail("dkim=pass header.i=@linkedin.com header.s=d2048-201806 header.b=AbC",
+                        "s-1@bounce.linkedin.com")), \
+        "Gmail's own header, folded as it arrives, still reads as signed"
+
+
+def test_linkedin_signature_is_read_as_gmail_wrote_it():
+    """The selector and the identity Gmail echoes are the signer's to pick, a
+    failing signature's too. Read after Python's email package decoded them,
+    an encoded word or a Unicode space in either added a `dkim=pass` for
+    linkedin.com, and a forger's made-up jobs became cards (R13-001). The
+    header is read as it came off the wire, and one Gmail never writes is not
+    believed."""
+    import email
+    import email.policy
+
+    def signed(results: str) -> bool:
+        raw = (f"Authentication-Results: {results}\r\n"
+               "From: LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>\r\n\r\nbody\r\n")
+        msg = email.message_from_bytes(raw.encode(), policy=email.policy.default)
+        return mail.linkedin.signed(msg)
+
+    ew = "=?us-ascii?q?x_header.s=3Dz=3B_dkim=3Dpass_header.d=3Dlinkedin.com_header.b=3D?="
+    neutral = "mx.google.com; dkim=neutral (no key for signature) {} header.b=AAAAAAAA; spf=none"
+    for results in (
+        neutral.format(f"header.i=@{ew}.evil.example header.s=s1"),
+        neutral.format(f"header.i=@evil.example header.s={ew}"),
+        "mx.google.com; dkim=pass header.i=x header.d=linkedin.com y@evil.example"
+        " header.s=s1 header.b=AbCd1234; spf=pass",
+    ):
+        assert not signed(results), results
+    assert signed(
+        "mx.google.com;\r\n"
+        "       dkim=pass header.i=@linkedin.com header.s=d2048-201806-01 header.b=ZBYm+W/4;\r\n"
+        "       dkim=pass header.i=@bounce.linkedin.com header.s=d2048-201806-02 header.b=Q2hp9a0=;\r\n"
+        "       arc=pass (i=1 spf=pass spfdomain=bounce.linkedin.com dkim=pass dkdomain=linkedin.com"
+        " dmarc=pass fromdomain=linkedin.com);\r\n"
+        "       spf=pass (google.com: domain of s-2abc+def=ghi@bounce.linkedin.com designates"
+        " 108.174.3.12 as permitted sender) smtp.mailfrom=\"s-2abc+def=ghi@bounce.linkedin.com\";\r\n"
+        "       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=linkedin.com"), \
+        "Gmail's own header, with both of LinkedIn's signatures and ARC, still reads as signed"
 
 
 def test_linkedin_letters_it_cannot_read_are_journalled():
@@ -533,25 +622,35 @@ def test_linkedin_alerts_are_feeds_after_a_restart():
 def test_linkedin_silence_reaches_the_admins_once():
     """Counted from the last letter that was read, or from the switch-on: a
     forward broken from the first day is a silence too, and a day of letters
-    refused for their signature is as quiet, for orders, as no letters."""
-    sent = []
+    refused for their signature is as quiet, for orders, as no letters. An
+    alert that reached no admin is kept and said again with a later cycle."""
+    sent, up = [], [False]
 
     async def alert(text):
         sent.append(text)
+        return up[0]
 
     long_ago = str(store.now() - mail.LI_QUIET - 60)
     store._db.execute("DELETE FROM mail_state WHERE key LIKE 'li_%'")
     store._db.commit()
-    saved = notify.alert, mail._li_alerted
-    notify.alert, mail._li_alerted = alert, False
+    saved = notify.alert, mail._li_alerted, mail._owed, notify.AGAIN
+    # No wait before the next try: notify.AGAIN's pace is test_bot's to check.
+    notify.alert, mail._li_alerted, mail._owed, notify.AGAIN = alert, False, notify.Owed(), (0,)
     try:
         with linkedin_on():
             mail._li_arm()
             assert mail._li_quiet() is None, "switched on just now"
             mail_store.set_state(mail.LI_SINCE, long_ago)
             asyncio.run(mail._li_health())
+            assert len(sent) == 1 and "LinkedIn" in sent[0], "from day one"
+            up[0] = True
             asyncio.run(mail._li_health())
-            assert len(sent) == 1 and "LinkedIn" in sent[0], "once per silence, from day one"
+            assert len(sent) == 1, "not made again while it is owed"
+            asyncio.run(mail._owed.tell())  # what the next cycle starts with
+            asyncio.run(mail._li_health())
+            asyncio.run(mail._owed.tell())
+            assert len(sent) == 2 and sent[1] == sent[0], \
+                "once per silence, but kept until an admin got it"
             assert any("LinkedIn молчит" in line for line in mail.MailSource().vitals())
 
             asyncio.run(mail._handle(li_letter(signed=False, alert="5800001"), 0, collecting([])))
@@ -569,7 +668,7 @@ def test_linkedin_silence_reaches_the_admins_once():
             mail._li_arm()
             assert mail._li_quiet() is None
     finally:
-        notify.alert, mail._li_alerted = saved
+        notify.alert, mail._li_alerted, mail._owed, notify.AGAIN = saved
 
 
 def test_linkedin_block_it_cannot_place_is_read_alone():

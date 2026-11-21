@@ -131,8 +131,6 @@ RECHECK_BATCHES = 4
 # nothing: the author deleted it, or Reddit's own staff took it down.
 FINAL = frozenset({"deleted", "author", "anti_evil_ops", "community_ops",
                    "content_takedown", "copyright_takedown", "legal"})
-# Seconds an alert may take to go out before the round stops waiting for it.
-ALERT_TIMEOUT = 60.0
 # How long a subreddit has to be on the list with nothing read from it since
 # the start before the log names it as maybe private or banned: the archive
 # answers a subreddit that went quiet and one that went away the same way.
@@ -302,6 +300,13 @@ class RedditSource:
         # were told are past REDDIT_MAX_AGE, until each is read again.
         self._stale: set[str] = set()
         self._overdue: set[str] = set()
+        # The alerts that reached no admin yet, tried again with each round
+        # until one did (notify.Owed); and the `reddit_lost` rows whose
+        # alert is among them. A row leaves the store only once everything
+        # owed got through: a restart forgets the keeper, never the store,
+        # and builds the alert of what is left again.
+        self._owed = notify.Owed()
+        self._handed: set[int] = set()
         # When a round last read every subreddit SWEEP_DEPTH back; never at
         # the start, so the first round after one does.
         self._swept = 0.0
@@ -871,8 +876,8 @@ class RedditSource:
         if not behind:
             if self._stale:
                 self._stale, self._overdue = set(), set()
-                await self._tell("✅ <b>Reddit снова дочитан</b> до этой минуты."
-                                 " Если что-то потеряно, об этом было отдельное сообщение.")
+                await self._owed.tell("✅ <b>Reddit снова дочитан</b> до этой минуты."
+                                      " Если что-то потеряно, об этом было отдельное сообщение.")
             return
         new = sorted(set(behind) - self._stale)
         overdue = sorted(sub for sub, at in behind.items()
@@ -890,7 +895,7 @@ class RedditSource:
                 why = (f" Архив Arctic Shift сам отстаёт: его последний пост написан"
                        f" {registry.span(lag)} назад.")
             more = len(behind) - len(new)
-            await self._tell(
+            await self._owed.tell(
                 "⚠️ <b>Reddit не дочитывается</b>\n"
                 f"Сабреддитов, прочитанных только до {_when(oldest)}"
                 f" ({registry.span(now - oldest)} назад): {len(new)} из {len(subs)} -"
@@ -904,7 +909,7 @@ class RedditSource:
             since = min(behind[sub] for sub in overdue)
             log.error("%d subreddits unread for longer than REDDIT_MAX_AGE, posts are being"
                       " lost: %s", len(overdue), ", ".join(overdue))
-            await self._tell(
+            await self._owed.tell(
                 "🚨 <b>Reddit: посты теряются</b>\n"
                 f"Не читаются дольше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}):"
                 f" {_names(overdue)}. Посты, написанные там с {_when(since)}, уже не прочитать"
@@ -915,29 +920,26 @@ class RedditSource:
     async def _alert_lost(self) -> None:
         """What rounds could not read any more, with the times, so it can be read
         by hand. Every time: a loss is never one too many to hear about. Kept in
-        the store until told, so what a round that crashed lost is told by the
-        next one."""
-        rows = reddit_store.losses()
-        if not rows:
-            return
-        lines = [f"r/{row['name']}: с {_when(row['since'])} по {_when(row['until'])}"
-                 for row in rows[:10]]
-        if len(rows) > 10:
-            lines.append(f"…и ещё {len(rows) - 10}")
-        await self._tell(
-            "🚨 <b>Reddit: часть постов потеряна</b>\n"
-            f"Эти сабреддиты не читались дольше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}),"
-            " и посты, написанные тогда, уже не читаются как новые:\n" + "\n".join(lines)
-        )
-        reddit_store.told([row["rowid"] for row in rows])
-
-    async def _tell(self, text: str) -> None:
-        try:
-            await asyncio.wait_for(notify.alert(text), ALERT_TIMEOUT)
-        except Exception:
-            # Not sent, or not in time: the text goes to the log whole, so what
-            # it said — the times of lost posts — is not lost with it.
-            log.exception("could not alert: %s", text)
+        the store until an admin got it, so what a round that crashed lost, or
+        one whose alert reached nobody — Telegram down — is told by a later
+        round, after a restart too. Every round brings what is owed along."""
+        rows = [row for row in reddit_store.losses() if row["rowid"] not in self._handed]
+        if rows:
+            lines = [f"r/{row['name']}: с {_when(row['since'])} по {_when(row['until'])}"
+                     for row in rows[:10]]
+            if len(rows) > 10:
+                lines.append(f"…и ещё {len(rows) - 10}")
+            self._handed.update(row["rowid"] for row in rows)
+            told = await self._owed.tell(
+                "🚨 <b>Reddit: часть постов потеряна</b>\n"
+                f"Эти сабреддиты не читались дольше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}),"
+                " и посты, написанные тогда, уже не читаются как новые:\n" + "\n".join(lines)
+            )
+        else:
+            told = await self._owed.tell()
+        if told and self._handed:
+            reddit_store.told(sorted(self._handed))
+            self._handed.clear()
 
     def _check_missing(self, subs: dict[str, int], now: float) -> None:
         """Name, once and a day after the start, every subreddit that has been on

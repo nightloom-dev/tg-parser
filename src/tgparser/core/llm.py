@@ -18,6 +18,7 @@ the one provider there used to be.
 import asyncio
 import contextlib
 import contextvars
+import copy
 import email.utils
 import hashlib
 import html
@@ -39,8 +40,9 @@ log = logging.getLogger(__name__)
 _clients: dict[str, AsyncOpenAI] = {}
 
 # The last answer a _json_call got in this task: {"model": who served it,
-# "data": the object, as the caller goes on to shape it, "prompt": the version
-# of the system prompt it answered}. The journal reads it after classify and
+# "data": the object, as the caller goes on to shape it, "raw": a copy of it as
+# the model wrote it, "prompt": the version of the system prompt it answered}.
+# The journal reads it after classify and
 # parse, which return only what the pipeline acts on. Per
 # task, so two posts at stage 2 at once never read each other's; set to None
 # by whoever reads it before the call, so a call that got no answer leaves
@@ -263,6 +265,25 @@ REJECT_REASONS = ("not_niche", "ad", "self_promo", "digest", "no_task", "closed"
 # `not_dev` was `not_niche` while development was the only niche, and
 # `vacancy` was a reason before it was a section.
 _OLD_REASONS = {"not_dev": "not_niche"}
+# The one name every reason the code does not know is counted under: a word
+# that is none of these and starts with none of them, true, a number, an
+# object. The model's words are in the journal.
+UNKNOWN_REASON = "unknown"
+# A section in the language of the post, which is the one the title is in.
+_SECTION_WORDS = {"вакансия": "vacancy", "заказ": "order"}
+_NOT_A_WORD = re.compile(r"[\W_]+")
+# The ways a model writes "nothing here" in place of null, spelled as _word
+# spells them. A reason written so is none: read as a reason, a clean order
+# answered "reject": "N/A" was turned away.
+_NOTHING = {"null", "none", "nil", "n_a", "na", "no", "нет", "0", "false",
+            "none_of_the_above", "no_reason", "not_applicable"}
+# A dash, or nothing but spaces, in place of a value.
+_DASH = re.compile(r"[\s\-\u2010-\u2015\u2212]*")
+# is_order as a model may write it besides a boolean: the old check took 1 and
+# 0 as well (1 == True in Python), and a model that writes them writes every
+# answer that way.
+_FLAGS = {"true": True, "yes": True, "1": True, "да": True,
+          "false": False, "no": False, "0": False, "нет": False}
 
 _WORD = re.compile(r"\w+")
 
@@ -297,7 +318,7 @@ def tier(data: dict, haystack: str, title_only: bool = False) -> str:
     rules a bare role out as a quote, so it could never be anything but b,
     which reaches nobody.
     """
-    if data.get("reject") in REJECT_REASONS:
+    if data.get("reject"):
         return "b"
     if data.get("section") == "vacancy":
         return "v"
@@ -411,7 +432,7 @@ def _chain_note(spec: str | None) -> str:
         return ""
     # A model a line: eight whole links in one ran across the whole screen.
     return "Не отвечает ни одна модель, по очереди:\n" + "".join(
-        "• " + html.escape(f"{one} — {_gate(one).error}" if _gate(one).error else str(one)) + "\n"
+        "• " + html.escape(f"{one} - {_gate(one).error}" if _gate(one).error else str(one)) + "\n"
         for one in chain
     ) + "\n"
 
@@ -478,11 +499,11 @@ async def _billed(spec: str, chain: tuple[config.Link, ...], one: config.Link) -
     free = dict.fromkeys(other for each in chains for other in each[:-1])
     reserves = dict.fromkeys(str(each[-1]) for each in chains)
     models = "".join(
-        "• " + html.escape(f"{other} — {_gate(other).error or 'на паузе'}") + "\n" for other in free
+        "• " + html.escape(f"{other} - {_gate(other).error or 'на паузе'}") + "\n" for other in free
     ) + "→ резерв: " + html.escape(", ".join(reserves))
     await notify.alert(
         f"🟡 <b>Бесплатные модели не отвечают {int((now - min(_on_reserve.values())) // 60)}"
-        " мин</b> — работаю на резерве, это платно.\n\n"
+        " мин</b> - работаю на резерве, это платно.\n\n"
         + models
         + f"\n\nОтветов резерва за это время: {_reserve['answers']}. "
         "Скажу, когда бесплатные вернутся."
@@ -1107,7 +1128,11 @@ async def _json_call(
         gate.answered += 1
         gate.refusals = 0
         _answered[spec] = _answered.get(spec, 0) + 1
-        last_answer.set({"model": served_by, "data": data, "prompt": _remember(system)})
+        # A copy, because parse rewrites the object in place: a reason spelled
+        # "Self-Promo" is stored as self_promo, and "what did the model say"
+        # is the journal's question to answer.
+        last_answer.set({"model": served_by, "data": data, "raw": copy.deepcopy(data),
+                         "prompt": _remember(system)})
         await _health(None, gate, spec)
         await _billed(spec, chain, one)
         return data
@@ -1159,11 +1184,70 @@ async def classify(texts: list[str]) -> list[bool]:
     return [i in hits for i in range(len(texts))]
 
 
+def _word(value: object) -> str | None:
+    """One of a key's few values as a model may write it, spelled the way the
+    code spells its own: "Self-Promo", " self promo " and ["self_promo"] are
+    all `self_promo`, and a list is its first value. None for no value at all:
+    null, false, 0, an empty string or list, a dash, or "nothing" written as a
+    word ("none", "N/A", "no", «нет»: _NOTHING). "" for a value that is no
+    word: true, any other number, an object, punctuation."""
+    if isinstance(value, list | tuple):
+        words = [word for word in map(_word, value) if word is not None]
+        return words[0] if words else None
+    if value is None or value is False:
+        return None
+    if not isinstance(value, str):
+        return None if value == 0 else ""
+    if _DASH.fullmatch(value):
+        return None
+    word = _NOT_A_WORD.sub("_", value.lower()).strip("_")
+    return None if word in _NOTHING else word
+
+
+def _flag(value: object) -> bool | None:
+    """is_order as a boolean: true and false, 1 and 0, and the words for them
+    in any case (_FLAGS); None when it is neither, which is no verdict. The
+    old check took 1 and 0, and a model that writes them had every post set
+    aside and itself set aside as down when they were not."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        return _FLAGS.get(value.strip().lower())
+    return None
+
+
 def _reason(data: dict) -> str | None:
-    """Stage 2's reject reason as this code names it: an old name read as its
-    new one, anything that is not a string as none."""
-    reject = data.get("reject")
-    return _OLD_REASONS.get(reject, reject) if isinstance(reject, str) else None
+    """Stage 2's reject reason as this code names it, None for none: an old
+    name read as its new one, and a reason with a sentence after it as the
+    reason it starts with ("self_promo because …" is `self_promo`).
+
+    A reason the code does not know is still a reason, counted `unknown`: a
+    model that writes "spam", "advertisement" or true has turned the post
+    away. It used to be read as no reason at all, and a self-promotion that
+    quotes its own work went out as a clean order to everybody in its niche.
+    It is not counted under the model's own words, which would make a counter
+    of every wording a model explains itself in; those stay in the journal
+    (`stage2.raw`).
+    """
+    word = _word(data.get("reject"))
+    if word is None:
+        return None
+    if word == "vacancy":
+        return word
+    for known in (*REJECT_REASONS, *_OLD_REASONS):
+        if word == known or word.startswith(f"{known}_"):
+            return _OLD_REASONS.get(known, known)
+    return UNKNOWN_REASON
+
+
+def _section(value: object) -> str:
+    """Stage 2's section, spelled anyhow; an order when it is neither, as the
+    prompt says to answer when unsure."""
+    word = _word(value) or ""
+    word = _SECTION_WORDS.get(word, word)
+    return word if word in facts.SECTIONS else "order"
 
 
 def _lets_through(data: dict) -> bool:
@@ -1173,7 +1257,7 @@ def _lets_through(data: dict) -> bool:
     reject = _reason(data)
     if reject == "vacancy":
         return True
-    return data.get("is_order") in (True, "true") and reject not in REJECT_REASONS
+    return _flag(data.get("is_order")) is True and reject is None
 
 
 def _verdict(data: dict) -> str | None:
@@ -1184,16 +1268,29 @@ def _verdict(data: dict) -> str | None:
     The niche is what every user is matched on, so a post let through without
     one would be stored and sent to nobody. An answer that names none, or only
     keys the catalog does not have, is no answer: the next model of the chain
-    is asked, as for one with no JSON, and if none of them names one the post
-    is set aside and tried again like any post with no verdict, and counted
-    `unparsed` when it keeps failing (pipeline._setback). Work outside the
-    niches has a reason of its own, `not_niche`; a model that means it says it.
+    is asked, as for one with no JSON. When every try is such an answer, parse
+    takes the last as the chain's verdict and turns the post away as
+    `NO_NICHE`. Work outside the niches has a reason of its own, `not_niche`;
+    a model that means it says it.
     """
-    if data.get("is_order") not in (True, False, "true", "false"):
+    if _flag(data.get("is_order")) is None:
         return "no is_order"
     if _lets_through(data) and not niches.clean(data.get("niches")):
-        return "no niche of the catalog"
+        return _NAMELESS
     return None
+
+
+# What _verdict finds wrong with an answer that lets a post through with no
+# niche of the catalog.
+_NAMELESS = "no niche of the catalog"
+# The reason a post is turned away for when every try of stage 2 answered and
+# none named a niche of the catalog. The code's, never the model's: the prompt
+# does not name it, so it is not among REJECT_REASONS. Asked again later, the
+# post used to cost three calls every six hours for the week the queue keeps
+# it, at temperature 0 to the same answer, and end as nothing; counted, it
+# shows in /stats when a model stops naming niches, and the journal keeps
+# what it wrote.
+NO_NICHE = "no_niche"
 
 
 def shown(context: Sequence[str]) -> Sequence[str]:
@@ -1215,25 +1312,39 @@ async def parse(context: Sequence[str], candidate: str, about: str = "",
     ctx = "\n---\n".join(shown(context)) or "(none)"
     message = f"PRECEDING MESSAGES:\n{ctx}\n\n=====\n\nCANDIDATE:\n{candidate[:4000]}"
     user = f"POSTED IN: {about}\n\n{message}" if about else message
-    data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=_verdict)
-    reject = _reason(data)
+    nameless = 0
+
+    def check(answer: dict) -> str | None:
+        # The last try, when every one before it was answered with no niche
+        # too, is taken: the whole chain has said it, and asking it again
+        # later gets the same answer.
+        nonlocal nameless
+        wrong = _verdict(answer)
+        if wrong == _NAMELESS:
+            nameless += 1
+            if nameless == _JSON_ATTEMPTS:
+                return None
+        return wrong
+
+    data = await _json_call(cfg.model_smart, PARSE_PROMPT, user, check=check)
+    reject = NO_NICHE if nameless == _JSON_ATTEMPTS else _reason(data)
     # A vacancy named as a reason, the way the prompt used to ask, is still a
-    # vacancy: read as an unknown reason it would become an order's card.
+    # vacancy: read as a reason the code does not know, it would be turned away.
     named_vacancy = reject == "vacancy"
-    if named_vacancy:
-        data["section"] = "vacancy"
     # A reason says the model took it for an offer of work, whatever is_order
     # says: the prompt keeps is_order true for anything that fails the
     # criteria. Read as None, a post turned away for a reason would not be
     # counted as one. A section alone is not that: every answer carries one.
-    if data.get("is_order") in (False, "false") and reject not in REJECT_REASONS \
-            and not named_vacancy:
+    data["is_order"] = _flag(data.get("is_order"))
+    if data["is_order"] is False and reject is None:
         return None
-    data["reject"] = reject if reject in REJECT_REASONS else None
+    # Any other reason, one the code does not know included, turns the post
+    # away (pipeline.stage_2_outcome): an answer is never let through for the
+    # spelling of its reason. The journal keeps the reason as it was written.
+    data["reject"] = None if named_vacancy else reject
     # When unsure, an order: the prompt says so, and an order's card has to
     # quote its task where a vacancy's does not.
-    if data.get("section") not in facts.SECTIONS:
-        data["section"] = "order"
+    data["section"] = "vacancy" if named_vacancy else _section(data.get("section"))
     # Lists of strings from here on, whatever came back: a stack sent as a dict
     # of areas once made the card raise on every retry, for the order's week.
     for key in ("stack", "red_flags"):

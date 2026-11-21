@@ -16,7 +16,8 @@ the posts, `scripts/llmprobe.py` tries it.
 > `seen` and `stats` tables from Telegram-shaped keys to `(source,
 > external_id)`, carrying every existing row over. Nothing is replayed into the
 > feed and yesterday's numbers survive. It runs once, automatically — but take a
-> copy of the database first, as with any migration.
+> copy of the database first, as with any migration
+> (`sudo systemctl start tgparser-backup`, see [Backups](#backups)).
 
 > **An `.env` from the team's feed** may still set `SCORE_TIERS`, `SCORE_MIN`,
 > `SCORE_TIMEOUT`, `MODEL_SCORE`, `VACANCY_CHECK`, `REPLY_TIERS`,
@@ -42,21 +43,91 @@ after it are the same command on the VPS:
 It pulls, `uv sync --frozen`s, runs the self-check, reinstalls the unit and
 `daemon-reload`s **only if the rendered unit changed**, restarts — a
 graceful stop, which lets the cards in the air land first ([the
-outbox](bot.md#users-setup-settings-and-who-gets-cards)) — and waits three seconds
-to confirm the process stayed up — a bad `.env` otherwise hides
-behind `Restart=always`. A failing self-check aborts before anything is
-restarted, so a broken commit never reaches the running bot. Set `SERVICE=` to
-deploy a second instance under another unit name, or `SKIP_PULL=1` to redeploy
-the working tree as it stands without fetching.
+outbox](bot.md#users-setup-settings-and-who-gets-cards)) — and watches the
+service for twenty seconds to confirm the process stayed up — a bad `.env`
+otherwise hides behind `Restart=always`. The unit is `active` from the fork,
+while the bot reads its settings only after some four seconds of imports and
+dies of a bad one after that, so the check waits out the import, a crash and
+the ten-second `RestartSec`, and then fails unless the service is active on
+the same process with no restart in between (`MainPID`, `NRestarts`), printing
+the journal. A crash later than that, such as a login that times out, is not
+caught. A failing self-check stops the deploy before the new commit is
+started, so a broken commit never reaches the running bot. `SERVICE=` names
+the unit (`tgparser` by default); it is no way to a second bot, whose unit would
+read this checkout's `.env` and database. `SKIP_PULL=1` redeploys the working
+tree as it stands without fetching. Once the bot is up on the new commit, the
+deploy renders, installs and enables the daily backup's timer the same way
+(`deploy/tgparser-backup.*.in`, [Backups](#backups)); `SERVICE=` names it too,
+and its copies.
+
+**One bot per database.** Two processes on one database would both send every
+card and both read every post, and two Telegram clients on one `TG_SESSION`
+can get it revoked. So the bot holds an exclusive lock on `DB_PATH` + `.lock`
+(`tgparser.db.lock`, beside the database) for as long as it runs, and a second
+start on the same database — `python -m src.tgparser` typed on the box next to
+the unit, a second unit on the same checkout — exits at once, saying so,
+before it opens anything (`__main__._only_one`). The lock goes with the
+process however it ends, so a crash or a SIGKILL leaves nothing to clean up. A
+second bot needs a checkout of its own with its own `.env`: its own
+`BOT_TOKEN`, `TG_SESSION` and `DB_PATH`. Another machine with a copy of the
+production `.env` is not caught: never run one. `scripts/replay.py dump`
+refuses the bot's `TG_SESSION` while a bot holds that lock (run it from the
+checkout), as `scripts/dump_all.py` does while the unit runs; both take a
+second session as `TG_DUMP_SESSION`.
 
 Those three paths are rendered rather than written into the repo because each
-one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
+one fails quietly when it is wrong. sed writes them into the units, so a
+checkout, `uv` or `HOME` whose path holds `|`, `&`, `\` or a line break is
+refused before the pull, as is a `SERVICE=` with anything but letters,
+digits and `_.@:-`, which names files installed under `/etc/systemd/system`. A `WorkingDirectory` pointing at a checkout
 that is not there resolves the default relative `DB_PATH` beside a database that
 does not exist, so the bot starts clean and simply never finds anything; a
 missing `EnvironmentFile`, or an `ExecStart` naming a `uv` that was installed
 somewhere else, makes systemd refuse to spawn the process at all — which under
 `Restart=always` is an invisible loop of ten-second failures rather than a
 crash anybody notices.
+
+A deploy that fails after the pull — `uv sync`, the self-check, or a bot that
+did not stay up — rolls back before it exits non-zero: the checkout goes
+back to the commit the deploy found (`git reset --keep`, so a change made by
+hand on the box is kept, or the reset refuses and says so), the venv is
+synced to it again, the unit re-rendered from it, and the bot restarted onto
+it and watched the same way. Left on the rejected commit, the next restart of any kind — a
+crash under `Restart=always`, an OOM kill, a reboot — would start it, on a
+venv `uv sync` had already replaced under the running process. After a failed
+self-check the bot is restarted only if it was running, so one stopped by hand
+stays stopped. With `SKIP_PULL=1`, or nothing new pulled, there is no earlier
+commit to go back to, and the deploy only fails. The next push to `main`
+deploys again from the commit it went back to. To go back by hand to a commit
+of your choice: `git reset --keep <sha> && SKIP_PULL=1 ./scripts/deploy.sh`.
+The self-check holds the deploy to all of this, the watch, the rollback, the
+frozen install and the unit's backoff below: it runs `deploy.sh` in a
+throwaway checkout one commit behind its remote, against stand-ins of `uv`,
+`sudo`, `systemctl` and `sleep` that touch nothing, through a good commit and
+each way of failing, and reads the units it renders (`tests/test_ops.py`).
+
+The deploy is the one step that installs packages, from the lock as committed
+(`uv sync --frozen`); the self-check and the unit run on that install as it
+is (`uv run --frozen --no-sync`). A plain `uv run` checks the lock against
+`pyproject.toml` and, when they disagree, re-resolves it from PyPI — at every
+start of the service, as root, and a start without the network then fails —
+and rewrites `uv.lock` in the checkout, which the next `git pull --ff-only`
+refuses. Run anything by hand on the box with `--frozen` for the same reason.
+CI installs with `uv sync --locked`, so a `pyproject.toml` changed without
+`uv lock` is a red run before it reaches `main`.
+
+A bot that keeps failing at start — a revoked token, no network at boot, an
+exception out of a loop — is restarted with a growing pause: 10 s after the
+first crash, then about 20, 40, 80 and 150 s, then every 5 minutes for as long
+as it lasts (`RestartSteps=5`, `RestartMaxDelaySec=300`). Every 14 s it was
+thousands of connects of the reader account and mailbox logins a day, which is
+how an account gets flood-limited or a mailbox locked; now it is under three
+hundred, and the service is never given up on, so it comes back by itself
+once the cause is gone. The pause follows the unit's `NRestarts`, which a
+start by hand — every deploy is one — sets back to nought. Those two settings
+need systemd 254 or newer (`systemctl --version`); an older one logs
+`Unknown key name` for them at `daemon-reload`, ignores them, and restarts
+every ten seconds as before.
 
 The repo is private, so `git pull` asks for credentials. The script leaves that
 to git itself: run by hand, git prompts for the username and token, hides the
@@ -134,6 +205,177 @@ user `NOPASSWD` for `systemctl`, `install` and `journalctl`. `install` as root
 writes any file, so the second is root-equivalent too — it only saves the key
 from being root's.
 
+## Watched from outside
+
+Every alert and the daily recap go out through the bot itself, so the
+failures that matter most are the ones it cannot tell: the process dead or
+crash-looping, the VPS or its network down, the event loop wedged, the token
+revoked, Telegram out of reach. With `HEARTBEAT_URL` set, the bot requests
+that address every `HEARTBEAT_EVERY` seconds (300) while it is well, the
+first right after the start, and a monitor that expects the requests alerts
+its owner when they stop (`delivery/heartbeat.py`). Unset, nothing is
+requested and nothing starts.
+
+Well means, and only means:
+
+* **the loop turns** — the request is made from the bot's event loop, so a
+  dead process, a wedged loop, a box or a network that is down send none;
+* **Telegram answers the bot** — `getMe` with its token, before each request:
+  a revoked token or a Telegram out of reach is a bot that can neither deliver
+  nor alert, and only a silence can say so;
+* **the outbox moves** — with a message due, something went out in the last
+  ten minutes (`OUTBOX_LATE`): a sender that stopped, a database that refuses
+  writes, requests that hang. Nothing to send is well, however long;
+* **no source crash-loops** — none switched on is the one the supervisor
+  alerts about (`🚨 Источник … не держится`: a run of crashes and no clean
+  cycle since), so that alert is heard of even when it cannot get out.
+
+Left out on purpose: a model provider that is down holds the queue by design
+and is alerted by the bot, and a site a source reads that is down is that
+source's to report. Counted here, the monitor would go red with every outage
+elsewhere, and soon be ignored. A source not worth the alarm is switched off
+with `/off`, which ends its part in this.
+
+Setting it up on [healthchecks.io](https://healthchecks.io) (free for one
+check like this; any monitor that alerts on missing requests will do):
+
+1. Add a check with the period `HEARTBEAT_EVERY` (5 minutes) and a grace of
+   10–15 minutes — a deploy's restart, or a slow `getMe`, fits in it.
+2. Under the project's integrations, keep e-mail (on by default) and add
+   whatever else should wake somebody; not this bot, which is what is down.
+3. Put the check's ping URL into `.env` as `HEARTBEAT_URL` and restart the bot
+   (`./scripts/deploy.sh`, or `sudo systemctl restart tgparser`). The check
+   turns green at once.
+
+When no request comes within the period and the grace, the monitor marks the
+check down and alerts by every integration; it alerts again when requests come
+back. Why the bot withheld them is one log line when it starts and one when it
+ends — `heartbeat: withheld, …` and `heartbeat: the bot is well again` — in
+`/logs` or `journalctl -u tgparser | grep heartbeat`; a monitor the bot cannot
+reach is logged the same way. The address is the check's only key: whoever has
+it can keep the check green, so it is never logged or shown, and it belongs in
+`.env` alone.
+
+## Backups
+
+**What.** The whole database, `DB_PATH` (`tgparser.db` in the checkout):
+the users, their settings and profiles, their plans and `paid_until`, the
+payments, the Team groups, the outbox, the journal, the platforms' own tables
+— everything the bot knows. Not `.env`: the bot token, `TG_SESSION`, the
+Heleket and mail keys are on the same disk, and belong in a password manager
+as well; `TG_SESSION` can only be minted again with the reader account's
+phone (`scripts/login.py`).
+
+**When.** Daily at 01:17 UTC (04:17 in Moscow), by `tgparser-backup.timer`,
+which `scripts/deploy.sh` renders from `deploy/` like the bot's unit and
+installs and enables beside it, once the bot is up on the new commit. A day the
+box was off at that hour is copied when it is up again. To take a copy now —
+before a migration, say — `sudo systemctl start tgparser-backup`;
+`systemctl list-timers tgparser-backup.timer` says when the next is due, and
+`journalctl -u tgparser-backup` what each said.
+
+**How.** `scripts/backup.py` copies the database with SQLite's backup API, on
+a read-only connection: what is committed, the `-wal` included, and nothing of
+a write in progress, while the bot runs and writes, and never a write to the
+bot's database. The copy is written beside its final name, as a new file of
+its own: anything already at that name, a link included, fails the run and is
+left as it is, and nothing is given to the checkout's owner through a link.
+It is checked with
+`PRAGMA integrity_check`, and only if that says `ok` named after the bot and
+the UTC date and time, `<SERVICE>-<…>Z.db` (`tgparser-20261121T011700Z.db`),
+synced to the disk, one file without a `-wal`, readable by its owner alone:
+the deploying user's, the owner of the checkout, as are the folders made for
+it, even while the bot and its backup run as root.
+Then this bot's copies beyond the newest `BACKUP_KEEP` (14) are removed;
+nothing else in the folder is touched, and a run that failed removes nothing.
+It fails, saying why, when the database is not where `DB_PATH` says or is
+empty, when the copy does not check out, the disk is full, or
+`BACKUP_COMMAND` fails: the unit is then `failed`, in `systemctl --failed`
+and the journal. The unit runs as the bot does — the same checkout, `.env`
+and user, which can open the database's `-wal` — under a lower CPU and disk
+priority: as root while the units have no `User=`, and the day the bot's
+unit gets one, the backup's gets the same.
+
+**Where.** `BACKUP_DIR`, by default `~/<SERVICE>-backups` of the deploying
+user (the units' `HOME`): `~/tgparser-backups`. A folder in the checkout is
+refused: whatever takes the database there — a `git clean -fdx`, a checkout
+deleted and cloned again — would take the copies with it. Fourteen copies
+take fourteen times the database (`du -sh ~/tgparser-backups`).
+
+**Two bots on one box.** A second bot, from a checkout of its own deployed
+with `SERVICE=<other>`, gets `<other>-backup.timer` and copies named
+`<other>-<…>Z.db` in `~/<other>-backups`: the unit passes `SERVICE` on to the
+script (run by hand, give it the same). Each bot names, keeps and prunes its
+own copies only, in one `BACKUP_DIR` as in two, so two timers that fire in
+the same second do not collide, and neither's restore can pick the other's
+database.
+
+**Off the box.** A disk that dies takes the copies beside it, so the step that
+takes them away is a setting: `BACKUP_COMMAND`, run after each copy through
+`sh`, with the copy's path as `$1` (and in `BACKUP_FILE`). Unset, nothing
+leaves the box. Its failure fails the run, and the copy stays here; its words
+are never repeated in what the script says, since they may carry a key, and
+what it prints goes to the journal. It runs as the bot does, with `HOME` the
+deploying user's — rclone reads its configuration from there; ssh, its keys
+from the home of the user it runs as. Of the environment, though the unit
+loads the whole `.env`, it sees only `PATH`, `HOME`, `LANG`, `SERVICE`,
+`BACKUP_FILE` and the names that begin with `BACKUP_`, `RCLONE_` or `AWS_`:
+none of the bot's keys, which an uploader's debug output or crash report
+could carry off. A key the command needs goes into `.env` under such a name
+(`RCLONE_CONFIG_<REMOTE>_…`, `AWS_ACCESS_KEY_ID`), or into the tool's own
+configuration in `HOME`. For example:
+
+```bash
+BACKUP_COMMAND='rclone copy "$1" offsite:tgparser-backups'   # an rclone remote: S3, B2, …
+BACKUP_COMMAND='scp -q "$1" backup@other-host:tgparser/'
+```
+
+To hear of a backup that stopped being made or leaving the box, end the
+command with a ping of a second monitor check whose period is a day (see
+[Watched from outside](#watched-from-outside)):
+`… && curl -fsS -m 10 --retry 3 https://hc-ping.com/<its uuid>`.
+
+**Restore.** As the deploying user, root or not: stop the bot, put the copy
+in the database's place, start it.
+
+```bash
+sudo systemctl stop tgparser                 # every write stops with it
+cd /path/to/tg-parser                        # or the folder of DB_PATH, if it is absolute
+ls ~/tgparser-backups                        # the newest copy is last
+aside=~/tgparser-replaced-$(date +%F-%H%M%S) # this restore's own folder
+mkdir "$aside" && mv tgparser.db* "$aside"/  # the database, and its -wal, -shm and .lock
+cp ~/tgparser-backups/tgparser-20261121T011700Z.db tgparser.db
+sudo systemctl start tgparser
+```
+
+The database replaced goes into a folder of this restore's own, named for
+when it was made: a second restore never writes over the first one's, which
+may be the only record of what was paid between that copy and that restore.
+
+Only `systemctl` takes `sudo`: the copies and the checkout are the deploying
+user's, and the copy put back is theirs, which a bot run as root reads and a
+bot run as that user (`User=` in the units) owns. Not `sudo cp`: as root it
+puts back a copy readable by root alone, and a bot that runs as another user
+cannot open it. A `DB_PATH` in a folder that is not the deploying user's
+takes `sudo` for the `mv`, and the copy goes in as the bot's user's:
+`sudo install -m 600 -o <the bot's user> <the copy> <DB_PATH>`.
+
+For a bot deployed with `SERVICE=<other>`, read `<other>` for `tgparser` in
+the unit, the folder and the copy's name. The `-wal` and `-shm` go with the
+database they belong to: a `-wal` left beside the copy would be played into
+it at the start, and break it. A copy that is only off the box is fetched
+back first (`rclone copy offsite:tgparser-backups/<name> ~/tgparser-backups/`).
+The start runs the migrations on the copy as on any database. What happened since the copy is
+gone: users who came, settings changed, the cards sent — and payments. An
+invoice paid since is not in `payments` and is settled by nobody: find it in
+Heleket's cabinet and give the plan with `/plan`. The invoice numbers made
+since the copy are issued again, so a payer who writes about «№57» may mean
+a №57 that `/user` now shows as somebody else's: find a lost payment in
+Heleket by its order id, `tgparser-<number>-<unix time it was opened>`, not
+by the number alone; the `payments` of the database set aside still has the
+row as it was. Posts read since may come again as cards. The self-check
+restores a copy this way and starts the store on it (`tests/test_ops.py`).
+
 ## The journal
 
 The queue forgets a post the moment it has a verdict, and `stats` keeps only
@@ -149,7 +391,7 @@ The `journal` table keeps one row per post, whatever became of it:
 | `reason` | stage 2's reject, or why a source skipped it |
 | `post` | the post: text, link, author, time, `about` — without the platform's raw payload, and without its context, which is other posts' rows |
 | `stage1` | the model that answered, the prompt's version, which batch, its size and the post's place in it; `fallback` when stage 1 could not answer and passed the batch through, `struck_out` when it kept failing on this post alone |
-| `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `section`, `reject`, the verbatim `evidence` (`dev_evidence` in older rows), the tier and the fields |
+| `stage2` | the model, the prompt's version, the preceding messages it was shown, and the answer as parsed: `is_order`, `section`, `reject`, the verbatim `evidence` (`dev_evidence` in older rows), the tier and the fields; and `raw`, the answer as the model wrote it, before the code read its reason, section and niches (none in older rows) |
 | `dup` | the order it was folded into, `hash` or `fuzzy`, and the ratio it cleared |
 | `score`, `reply` | older rows only: what an older version asked a model about a new order after stage 2. Nothing is asked after stage 2 now, and nothing is written here |
 | `card` | where the card went: how many readers — DMs and Team groups — have it or are owed it (`dms`; `topics`, the group feeds an older version posted into, is always 0 now), `held` when it was sent to nobody on purpose (`doubtful`: tier B), and `dry_run`. `order` says the order was stored; none of either and no `held` is a card nobody saw |
@@ -263,9 +505,13 @@ uv run python test_pipeline.py test_hn.py   # one module
 
 `test_pipeline.py` is only the runner: it sets the environment up (a fake bot
 token, an in-memory database, no provider keys) before anything imports the
-project, then collects every `test_*` from the `tests/test_<area>.py` modules
-and runs them sorted by name across all of them — the order they always ran
-in, since they share one database and some read what an earlier one left.
+project, and drops every other setting `.env.example` names, so a shell that
+sourced the production `.env` neither changes what the checks see nor has the
+walk open a real Heleket invoice; a check runs that preamble, and
+`scripts/screens.py`'s copy of it, with such a shell's settings set
+(`tests/test_ops.py`). Then it collects every `test_*` from the
+`tests/test_<area>.py` modules and runs them sorted by name across all of them
+— the order they always ran in, since they share one database and some read what an earlier one left.
 Shared fakes and fixtures live in `tests/helpers.py`. Two checks with the same
 name in different modules stop the run before it starts, and so does an
 `async def` check, which the runner would otherwise count as passed without
@@ -277,6 +523,14 @@ in-memory database.
 
 GitHub Actions runs it on every push and pull request (`.github/workflows/test.yml`);
 the deploy runs it again on the VPS before it restarts anything.
+
+Every other check wires the hooks it needs by hand, so the start itself has a
+check of its own (`tests/test_ops.py`): `__main__.main` as the unit runs it,
+with every platform under `sources/` loaded and validated, up to the event
+loop. Each hook the core and the bot declare as a `Callable` has to be wired,
+`/add` and `/remove` have to reach the source with their own verb, and every
+loop and one supervised reader per source have to be handed over to run. A
+hook added the same way is held to it without the check naming it.
 
 ### The screens, all of them
 
@@ -320,4 +574,5 @@ uv run python scripts/screens.py --lang en       # and as someone reading the bo
 The checks cannot tell whether a screen reads well; a person can. Read the
 file before and after a change to a text, a button or a screen. It needs no
 secrets and sends nothing: a placeholder token and its own database, forced
-whatever `.env` says.
+whatever `.env` says, and every other setting dropped the way the runner drops
+it.

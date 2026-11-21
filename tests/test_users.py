@@ -18,13 +18,15 @@ import re
 import sqlite3
 import tempfile
 import time
+from datetime import UTC, datetime
 
 from aiogram.exceptions import TelegramForbiddenError
+from aiogram.types import CallbackQuery, Message, Update
 
 from src.tgparser.core import facts, match, registry, store, users
 from src.tgparser.core import niches as catalog
 from src.tgparser.core.config import cfg
-from src.tgparser.delivery import account, texts
+from src.tgparser.delivery import account, texts, texts_en
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
     MATCHED,
@@ -186,7 +188,7 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
 
         assert "Готово, лента включена" in phone.text() and "/settings" in phone.text()
         assert "/me - твоя статистика" in phone.text(), "and where their numbers are"
-        assert "Сейчас покажу" in phone.text(), "and that the last day's cards are coming"
+        assert "Сейчас пришлю" in phone.text(), "and that the last day's cards are coming"
         assert phone.edits and set(phone.edits) == {screen} and len(phone.sent) == 1, \
             "one message, edited in place all the way"
         user = store.user(6101)
@@ -203,6 +205,35 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         said = {"", texts.NEED_SECTION, texts.NEED_NICHE, texts.market_toast(ru, True),
                 texts.market_toast(by, True), texts.market_toast(by, False)}
         assert set(phone.toasts) <= said, phone.toasts
+
+
+def test_the_trial_is_called_one_with_its_days_and_what_comes_after():
+    """Where a user first meets the trial - the greeting, then «Готово» - it
+    is called a trial, with how long it lasts and what comes after it: Free
+    and its limits, and what Plus costs. A plan that is no trial is named as
+    it is."""
+    from src.tgparser.delivery import texts_en
+
+    price = f"${users.PRICES[(users.TRIAL_PLAN, 1)]}"
+    for t, words in ((texts, ("пробный", "Free", "до 3 карточек в день", price)),
+                     (texts_en, ("trial", "Free", "up to 3 cards a day", price))):
+        greeting = t.greeting()
+        assert f" {users.TRIAL_DAYS} " in greeting, greeting
+        for word in words:
+            assert word in greeting, (word, greeting)
+    with nobody(6103):
+        store.join(6103, "Новый")
+        store.save_settings(6103, everything())
+        assert store.finish_setup(6103, users.TRIAL_PLAN, users.TRIAL_DAYS)
+        user = store.user(6103)
+        ru, en = texts.done_text(user), texts_en.done_text(user)
+        assert "Пробный" in ru and texts._day(user.paid_until) in ru and "Free" in ru \
+            and "Платить ничего не нужно" in ru and "/tariff" in ru, ru
+        assert "trial" in en and texts_en._day(user.paid_until) in en and "Free" in en \
+            and "don't need to pay" in en and "/tariff" in en, en
+        store.set_plan(6103, "pro")
+        given = store.user(6103)
+        assert texts.done_text(given).endswith(texts.plan_line(given)), "no trial, no trial line"
 
 
 def test_a_filter_opened_from_the_summary_comes_back_to_it():
@@ -431,6 +462,111 @@ def test_every_part_of_settings_changes_only_that_part():
 
 # --- pause, resume, stop, start ----------------------------------------------
 
+def test_the_copy_says_what_it_means_in_both_languages():
+    """R09's wording: «Беру» on a group's card that may be a vacancy says
+    «карточка», not «заказ»; nothing found is not «ещё»; Team's screen names
+    its button once; step 1 asks before it names profiles; and the English
+    that read translated reads as English."""
+    from src.tgparser.delivery import texts_en
+
+    for text in (texts.TAKE_ON, texts.TAKE_MINE, texts.take_held("Анна"), texts.GROUP_BOUND,
+                 texts.order_gone(7, texts.TAKE_GONE)):
+        assert "Заказ" not in text and "взять заказ" not in text and " его " not in text, text
+    assert "взять заказ" not in texts.help_html([], ["x"])
+    for text in (texts_en.TAKE_ON, texts_en.TAKE_MINE, texts_en.take_held("Anna")):
+        assert "gig" not in text, text
+    assert "takes the gig" not in texts_en.GROUP_BOUND
+    assert "take the gig" not in texts_en.help_html([], ["x"])
+    assert "Ещё" not in texts.sample_none(4) and "4 карточки скрыли" in texts.sample_none(4)
+    for t in (texts, texts_en):
+        assert t.team_screen(False).count(t.TAKE_BUTTON) == 1, t.team_screen(False)
+    assert texts.sections_body().endswith("на тарифе Pro.") and "Выбери одно" in \
+        texts.sections_body() and "профиль" not in texts.sections_body()
+    assert "Pick one" in texts_en.sections_body() and "profile" not in texts_en.sections_body()
+    for text in (texts_en.STOPPED, texts_en.ALREADY_STOPPED, texts_en.STOPPED_NEW,
+                 texts_en.ALREADY_STOPPED_NEW, texts_en.NOT_SET_UP):
+        assert "sending nothing" not in text and "send /" in text, text
+    assert texts_en.BANNED == "Your access to this bot has been blocked."
+    assert "rare news" not in texts_en.PAUSED and "Released" in texts_en.TAKE_OFF
+    assert "Only the title came through" in texts_en.TITLE_ONLY
+    plans = texts_en.plans_screen(users.User(id=1), True)
+    assert "the sum" not in plans and "stays as it is" not in plans, plans
+
+
+def test_an_empty_first_sample_advises_what_any_plan_can_do():
+    """The day before setup had nothing: the advice is what a user on one
+    profile can do - loosen the filters, pick other areas - not «add niches»,
+    which takes a second profile and so Pro."""
+    from src.tgparser.delivery import texts_en
+
+    ru, en = texts.sample_none(0), texts_en.sample_none(0)
+    assert "добавь ниши" not in ru and "смягчи фильтры" in ru and "/settings" in ru, ru
+    assert "Add niches" not in en and "loosen the filters" in en and "/settings" in en, en
+
+
+def test_the_newer_texts_draw_what_they_name_from_the_code():
+    """R16-008: /forget's preview names the trial plan from users.TRIAL_PLAN,
+    as every other text does; /help says a group's plan is priced per group,
+    as /tariff does; and a refund that failed is not told to the payer as a
+    payment the provider held or returned."""
+    from collections import defaultdict
+
+    with patched(users, "TRIAL_PLAN", "pro"):
+        preview = texts.forget_preview(None, 42, defaultdict(int, user=1, banned=1))
+    assert f"с пробным {texts.plan_name('pro')}" in preview, preview
+
+    per_group = [p for p in users.PLANS if users.allows(p).group and (p, 1) in users.PRICES]
+    assert per_group, "a group's plan with a price"
+    for t, words in ((texts, "в месяц за группу"), (texts_en, "a month per group")):
+        said = t.help_html([], ["x"])
+        assert said.count(words) == len(per_group), said
+        for p in per_group:
+            assert f"${users.PRICES[(p, 1)]} {words}" in said, (p, said)
+
+    for t, words in ((texts, "возврат не прошёл"), (texts_en, "the refund failed")):
+        failed = t.payment_trouble_notice(7, 10, "refund_fail")
+        assert words in failed and failed != t.payment_trouble_notice(7, 10, "locked"), failed
+
+
+def test_a_term_named_in_months_says_how_many_days_it_is():
+    """R14-009: a term is named in months and counted in days (users.TERMS),
+    so «1 месяц» bought on 1 March ends on 31 March. Every screen a term is
+    picked on says it before anything is paid, in both languages."""
+    group = users.User(id=-100_495_001, name="Студия", plan="team")
+    for t, month, year in ((texts, f"Месяц - {users.TERMS[1]} дней",
+                            f"12 месяцев - {users.TERMS[12]} дней"),
+                           (texts_en, f"A month is {users.TERMS[1]} days",
+                            f"12 months are {users.TERMS[12]} days")):
+        for screen in (*(t.terms_screen(p) for p, _ in users.PRICES if not users.allows(p).group),
+                       t.team_screen(False), t.team_screen(True), t.group_plans_screen(group)):
+            assert month in screen and year in screen, screen
+
+
+def test_pause_and_stop_on_a_plan_with_an_end_say_its_days_still_run():
+    """A paid plan's days are not frozen by /pause or /stop, and a payer who
+    stops the feed is not told when it ends either: the answer says until
+    when it runs. A plan with no end date has nothing to add."""
+    from src.tgparser.delivery import texts_en
+
+    with nobody(6125):
+        set_up(6125)
+        phone = Phone(6125)
+        assert phone.send("/pause") == [texts.PAUSED], "no end date, nothing to say"
+        phone.send("/resume")
+        until = int(time.time()) + 10 * users.DAY
+        store.set_plan(6125, "plus", until)
+        user = store.user(6125)
+        line = texts.plan_runs(user)
+        assert "Plus" in line and texts._day(until) in line and "не замораживаются" in line, line
+        assert phone.send("/pause") == [texts.PAUSED + line]
+        phone.send("/resume")
+        assert phone.send("/stop") == [texts.STOPPED + line]
+        en = texts_en.plan_runs(user)
+        assert "Plus" in en and texts_en._day(until) in en and "keeps running" in en, en
+        store.set_plan(6125, "free")
+        assert texts.plan_runs(store.user(6125)) == "", "Free never ends"
+
+
 def test_pause_resume_stop_and_start_again_survive_a_restart():
     with tempfile.TemporaryDirectory() as tmp, other_database(f"{tmp}/users.db"):
         def restart() -> None:
@@ -635,6 +771,66 @@ def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
             forget_users(admin)
 
 
+def test_one_person_writing_faster_than_anybody_could_is_held_a_while():
+    """Every command and tap was answered at once, and the answers share
+    Telegram's ~30 messages a second with everyone's cards, on the one loop:
+    one account in a loop held up the feed for all (R12-009). Past
+    account.PACE_BURST at once, a person's DM is told so once, in their
+    language, and then not handled at all — not a tap answered, not a banned
+    user's refusal — for account.PACE_REST seconds; then it is answered
+    again. An admin is never held, and a group's chat is not this."""
+    flood, english = 6131, 6132
+    clock = [1000.0]
+
+    def press_unanswered(phone: Phone, data: str) -> None:
+        toasts = len(phone.toasts)
+        phone._feed(Update(update_id=1, callback_query=CallbackQuery(
+            id="1", from_user=phone.who, chat_instance="ci", data=data,
+            message=Message(message_id=phone.last, date=datetime.now(UTC), chat=phone.chat))))
+        assert len(phone.toasts) == toasts, "held: not even the spinner is answered"
+
+    assert account.PACE_REST == 30, "half a minute, as texts.TOO_FAST says"
+    with nobody(flood, english), patched(account.pace, "clock", lambda: clock[0]):
+        set_up(flood)
+        phone = Phone(flood)
+        for n in range(account.PACE_BURST):
+            assert phone.send("/pause" if n % 2 else "/resume")[0] != texts.TOO_FAST, n
+        assert phone.send("/pause") == [texts.TOO_FAST], "told once"
+        paused = store.user(flood).paused
+        assert phone.send("/pause") == phone.send("/resume") == phone.send("/help") == []
+        press_unanswered(phone, "pitch:1:1")
+        assert store.user(flood).paused == paused, "and nothing they sent was done"
+        store.ban(flood)
+        assert phone.send("/start") == [], "held before the gate: no refusal either"
+        store.ban(flood, False)
+
+        clock[0] += account.PACE_REST
+        assert phone.send("/resume") == [texts.RESUMED], "half a minute on, answered again"
+        clock[0] += account.PACE_BURST / account.PACE_RATE
+        for _ in range(account.PACE_BURST):
+            assert phone.press("u:e:go:menu") != texts.TOO_FAST, "the whole burst back"
+        assert phone.press("u:e:go:menu") == texts.TOO_FAST, "a tap is told the same"
+
+        # A stranger whose Telegram is in English is told in English.
+        stranger = Phone(english, lang="en")
+        answers = [stranger.send("/help") for _ in range(account.PACE_BURST + 2)]
+        assert answers[-2:] == [[texts_en.TOO_FAST], []], answers[-2:]
+
+        # A group's chat is not held, and an admin never is.
+        group = Phone(flood, chat_type="supergroup")
+        assert all(group.send("/help") for _ in range(account.PACE_BURST + 2))
+        admin = Phone(7)
+        assert all(admin.send("/help") != [texts.TOO_FAST]
+                   for _ in range(account.PACE_BURST + 2))
+        assert 7 not in account.pace.seen
+
+        # Nobody busy for a minute is remembered.
+        clock[0] += 3600
+        Phone(english).send("/help")
+        assert flood not in account.pace.seen and english in account.pace.seen
+    account.pace.seen.clear()
+
+
 # --- the old feed's subscribers ----------------------------------------------
 
 def test_support_names_the_team_with_a_button_for_each_and_leads_back():
@@ -667,6 +863,30 @@ def test_support_names_the_team_with_a_button_for_each_and_leads_back():
         group = Phone(6142, chat_type="supergroup")
         assert group.send("/support") == [text], "a group is answered too"
         assert all(b.url for b in group.buttons()), "with the links alone"
+
+
+def test_paysupport_is_the_support_screen_and_asks_for_the_invoice_number():
+    """Telegram's terms for bots that sell (§6.2.1) want /paysupport
+    answered: it is /support's screen, which asks a payment question to name
+    its invoice, in the menu beside /support in both languages."""
+    from src.tgparser.delivery import texts_en
+
+    with nobody(6143, 6144, 6145), patched(account, "support_team", lambda: ["x0Naezo"]):
+        set_up(6143)
+        phone = Phone(6143)
+        (support,) = phone.send("/support")
+        assert "номер счёта" in support, support
+        assert phone.send("/paysupport") == [support]
+        assert texts.SETTINGS in phone.labels(), "with the way on"
+        newcomer = Phone(6144)
+        assert newcomer.send("/paysupport") == newcomer.send("/support")
+        assert store.user(6144) is None, "and it makes nobody a user"
+        group = Phone(6145, chat_type="supergroup")
+        assert group.send("/paysupport") == group.send("/support"), "a group is answered too"
+    assert "invoice number" in texts_en.support_screen(["x0Naezo"])
+    for commands in (texts.COMMANDS, texts_en.COMMANDS):
+        names = [name for name, _ in commands]
+        assert names.index("paysupport") == names.index("support") + 1, names
 
 
 def test_the_old_subscribers_are_carried_over_and_invited_once():
@@ -895,6 +1115,48 @@ def test_the_places_screen_takes_only_what_this_host_reads():
             spans, kept = account.own_numbers(user)
             assert "📡" not in texts.user_html(user, spans, kept, places=account.places_apply())
             assert not bot._spread([user])[2]["places"]
+
+
+def test_every_order_does_not_parse_every_reader_s_settings_again():
+    """Every order's fan-out reads every reader who gets cards
+    (store.active_users), and parsing each profile's settings afresh was two
+    thirds of it: a third of a second a post at 10k users, on the loop that
+    sends the cards (R11-002). A profile whose settings are as they were is
+    not parsed again; one saved since, added or deleted is read as it is."""
+    first, second = 6166, 6167
+    parsed: list[str] = []
+    parse = vars(users.Settings)["from_json"]
+
+    def counted(cls, text):
+        parsed.append(text)
+        return parse.__func__(cls, text)
+
+    with nobody(first, second), patched(users.Settings, "from_json", classmethod(counted)):
+        set_up(first)
+        set_up(second, dataclasses.replace(everything(), min_budget_usd=300))
+        mine = [u for u in store.active_users() if u.id in (first, second)]
+        assert [u.settings.min_budget_usd for u in mine] == [0, 300]
+        parsed.clear()
+        again = {u.id: u for u in store.active_users()}
+        assert not parsed, f"{len(parsed)} profile(s) parsed again"
+        assert again[second].settings.min_budget_usd == 300
+
+        store.save_settings(second, dataclasses.replace(everything(), min_budget_usd=900))
+        extra = store.add_profile(first, dataclasses.replace(everything(), sections=["vacancy"]),
+                                  5)
+        again = {u.id: u for u in store.active_users()}
+        assert len(parsed) == 2, parsed
+        assert again[second].settings.min_budget_usd == 900, "saved since: read as it is"
+        assert [s.sections for _, s in again[first].profiles] == [
+            ["order", "vacancy"], ["vacancy"]]
+        assert store.drop_profile(first, extra)
+        again = {u.id: u for u in store.active_users()}
+        assert [s.sections for _, s in again[first].profiles] == [["order", "vacancy"]]
+        assert extra not in store._parsed, "a profile gone is forgotten"
+        assert store.user(second).settings is not again[second].settings, \
+            "a user read on their own is theirs to change"
+    # patched() put back the method it read; the class gets its own back.
+    users.Settings.from_json = parse
 
 
 def test_a_user_who_blocked_the_bot_is_marked_unreachable_and_counted():
@@ -1208,7 +1470,8 @@ def test_the_user_record_keeps_who_they_are():
 
 def test_users_see_their_commands_and_admins_theirs_too():
     names = [name for name, _ in bot.PUBLIC_COMMANDS]
-    assert names == ["start", "settings", "me", "tariff", "pause", "resume", "stop", "support", "help"], \
+    assert names == ["start", "settings", "me", "tariff", "pause", "resume", "stop", "support",
+                     "paysupport", "help"], \
         "the three that turn the feed off and on together, /help last"
     assert not set(names) & {n for n, _ in bot.ADMIN_COMMANDS}
 
@@ -1433,3 +1696,45 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         account.own_numbers(store.user(reader))
     assert abs(asked[0] - (store.now() - texts.KEPT_DAYS * 86400)) < 5
     assert texts.KEPT_DAYS * 86400 <= store.CLAIM_KEEP, "no further back than orders are kept"
+
+
+def test_me_asked_again_and_again_counts_the_week_once():
+    """What the filters kept is a week of orders held against the user's
+    filters, on the loop that sends everyone's cards: one user repeating /me,
+    or tapping «Мои цифры», ran it every time (R11-001). Asked again within
+    account.KEPT_FRESH, the count is the one just made — the cards are read
+    afresh each time — and anything that changes it asks anew: the user's
+    settings or plan, the places read, the time running out."""
+    reader = 6192
+    rows = [{"id": n, "payload": json.dumps(dict(MATCHED, budget_usd=b, currency="USD"))}
+            for n, b in enumerate((100, 500, 900))]
+    asked = []
+
+    def orders_since(at):
+        asked.append(at)
+        return rows
+
+    with nobody(reader), patched(store, "orders_since", orders_since):
+        set_up(reader, dataclasses.replace(everything(), min_budget_usd=300,
+                                           show_no_budget=False))
+        account._kept.clear()
+        phone = Phone(reader)
+        first = phone.send("/me")[0]
+        assert "бюджет ниже $300 - 1" in first, first
+        for _ in range(5):
+            assert phone.send("/me") == [first]
+        phone.tap(texts.SETTINGS)
+        phone.tap(texts.STATS)
+        assert len(asked) == 1, asked
+
+        store.save_settings(reader, dataclasses.replace(everything(), min_budget_usd=600,
+                                                        show_no_budget=False))
+        assert "бюджет ниже $600 - 2" in phone.send("/me")[0], "settings changed: asked anew"
+        store.set_plan(reader, "free")
+        phone.send("/me")
+        with patched(account, "places", lambda: ["telegram"]):
+            phone.send("/me")
+        assert len(asked) == 4, asked
+        with patched(account, "KEPT_FRESH", 0):
+            phone.send("/me")
+        assert len(asked) == 5, "a minute on, counted again"

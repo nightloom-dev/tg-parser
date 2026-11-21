@@ -7,6 +7,7 @@ import importlib.util
 import logging
 import os
 import pathlib
+import re
 
 from src.tgparser.core import config
 
@@ -67,3 +68,19 @@ def test_the_service_needs_no_profile_directory():
     for path in (root / "src").rglob("*.py"):
         assert "profile import" not in path.read_text() and "import profile" not in \
             path.read_text(), f"{path} still reads the profile"
+
+
+def test_the_self_check_runs_on_its_own_settings_not_the_shells():
+    """A deploy by hand runs from a shell that may have sourced the production
+    .env, and test_pipeline.py drops what it carries before anything is
+    imported: Heleket's keys would have the walk open a real invoice, and
+    DRY_RUN or SOURCES would change what the checks see. Every setting
+    .env.example names is one the runner sets itself, or not set at all."""
+    own = {"TG_API_ID", "TG_API_HASH", "TG_SESSION", "BOT_TOKEN", "ADMIN_IDS", "LLM_API_KEY",
+           "DB_PATH"}
+    example = (pathlib.Path(__file__).parent.parent / ".env.example").read_text()
+    named = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]*)=", example, re.M))
+    assert {"HELEKET_MERCHANT", "HELEKET_KEY", "MAIL_PASS", "DRY_RUN", "SOURCES",
+            "WEB3CAREER_TOKEN", "MODEL_CHEAP"} <= named, "the example names every setting"
+    carried = sorted(name for name in named - own if name in os.environ)
+    assert not carried, f"the shell's {carried} reached the checks"

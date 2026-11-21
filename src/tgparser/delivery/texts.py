@@ -5,9 +5,9 @@ banned user gets, the invitation the old feed's subscribers get, the words on
 a card and its buttons, the answers to «Отписал» and «Беру», a group's feed -
 its screens, the notices about it and what the bot says in the group -
 /help and the command menu.
-And the owner's view of the users - /users, /user, /ban, /unban, /plan,
-/broadcast - since it names users, their settings and their numbers in the
-very words of the screens above.
+And the owner's view of the users - /users, /user, /ban, /unban, /forget,
+/plan, /broadcast - since it names users, their settings and their numbers in
+the very words of the screens above.
 
 This file is the Russian; texts_en.py is the English of everything in it a
 user reads, under the same names, and the last section here - the language -
@@ -28,12 +28,13 @@ an admin's card carries - stay with the code that draws them in telegram.py.
 """
 
 import html
+import sqlite3
 import sys
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ..core import config, facts, users
 from ..core import niches as catalog
@@ -177,9 +178,10 @@ def greeting() -> str:
         "👋 <b>Привет! Я ищу свежие заказы и вакансии для фрилансеров и присылаю "
         "их, как только нахожу.</b>\n\n"
         f"Читаю {READS}, отсеиваю рекламу, резюме и спам.\n\n"
-        f"Ниши: {_niche_list()}.\n"
-        f"Первые {users.TRIAL_DAYS} дней - тариф {plan_name(users.TRIAL_PLAN)} бесплатно. "
-        "Настройка займёт минуту - и сразу покажу, что нашлось за последние сутки."
+        f"Ниши: {_niche_list()}.\n\n"
+        f"🎁 Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, бесплатно: "
+        f"{_feed(users.TRIAL_PLAN)}. {_after_trial(users.TRIAL_PLAN)}.\n\n"
+        "Настройка займёт минуту - и сразу пришлю, что нашлось за последние сутки."
     )
 
 
@@ -206,8 +208,8 @@ TITLES = {
 
 def sections_body() -> str:
     lines = [f"{icon} <b>{name}</b> - {about}." for icon, name, about in SECTIONS.values()]
-    return "\n".join(lines) + ("\n\nОдин раздел на профиль. Нужны оба - это второй профиль, "
-                               f"на тарифе {plan_name('pro')}.")
+    return "\n".join(lines) + ("\n\nВыбери одно. Нужны и заказы, и вакансии - второй раздел "
+                               f"можно добавить в /settings, на тарифе {plan_name('pro')}.")
 
 
 NICHES_BODY = "Одна ниша на профиль. Направления внутри неё уточним дальше."
@@ -252,13 +254,13 @@ SUMMARY_HEAD = "<b>Почти готово! Проверь:</b>"
 # a button each under the screen.
 SUMMARY_FILTERS = ("<b>Фильтры</b> - можно настроить сейчас кнопками ниже "
                    "или потом в /settings:")
-SUMMARY_ASK = "Жми «Готово» - сразу покажу, что нашлось за последние сутки."
+SUMMARY_ASK = "Жми «Готово» - сразу пришлю, что нашлось за последние сутки."
 # Above the summary of someone who comes back to a setup they left.
 RESUME_SETUP = "👋 Продолжим: твой выбор сохранён - проверь и жми «Готово»."
 
 DONE_TEXT = (
     "🎉 <b>Готово, лента включена!</b>\n\n"
-    "Сейчас покажу, что нашлось за последние сутки, а новое пришлю, "
+    "Сейчас пришлю, что нашлось за последние сутки, а новое - "
     "как только найду.\n\n"
     "/settings - поменять настройки\n"
     "/me - твоя статистика\n"
@@ -270,7 +272,15 @@ DONE_TEXT = (
 
 def done_text(user: users.User) -> str:
     """«Готово»: the feed is on, and the plan it is on - the trial, the
-    first time."""
+    first time, called one, with that nothing is owed and what comes after.
+    «Готово» is drawn once, as the setup is first finished (store.finish_setup),
+    and nothing can be paid before it (the plans need a feed): a plan with an
+    end date is then the trial it started, or days /plan gave, free all the
+    same."""
+    if users.ends(user.plan) and user.paid_until is not None:
+        return (f"{DONE_TEXT}\n\n🎁 Пробный <b>{plan_name(user.plan)}</b> до "
+                f"{_day(user.paid_until)} - бесплатно. Платить ничего не нужно. "
+                f"{_after_trial(user.plan)}, /tariff.")
     return f"{DONE_TEXT}\n\n{plan_line(user)}"
 
 MENU_HEAD = "<b>⚙️ Настройки</b>"
@@ -546,18 +556,51 @@ def _day(at: float) -> str:
     return f"{datetime.fromtimestamp(at, config.tz()):%d.%m.%Y}"
 
 
-def plan_gives(plan: str) -> str:
-    """What a plan gives, in one line: the profiles, how many cards and how
-    soon."""
+def _clock(at: float, msk: str) -> str:
+    """«14:35 МСК»: a time in RECAP_TZ, its zone named as a card names it
+    (telegram._zone) - Moscow's as `msk`, in the reader's language, and any
+    other by its offset."""
+    when = datetime.fromtimestamp(at, config.tz())
+    if config.tz().key == "Europe/Moscow":
+        return f"{when:%H:%M} {msk}"
+    minutes = round((when.utcoffset() or timedelta()).total_seconds() / 60)
+    hours, rest = divmod(abs(minutes), 60)
+    return (f"{when:%H:%M} UTC{'+' if minutes >= 0 else '−'}{hours}"
+            + (f":{rest:02d}" if rest else ""))
+
+
+def _feed(plan: str) -> str:
+    """How many cards a plan gives and how soon: «до 3 карточек в день, с
+    задержкой 2 ч»."""
     a = users.allows(plan)
-    profiles = f"{a.profiles} {plural(a.profiles, 'профиль', 'профиля', 'профилей')}"
-    if a.profiles > 1:
-        profiles = f"до {profiles}"
     cards = "все карточки" if a.daily is None else \
         f"до {a.daily} {plural(a.daily, 'карточки', 'карточек', 'карточек')} в день"
     delay = "сразу" if not a.delay else f"с задержкой {a.delay // 3600} ч"
-    where = f" - в Telegram-группу, с кнопкой «{TAKE_BUTTON}»" if a.group else ""
-    return f"{profiles}, {cards}, {delay}{where}"
+    return f"{cards}, {delay}"
+
+
+def plan_gives(plan: str) -> str:
+    """What a plan gives, in one line: the profiles, how many cards and how
+    soon."""
+    where = f" - в Telegram-группу, с кнопкой «{TAKE_BUTTON}»" if users.allows(plan).group \
+        else ""
+    return f"{_profiles(plan)}, {_feed(plan)}{where}"
+
+
+def _profiles(plan: str) -> str:
+    """How many profiles a plan has: «1 профиль», «до 5 профилей»."""
+    n = users.allows(plan).profiles
+    profiles = f"{n} {plural(n, 'профиль', 'профиля', 'профилей')}"
+    return f"до {profiles}" if n > 1 else profiles
+
+
+def _after_trial(plan: str) -> str:
+    """What comes after the trial of `plan`, said where a user meets it: the
+    feed goes on, on the default plan's terms, and what `plan` costs."""
+    price = users.PRICES.get((plan, 1))
+    return (f"Потом лента продолжит работать на {plan_name(users.DEFAULT_PLAN)}: "
+            f"{_feed(users.DEFAULT_PLAN)}"
+            + (f". {plan_name(plan)} - ${price} в месяц" if price else ""))
 
 
 def plan_line(user: users.User) -> str:
@@ -600,9 +643,18 @@ def terms_screen(plan: str) -> str:
     return "\n".join([
         f"<b>{TARIFF} {plan_name(plan)}</b>", "",
         f"{gives[:1].upper()}{gives[1:]}.", "",
-        "Выбери срок. Оплата - криптовалютой. Срок прибавится к текущему, а при переходе "
-        "с Plus на Pro оставшиеся дни пересчитаю по цене.",
+        f"Выбери срок. {term_days()} Оплата - криптовалютой. Срок прибавится к текущему, "
+        "а при переходе с Plus на Pro оставшиеся дни пересчитаю по цене.",
     ])
+
+
+def term_days() -> str:
+    """What a term named in months is: counted in days (users.TERMS), so «1
+    месяц» bought on 1 March ends on 31 March. Said where a term is picked,
+    before it is paid."""
+    month, year = users.TERMS[1], users.TERMS[12]
+    return (f"Месяц - {month} {plural(month, 'день', 'дня', 'дней')}, 12 месяцев - "
+            f"{year} {plural(year, 'день', 'дня', 'дней')}.")
 
 
 def _term(months: int) -> str:
@@ -615,13 +667,28 @@ def buy_button(plan: str, months: int) -> str:
     return f"{_term(months)} - ${users.PRICES[(plan, months)]}"
 
 
-def invoice_text(plan: str, months: int, usd: int, test: bool = False) -> str:
-    head = f"🧾 <b>Счёт: {plan_name(plan)} на {buy_button(plan, months)}</b>"
+def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float,
+                 test: bool = False) -> str:
+    """An invoice, by its number - what support finds it by - and until
+    when it can be paid: shown again, it may have minutes left. How to pay,
+    in steps, for someone who never paid in crypto - no coin named, since
+    which are offered is the owner's Heleket setting. An exchange takes its
+    withdrawal fee out of the sum sent, and what arrives short buys nothing
+    by itself: said before it is paid, not after."""
+    head = f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {buy_button(plan, months)}</b>"
     if test:
         return (f"{head}\n\n🧪 Оплата ещё не подключена - это тестовый счёт. Кнопка ниже "
                 "проводит его так, будто деньги пришли.")
-    return (f"{head}\n\nОплата криптовалютой по кнопке ниже, счёт действует час. Как только "
-            "платёж подтвердится, тариф включится сам и я напишу.")
+    return (f"{head}\n\nОплата криптовалютой, счёт действует до {_clock(until, MSK)}.\n\n"
+            f"1. Нажми «{pay_button(usd)}» ниже - откроется страница оплаты.\n"
+            "2. Выбери там монету и сеть.\n"
+            "3. Переведи ровно ту сумму, что покажет страница, с биржи или кошелька. "
+            "Комиссию биржи за вывод добавь сверху: если придёт меньше, тариф сам не "
+            "включится.\n"
+            "4. Тариф включится сам через несколько минут после того, как сеть подтвердит "
+            "перевод, и я напишу.\n\n"
+            "Картой оплатить нельзя. Что-то пошло не так - напиши в /support и назови "
+            "номер счёта.")
 
 
 def pay_button(usd: int) -> str:
@@ -630,6 +697,9 @@ def pay_button(usd: int) -> str:
 
 TEST_PAY = "✅ Оплачено (тест)"
 INVOICE_FAILED = "Не получилось выставить счёт - попробуй через пару минут."
+# billing.OPEN_MOST invoices are open: a new one is not made.
+INVOICES_OPEN = ("Уже открыто несколько счетов - оплати один из них или подожди, "
+                 "пока они истекут: каждый действует час.")
 INVOICE_GONE = "Этого счёта уже нет."
 NO_OFFER = "Этот тариф сейчас не купить."
 
@@ -639,8 +709,46 @@ def pay_soon(team: list[str]) -> str:
 
 
 def paid_notice(user: users.User) -> str:
+    """A payment settled. A pause from before a /stop the payment lifted is
+    still the user's, and said, with the button that lifts it."""
     return (f"✅ <b>Оплата получена!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
-            + ("\nДобавить профили - /settings." if user.allows.profiles > 1 else ""))
+            + ("\nДобавить профили - /settings." if user.allows.profiles > 1 else "")
+            + (f"\n\n⏸ Лента пока на паузе - включить кнопкой «{RESUME}» ниже."
+               if user.paused else ""))
+
+
+def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
+    """To whoever paid: money came on their invoice and no plan of it -
+    short of the sum (`wrong_amount`), held or returned by the provider, a
+    refund of it that failed, or paid and not settled. The admins are told too
+    (payment_trouble), and the number is what support finds it by."""
+    why = {"wrong_amount": f"Пришло меньше ${usd}: скорее всего, биржа вычла из суммы свою "
+                           "комиссию за вывод.\n\n",
+           "refund_fail": "Платёжный сервис пытался вернуть платёж, и возврат не прошёл.\n\n",
+           "paid": "", "paid_over": ""}.get(
+        status, "Платёжный сервис задержал платёж или вернул его.\n\n")
+    return (f"⚠️ <b>Оплата по счёту №{payment_id} пришла, но тариф сам не включился.</b>\n\n"
+            f"{why}Мы уже знаем и разберёмся. Чтобы было быстрее, напиши в /support и назови "
+            f"номер счёта - №{payment_id}.")
+
+
+def payment_failed_notice(payment_id: int) -> str:
+    """To whoever opened it: the provider closed an invoice on an error of
+    the payment (`fail`, `system_fail`), which may follow money sent. The
+    admins are told too (payment_failed), and the number is what support
+    finds it by."""
+    return (f"⚠️ <b>Оплата по счёту №{payment_id} не прошла</b>: платёжный сервис сообщил "
+            "об ошибке.\n\nЕсли деньги уже ушли, напиши в /support и назови номер счёта - "
+            f"№{payment_id}: разберёмся. Оплатить заново можно новым счётом в /tariff.")
+
+
+def invoice_expired_notice(payment_id: int) -> str:
+    """To whoever opened it: an invoice ran out with nothing paid. A
+    payment the network confirms after that is still settled, and says so:
+    whoever sent one waits rather than pays twice."""
+    return (f"⌛ Счёт №{payment_id} истёк - оплата по нему не пришла. Оплатить можно новым "
+            "счётом в /tariff.\n\nЕсли ты уже отправил платёж, а сеть его ещё подтверждает, "
+            "ничего делать не нужно: как только он дойдёт, тариф включится сам и я напишу.")
 
 
 def ending_notice(user: users.User) -> str:
@@ -666,11 +774,11 @@ def capped_notice(daily: int) -> str:
 
 # «Беру» on a group's card.
 TAKE_BUTTON = "🙋 Беру"
-TAKE_ON = "Заказ твой - остальные это видят. Нажми ещё раз, чтобы отпустить"
+TAKE_ON = "Карточка твоя - остальные это видят. Нажми ещё раз, чтобы отпустить"
 TAKE_OFF = "Отпущено - карточка снова свободна"
 TAKE_FREE = "Карточка уже свободна - обновил"
-TAKE_MINE = "Заказ уже твой - обновил"
-TAKE_GONE = "взять его уже нельзя"
+TAKE_MINE = "Уже твоя - обновил"
+TAKE_GONE = "взять её уже нельзя"
 TAKE_DM = "«Беру» работает только в группе"
 
 
@@ -684,7 +792,7 @@ def taken_line(name: str) -> str:
 
 def take_held(name: str) -> str:
     """A tap on a card someone else took."""
-    return f"Заказ уже взят: {name[:48]}. Отпустить его может только тот, кто взял"
+    return f"Уже взяли: {name[:48]}. Отпустить может только тот, кто взял"
 
 
 TEAM_BUTTON = "👥 Team для группы"
@@ -714,11 +822,12 @@ def team_screen(has_groups: bool) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         f"<b>👥 {plan_name(plan)} - лента в Telegram-группу</b>", "",
-        f"Карточки приходят не в личку, а в группу: {plan_gives(plan)}. Кто нажал "
-        f"«{TAKE_BUTTON}» первым, тот взял заказ, - остальные видят, кто.",
+        f"Карточки приходят не в личку, а в вашу Telegram-группу: {_profiles(plan)}, "
+        f"{_feed(plan)}. Под каждой - кнопка «{TAKE_BUTTON}»: кто нажал первым, тот взял, "
+        "остальные видят, кто.",
         "Платит один человек - владелец группы, цена за группу. Твой личный тариф "
         "от этого не меняется.", "",
-        f"<b>Цена:</b> {prices}", "",
+        f"<b>Цена:</b> {prices}", term_days(), "",
         "1. Оплати кнопкой ниже.",
         f"2. Нажми «{GROUP_ADD}» и выбери группу - ссылка одноразовая.",
         "3. Ленту группы сразу настрою как твой первый профиль. Поменять её можешь ты "
@@ -801,7 +910,8 @@ def group_plans_screen(group: users.User, offered: bool = True) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Цена:</b> {prices}", "",
-        "Оплата - криптовалютой. Срок прибавится к текущему; личный тариф не меняется.",
+        f"{term_days()} Оплата - криптовалютой. Срок прибавится к текущему; личный тариф "
+        "не меняется.",
     ])
 
 
@@ -819,6 +929,25 @@ def team_paid_notice(group: users.User) -> str:
 def group_bound_notice(group: users.User) -> str:
     return (f"✅ Группа {_title(group)} подключена - карточки пойдут туда. Ленту группы "
             f"я настроил как твой первый профиль; поменять - «{GROUP_OPEN}».")
+
+
+def group_kept_notice(group: users.User) -> str:
+    """A link used in the chat of a group whose Team ended: that group
+    renewed, with the feed it had - whoever set it up."""
+    return (f"✅ Группа {_title(group)} снова подключена - карточки пойдут туда. Ленту "
+            f"группы оставил такой, какой её настроили раньше; поменять - «{GROUP_OPEN}».")
+
+
+def team_link_held(group: users.User, chat: str | None, payment_id: int | None) -> str:
+    """A Team link used in a chat whose feed runs already: nothing changed
+    there, the link still works in another group, and the term paid for
+    runs from the payment."""
+    where = f"группе «{html.escape(chat)}»" if chat else "группе"
+    invoice = f" с номером счёта #{payment_id}" if payment_id else ""
+    return (f"⚠️ Ссылку Team открыли в {where}, но туда уже идёт лента - её я не менял. "
+            f"Ссылка по-прежнему работает: добавь меня в другую группу кнопкой «{GROUP_ADD}». "
+            f"Срок новой группы идёт с оплаты - до {_day(group.paid_until or 0)}. Если вторая "
+            f"лента не нужна, напиши в поддержку (/support){invoice}.")
 
 
 def group_removed_notice(group: users.User) -> str:
@@ -856,7 +985,7 @@ GROUP_HOW = ("👋 Привет! Ленту заказов и вакансий �
              f"/tariff → «{TEAM_BUTTON}». После оплаты придёт ссылка, по которой меня "
              "добавляют в группу.")
 GROUP_BOUND = ("✅ <b>Лента подключена</b>: сюда будут приходить заказы и вакансии. "
-               f"«{TAKE_BUTTON}» на карточке - взять заказ себе: кто нажал первым, тот "
+               f"«{TAKE_BUTTON}» на карточке - взять её себе: кто нажал первым, тот "
                "взял, остальные видят, кто. Настраивают ленту владелец и админы группы - "
                "/settings.")
 GROUP_TOKEN_USED = ("Эта ссылка уже использована или неверна. Новую даёт владелец: "
@@ -898,6 +1027,18 @@ ALREADY_STOPPED = "Я уже ничего не присылаю. Вернуть�
 # The same two for someone with no feed to come back to.
 STOPPED_NEW = "⏹ Хорошо, больше ничего не присылаю. Вернуться и настроить ленту - /start."
 ALREADY_STOPPED_NEW = "Я уже ничего не присылаю. Настроить ленту - /start."
+
+
+def plan_runs(user: users.User) -> str:
+    """After /pause's or /stop's answer, for a plan with an end date: its days
+    run on. A payer may take a pause for a freeze, and a stopped one is not
+    even told the day before it ends. Nothing for a plan with no end."""
+    if not users.ends(user.plan) or user.paid_until is None:
+        return ""
+    return (f"\n💳 Тариф <b>{plan_name(user.plan)}</b> при этом идёт до {_day(user.paid_until)}: "
+            "пока лента выключена, его дни не замораживаются.")
+
+
 NOT_SET_UP = "Лента ещё не настроена - это займёт минуту: жми кнопку ниже или /start."
 WELCOME_BACK = "👋 <b>С возвращением! Лента снова включена.</b>"
 # Back with /start, but paused from before /stop: said, with the way out.
@@ -907,6 +1048,9 @@ DM_ONLY = "Это работает в личке - напиши мне туда 
 OLD_TEXT_LINK = ("Эта ссылка больше не работает: текст поста я отдельно больше "
                  f"не присылаю. Открой пост кнопкой «{POST_BUTTON}» на карточке.")
 BANNED = "Доступ к боту закрыт."
+# Said once to someone who wrote or tapped faster than anybody could, and
+# then nothing for account.PACE_REST seconds (half a minute).
+TOO_FAST = "Слишком много сообщений и нажатий подряд. Подожди полминуты, и я снова отвечу."
 
 
 def banned_notice(team: list[str]) -> str:
@@ -946,7 +1090,8 @@ def invitation() -> str:
         f"и вакансии под твои ниши ({_niche_list()}), с фильтрами по бюджету, "
         "зарплате, формату работы и странам.\n\n"
         "Пока ты её не настроишь, ничего приходить не будет. "
-        f"Настройка займёт минуту, а первые {users.TRIAL_DAYS} дней - бесплатно."
+        f"Настройка займёт минуту, а первые {users.TRIAL_DAYS} дней - пробный "
+        f"{plan_name(users.TRIAL_PLAN)}, бесплатно."
     )
 
 
@@ -1054,11 +1199,13 @@ def sample_none(hidden: int) -> str:
     loosening them is the way to more."""
     lead = "🔎 За последние сутки под твои настройки ничего не нашлось."
     if hidden:
-        return (f"{lead} Ещё {hidden} {plural(hidden, 'карточку', 'карточки', 'карточек')} "
-                "скрыли твои фильтры - их можно смягчить в /settings. Новое пришлю, "
-                "как только найду.")
-    return (f"{lead} Это нормально: новое пришлю, как только найду. Хочешь больше - "
-            "добавь ниши или направления в /settings.")
+        return (f"🔎 За последние сутки под твои настройки ничего не прошло: {hidden} "
+                f"{plural(hidden, 'карточку', 'карточки', 'карточек')} скрыли твои фильтры - "
+                "их можно смягчить в /settings. Новое пришлю, как только найду.")
+    # Not «add niches»: a profile holds one, and a second profile is Pro's.
+    return (f"{lead} Это нормально: заказы и вакансии приходят волнами, новое пришлю, как "
+            "только найду. Если и дальше будет тихо - смягчи фильтры или выбери другие "
+            "направления в /settings.")
 
 
 # --- /me ---------------------------------------------------------------------
@@ -1456,15 +1603,105 @@ def reach_line(kept: dict[str, int]) -> str:
             f"отсеяли фильтры {filtered}")
 
 
+# The invoices /user lists, the newest first; /invoice shows any one whole.
+USER_INVOICES = 5
+# An invoice's status (store's `payments.status`), in /user and /invoice.
+_INVOICE_STATUS = {"open": "открыт", "paid": "оплачен", "expired": "истёк",
+                   "failed": "не засчитан"}
+INVOICE_USAGE = ("Так: /invoice номер - счёт по номеру, который называет плательщик "
+                 "(«счёт №17»): кто, за что, статус и как найти его в кабинете Heleket. "
+                 "Последние счета человека - в /user.")
+
+
+def _plan_from(source: tuple[str, int | None]) -> str:
+    """Where a person's plan came from (store.plan_source), for /user."""
+    kind, payment_id = source
+    return {"trial": "пробный", "given": "выдан через /plan",
+            "paid": f"оплачен, счёт #{payment_id}"}.get(kind, "")
+
+
+def _invoice_status(row: sqlite3.Row) -> str:
+    """«истёк (cancel)»: the status, and for one closed unpaid the
+    provider's last word on it."""
+    status = _INVOICE_STATUS.get(row["status"], html.escape(row["status"]))
+    detail = row["detail"] if row["status"] in ("expired", "failed") else None
+    return f"{status} ({html.escape(detail[:40])})" if detail else status
+
+
+def _invoice_what(row: sqlite3.Row, group: users.User | None) -> str:
+    """«Pro на 12 мес., $200», and for a group's plan the group: by its
+    name, or one not added yet - or one no longer the payer's, erased or
+    taken over by another's link."""
+    where = ""
+    if users.allows(row["plan"]).group:
+        where = (f", группа {_title(group)}" if group and group.name else
+                 ", новая группа" if group or row["group_id"] is None else
+                 ", группа, уже не его")
+    return f"{plan_name(row['plan'])} на {row['months']} мес., ${row['usd']}{where}"
+
+
+def invoices_lines(rows: list[sqlite3.Row], count: int,
+                   groups: list[users.User] = ()) -> list[str]:
+    """/user's invoices: a line each, the newest first - number, plan and
+    term, sum, status, when it was opened - and how many there are in all."""
+    if not rows:
+        return []
+    by_id = {g.group: g for g in groups}
+    more = f" (последние {len(rows)} из {count})" if count > len(rows) else ""
+    return ["", f"<b>Счета</b>{more}", *(
+        f"• #{r['id']} {_invoice_what(r, by_id.get(r['group_id']))} - {_invoice_status(r)}"
+        f" · {_when(r['at'], year=True)}" for r in rows),
+        "Счёт целиком - /invoice номер"]
+
+
+def invoice_html(row: sqlite3.Row, payer: users.User | None, group: users.User | None,
+                 order_id: str) -> str:
+    """/invoice: one invoice whole - who paid, for what, the status with the
+    provider's last word, when it was opened and closed, and what Heleket's
+    cabinet finds it by. Not the page it is paid on, which can show the
+    payer's wallet."""
+    payer_id = row["user_id"]
+    who_paid = (f"{who(payer)} · <code>{payer_id}</code> · /user_{payer_id}" if payer
+                else f"<code>{payer_id}</code> - записи о нём в боте нет: стёрт через /forget")
+    closed = {"paid": "оплачен", "open": ""}.get(row["status"], "закрыт")
+    lines = [
+        f"🧾 <b>Счёт #{row['id']}</b> - {_INVOICE_STATUS.get(row['status'], row['status'])}",
+        f"Плательщик: {who_paid}",
+        f"За что: {_invoice_what(row, group)}"
+        + (f" · <code>{group.id}</code>" if group and group.id else ""),
+        f"Открыт: {_when(row['at'], year=True)}"
+        + (f" · {closed}: {_when(row['done'], year=True)}" if closed and row["done"] else ""),
+    ]
+    if row["detail"]:
+        lines.append(f"Последний ответ: <code>{html.escape(row['detail'][:300])}</code>")
+    if str(row["invoice"] or "").startswith("stub-"):
+        lines.append("Тестовый счёт: без Heleket, оплачивается кнопкой админа.")
+    else:
+        lines.append(f"В кабинете Heleket: заказ <code>{html.escape(order_id)}</code>"
+                     + (f" · uuid <code>{html.escape(row['invoice'])}</code>" if row["invoice"]
+                        else " · uuid не записан, Heleket знает счёт по номеру заказа"))
+    return "\n".join(lines)
+
+
+def invoice_not_found(ref: str) -> str:
+    return f"Счёта #{html.escape(ref[:20])} нет. Номера счетов человека - в /user."
+
+
 def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
               kept: dict[str, int] | None = None, admin: bool = False,
-              places: bool = True, groups: list[users.User] = ()) -> str:
-    """/user: who they are, where they stand, their plan, since when and
-    when last, the groups they pay Team for (`groups`), their settings - the
-    places left out only where `places` are a choice, as their own /settings
-    has them - and their own numbers over `spans` and what their filters
-    kept from them (`kept`) - what /me shows them."""
+              places: bool = True, groups: list[users.User] = (),
+              source: tuple[str, int | None] = ("", None),
+              invoices: tuple[list[sqlite3.Row], int] = ((), 0)) -> str:
+    """/user: who they are, where they stand, their plan and where it came
+    from (`source`, store.plan_source), since when and when last, the groups
+    they pay Team for (`groups`), their last invoices and how many in all
+    (`invoices`), their settings - the places left out only where `places`
+    are a choice, as their own /settings has them - and their own numbers
+    over `spans` and what their filters kept from them (`kept`) - what /me
+    shows them."""
     marks = (["👑 админ"] if admin else []) + (["🗂 из старой ленты"] if user.legacy else [])
+    if came := _plan_from(source):
+        marks.insert(0, came)
     lines = [
         f"👤 <b>{who(user)}</b> · <code>{user.id}</code>",
         state(user),
@@ -1475,6 +1712,7 @@ def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
             f"• {_title(g)} · <code>{g.id or '-'}</code> · <b>{html.escape(g.plan)}</b>"
             f"{_plan_term(g)} · {group_state(g, short=True)}" for g in groups]
           if groups else []),
+        *invoices_lines(*invoices, groups),
         "", "<b>Настройки</b>",
         *([user_summary(user, places)] if len(user.every_profile) == 1 else
           [f"{line}\n{summary(s, *_applies(user.view(pid) or user), places)}"
@@ -1527,6 +1765,105 @@ def not_banned(user: users.User) -> str:
     return f"{who(user)} не в бане."
 
 
+# /forget: one person's data erased on their request (store.forget). The
+# confirmation names them, so that the admin sees it is the right person; what
+# replaces it after the tap says the id alone, so the admin's chat keeps no name.
+FORGET_BUTTON = "🗑 Стереть"
+FORGET_CANCEL = "Отмена"
+FORGET_CANCELLED = "Отменено: ничего не стёрто."
+FORGET_ADMINS = "Стирать данные может только админ."
+# What goes, as store.footprint counts it: (key, what it is, what it means).
+_FORGET_GOES = (
+    ("profiles", "профили настроек", ""),
+    ("days", "его цифры по дням", "/me, /users, /stats и когорты его больше не считают"),
+    ("marks", "отметки «Отписал»", ""),
+    ("deliveries", "записи о присланных ему карточках", ""),
+    ("outbox", "сообщения ему в очереди", ""),
+    ("takes", "его «Беру» в группах", "эти карточки там снова свободны"),
+    ("groups", "его группы", "тариф Team кончился или бота туда ещё не добавили; с их "
+               "настройками, цифрами и очередью"),
+)
+
+
+def forget_admin(user_id: int) -> str:
+    return (f"<code>{user_id}</code> - админ (ADMIN_IDS), его не стираю: его записи в боте - "
+            "работа команды. Сначала убери его из ADMIN_IDS.")
+
+
+def forget_nothing(user_id: int) -> str:
+    return f"Про <code>{user_id}</code> ничего не хранится - стирать нечего."
+
+
+def forget_running(user_id: int, running: list[users.User]) -> str:
+    """/forget refused: they pay for a Team group whose feed goes to a chat,
+    which other people read."""
+    return "\n".join([
+        f"Не стираю <code>{user_id}</code>: он платит за группу на Team, её лента идёт в чат, "
+        "и её читают другие. Сначала заверши её тариф - лента группы остановится:",
+        *(f"• {_title(g)}{_plan_term(g)} - /plan {g.id} free" for g in running),
+        f"Потом снова /forget {user_id}.",
+    ])
+
+
+def forget_preview(user: users.User | None, user_id: int, found: dict[str, int],
+                   source: tuple[str, int | None] = ("", None)) -> str:
+    """/forget's confirmation: whom, what goes and what stays
+    (store.footprint) - a plan running among what goes, until when and where
+    it came from (`source`, store.plan_source), since a paid one goes too."""
+    head = f"{who(user)} · " if user else ""
+    gone = []
+    if found["user"]:
+        gone.append("имя, @username, настройки и когда заходил; запись с id и баном останется, "
+                    f"иначе с /start он вернулся бы новым, с пробным {plan_name(users.TRIAL_PLAN)}"
+                    if found["banned"]
+                    else "запись пользователя: имя, @username, язык, план, когда пришёл и заходил")
+        if user and not found["banned"] and users.ends(user.plan):
+            came = _plan_from(source)
+            gone.append(f"тариф <b>{plan_name(user.plan)}</b>{_plan_term(user)}"
+                        + (f", {came}" if came else "") + " - уйдёт вместе с записью: если он "
+                        "вернётся, начнёт как новый пользователь")
+    gone += [f"{label}: {found[key]}" + (f" - {about}" if about else "")
+             for key, label, about in _FORGET_GOES if found[key]]
+    if found["legacy"]:
+        gone.append("его строка в списке подписчиков старой ленты")
+    kept = []
+    if found["payments"]:
+        kept.append(f"платежи: {found['payments']}"
+                    + (f", из них оплачено: {found['paid']}" if found["paid"] else "")
+                    + " - для учёта, только по id: план, срок, сумма, номер счёта, статус и даты"
+                    + ("; ссылка на страницу оплаты сотрётся" if found["links"] else ""))
+    if found["open"]:
+        kept.append(f"открытый счёт: {found['open']} - закроется; если по нему всё же "
+                    "заплатят, придёт тревога с его номером")
+    kept.append("счётчики /stats по источникам и действиям - в них нет, кто это был")
+    return "\n".join([
+        f"🗑 <b>Стереть данные</b> {head}<code>{user_id}</code>?", "",
+        *(["<b>Сотру</b>", *(f"• {line}" for line in gone), ""] if gone else []),
+        "<b>Оставлю</b>", *(f"• {line}" for line in kept), "",
+        "Не трогаю посты, которые он сам писал в читаемых чатах: они уходят сами, со сроком "
+        "заказов и журнала. Карточки в его чате удаляет только он.",
+    ])
+
+
+def forget_stale(user_id: int) -> str:
+    """/forget's «Стереть» on a preview that no longer holds: the person
+    came back, paid, was banned or lost a group since it was drawn."""
+    return (f"Ничего не стёрто: с этого предпросмотра у <code>{user_id}</code> изменились "
+            "запись, тариф, платежи, группы или бан. Посмотри, что есть сейчас, - "
+            f"/forget {user_id}")
+
+
+def forget_done(user_id: int, done: dict[str, int]) -> str:
+    """What /forget erased (store.forget), by the id alone."""
+    parts = [f"{label}: {done[key]}" for key, label, _ in _FORGET_GOES if done[key]]
+    lines = [f"🗑 Данные <code>{user_id}</code> стёрты.", *([" · ".join(parts)] if parts else [])]
+    if done["banned"]:
+        lines.append("Бан держится: осталась запись с id, без имени и настроек.")
+    if done["payments"]:
+        lines.append(f"Платежи ({done['payments']}) оставлены для учёта, без ссылки на оплату.")
+    return "\n".join(lines)
+
+
 PLAN_USAGE = ("Так: /plan id или @username - какой план сейчас; /plan id план [дней] - "
               "сменить, на столько дней или без срока. Группе - по её chat id (число с "
               "минусом, видно в /user владельца): /plan -100… team 30.")
@@ -1573,10 +1910,16 @@ def plan_set(user: users.User, changed: bool) -> str:
     return f"✅ План {who(user)}: <b>{html.escape(user.plan)}</b>{_plan_term(user)}."
 
 
-def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int) -> str:
-    """To the admins: a plan paid for."""
+def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int,
+                  late: bool = False, told: bool = True) -> str:
+    """To the admins: a plan paid for - `late`, after its invoice ran out and
+    was closed unpaid - and whether its payer can be told so: not when they
+    blocked the bot."""
     return (f"💳 Оплата: {who(user)} ({user.id}) - {plan_name(plan)} на {months} мес., "
-            f"${usd}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}.")
+            f"${usd}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}."
+            + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан"
+               + (", пользователю написано." if told else ".") if late else "")
+            + ("" if told else " Сообщить об этом пользователю не выйдет: он заблокировал бота."))
 
 
 def invoice_not_made(payment_id: int, error: str) -> str:
@@ -1584,11 +1927,60 @@ def invoice_not_made(payment_id: int, error: str) -> str:
     return f"⚠️ Heleket не выставил счёт #{payment_id}: {html.escape(error)}"
 
 
-def payment_trouble(payment_id: int, user_id: int, status: str) -> str:
-    """To the admins: money moved on an invoice, and no plan came of it."""
+def payments_unread(count: int, minutes: int, error: str) -> str:
+    """To the admins: the invoices' statuses - the open ones', and those
+    read again after they ran out - have not been read for a while: a key
+    or an endpoint, since nothing settles meanwhile. `count` failed in the
+    last pass that read any."""
+    return (f"⚠️ Heleket уже {minutes} мин не отдаёт статус счетов (в последний раз не "
+            f"прочитано: {count}): {html.escape(error[:300])}\nПока так, оплаты не "
+            "засчитываются - проверь HELEKET_MERCHANT, HELEKET_KEY и кабинет Heleket. Открытый "
+            "счёт, который не прочитается двое суток, закроется, и о нём придёт отдельное "
+            "сообщение. Истёкшие счета перечитываются двое суток после выставления: оплату, "
+            "которая подтвердится позже, ищи в кабинете Heleket.")
+
+
+def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = False) -> str:
+    """To the admins: money moved on an invoice, and no plan came of it -
+    paid, and refused by the store when its payer is gone or the group it
+    renews is someone else's now - and whether the payer was told so
+    (payment_trouble_notice)."""
+    if status in ("paid", "paid_over"):
+        return (f"⚠️ Счёт #{payment_id} пользователя {user_id} оплачен («{html.escape(status)}»), "
+                "но тариф не выдан: этого пользователя больше нет, или группа, которую он "
+                f"продлевал, теперь чужая. Посмотри /user {user_id} и выдай тариф через /plan "
+                "(группе - /plan с id её чата) или верни оплату в кабинете Heleket."
+                + (" Пользователю написано, что тариф не включился и что писать в /support с "
+                   "номером счёта." if told else ""))
     return (f"⚠️ Счёт #{payment_id} пользователя {user_id}: статус «{html.escape(status)}» - "
             "тариф не продлён. Разберись в кабинете Heleket и, если надо, выдай тариф "
-            "через /plan.")
+            "через /plan."
+            + (" Пользователю написано, что тариф не включился и что писать в /support с "
+               "номером счёта." if told else ""))
+
+
+def payment_failed(payment_id: int, user_id: int, status: str, told: bool = False) -> str:
+    """To the admins: the provider closed an invoice on an error of the
+    payment, which may follow money sent - and whether the payer was told
+    so (payment_failed_notice). It is read again as any invoice closed
+    unpaid, and settles by itself if it turns paid."""
+    return (f"⚠️ Счёт #{payment_id} пользователя {user_id} закрыт: Heleket ответил "
+            f"«{html.escape(status)}» - ошибка платежа. Деньги могли уйти: проверь счёт в "
+            "кабинете Heleket. Двое суток он ещё перечитывается, и если Heleket отметит его "
+            "оплаченным, тариф включится сам; если нет, а деньги пришли - выдай тариф через "
+            "/plan или верни оплату."
+            + (" Пользователю написано, что оплата не прошла и что писать в /support с "
+               "номером счёта." if told else ""))
+
+
+def payment_banned(payment_id: int, user_id: int, status: str) -> str:
+    """To the admins: money moved on the invoice of someone banned, and no
+    plan came of it - the bot is closed to them, and so is anything it would
+    say to them."""
+    return (f"⚠️ Счёт #{payment_id} пользователя {user_id}, который в бане: статус "
+            f"«{html.escape(status)}» - тариф не выдан, и сам он об этом не узнает: бот ему "
+            "закрыт. Верни оплату в кабинете Heleket - или сними бан (/unban "
+            f"{user_id}) и выдай тариф через /plan.")
 
 
 # --- /broadcast ----------------------------------------------------------------
@@ -1598,7 +1990,7 @@ def payment_trouble(payment_id: int, user_id: int, status: str) -> str:
 BROADCAST_CHARS = 3800
 BROADCAST_USAGE = (
     "Напиши текст сразу после команды:\n/broadcast Привет! У бота новая ниша - …\n\n"
-    "Жирный, курсив и ссылки сохранятся. Сначала покажу, как это будет выглядеть, "
+    "Жирный, курсив и ссылки сохранятся. Сначала пришлю предпросмотр, "
     "и отправлю только после «Отправить».")
 BROADCAST_SEND = "📣 Отправить"
 BROADCAST_CANCEL = "Отмена"
@@ -1670,6 +2062,7 @@ COMMANDS = (
     ("resume", "снова включить ленту"),
     ("stop", "не присылать ничего, даже новости бота"),
     ("support", "поддержка: написать человеку"),
+    ("paysupport", "вопрос об оплате"),
     ("help", "что я умею"),
 )
 # Telegram cuts a description in its menu about here.
@@ -1704,12 +2097,16 @@ def support_screen(handles: list[str]) -> str:
         f"{team}\n\n"
         "<b>Пиши, если</b>\n"
         "• что-то не работает или карточки не приходят\n"
+        "• что-то с оплатой - назови номер счёта\n"
         "• приходит не то, что нужно\n"
         "• нужна ниша или площадка, которой здесь нет\n"
         "• есть вопрос или идея\n\n"
         "Опиши, что случилось, и приложи скриншот - так разберёмся быстрее.\n\n"
-        "<b>Это наши единственные аккаунты.</b> Бот бесплатный: мы не просим "
-        "оплату, пароли, коды из Telegram и доступ к аккаунту. Если кто-то пишет "
+        # The bot sells plans: what tells its own invoice from a scammer's is
+        # where it comes from, not that nobody asks for money.
+        "<b>Это наши единственные аккаунты.</b> Платят только кнопкой в /tariff - бот "
+        "сам выставляет счёт. Мы никогда не просим перевести деньги в личку и не "
+        "спрашиваем пароли, коды из Telegram и доступ к аккаунту. Если кто-то пишет "
         "от нашего имени и просит такое - это мошенник, не отвечай ему."
     )
 
@@ -1737,7 +2134,7 @@ def help_html(commands: list[str], team: list[str]) -> str:
             f"<b>{POST_BUTTON}</b> - заказ или вакансия там, где их опубликовали",
             (f"<b>{PITCH_BUTTON}</b> - отметка для себя, что отклик отправлен: "
              "видна только тебе, повторное нажатие её снимает"),
-            (f"<b>{TAKE_BUTTON}</b> - в группе на тарифе Team: взять заказ себе; кто "
+            (f"<b>{TAKE_BUTTON}</b> - в группе на тарифе Team: взять карточку себе; кто "
              "нажал первым, тот взял, остальные видят кто, отпустить может только он"),
         ])
         + "<h4>Команды</h4>" + _ul(commands)
@@ -1747,10 +2144,12 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + support(team)
         + "<h4>Тарифы</h4>"
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
-               + (f", ${users.PRICES[(p, 1)]} в месяц" if (p, 1) in users.PRICES else "")
+               + (f", ${users.PRICES[(p, 1)]} в месяц"
+                  + (" за группу" if users.allows(p).group else "")
+                  if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
-        + f"<p>Первые {users.TRIAL_DAYS} дней - {plan_name(users.TRIAL_PLAN)} бесплатно. "
-        "Сменить тариф - /tariff.</p>"
+        + f"<p>Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, "
+        f"бесплатно, потом - {plan_name(users.DEFAULT_PLAN)}. Сменить тариф - /tariff.</p>"
     )
 
 

@@ -2,7 +2,7 @@
 
 `telegram.py` is the bot and the only output: every card, command answer,
 alert, recap and broadcast goes out through it, and the owner's commands —
-`/users`, `/user`, `/ban`, `/unban`, `/plan`, `/broadcast` — are at its end. `account.py` is the users' side of it —
+`/users`, `/user`, `/ban`, `/unban`, `/forget`, `/plan`, `/invoice`, `/broadcast` — are at its end. `account.py` is the users' side of it —
 `/start` and the setup, `/settings`, `/me`, `/pause`, `/resume`, `/stop`, the gate
 that turns a banned user away, the old subscribers' invitation — on a router
 `telegram.py` includes, and imports nothing of `telegram.py`; `billing.py` is
@@ -11,7 +11,9 @@ plans ([billing.md](../../../docs/billing.md)), on a router of its own;
 `groups.py` is a Team group's chat — bound by a payment's link, the bot
 removed, muted or moved there, `/settings` in a group — on a router of its
 own; `texts.py` is every word a user reads; `outbox.py` sends whatever is owed to users out of
-the `outbox` table, at Telegram's pace (`SEND_RATE`). The core reaches the bot only through the hooks in
+the `outbox` table, at Telegram's pace (`SEND_RATE`); `heartbeat.py` requests
+`HEARTBEAT_URL` while the bot is well, for a monitor outside the box
+([operations.md](../../../docs/operations.md#watched-from-outside)). The core reaches the bot only through the hooks in
 `core/notify.py` (`deliver`, `alert`), which `__main__._wire`
 fills in; nothing in `core/` imports this package. Commands,
 buttons, `/status` and the logs are in [bot.md](../../../docs/bot.md),
@@ -33,7 +35,9 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
 - **No long dash in anything the bot says**, to a user or an admin, in
   either language: a plain hyphen, «заказ - твой». `render` writes stage 2's
   dashes the same way (`_hyphens`); the post's own words are quoted as
-  posted. `tests/test_ux.py` (`NEVER`) and `tests/test_lang.py` fail on one.
+  posted. `tests/test_ux.py` (`NEVER`) and `tests/test_lang.py` fail on one,
+  and `test_no_alert_says_a_long_dash` on one in any Russian text built in
+  `src/`, the alerts of `core/` and the adapters among them.
 - **A text is in its reader's language** ([bot.md](../../../docs/bot.md#languages-russian-and-english)).
   Callers read `texts.NAME` and name no language: the dispatcher's middleware
   sets it for whoever made the update. Anything written for somebody else — a
@@ -46,7 +50,8 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   go out as escaped, paged plain text. A new rich message uses it too, and its
   numbers have to survive the fallback.
 - **Admin or anyone.** An admin command opens with `_admin_only(m)`, which
-  tells a non-admin so instead of staying silent; admins are `ADMIN_IDS`. The
+  tells a non-admin so instead of staying silent, and answers an admin only
+  in their DM, never in a group; admins are `ADMIN_IDS`. The
   menu and `/help` are built from `PUBLIC_COMMANDS` and `ADMIN_COMMANDS`, and
   admin commands are published only to each admin's own chat, never to a
   group. A new command goes into one of the two and into the Commands table
@@ -67,11 +72,13 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   subscribers' invitation is `store.invite_queue`, the same way. Never a
   loop of `_send` over users: it knows neither Telegram's limits nor a
   restart. **Alerts, the recap and a broadcast's report go to the admins
-  only,** and a failed alert is logged rather than raised. A user who
+  only,** and a failed alert is logged whole rather than raised: `alert`
+  says whether an admin got it, for a source that keeps what it owes. A user who
   blocked the bot is marked unreachable and counted, never alerted.
 - **A settings button carries what it offers too** (`u:<w|e|g<group>>:<verb>:<args>`),
   under 64 bytes, and nothing about a walk lives in memory: every screen is
-  drawn from the store, so a tap after a restart works. Every tap is answered.
+  drawn from the store, so a tap after a restart works. Every tap is answered,
+  but one `account.pace` holds from a person tapping faster than anybody could.
   A new handler for buttons goes before `_leftovers`, the catch-all router.
 - **A plan is never checked by name**: `users.allows(user.plan)` says what it
   allows.

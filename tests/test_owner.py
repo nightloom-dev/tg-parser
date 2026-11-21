@@ -36,6 +36,7 @@ from tests.helpers import (
     Msg,
     Phone,
     args,
+    balanced,
     everything,
     flush,
     forget_users,
@@ -49,8 +50,8 @@ from tests.helpers import (
 ADMIN = 7
 METHOD = SendMessage(chat_id=1, text="x")
 # The owner's commands, each with an argument it would take.
-OWNER_COMMANDS = ("/users", "/user 1", "/ban 1", "/unban 1", "/plan 1 free",
-                  "/broadcast Привет")
+OWNER_COMMANDS = ("/users", "/user 1", "/ban 1", "/unban 1", "/forget 1", "/plan 1 free",
+                  "/invoice 1", "/broadcast Привет")
 LABEL = {n.key: f"{n.icon} {n.label}" for n in catalog.CATALOG}
 
 
@@ -651,6 +652,128 @@ def test_user_shows_one_user_s_settings_plan_and_numbers():
         assert "/user id" in ask("")
 
 
+def test_user_with_every_profile_full_still_arrives():
+    """Pro allows five profiles and /user prints each one in full, with the
+    Team groups and the numbers under them: past Telegram's 4096 characters
+    the one message was refused, and the admin got nothing. It comes in
+    parts now, each whole HTML, and nothing is left out."""
+    from src.tgparser.core import facts
+
+    full = users.Settings(
+        sections=list(facts.SECTIONS),
+        niches={n.key: [sub.key for sub in n.subs] for n in catalog.CATALOG},
+        min_budget_usd=users.BUDGETS[-1], min_salary_usd=users.SALARIES[-1],
+        exclude_formats=["office"], exclude_countries=[m.country for m in users.MARKETS],
+        exclude_currencies=[m.currency for m in users.MARKETS])
+    with alone():
+        # A name as long as Telegram's two halves of 64 allow.
+        _user(9301, 3, name="Полина " + "Ж" * 120, username="polina", settings=full,
+              set_up=True)
+        store.conn().execute("UPDATE users SET plan = 'pro' WHERE user_id = 9301")
+        store.conn().commit()
+        for _ in range(4):
+            assert store.add_profile(9301, full, 5) is not None
+        # A week of cards from every niche and every place, some written to.
+        kinds = ["cards", "pitched", *(f"{k}:{s}" for s in facts.SECTIONS
+                                       for k in ("cards", "pitched")),
+                 *(f"{k}:niche:{n.key}" for n in catalog.CATALOG for k in ("cards", "pitched")),
+                 *(f"cards:src:{place}" for place in texts.PLACES)]
+        store.conn().executemany("INSERT INTO user_days (user_id, day, kind, n) VALUES (?,?,?,?)",
+                                 [(9301, store.day(-1), kind, 99) for kind in kinds])
+        store.conn().commit()
+        m = Msg(user_id=ADMIN)
+        asyncio.run(bot.cmd_user(m, args("9301")))
+        assert len(m.replies) > 1, [len(r) for r in m.replies]
+        assert all(len(r) <= 4096 and balanced(r) for r in m.replies), [len(r) for r in m.replies]
+        whole = "\n".join(m.replies)
+        assert m.replies[0].startswith("👤 <b>Полина ЖЖЖ")
+        assert all(f"\n{i}. " in whole for i in range(1, 6)), "every profile"
+        assert "<b>Карточек пришло</b>" in whole and "Посты за 7 дней" in whole, \
+            "and the numbers after them"
+
+
+def test_user_lists_the_invoices_and_where_the_plan_came_from():
+    """Every notice about money tells the payer to name the invoice's number
+    to support (R14-002): /user lists a person's last invoices — number, plan
+    and term, sum, status and when — and says whether the plan running is the
+    trial, paid for, or given by /plan, which one line used to say alike."""
+    target = 9601
+    admin = Phone(ADMIN)
+
+    def plan_line() -> str:
+        (text,) = admin.send(f"/user {target}")
+        return next(line for line in text.split("\n") if line.startswith("План:"))
+
+    with nobody(target):
+        store.join(target, "Анна")
+        store.save_settings(target, everything())
+        assert store.finish_setup(target, users.TRIAL_PLAN, users.TRIAL_DAYS)
+        assert "пробный" in plan_line(), plan_line()
+        (text,) = admin.send(f"/user {target}")
+        assert "Счета" not in text, "no invoices, no block of them"
+
+        gone = store.payment_open(target, "plus", 1, 10)
+        store.payment_invoice(gone, "uuid-gone", "https://pay.example/gone")
+        store.payment_close(gone, "expired", "cancel")
+        paid = store.payment_open(target, "pro", 12, 200)
+        store.payment_invoice(paid, "uuid-paid", "https://pay.example/paid")
+        assert store.pay(paid, lambda u: {"text": "оплачено"}, "paid_over") is not None
+        waiting = store.payment_open(target, "plus", 3, 25)
+        line = plan_line()
+        assert "оплачен" in line and f"#{paid}" in line, line
+        (text,) = admin.send(f"/user {target}")
+        lines = text.split("\n")
+        head = lines.index("<b>Счета</b>")
+        assert [line.split(" ")[1] for line in lines[head + 1:head + 4]] == [
+            f"#{waiting}", f"#{paid}", f"#{gone}"], "the newest first"
+        for number, said in ((waiting, ("Plus на 3 мес.", "$25", "открыт")),
+                             (paid, ("Pro на 12 мес.", "$200", "оплачен")),
+                             (gone, ("Plus на 1 мес.", "$10", "истёк", "cancel"))):
+            (row,) = [line for line in lines if line.startswith(f"• #{number} ")]
+            assert all(part in row for part in said), (said, row)
+            assert texts._when(store.payment(number)["at"], year=True) in row, row
+        assert "/invoice" in text, "and how to see one whole"
+
+        admin.send(f"/plan {target} pro 30")
+        assert "выдан через /plan" in plan_line(), plan_line()
+        admin.send(f"/plan {target} plus")
+        assert "без срока" in plan_line() and "/plan" in plan_line(), plan_line()
+        admin.send(f"/plan {target} free")
+        assert plan_line() == "План: <b>free</b>", "the default plan came from nowhere"
+
+
+def test_invoice_finds_one_by_the_number_its_payer_names():
+    """«I paid, №17, nothing happened»: /invoice 17 (or #17, №17) shows the
+    invoice whole — who, for what, the sum, the status with the provider's
+    last word, when it was opened and closed, and the order id and uuid
+    Heleket's cabinet finds it by (R14-002)."""
+    target = 9602
+    admin = Phone(ADMIN)
+    with nobody(target):
+        store.join(target, "Анна")
+        paid = store.payment_open(target, "pro", 12, 200)
+        store.payment_invoice(paid, "uuid-9602", "https://pay.example/9602")
+        assert store.pay(paid, lambda u: {"text": "оплачено"}, "paid_over") is not None
+        row = store.payment(paid)
+        for typed in (f"{paid}", f"#{paid}", f"№{paid}"):
+            (text,) = admin.send(f"/invoice {typed}")
+            for said in (f"#{paid}", "Анна", f"<code>{target}</code>", f"/user_{target}",
+                         "Pro на 12 мес.", "$200", "оплачен", "paid_over",
+                         f"tgparser-{paid}-{row['at']}", "uuid-9602",
+                         texts._when(row["at"], year=True), texts._when(row["done"], year=True)):
+                assert said in text, (typed, said, text)
+            assert "pay.example" not in text, "not the page, which can show the payer's wallet"
+            assert "—" not in text and balanced(text)
+        assert admin.send("/invoice") == [texts.INVOICE_USAGE]
+        assert admin.send("/invoice 99999999") == [texts.invoice_not_found("99999999")]
+        assert admin.send("/invoice abc") == [texts.INVOICE_USAGE]
+
+        # A payer erased since: the invoice is still found, by its number.
+        store.forget(target)
+        (text,) = admin.send(f"/invoice {paid}")
+        assert f"<code>{target}</code>" in text and "Анна" not in text and "оплачен" in text
+
+
 # --- /ban and /unban -------------------------------------------------------------
 
 def test_ban_and_unban_a_user_and_never_an_admin():
@@ -699,6 +822,255 @@ def test_ban_and_unban_a_user_and_never_an_admin():
     finally:
         if saved is None:
             forget_users(ADMIN)
+
+
+# --- /forget -----------------------------------------------------------------------
+
+# Where the store keeps something under one person's id, table by column.
+_THEIRS = (("users", "user_id"), ("profiles", "user_id"), ("user_days", "user_id"),
+           ("marks", "user_id"), ("deliveries", "chat_id"), ("outbox", "chat_id"),
+           ("takes", "user_id"), ("groups", "owner"))
+
+
+def _kept_of(user_id: int) -> dict[str, int]:
+    """How many rows each table keeps under this person's id."""
+    db = store.conn()
+    return {table: db.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} = ?",
+                              (user_id,)).fetchone()[0] for table, column in _THEIRS}
+
+
+def test_forget_erases_one_person_on_request_and_keeps_their_payments():
+    """A deletion request (R12-004): `/forget` shows what goes and what
+    stays, with a button, and nothing goes before it. Then every row that is
+    theirs alone goes, in one transaction — their record, profiles, own
+    numbers, «Отписал», the cards written down as theirs and what was still
+    owed to them, counted skipped as a ban counts it — and nothing of anyone
+    else's: the order, the other reader's card and mark, the counters of
+    /stats. Their payments stay for the accounts, keyed by the id alone,
+    without the link to the provider's page; an open invoice is closed."""
+    target, other = 9501, 9502
+    admin = Phone(ADMIN)
+    with nobody(target, other):
+        set_up(target)
+        set_up(other)
+        phone = Phone(target)  # Анна, @u9501
+        phone.send("/me")
+        source = "telegram:-1009501"
+        order_id = store.insert_order(f"forget fixture {gibberish(9501)}",
+                                      dict(ORDER, **MATCHED, source=source), ["l"])
+        for reader, message_id in ((target, 11), (other, 12)):
+            store.record_delivery(order_id, reader, 0, message_id, ["cards"])
+            store.mark(order_id, reader, True, ["pitched"])
+        paid = store.payment_open(target, "plus", 1, 10)
+        store.payment_invoice(paid, "inv-paid", "https://pay.example/paid")
+        assert store.pay(paid, lambda u: {"text": "оплачено"}, "paid") is not None
+        waiting = store.payment_open(target, "plus", 3, 25)
+        store.payment_invoice(waiting, "inv-open", "https://pay.example/open")
+        store.outbox_skip(target)  # the payment's notice: not what is checked here
+        later = store.insert_order(f"forget later {gibberish(9502)}",
+                                   dict(ORDER, **MATCHED, source=source), ["l"])
+        store.outbox_add([target, other], batch=f"order:{later}", order_id=later)
+        draft = store.broadcast_draft(ADMIN, "Привет")
+        assert store.broadcast_send(draft, [target]) == 1
+        pitched = store.stats_between(store.day(), store.day())[source]["pitched"]
+        skipped = store.delivery_stats(store.day(), store.day()).get("delivery:skipped", 0)
+        before = _kept_of(target)
+        assert all(before[t] for t in ("users", "profiles", "user_days", "marks", "deliveries",
+                                       "outbox")), before
+
+        assert admin.send("/forget") == [texts.user_usage("forget")]
+        assert "Не нашёл" in admin.send("/forget @nosuchname")[0]
+        (preview,) = admin.send("/forget @U9501")
+        shown = admin.last
+        assert "Анна @u9501" in preview and "<code>9501</code>" in preview, \
+            "the admin sees it is the right person"
+        for said in ("Сотру", "профили настроек: 1", "отметки «Отписал»: 1", "Оставлю",
+                     "платежи: 2", "ссылка на страницу оплаты", "открытый счёт: 1"):
+            assert said in preview, (said, preview)
+        assert "—" not in preview and "–" not in preview
+        assert _kept_of(target) == before, "nothing is erased before the tap"
+        data = [b.callback_data for b in admin.buttons()]
+        assert data[0].startswith("forget:9501:1:") and data[1:] == ["forget:9501:0"], data
+        assert all(len(d.encode()) <= 64 for d in data)
+
+        admin.tap(texts.FORGET_BUTTON)
+        assert _kept_of(target) == dict.fromkeys(before, 0), _kept_of(target)
+        assert store.find_user("9501") is None and store.find_user("@u9501") is None
+        answer = admin.text(shown)
+        assert "стёрт" in answer and "<code>9501</code>" in answer, answer
+        assert "Анна" not in answer and "u9501" not in answer, \
+            "the confirmation is replaced: the admin's chat keeps no name either"
+        assert not admin.buttons(shown), "and its buttons are gone"
+
+        # Nobody else's: the order, the other reader's card, mark and queue.
+        assert store.get_order(order_id) and store.get_order(later)
+        assert store.delivered(order_id, other) and store.marked(order_id, other)
+        assert [r["chat_id"] for r in store.conn().execute(
+            "SELECT chat_id FROM outbox WHERE order_id = ?", (later,))] == [other]
+        assert store.stats_between(store.day(), store.day())[source]["pitched"] == pitched, \
+            "a count of /stats holds no name, and keeps theirs"
+        assert store.delivery_stats(store.day(), store.day())["delivery:skipped"] \
+            == skipped + 2, "what was owed to them is counted skipped, as a ban counts it"
+        assert (store.broadcast(draft)["skipped"], store.broadcast(draft)["state"]) \
+            == (1, "done"), "and a broadcast whose last row was theirs is reported, and done"
+        kept = store.conn().execute(
+            "SELECT * FROM payments WHERE user_id = ? ORDER BY id", (target,)).fetchall()
+        assert [(r["invoice"], r["plan"], r["months"], r["usd"], r["status"]) for r in kept] \
+            == [("inv-paid", "plus", 1, 10, "paid"), ("inv-open", "plus", 3, 25, "expired")]
+        assert all(r["url"] is None for r in kept), "no link to a page that shows the payer"
+
+        # A card that was in the air writes nothing of them down.
+        store.record_delivery(later, target, 0, 13, ["cards"], outbox_id=10**9)
+        assert _kept_of(target) == dict.fromkeys(before, 0)
+        assert texts.forget_nothing(target) in admin.send("/forget 9501")
+        # A tap on a copy of the confirmation erases nothing twice.
+        admin.press("forget:9501:1", message_id=shown)
+        assert admin.text(shown) == texts.forget_nothing(target)
+
+        # Back again, they are a new user like any other.
+        phone.send("/start")
+        assert store.user(target) is not None and not store.user(target).set_up
+
+    # «Отмена» erases nothing, and an admin is never erased.
+    with nobody(9503):
+        set_up(9503)
+        admin.send("/forget 9503")
+        admin.tap(texts.FORGET_CANCEL)
+        assert admin.text() == texts.FORGET_CANCELLED and store.user(9503) is not None
+    assert admin.send(f"/forget {ADMIN}") == [texts.forget_admin(ADMIN)]
+
+
+def test_forget_keeps_a_banned_person_banned_and_nothing_else_of_them():
+    """The ban is a row of `users`, and a person with none who presses
+    /start is new, with a new trial: a banned one keeps a row with the id and
+    the ban, and nothing that says who they are."""
+    target = 9504
+    admin = Phone(ADMIN)
+    with nobody(target):
+        set_up(target)
+        Phone(target).send("/me")
+        admin.send(f"/ban {target}")
+        (preview,) = admin.send(f"/forget {target}")
+        assert "бан" in preview, preview
+        admin.tap(texts.FORGET_BUTTON)
+        row = store.conn().execute("SELECT * FROM users WHERE user_id = ?", (target,)).fetchone()
+        assert row["banned"] and row["set_up"], "banned, and the trial is not to be had again"
+        assert (row["name"], row["username"], row["settings"]) == (None, None, "{}")
+        assert row["active"] == row["joined"]
+        assert not any(n for t, n in _kept_of(target).items() if t != "users")
+        assert texts.forget_nothing(target) in admin.send(f"/forget {target}")
+        assert Phone(target).send("/start") == [texts.banned_notice(bot.support_team())], \
+            "still turned away"
+
+
+def test_an_old_forget_confirmation_erases_nothing_that_changed_since():
+    """A preview an admin left untapped erased, days later, whatever was
+    there by then — a plan paid for since included — and never said a paid
+    plan goes with the person (R13-002). The preview names the plan, until
+    when and where it came from, and the payments paid and open; its button
+    carries a stamp of what it showed, and a tap whose stamp no longer holds
+    erases nothing and says to look again."""
+    target = 9531
+    admin = Phone(ADMIN)
+    with nobody(target):
+        store.join(target, "Анна")
+        store.save_settings(target, everything())
+        store.finish_setup(target, users.TRIAL_PLAN, users.TRIAL_DAYS)
+        Phone(target).send("/me")
+        (preview,) = admin.send(f"/forget {target}")
+        old = admin.last
+        assert "пробный" in preview and "Plus" in preview, preview
+        stale = [b.callback_data for b in admin.buttons(old)][0]
+
+        # They changed their mind and paid for a year of Pro.
+        paid = store.payment_open(target, "pro", 12, 200)
+        store.payment_invoice(paid, "uuid-9531", "https://pay.example/9531")
+        assert store.pay(paid, lambda u: {"text": "оплачено"}, "paid") is not None
+        store.payment_open(target, "plus", 1, 10)
+        until = store.user(target).paid_until
+
+        admin.press(stale, message_id=old)
+        assert admin.text(old) == texts.forget_stale(target), admin.text(old)
+        assert not admin.buttons(old), "the old buttons are gone"
+        me = store.user(target)
+        assert me is not None and (me.plan, me.paid_until) == ("pro", until), \
+            "nothing is erased: the year they paid for is theirs"
+        admin.press(f"forget:{target}:1", message_id=old)
+        assert store.user(target) is not None, "nor by a button of before the stamp"
+
+        # Looked at again, the preview says what the tap would destroy.
+        (preview,) = admin.send(f"/forget {target}")
+        for said in ("Pro", texts._when(until, year=True), f"оплачен, счёт #{paid}",
+                     "оплачено: 1", "открытый счёт: 1"):
+            assert said in preview, (said, preview)
+        assert "—" not in preview and "–" not in preview
+        admin.tap(texts.FORGET_BUTTON)
+        assert store.user(target) is None, "a fresh preview's tap erases"
+
+
+def test_forget_waits_for_a_running_team_group_and_takes_an_ended_one_along():
+    """A Team group whose feed goes to a chat is read by other people:
+    its owner is not erased until its plan is ended (/plan <chat id> free).
+    A group that no longer runs, or was never added, goes with its owner,
+    with everything kept under its chat. A member's «Беру» is let go."""
+    from tests import test_team as team
+
+    owner, member, chat = 9511, 9512, -100_951_100
+    admin = Phone(ADMIN)
+    with team._team(owner, member, chats=(chat,)):
+        set_up(owner)
+        set_up(member)
+        group = team._bound(owner, chat)
+        unbound = store.pay(store.payment_open(owner, "team", 1, users.PRICES[("team", 1)]),
+                            lambda g: {"text": "оплачено"}, "test")
+        order_id, _ = team._order("forget")
+        store.record_delivery(order_id, chat, 0, 21, ["cards"])
+        store.take(chat, order_id, member, "Мария", True)
+        took = store.group_counts(store.day(), store.day())["took"]
+
+        (refused,) = admin.send(f"/forget {owner}")
+        assert f"/plan {chat} free" in refused and not admin.buttons(), refused
+        assert store.user(owner) is not None
+
+        admin.send(f"/forget {member}")
+        admin.tap(texts.FORGET_BUTTON)
+        assert store.taken(chat, order_id) is None, "the card is free again in the group"
+        assert store.group_counts(store.day(), store.day())["took"] == took - 1
+        assert store.group(group.group) is not None, "and the group is untouched"
+
+        admin.send(f"/plan {chat} free")
+        (preview,) = admin.send(f"/forget {owner}")
+        assert "его группы: 2" in preview, preview
+        admin.tap(texts.FORGET_BUTTON)
+        assert store.group(group.group) is None and store.group(unbound.group) is None
+        for table, column in (("profiles", "user_id"), ("user_days", "user_id"),
+                              ("deliveries", "chat_id"), ("outbox", "chat_id")):
+            assert not store.conn().execute(f"SELECT 1 FROM {table} WHERE {column} = ?",
+                                            (chat,)).fetchone(), table
+        assert store.conn().execute("SELECT COUNT(*) FROM payments WHERE user_id = ?",
+                                    (owner,)).fetchone()[0] == 2, "its payments stay"
+
+
+def test_forget_takes_an_old_subscriber_off_the_old_list_too():
+    """`subscribers` is read into `users` at every start: a subscriber of the
+    old feed erased from `users` alone would be back, and invited, after the
+    next restart."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/old-feed.db"
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE subscribers (user_id INTEGER PRIMARY KEY,"
+                    " added_at INTEGER NOT NULL)")
+        old.executemany("INSERT INTO subscribers VALUES (?, ?)",
+                        [(9521, 1_700_000_000), (9522, 1_700_000_100)])
+        old.commit()
+        old.close()
+        with other_database(path):
+            assert store.user(9521).legacy
+            admin = Phone(ADMIN)
+            assert "старой ленты" in admin.send("/forget 9521")[0]
+            admin.tap(texts.FORGET_BUTTON)
+            store.connect()  # a restart reads the old list again
+            assert store.user(9521) is None and [u.id for u in store.to_invite()] == [9522]
 
 
 # --- /plan -------------------------------------------------------------------------
@@ -757,6 +1129,46 @@ def test_every_owner_command_is_for_admins_only():
         assert f"/{name} " in bot.help_text(admin=True)
         assert f"/{name} " not in bot.help_text(admin=False), "and not in a user's /help"
     assert all(name not in names for name, _ in bot.PUBLIC_COMMANDS)
+
+
+def test_an_admin_command_in_a_group_prints_nothing_there():
+    """An admin is often in a customer's Team group, for support: a /users or
+    /user typed there by habit must not show the group anyone's name, plan or
+    numbers, nor /last the admins' cards. Every admin command answers in the
+    admin's DM alone; in a group, only that it works there."""
+    with alone():
+        _fixture()
+        typed = [f"/{name}" for name, _ in bot.ADMIN_COMMANDS] + [
+            "/users топ", "/user 9102", "/user @boris", "/user_9102", "/plan 9102 pro 30",
+            "/ban 9102", "/last 5", "/broadcast Привет"]
+        for kind in ("group", "supergroup"):
+            group = Phone(ADMIN, chat_type=kind)
+            for command in typed:
+                (answer,) = group.send(command)
+                assert "в личке" in answer, (kind, command, answer)
+                assert not any(word in answer for word in ("Борис", "boris", "9102", "free")), \
+                    (kind, command, answer)
+        boris = store.user(9102)
+        assert not boris.banned and boris.plan == "free", "nothing done from the group either"
+        assert not store.conn().execute("SELECT 1 FROM broadcasts").fetchone()
+        (answer,) = Phone(ADMIN).send("/user 9102")
+        assert "Борис" in answer, "the same command in the DM answers as before"
+
+
+def test_an_admin_s_help_in_a_group_is_the_group_s_help():
+    """/help works anywhere, and in a group it is everybody's: an admin who
+    types it in a customer's Team group shows the group the users' part
+    alone, never the admins' commands (R16-003). In the admin's DM, all of it."""
+    for kind in ("group", "supergroup"):
+        msg = Msg(user_id=ADMIN, chat_id=-1009, chat_type=kind)
+        asyncio.run(bot.cmd_help(msg))
+        (text,) = msg.replies
+        assert "Команды" in text and "/users" not in text and "/forget" not in text, \
+            (kind, text)
+        assert text == bot._plain(bot.help_text(admin=False)), kind
+    msg = Msg(user_id=ADMIN)
+    asyncio.run(bot.cmd_help(msg))
+    assert "/users" in msg.replies[-1] and "/forget" in msg.replies[-1]
 
 
 # --- /broadcast -------------------------------------------------------------------

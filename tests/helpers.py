@@ -6,6 +6,7 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import functools
 import heapq
 import itertools
 import json
@@ -311,14 +312,15 @@ class FakeArchive:
 @contextlib.contextmanager
 def subreddits(*names: str, at: int = 0):
     """The subreddit list for the length of one test, put back afterwards —
-    every check shares one database — with no cursors, hidden posts or Atom
-    mark left over from another. `at` is when they were added, which is also
-    the floor a post has to be newer than."""
+    every check shares one database — with no cursors, hidden posts, Atom
+    mark or losses still owed to the admins left over from another. `at` is
+    when they were added, which is also the floor a post has to be newer than."""
     saved = reddit_store.subreddits()
     conn = store.conn()
 
     def clear():
-        for table in ("reddit_subs", "reddit_cursor", "reddit_held", "reddit_read"):
+        for table in ("reddit_subs", "reddit_cursor", "reddit_held", "reddit_read",
+                      "reddit_lost"):
             conn.execute(f"DELETE FROM {table}")
         conn.commit()
 
@@ -361,8 +363,11 @@ To unsubscribe from these emails, [click here](https://community.n8n.io/email/un
 
 def letter(body: str = N8N_BODY, **over) -> bytes:
     """One forum letter. Keyword names are header names with dashes spelled as
-    underscores; a None value removes that header entirely."""
+    underscores; a None value removes that header entirely. Gmail's verdict on
+    the forum's signature is on top, as Gmail prepends it, and names the forum
+    the List-Id does unless it is given."""
     headers = {
+        "Authentication-Results": "",
         "Date": "Sat, 20 Sep 2026 09:12:00 +0000",
         "From": "n8n Community <noreply@community.n8n.io>",
         "To": "nightloom@example.com",
@@ -383,6 +388,11 @@ def letter(body: str = N8N_BODY, **over) -> bytes:
             headers.pop(name, None)
         else:
             headers[name] = value
+    if headers.get("Authentication-Results") == "":
+        where = f"{headers.get('List-Id', '')} {headers.get('List-Archive', '')}"
+        signer = "community.make.com" if "make.com" in where else "community.n8n.io"
+        headers["Authentication-Results"] = (
+            f"mx.google.com; dkim=pass header.i=@{signer} header.s=s1 header.b=abc")
     raw = "\r\n".join(f"{k}: {v}" for k, v in headers.items()) + "\r\n\r\n" + body
     return raw.encode()
 
@@ -468,6 +478,11 @@ def args(text: str):
 # The language of every Phone's Telegram unless it says its own: none, as
 # Telegram tells of most. The walk through every screen in English sets it.
 TELEGRAM_IN: str | None = None
+
+# A person takes a second or more over each message and tap; the checks send
+# them as fast as the machine goes, which account.pace would hold. Its clock
+# here is a person's: a second an update. A check about the pace sets its own.
+bot.account.pace.clock = functools.partial(next, itertools.count(1.0))
 
 
 class Phone:
@@ -629,12 +644,21 @@ def card_readers(*user_ids: int):
 
 # --- the outbox --------------------------------------------------------------
 
+def _clock_start() -> float:
+    """Where a fake clock starts: past the real time by more than any plan's
+    delay, so a row queued now is due on it at once, whatever today's date.
+    Started at a fixed moment instead, every row queued after that moment lay
+    in the clock's future, and the sender crept up on it IDLE fake seconds at
+    a time: the gate slowed by the day once the calendar passed it (R15-008)."""
+    return float(int(time.time()) + max(a.delay for a in users.PLANS.values()) + 86_400)
+
+
 class FakeClock(outbox.Clock):
     """Time that passes only when the sender waits: a minute of Telegram's
     limits in no time at all, and every moment a send was made at known."""
 
-    def __init__(self, at: float = 1_800_000_000.0) -> None:
-        self.t = at
+    def __init__(self, at: float | None = None) -> None:
+        self.t = _clock_start() if at is None else at
 
     def now(self) -> float:
         return self.t
@@ -658,8 +682,8 @@ class LatencyClock(outbox.Clock):
     request that takes a while overlaps the ones sent after it, the way a
     request to Telegram does. `drive` moves it on until a task ends."""
 
-    def __init__(self, at: float = 1_800_000_000.0) -> None:
-        self.t = at
+    def __init__(self, at: float | None = None) -> None:
+        self.t = _clock_start() if at is None else at
         self.timers: list = []
         self.order = itertools.count()
 

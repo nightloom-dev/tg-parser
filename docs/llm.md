@@ -57,8 +57,11 @@ A call goes to the first model in the chain that can take it:
   answer with no JSON** sends the retry to the next model too: at temperature 0
   a model that could not do it once will not the second time. So does an
   answer that is JSON but not the one asked for, which the log names: stage 1
-  with no list of ids, stage 2 with no verdict, or one that lets a post
-  through with no niche of the catalog (see
+  with no list of ids, stage 2 with no verdict (an `is_order` that is none of
+  the ways [pipeline.md](pipeline.md#the-two-gates) reads true and false: 1
+  and "yes" are true), or one that lets a post
+  through with no niche of the catalog. That last one, given on every try,
+  is a verdict after all: the post is turned away as `no_niche` (see
   [pipeline.md](pipeline.md#what-is-read-out-of-a-post)).
 * **A retired model** — NIM answers 410 for one, before it even looks at the
   key — is rested for `LLM_RETRY_MAX` at once, and the admins hear about it

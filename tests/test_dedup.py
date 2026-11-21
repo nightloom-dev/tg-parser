@@ -4,11 +4,13 @@ Run through test_pipeline.py at the repo root.
 """
 
 import asyncio
+import itertools
 import json
 from difflib import SequenceMatcher
 
-from src.tgparser.core import dedup, llm, notify, pipeline, store
+from src.tgparser.core import dedup, facts, llm, notify, pipeline, store
 from src.tgparser.core.config import cfg
+from src.tgparser.core.models import Post
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import (
@@ -75,10 +77,55 @@ def test_dedup_window_outlives_the_old_half_hour():
     assert dedup.find_duplicate(norm, text_hash) == oid, "40 minutes on, still the same order"
     assert dedup.find_duplicate(norm) == oid, "and the fuzzy path agrees"
 
-    # Past the window it is fair game again — otherwise a monthly repost of a
-    # standing offer could never be picked up a second time.
+    # Past a day only the same words are still the same order, a chat's daily
+    # bump; past the hash window they are fair game again — otherwise a
+    # monthly repost of a standing offer could never be picked up a second time.
     _age(oid, cfg.dedup_window)
+    assert dedup.find_duplicate(norm) != oid, "the fuzzy pass looks back a day"
+    assert dedup.find_duplicate(norm, text_hash) == oid, "the exact words, a week"
+    _age(oid, cfg.dedup_hash_window)
     assert dedup.find_duplicate(norm, text_hash) is None
+
+
+def test_a_post_bumped_every_morning_is_one_card():
+    """R03-004: freelance chats are bumped daily, the same words each morning.
+    The window was a day to the minute, so a bump a few minutes later than
+    the day before was a new order, and every user got the same card again
+    each day. The exact hash is one indexed probe however far back it looks,
+    and looks back a week: a standing offer reposted monthly is still read
+    anew."""
+    text = "Нужен лендинг на Tilda для автосервиса, 6 блоков, бюджет 15к. Пишите в лс"
+    fields = {"title": "Лендинг на Tilda для автосервиса", "stack": ["Tilda"],
+              "description": gibberish(9303, 16)}
+    parsed, cards = [], []
+
+    async def parse(context, candidate, about="", title_only=False):
+        parsed.append(candidate)
+        return dict(fields, **MATCHED, reject=None, is_order=True)
+
+    async def deliver(order_id, payload, links):
+        cards.append(order_id)
+
+    saved = llm.parse, notify.deliver
+    llm.parse, notify.deliver = parse, deliver
+    try:
+        for day in range(3):
+            if cards:
+                # The next morning, a few minutes later than the day before.
+                _age(cards[0], cfg.dedup_window + 300)
+            asyncio.run(pipeline._handle(Post(
+                source=reader.source_key(-1084), external_id=f"bump{day}", text=text,
+                url=f"https://t.me/c/1/{900 + day}", author="@autoservice", author_id="501")))
+        assert len(cards) == 1 and len(parsed) == 1, "a bump each morning is one card, read once"
+        assert len(json.loads(store.get_order(cards[0])["links"])) == 3, "with each bump's link"
+        _age(cards[0], cfg.dedup_hash_window)
+        assert store.order_by_hash(dedup.fingerprint(text), cfg.dedup_hash_window) is None, \
+            "past the hash window it is fair game again"
+    finally:
+        llm.parse, notify.deliver = saved
+        store.conn().executemany("UPDATE orders SET text_hash = NULL, norm = 'x' WHERE id = ?",
+                                 [(i,) for i in cards])
+        store.conn().commit()
 
 
 def test_overlap_prefilter_is_what_actually_separates_orders():
@@ -121,6 +168,254 @@ def test_same_client_gets_a_lower_bar():
     assert dedup.find_duplicate(candidate, client="@stranger") is None, \
         "a stranger posting something vaguely similar is a different order"
     assert dedup.find_duplicate(candidate) is None, "and so is an order with no client at all"
+
+
+_posts = itertools.count()
+
+
+def _said(source: str, text: str, who: str | None = None, by: str | None = None,
+          **answer) -> tuple[Post, dict]:
+    """A post as its source hands it over, and stage 2's answer for it.
+
+    `who` is the name the platform shows, `by` the id it tells people apart
+    by: none for a channel's own post. The answer is in the shape the prompt
+    asks for, a title, a stack and two sentences of what to do and what to
+    hand over, in Russian whatever the post was written in; the client is
+    the one the post names, if any."""
+    n = next(_posts)
+    post = Post(source=source, external_id=f"fx{n}", text=text,
+                url=f"https://example.test/fx/{n}", author=who, author_id=by)
+    return post, {"niches": {"design": []}, "section": "order", "client": None, **answer}
+
+
+def _read(*posts: tuple[Post, dict]) -> list[int]:
+    """The posts through the pipeline one after another, stage 2 answering
+    each with its own answer: the order each one ends up on, the one it made
+    or the one it was folded into."""
+    answers = {post.text: answer for post, answer in posts}
+    on: list[int] = []
+
+    async def parse(context, candidate, about="", title_only=False):
+        answer = answers[candidate]
+        tier = "v" if answer["section"] == "vacancy" else "a"
+        return dict(answer, **facts.read(answer), tier=tier, reject=None, is_order=True)
+
+    async def deliver(order_id, payload, links):
+        on.append(order_id)
+
+    async def reposted(order_id, source):
+        on.append(order_id)
+
+    saved = llm.parse, notify.deliver, notify.reposted
+    llm.parse, notify.deliver, notify.reposted = parse, deliver, reposted
+    try:
+        for post, _ in posts:
+            asyncio.run(pipeline._handle(post))
+    finally:
+        llm.parse, notify.deliver, notify.reposted = saved
+        # Out of every later check's way.
+        store.conn().executemany("UPDATE orders SET text_hash = NULL, norm = 'x' WHERE id = ?",
+                                 [(i,) for i in set(on)])
+        store.conn().commit()
+    return on
+
+
+TG_A, TG_B = reader.source_key(-1081), reader.source_key(-1082)
+CHANNEL = reader.source_key(-1083)
+REELS = {"title": "Монтаж Reels для салона", "stack": ["CapCut"], "niches": {"video": []},
+         "description": "Смонтировать 5 роликов Reels для салона красоты из готовых исходников."
+                        " Сдать готовые видео."}
+PY_JOB = {"title": "Python-разработчик", "section": "vacancy", "niches": {"dev": []},
+          "description": "Нужен Python-разработчик в команду. Удалённо, полный день."}
+SENIOR = {"title": "Senior Python-разработчик", "section": "vacancy", "niches": {"dev": []},
+          "stack": ["Python", "Django", "PostgreSQL"]}
+
+# R03-002: two clients asking for the same kind of work on the same day.
+# Stage 2 retells every order in one shape, and what tells two orders apart,
+# the client, the pay and a vacancy's company, is not in the retelling: each
+# pair here reads as one repost, 0.8 to 1.0 alike, over DEDUP_RATIO, and the
+# second order used to be folded into the first and reach nobody.
+TWO_CLIENTS = [
+    # Template-shaped: one retelling but for a word, or not even that.
+    (_said(TG_A, "Сделайте лендинг на Tilda для студии йоги, макета нет. Пишите в лс.",
+           "@anna", "101", title="Лендинг на Tilda", stack=["Tilda"],
+           description="Нужно сделать лендинг на Tilda. Сдать готовый сайт."),
+     _said(TG_B, "Нужен лендинг на Тильде под курс по копирайтингу, тексты есть, в лс",
+           "@boris", "102", title="Лендинг на Tilda", stack=["Tilda"],
+           description="Нужно сделать лендинг на Tilda. Сдать готовый сайт.")),
+    (_said(TG_A, "Ищу дизайнера: логотип для нашей кофейни, нужен вектор. Пишите в лс",
+           "@kate", "103", title="Логотип для кофейни",
+           description="Разработать логотип для кофейни. Сдать исходники в векторе."),
+     _said(TG_B, "Нужен логотип для пекарни, исходники в векторе обязательно. ЛС",
+           "@ivan", "104", title="Логотип для пекарни",
+           description="Разработать логотип для пекарни. Сдать исходники в векторе.")),
+    (_said(TG_A, "Нужен дизайн 5 карточек товара для WB, пишите @seller_wb",
+           "@seller_wb", "105", client="@seller_wb", title="Дизайн карточек для Wildberries",
+           stack=["Figma"],
+           description="Сделать дизайн 5 карточек товара для Wildberries. Сдать макеты."),
+     _said(TG_B, "Ищу дизайнера инфографики на Ozon, 10 карточек, @ozon_shop",
+           "@ozon_shop", "106", client="@ozon_shop", title="Дизайн карточек для Ozon",
+           stack=["Figma"],
+           description="Сделать дизайн 10 карточек товара для Ozon. Сдать макеты.")),
+    (_said("reddit:forhire", "[Hiring] Webflow landing page for our SaaS, DM me",
+           "u/saas_founder", "saas_founder", title="Лендинг на Webflow", stack=["Webflow"],
+           niches={"dev": []},
+           description="Сделать лендинг на Webflow для SaaS-продукта. Сдать опубликованный сайт."),
+     _said("reddit:forhire", "[Hiring] Need a Webflow landing for a dental clinic",
+           "u/dr_smile", "dr_smile", title="Лендинг на Webflow", stack=["Webflow"],
+           niches={"dev": []},
+           description="Сделать лендинг на Webflow для стоматологической клиники."
+                       " Сдать опубликованный сайт.")),
+    (_said(TG_A, "Строительной компании нужен сайт на вордпрессе, пишите",
+           "@stroy_max", "107", title="Сайт на WordPress", stack=["WordPress"],
+           niches={"dev": []},
+           description="Сделать сайт на WordPress для строительной компании. Сдать готовый сайт."),
+     _said(TG_B, "Сайт для юридической фирмы на WordPress, под ключ",
+           "@lawyer_olga", "108", title="Сайт на WordPress", stack=["WordPress"],
+           niches={"dev": []},
+           description="Сделать сайт на WordPress для юридической фирмы. Сдать готовый сайт.")),
+    # One recruiter, two employers: the same client, so the lower bar, and
+    # only the company says these are two jobs.
+    (_said(TG_A, "Acme ищет Python-разработчика (Django), удалёнка, фуллтайм. Резюме @hr_kira",
+           "@hr_kira", "109", client="@hr_kira", company="Acme", stack=["Python", "Django"],
+           **PY_JOB),
+     _said(TG_B, "В Globex нужен Python-разработчик на FastAPI, удалённо. Резюме @hr_kira",
+           "@hr_kira", "109", client="@hr_kira", company="Globex", stack=["Python", "FastAPI"],
+           **PY_JOB)),
+    # Freely reworded.
+    (_said(TG_A, "Альфа ищет React-разработчика в штат, удалённо",
+           "@hr_alfa", "110", company="Альфа", title="Frontend-разработчик React",
+           section="vacancy", stack=["React", "TypeScript"], niches={"dev": []},
+           description="Компания ищет frontend-разработчика на React в штат."
+                       " Удалённая работа, полный день."),
+     _said(TG_B, "Бета: фронтенд на React + Redux, удалёнка, полный день",
+           "@hr_beta", "111", company="Бета", title="Frontend-разработчик React",
+           section="vacancy", stack=["React", "TypeScript", "Redux"], niches={"dev": []},
+           description="Компания ищет frontend-разработчика на React в команду."
+                       " Удалёнка, полный рабочий день.")),
+    (_said(TG_A, "Нужен дизайн приложения доставки еды, 20 экранов в фигме",
+           "@lena_food", "112", title="UI/UX дизайнер мобильного приложения", stack=["Figma"],
+           description="Нарисовать дизайн мобильного приложения доставки еды в Figma,"
+                       " 20 экранов. Сдать макеты и UI-кит."),
+     _said(TG_B, "Ищу UI/UX на фитнес-трекер, ~15 экранов",
+           "@max_fit", "113", title="UI/UX дизайн мобильного приложения", stack=["Figma"],
+           description="Сделать дизайн мобильного приложения для фитнес-трекера в Figma,"
+                       " около 15 экранов. Сдать макеты.")),
+    (_said(TG_A, "Логотип и фирстиль для кофейни, нужен логобук",
+           "@cafe_owner", "114", title="Логотип и фирменный стиль",
+           description="Разработать логотип и фирменный стиль для кофейни."
+                       " Сдать логобук и исходники."),
+     _said(TG_B, "Стоматология ищет дизайнера на логотип и брендбук",
+           "@dent_clinic", "115", title="Логотип и фирменный стиль",
+           description="Разработать логотип и фирменный стиль для стоматологии."
+                       " Сдать брендбук и исходники.")),
+    (_said("boards:remotive", "Senior Python Developer\nAcme Inc\nRemote", "Acme Inc",
+           "acme inc", company="Acme Inc",
+           description="Ищут senior Python-разработчика в бэкенд-команду."
+                       " Полная занятость, удалённо.", **SENIOR),
+     _said("boards:wwr", "Senior Python Developer\nInitech\nRemote (EU)", "Initech",
+           "initech", company="Initech",
+           description="Ищут senior Python-разработчика в платформенную команду."
+                       " Полная занятость, удалённо, часовой пояс Европы.", **SENIOR)),
+    # One studio, two logos: the same client, and only the pay says so.
+    (_said(TG_A, "Студии нужен логотип для кофейни, вектор, 5000 ₽. @studio_pixel",
+           "@studio_pixel", "116", client="@studio_pixel", title="Логотип для кофейни",
+           budget="5000 ₽",
+           description="Разработать логотип для кофейни. Сдать исходники в векторе."),
+     _said(TG_B, "Студии нужен логотип для пекарни, вектор, 8000 ₽. @studio_pixel",
+           "@studio_pixel", "116", client="@studio_pixel", title="Логотип для пекарни",
+           budget="8000 ₽",
+           description="Разработать логотип для пекарни. Сдать исходники в векторе.")),
+]
+
+
+def test_two_clients_asking_for_the_same_kind_of_work_are_two_cards():
+    """R03-002: a fold is for the same order told twice, and the retelling the
+    fuzzy pass compares leaves out whose order it is. Two orders that read
+    alike are folded only when nothing either names tells them apart: two
+    clients, two sums, two employers are two orders, each its own card."""
+    for (first, said_first), (second, said_second) in TWO_CLIENTS:
+        a, b = (dedup.normalize(x) for x in (said_first, said_second))
+        ratio = SequenceMatcher(None, a, b).ratio()
+        assert ratio >= cfg.dedup_ratio, f"fixture drifted to {ratio:.2f}: {second.text}"
+        on = _read((first, said_first), (second, said_second))
+        assert len(on) == 2 and on[0] != on[1], f"folded into one card: {second.text}"
+
+
+def test_the_same_words_from_two_people_are_two_posts():
+    """R03-002, the hash pass: «пишите в лс» names a different person each
+    time, so the same words from two authors of one platform are two orders,
+    even though the hash folds them before stage 2 sees the second."""
+    text = "Ищу монтажёра на рилс, 10 роликов в месяц, пишите в лс"
+    reels = dict(REELS, description="Смонтировать 10 роликов Reels в месяц. Сдать готовые видео.")
+    on = _read(_said(TG_A, text, "@olga", "201", **reels),
+               _said(TG_B, text, "@petr", "202", **reels))
+    assert len(on) == 2 and on[0] != on[1], on
+
+
+# The same order told twice: each must stay one card.
+KATE = "Нужно смонтировать 5 рилс для салона красоты, исходники дам. Пишите в лс"
+ONE_ORDER = [
+    # The same person, the same words, another chat: the hash, before stage 2.
+    (_said(TG_A, KATE, "@kate", "401", **REELS), _said(TG_B, KATE, "@kate", "401", **REELS)),
+    # A channel copying it word for word: its own post names nobody to tell apart.
+    (_said(TG_A, KATE + "!", "@kate", "401", **REELS),
+     _said(CHANNEL, KATE + "!", "@zakazy_feed", None, **REELS)),
+    # Reworded and bumped the next morning in another chat: the same client.
+    (_said(TG_A, KATE + " Срочно", "@kate", "401", **REELS),
+     _said(TG_B, "UP! Ещё ищу монтажёра: 5 рилс для салона, исходники есть", "@kate", "401",
+           **dict(REELS, title="Монтаж роликов Reels для салона",
+                  description="Смонтировать пять Reels для салона красоты, исходники есть."
+                              " Сдать готовые видео."))),
+    # A channel's copy with the contact as a link: t.me/kate is @kate.
+    (_said(TG_A, KATE + " Бюджет обсудим", "@kate", "401", **REELS),
+     _said(CHANNEL, "Заказ: монтаж 5 рилс для салона красоты.\nКонтакт: t.me/kate",
+           "@zakazy_feed", None, client="t.me/kate",
+           **dict(REELS, description="Смонтировать 5 роликов Reels для салона красоты из"
+                                     " исходников. Сдать готовые видео."))),
+    # The same job on two boards, its employer named a little differently.
+    (_said("boards:remotive", "Senior Python Developer\nAcme\nRemote", "Acme", "acme",
+           company="Acme", description="Ищут senior Python-разработчика в бэкенд-команду."
+                                       " Полная занятость, удалённо.", **SENIOR),
+     _said("boards:wwr", "Senior Python Developer (Django)\nAcme Inc.\nRemote", "Acme Inc.",
+           "acme inc.", company="Acme Inc.",
+           description="Ищут senior Python-разработчика в бэкенд-команду, полная занятость,"
+                       " работа удалённо.", **SENIOR)),
+    # The budget written two ways is one sum.
+    (_said(TG_A, "Логотип для кофейни, бюджет 40к, пишите", "@kate", "401",
+           title="Логотип для кофейни", budget="40к", currency="RUB",
+           description="Разработать логотип для кофейни. Сдать исходники в векторе."),
+     _said(TG_B, "Нужен логотип кофейне, до 40 000 ₽, исходники в векторе", "@kate", "401",
+           title="Логотип для кофейни", budget="до 40 000 ₽",
+           description="Разработать логотип для кофейни, исходники сдать в векторе.")),
+    # Reposted without the budget: a sum only one of the two names tells
+    # nothing apart (R15-007).
+    (_said(TG_A, "Логотип для барбершопа, бюджет 300$, исходники в векторе, пишите",
+           "@kate", "401", title="Логотип для барбершопа", budget="300$", currency="USD",
+           description="Разработать логотип для барбершопа. Сдать исходники в векторе."),
+     _said(TG_B, "Ещё ищу дизайнера: логотип для барбершопа, исходники в векторе", "@kate",
+           "401", title="Логотип для барбершопа",
+           description="Разработать логотип для барбершопа. Сдать исходники в векторе.")),
+    # The same words on Reddit and on the n8n forum: two platforms' ids are
+    # not one person's or two, they cannot be compared at all.
+    (_said("reddit:n8n", "Need an n8n flow from Typeform to Notion, $200", "u/kate_dev",
+           "kate_dev", title="Сценарий n8n из Typeform в Notion", stack=["n8n"],
+           niches={"dev": []}, description="Собрать сценарий n8n, который переносит ответы"
+                                           " Typeform в Notion. Сдать рабочий сценарий."),
+     _said("mail:n8n", "Need an n8n flow from Typeform to Notion, $200", "kate",
+           "community.n8n.io/kate", title="Сценарий n8n из Typeform в Notion", stack=["n8n"],
+           niches={"dev": []}, description="Собрать сценарий n8n, который переносит ответы"
+                                           " Typeform в Notion. Сдать рабочий сценарий.")),
+]
+
+
+def test_a_repost_is_still_one_card():
+    """What dedup is for keeps working: the same order reposted by its
+    client, copied by a channel, put up on two boards or two platforms, is
+    one card, folded by the hash or by the fuzzy pass."""
+    for first, second in ONE_ORDER:
+        on = _read(first, second)
+        assert len(on) == 2 and on[0] == on[1], f"two cards for one order: {second[0].text}"
 
 
 def test_append_link():

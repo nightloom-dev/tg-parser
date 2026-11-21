@@ -1,7 +1,7 @@
 """Prompt-tuning harness: capture real chat messages, then run them through the
 real pipeline offline.
 
-    # 1. capture (needs a working TG_SESSION)
+    # 1. capture (needs a working TG_SESSION, or TG_DUMP_SESSION)
     uv run python scripts/replay.py dump @some_freelance_chat -n 500 -o samples.jsonl
 
     # 2. replay as many times as you like while editing prompts
@@ -14,7 +14,17 @@ scripts/boardprobe.py -o for the job boards, and scripts/mailprobe.py -o for
 the forum boards in the mailbox.
 
 It is safe to run with the production .env sourced for the provider key: the
-run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env says.
+run always goes into replay-scratch.db (or REPLAY_DB) with DRY_RUN on, whatever
+.env says.
+
+The capture is not, on the bot's own TG_SESSION while the bot is connected:
+two clients on one session can get it revoked (AUTH_KEY_DUPLICATED), and the
+bot is logged out until a new one is minted. So `dump` refuses while a bot
+runs on this machine on the database the sourced .env names (it holds a lock
+beside it, __main__._only_one) — run it from the checkout, where the bot's
+relative DB_PATH points. Stop the bot for the capture, or mint a second
+session with scripts/login.py and pass it as TG_DUMP_SESSION. A bot on
+another machine is not detected: never capture on its session from there.
 
 Replay drives the actual pipeline module — batching, both LLM stages and
 dedup — so what it prints is what the bot would have posted.
@@ -38,7 +48,18 @@ from pathlib import Path
 # and a replay written into the live `orders` table folds tomorrow's real
 # reposts into cards nobody was ever sent. REPLAY_DB picks another scratch file.
 os.environ["DRY_RUN"] = "1"
-os.environ["DB_PATH"] = os.environ.get("REPLAY_DB") or "replay.db"
+# The bot's own database, as the sourced .env names it: a bot running on it
+# holds a lock beside it, and its TG_SESSION is not for a capture meanwhile.
+LIVE_DB = os.environ.get("DB_PATH") or "tgparser.db"
+# A name git ignores. replay.db, the name it had, is a file the repo tracks,
+# and a replay on the box left the checkout modified, which the deploy's pull
+# and its rollback then refuse to overwrite.
+os.environ["DB_PATH"] = os.environ.get("REPLAY_DB") or "replay-scratch.db"
+# A capture's own session, minted with scripts/login.py, as dump_all.py takes
+# it: the bot stays up on its own.
+DUMP_SESSION = os.environ.get("TG_DUMP_SESSION", "")
+if DUMP_SESSION:
+    os.environ["TG_SESSION"] = DUMP_SESSION
 # The per-post table at the end is read out of the journal, so it is kept here
 # whatever the production .env says about keeping one.
 os.environ["JOURNAL_DAYS"] = "14"
@@ -63,7 +84,29 @@ notify.deliver, notify.alert = delivery.deliver, delivery.alert
 reader = tg.TelegramSource()
 
 
+def _bot_runs_on(db_path: str) -> bool:
+    """A bot on this machine holds the lock beside `db_path`."""
+    try:
+        import fcntl
+    except ImportError:
+        return False
+    try:
+        with open(db_path + ".lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
 async def dump(ref: str, limit: int, out: Path) -> None:
+    if not DUMP_SESSION and _bot_runs_on(LIVE_DB):
+        raise SystemExit(
+            f"a tg-parser is running on {LIVE_DB}, on this same TG_SESSION, and two"
+            " connections on one key can get it revoked. Stop it for the capture (sudo"
+            " systemctl stop tgparser) or pass a second session as TG_DUMP_SESSION"
+            " (scripts/login.py mints one).")
     await reader.client.start()
     ref = ref.removeprefix("https://").removeprefix("t.me/").removeprefix("@")
     entity = await reader.client.get_entity(ref)

@@ -10,28 +10,30 @@
 | `/start <token>` | group | anyone | sent by Telegram when the bot is added by a Team payment's link: binds the group to that payment and says so; with no token or one used up, how a feed is connected — or, in a group bound already, that it is (see [Team](#team-a-feed-into-a-group)) |
 | `/settings` | group | anyone | who sets the group's feed up — its owner and its admins — with a button to its settings in the DM; in a group with no feed, how one is connected |
 | `/me` | DM | anyone | their own numbers: the cards that came and their own «Отписал» («📨 Отклики») today, in the last 7 and 30 days and in all, a line a range; the last week by section, niche and where they came from; what their own filters kept from them this week; and before any of it that the feed is paused or stopped, if it is, with the button that turns it on; «⚙️ Настройки» under it (see [stats.md](stats.md)) |
-| `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already |
-| `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place |
-| `/support` | anywhere | anyone | whom to write to — the team by name (`SUPPORT_CONTACT`, the team's own @x0Naezo and @unwinned when unset), a «Написать @…» button that opens each one's chat, what to write about, and that these are the only accounts and never ask for money, passwords, codes or access; under it, in the DM, «⚙️ Настройки» once set up and «🚀 Настроить ленту» before. The same screen as «🛟 Поддержка» in `/settings`. It makes nobody a user |
-| `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (the support team, and `/support`), the plans; plus the admin part if you are one |
-| `/status` | anywhere | admin | are the sources and the models alive, what is the queue, what is configured |
-| `/llm [days]` | anywhere | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
-| `/logs [service] [n]` | anywhere | admin | the last log lines, filtered by service |
-| `/mail [n]` | anywhere | admin | the last letters the mailbox reader handled |
-| `/last [n]` | anywhere | admin | redraw the newest order cards, the doubtful ones and those with no niche included, each marked with how many users got it, are still owed it or lost it |
-| `/add <@chat\|r/sub> …` | anywhere | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
-| `/remove <@chat\|id\|r/sub>` | anywhere | admin | stop monitoring it |
-| `/off <telegram\|reddit\|hn\|boards\|mail>`, `/on …` | anywhere | admin | stop reading a whole platform with no deploy / read it again; without a name, every platform this host reads, on or off, with the command that switches it. Kept in the database, so a restart or a deploy leaves it as it was; see [Switching a platform off](#switching-a-platform-off) |
-| `/block <key\|id\|handle> …` | anywhere | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
-| `/blocked` | anywhere | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
-| `/unblock <key\|name>` | anywhere | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
-| `/list [telegram\|reddit\|hn\|boards\|mail]` | anywhere | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📋` job boards, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
-| `/stats [days] [telegram\|reddit\|hn\|boards\|mail\|key\|дни\|когорты]` | anywhere | admin | the users and their cards — the setup funnel, the speed of the feed and the quiet feeds with them — the totals, then one report per platform; with a name, that platform alone; `когорты`, the users by the week they joined (see [stats.md](stats.md)) |
-| `/users [тихие\|топ]` | anywhere | admin | how many users there are, joined today and this week, got set up; how many were sent a card this week and how many came to the bot themselves; whose feed is on, and who is paused, stopped, unreachable or banned; what the ones whose feed is on chose and how they set their filters; the ten newest, each with the `/user_<id>` that opens them. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week, and who was sent most cards (see [The owner's view](#the-owners-view)) |
-| `/user <id\|@username>`, `/user_<id>` | anywhere | admin | one user: their state, plan, when they joined and were last active, the Team groups they pay for — each with its chat id, plan and state — their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
-| `/ban <id\|@username>`, `/unban …` | anywhere | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (the support team) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
-| `/plan <id\|@username\|chat id> [plan] [days]` | anywhere | admin | a user's plan and when it ends, shown or set — for `days`, or with no end; a group's by its chat id (negative), which takes a group's plan only; a plan that is not in `users.plans()` is refused with the list (see [billing.md](billing.md#the-admins)) |
-| `/broadcast <text>` | anywhere | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
+| `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already. On a plan with an end date the answer adds that the plan runs on until that day, its days not frozen (`texts.plan_runs`) |
+| `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place. On a plan with an end date the answer says until when it runs, as `/pause`'s does: a stopped user is not sent the reminder the day before it ends |
+| `/support`, `/paysupport` | anywhere | anyone | whom to write to — the team by name (`SUPPORT_CONTACT`, the team's own @x0Naezo and @unwinned when unset), a «Написать @…» button that opens each one's chat, what to write about — a payment, with its invoice number — and that these are the only accounts, that payment is only the invoice `/tariff` makes, and that they never ask for money in a private message, passwords, codes or access; under it, in the DM, «⚙️ Настройки» once set up and «🚀 Настроить ленту» before. The same screen as «🛟 Поддержка» in `/settings`. `/paysupport` is the same command: Telegram's terms for bots that sell (§6.2.1 of the Bot Developer Terms) want it answered. It makes nobody a user |
+| `/help` | anywhere | anyone | what the bot does, the two sections, the buttons on a card, the commands, whom to write to with a question or a missing niche (the support team, and `/support`), the plans; plus the admin part if you are one, in your DM only — in a group, an admin's `/help` is the group's |
+| `/status` | DM | admin | are the sources and the models alive, what is the queue, what is configured |
+| `/llm [days]` | DM | admin | every model of every chain: answering, paused and until when, the reserve, the providers, and who answered how much |
+| `/logs [service] [n]` | DM | admin | the last log lines, filtered by service |
+| `/mail [n]` | DM | admin | the last letters the mailbox reader handled |
+| `/last [n]` | DM | admin | redraw the newest order cards, the doubtful ones and those with no niche included, each marked with how many users got it, are still owed it or lost it |
+| `/add <@chat\|r/sub> …` | DM | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
+| `/remove <@chat\|id\|r/sub>` | DM | admin | stop monitoring it |
+| `/off <telegram\|reddit\|hn\|boards\|mail>`, `/on …` | DM | admin | stop reading a whole platform with no deploy / read it again; without a name, every platform this host reads, on or off, with the command that switches it. Kept in the database, so a restart or a deploy leaves it as it was; see [Switching a platform off](#switching-a-platform-off) |
+| `/block <key\|id\|handle> …` | DM | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
+| `/blocked` | DM | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
+| `/unblock <key\|name>` | DM | admin | lift a block, by the key `/blocked` prints, by the name (`@` and case do not matter) or by the id |
+| `/list [telegram\|reddit\|hn\|boards\|mail]` | DM | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📋` job boards, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
+| `/stats [days] [telegram\|reddit\|hn\|boards\|mail\|key\|дни\|когорты]` | DM | admin | the users and their cards — the setup funnel, the speed of the feed and the quiet feeds with them — the totals, then one report per platform; with a name, that platform alone; `когорты`, the users by the week they joined (see [stats.md](stats.md)) |
+| `/users [тихие\|топ]` | DM | admin | how many users there are, joined today and this week, got set up; how many were sent a card this week and how many came to the bot themselves; whose feed is on, and who is paused, stopped, unreachable or banned; what the ones whose feed is on chose and how they set their filters; the ten newest, each with the `/user_<id>` that opens them. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week, and who was sent most cards (see [The owner's view](#the-owners-view)) |
+| `/user <id\|@username>`, `/user_<id>` | DM | admin | one user: their state, plan — and whether it is the trial, paid for (by which invoice) or given by `/plan` — when they joined and were last active, the Team groups they pay for — each with its chat id, plan and state — their last five invoices — number, plan and term, sum, status and when — their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings; past one message — a Pro user's five full profiles can be — in parts, a whole line each. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
+| `/ban <id\|@username>`, `/unban …` | DM | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (the support team) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
+| `/forget <id\|@username>` | DM | admin | erase one person's data on their request: first what goes and what stays — a plan running among what goes, until when and whether paid, and their payments, paid and open — with «🗑 Стереть» and «Отмена», which erases nothing if their record, plan, payments, groups or ban changed since the preview; then their record, settings, own numbers, «Отписал», the cards written down as theirs and what was owed to them, their «Беру», and a Team group of theirs that no longer runs. Their payments stay, without the link to the provider's page; a banned person keeps the id and the ban. Refused for an admin, and while they pay for a group whose feed runs (see [Personal data](#personal-data-and-a-request-to-erase-it)) |
+| `/plan <id\|@username\|chat id> [plan] [days]` | DM | admin | a user's plan and when it ends, shown or set — for `days`, or with no end; a group's by its chat id (negative), which takes a group's plan only; a plan that is not in `users.plans()` is refused with the list (see [billing.md](billing.md#the-admins)) |
+| `/invoice <number>` | DM | admin | one invoice, by the number every notice about money tells its payer to name to support (`17`, `#17` or `№17`): the payer with their `/user_<id>`, plan, term and sum — and the group, for Team — the status with the provider's last word, when it was opened and paid or closed, and the order id and uuid Heleket's cabinet finds it by; never the payment page's link (see [The owner's view](#the-owners-view)) |
+| `/broadcast <text>` | DM | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
 | 🚫 «Блок» on a card | anywhere | admin | on an admin's own card only: the author is a bot, nothing they post on that platform is read from now on, and every admin's card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
 | 🙋 «Беру» on a group's card | group | anyone in it | take the order: the first tap wins, the card shows «✋ Взял: <имя>» to everyone, a tap by anyone else is told who has it, and the one who took it lets it go with the same button (see [«Беру»](#беру-a-groups-card-taken)) |
@@ -39,16 +41,25 @@
 The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the users'
 commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
-`/pause` and `/resume`, `/support` and `/help` last), a group sees
+`/pause` and `/resume`, `/support`, `/paysupport` and `/help` last), a group sees
 `/settings` and `/help` (`texts.GROUP_COMMANDS`), and each id in `ADMIN_IDS` gets the users' commands and theirs in
-their own chat — so the admin commands are never advertised to a group.
+their own chat — so the admin commands are never advertised to a group,
+and `/help` adds the admins' part only in an admin's DM.
+Nor do they work in one: an admin is often in a customer's Team group, for
+support, and `/users`, `/user` or `/last` typed there by habit would show the
+whole group other users' names, plans and the admins' cards. `_admin_only`
+answers an admin's command only in the admin's DM; in a group it does
+nothing and says «Команды админов работают только в личке со мной».
 An admin who has never written to the bot has no chat to scope to; they get no
 menu until they do, which is the same reason alerts cannot reach them either.
 
 Cards go to the DMs of the users who get cards (below) and whose settings the
 post matches, and into the groups on Team whose settings it matches
 ([Team](#team-a-feed-into-a-group)). With nobody set up a card is stored
-and counted and reaches no one, and the admins are told so once a day.
+and counted and reaches no one, and the admins are told so once a day; an
+alert of it that reached no admin is kept and tried again on its own, as the
+outbox's are ([below](#users-setup-settings-and-who-gets-cards)), not by the
+next card, which would wait out a Telegram that is down for every admin.
 
 ## Users: setup, settings and who gets cards
 
@@ -83,8 +94,9 @@ niches from the catalog (`core/niches.py`); a new one is a
 line there, and every screen shows it.
 
 **Setup.** `/start` greets a new user — what the bot does and where it reads
-(`texts.READS`, said the same way in `/help`), that the first 5 days of Plus
-are free (the trial starts at the first «Готово»), that setup
+(`texts.READS`, said the same way in `/help`), that the first 5 days are a
+free Plus trial (it starts at the first «Готово») and what comes after it —
+Free and its limits, and what Plus costs a month — that setup
 takes a minute and ends with the last day's matches — with one button, and
 the other language's under it ([Languages](#languages-russian-and-english)). Then
 three questions, a screen each, answered with buttons, the message edited in
@@ -210,7 +222,9 @@ paused, stopped, banned or unreachable (`User.gets_cards`,
 * `stopped` — `/stop`; the settings stay and nothing comes, a broadcast
   included. `/resume` and «▶️ Включить ленту» undo it and a pause with it;
   `/start` undoes it and shows the menu, still paused if it was, and says
-  so. A stop is the stronger of the two: every screen calls a user who is
+  so; so does a payment for their own plan, and a group's turns it into a
+  pause ([billing.md](billing.md#paying)).
+  A stop is the stronger of the two: every screen calls a user who is
   both stopped, and a pause asked for under a stop is refused with that.
   `/stop` before the setup is finished is answered with the way back,
   `/start`.
@@ -230,6 +244,20 @@ Every message and tap from a user also updates when they were last active
 and writes a `used` row for the day in their own numbers, once a day — what
 "active" counts in `/users` and `/stats` besides the cards.
 
+**The pace.** Ahead of the gate, `account.pace` keeps one person's DM from
+tying up the bot: every command and tap is answered at once, on the one loop
+that also sends the cards, and the answers share Telegram's ~30 messages a
+second with the outbox. A person has 30 messages and taps at once
+(`account.PACE_BURST`), refilled at one a second (`PACE_RATE`); past that
+they are told once «Слишком много сообщений и нажатий подряд…» (a toast for
+a tap, `texts.TOO_FAST`), and nothing of theirs is handled for half a
+minute (`PACE_REST`) — no answer, no refusal to a banned user, a tap's
+spinner left to time out — then all is answered again. The numbers are
+there so that nobody tapping through the settings ever meets them. Admins
+are never held, and a group's chat is not paced; the counts live in memory
+only, forgotten once a person has their whole burst back, and a restart
+starts everyone afresh.
+
 **Plans.** Each user has one — `free`, `plus` or `pro` — and a new user
 gets `plus` for 5 days at the first «Готово». What a plan allows — how many
 profiles, whether the filters, how late and how many cards a day — is
@@ -239,7 +267,8 @@ prices, the trial, paying and a plan's end are in [billing.md](billing.md).
 
 **The old feed's subscribers** (the `subscribers` table, before there were
 settings) are carried into `users` at every start — a row already there is
-left as it is, and `subscribers` itself is never written or dropped — marked
+left as it is, and `subscribers` itself is never written or dropped, but for
+the row of a person erased with `/forget`, which would bring them back — marked
 `legacy`, not set up, and so sent nothing. Each is sent one invitation to set
 up, with the same button as the greeting: at startup it is queued in the
 outbox at `OUTBOX_BULK` (batch `invite`), in the transaction that marks each
@@ -262,7 +291,9 @@ hours that match their settings, oldest first, under one message: how many
 их было 7» when the day had more — and what the two buttons under a card are
 for, said once, here. With none, a line saying so with «⚙️ Настройки» under
 it: that it is no fault and new ones will come, and — when their own filters
-hid some — how many, since loosening those is the way to more. A post they have or are owed
+hid some — how many, since loosening those is the way to more; otherwise, to
+loosen the filters or pick other areas if it stays quiet — never «add
+niches», which takes a second profile and so Pro. A post they have or are owed
 already, or whose author is blocked, is left out. It goes through the
 outbox, a batch of its own, so it takes turns with the orders coming in;
 under `DRY_RUN` it is logged.
@@ -294,20 +325,33 @@ transaction, and `delivery/outbox.py` sends them:
   from the send until Telegram's answer is written down, typically a fifth
   of a second — and one cut off in the air is sent again by the next start,
   since Telegram may have taken it. A stop — systemd's SIGTERM on a deploy or
-  a restart, Ctrl+C — is graceful (`__main__.until_stopped`): the sender
-  takes no new row and waits up to `outbox.STOP_GRACE` (10 s) for the
-  requests in the air to come back and be written down, inside the unit's
-  `TimeoutStopSec=30`, so a deploy sends nothing twice. What is still in the
+  a restart, Ctrl+C — is graceful (`__main__.serve`): the bot stops polling
+  at once, so no update is fetched (and confirmed to Telegram) that the end
+  of the process would cut off, and the taps and commands fetched before get
+  `__main__.ANSWER_GRACE` (5 s) to be answered; the sender takes no new row
+  and waits up to `outbox.STOP_GRACE` (10 s) for the requests in the air to
+  come back and be written down; and the bot's session is closed only after
+  both, inside the unit's `TimeoutStopSec=30`, so a deploy sends nothing
+  twice. (aiogram's own stop closed the session at once and cut off the
+  cards in the air, which then went again after the start.) What is still in the
   air after that — Telegram hanging — and everything in the air when the
   process dies outright (a crash, SIGKILL, the machine) is sent again: at
   `SEND_RATE` that is typically two to eight cards, at most `2 × SEND_RATE`
-  (the cap on requests in the air);
+  (the cap on requests in the air). A database that refuses to write a
+  message down after Telegram took it — a full disk, a read-only remount, a
+  lock held past its timeout — does not make it go again: the sender keeps
+  the row aside, sends nothing new while the database takes no writes, and
+  tries only the write again, after 1 s, 5 s, 30 s and then every minute
+  (`outbox.WRITE_AGAIN`); the admins are told once each time it starts
+  («База не принимает запись»). A row still kept aside at a stop is sent
+  again by the next start, like one cut off in the air;
 * "retry after N seconds" stops every send for N seconds and the message
   waits, no try counted — except a group's own, which holds only that
   group's chat, so one busy group does not stop everyone's cards. A reader who blocked the bot is marked unreachable
   at the first refusal and whatever was owed to them is dropped
-  (`delivery:skipped`), as is a card owed to someone who paused, stopped or
-  was banned since, or whose settings it no longer matches — a card is
+  (`delivery:skipped`), as is a card whose author was blocked since, or
+  one owed to someone who paused, stopped or was banned since, or whose
+  settings it no longer matches — a card is
   matched again when its turn comes (`match.wants`), so one who narrowed
   their settings is not sent what was queued under the old ones — and a
   broadcast owed to someone who stopped, was banned or blocked the bot
@@ -318,7 +362,13 @@ transaction, and `delivery/outbox.py` sends them:
   counted `undelivered` under its order's feed and `delivery:lost` for the
   day, and the admins are told once per order — the first lost row of an
   order is what says so (`store.outbox_lost`), so a restart does not tell it
-  twice. `/last` shows it on the order. A broadcast's losses are in its
+  twice. This alert and «База не принимает запись» are each told once and
+  never again, so one that reached no admin would be the loss told to
+  nobody: it is kept, oldest first, and tried again until an admin got
+  it, by the keeper the sources use (`notify.Owed`, below), which tries
+  the bot's again by itself — in memory, as the sources keep theirs, so a
+  restart forgets it and the log has it whole.
+  `/last` shows it on the order. A broadcast's losses are in its
   report, not alerted. A group's chat answers for itself
   (`telegram._post_to`): one the bot was removed from, or may not write in,
   is marked so at the first refusal, its owner told and what was queued for
@@ -330,7 +380,36 @@ logged, and a row queued before is logged and dropped when its turn comes.
 Everything sent to many users goes through the outbox: cards, the first
 cards after setup, a broadcast and the old subscribers' invitation. The
 commands' answers, alerts, `/last`, the daily recap and a broadcast's report
-do not: they go to one chat, or to the admins, who are a handful.
+do not: they go to one chat, or to the admins, who are a handful. An alert
+says whether at least one admin got it (`alert`, the core's `notify.alert`)
+and never raises; one that reached nobody — Telegram down, every admin's chat
+refusing it — is logged whole, and what owes the admins a loss keeps it
+until one did, in one keeper, `notify.Owed`: each source's, sent again with
+a later read (Reddit's built again out of its `reddit_lost` rows after a
+restart, which forgets the keeper), and the bot's, a card given up on, the
+database refusing writes or cards with nowhere to go, which tries again by
+itself (above). An alert is let go only once an admin got it: a send cut
+off half-way, a source switched off or the process stopping, leaves it
+owed. What is kept is tried again less often the longer no admin can be
+reached — an admin who never opened the bot, or blocked it, can be out of
+reach for days: after 1, 2, 5, 10 and 30 minutes, then every hour
+(`notify.AGAIN`), from the start again once everything owed got through;
+a new alert is tried at once all the same. A keeper holds at most ten
+(`notify.KEPT`): an outage longer than the outbox's backoff gives up on every
+card due, each with an alert of its own, and the admins got dozens of
+«Не доставлено» in a row once Telegram was back. Past ten, an alert is
+logged whole and counted, and once the ten got through one more message
+says how many more there were and that they are in the log. Each try that
+reaches nobody is one line in the log, with why for each admin and no
+traceback, and the alert whole only the first time. Only what an admin may
+yet get is kept: a text
+Telegram refuses as written — over 4096 characters, as the mailbox's list of
+DKIM signers of a busy day, or HTML it cannot parse — would be refused on
+every try and hold every alert kept behind it, so it goes at once as escaped
+plain text, in as many messages as it takes, with its links written out; one
+Telegram takes in no form is logged whole and dropped. A chat Telegram
+refuses or knows nothing of («chat not found») is an admin out of reach, not
+a text refused: what reached nobody that way is kept.
 
 `/last` marks, under each card's tags, where it went: «📤 получили N · в
 очереди M · ⚠️ не доставлено K» — a Team group counted as one reader — or
@@ -403,8 +482,8 @@ Russian words. A new text is written in both files.
 
 ## The owner's view
 
-The admins run the product from the same chat: who the users are, a ban, a
-plan, a broadcast. Every command here is admin-only — a user is told «Эта
+The admins run the product from the same chat: who the users are, a ban, an
+erasure, a plan, a broadcast. Every command here is admin-only — a user is told «Эта
 команда только для админов» — and is in the admins' menu and `/help` only.
 Their words are in `texts.py` with the users' screens, since they name users
 and settings the same way.
@@ -447,10 +526,20 @@ user, found by id or by username in any case (two who held one username in
 turn: the one active last): their name and id, state — and, for one who has
 not finished the setup, the last step they saw («Настройка не закончена:
 последний шаг — «ниши»», `users.reached`; no verdict, they may be on that
-screen now) — plan, admin or carried over from the old feed, when they
+screen now) — plan and where it came from, admin or carried over from the
+old feed, when they
 joined and were last active, the Team groups they pay for — each with its
 title, chat id, plan, end and state, the chat id being what `/plan` takes for
-a group — their settings as their own summary shows
+a group — their last five invoices («Счета», `store.invoices`): number, plan
+and term, sum — and the group, for Team — status, with the provider's word
+on one closed unpaid, and when it was opened, and how many there are in all
+when there are more. Where the plan came from (`store.plan_source`) is
+«пробный», «оплачен, счёт #N» — the last invoice for their own plan paid
+since they came — or «выдан через /plan»: `/plan` keeps the end it set
+(`users.given`), and a plan whose end is still that one, or that has none,
+was given; a payment moves the end, and a `/plan` after it sets its own. A
+plan given before `given` was kept reads as given, or as the trial if it is
+Plus. Then their settings as their own summary shows
 them, and the numbers `/me` shows them — cards and «Отписал» for today, the
 last 7 and 30 days and in all, the week by section, niche and place. Under
 them, how the last 7 days' posts stand against their settings as they are
@@ -460,12 +549,50 @@ not their section or niche, how many their filters turned away — with the
 filters' own lines, as `/me` has them. It is the first thing to look at
 when someone says nothing comes. A user with no feed yet has no numbers.
 
+**`/invoice <number>`** — one invoice whole, by the number the invoice
+screen, «Счёт истёк», «тариф сам не включился» and `/paysupport` tell the
+payer to name to support (`17`, `#17` and `№17` alike): the payer, with the
+`/user_<id>` that opens them, or their id alone once erased; plan, term and
+sum, and for Team the group and its chat id; the status, the provider's last
+word on it, when it was opened and when paid or closed; and what Heleket's
+cabinet finds it by — the order id (`tgparser-<number>-<unix time>`) and the
+uuid, or that the uuid was never written down and the order id is what the
+provider knows it by. Never the link to the payment page, which can show the
+payer's wallet. It is how "I paid, №17, nothing happened" is answered
+without a shell on the server.
+
 **`/ban` and `/unban`** call `store.ban`. A ban also drops whatever was
 queued for them at once (`delivery:skipped`), so the queue `/status` shows is
 what will go; a row the sender already holds is skipped when its turn comes.
 An unban gives the bot back to them and cards from the next order on; what was
 dropped stays dropped. An admin cannot be banned: the gate lets admins through
-anyway, and the answer says so.
+anyway, and the answer says so. A ban closes their open invoices too, and a
+payment of theirs that comes all the same buys nothing and is the admins' to
+return ([billing.md](billing.md#a-banned-payer)).
+
+**`/forget <id|@username>`** erases one person's data on their request
+(`store.forget`: what goes and what stays is in [Personal
+data](#personal-data-and-a-request-to-erase-it)). It first shows what the store keeps of them
+(`store.footprint`) — what goes, with counts, and what stays — under «🗑
+Стереть» and «Отмена». A plan running is named among what goes, with its
+end and where it came from, as `/user` says it («оплачен, счёт #N»): a paid
+term lives in the person's record and goes with it, and someone who comes
+back starts as a new user. The payments that stay are counted, paid and
+open. The buttons are `forget:<id>:1:<stamp>` and `forget:<id>:0`: what
+each does is on it, and «Стереть» carries 8 hex characters of a hash of
+what the preview showed that must still hold — when the person came (a
+record made again after an erasure is another), their plan and its end,
+their payments, paid and open, their groups and the ban. The tap reads the
+store again and erases only while that stamp holds: a preview left untapped
+while the person came back, paid or was banned erases nothing and says to
+look again with `/forget`, as does a button of before the stamp. The counts
+that move with every card — numbers, marks, cards, the queue — are not in
+it, so a card arriving meanwhile is no reason to ask again. A second tap
+erases nothing twice. The tap replaces
+the confirmation with what was done, by the id alone, so the admin's chat keeps
+no name either; the log line has the counts and the admin, and nothing of who
+it was. By id it also finds someone who never pressed `/start` — a group's
+member who pressed «Беру». An admin is refused: their rows are the team's work.
 
 **`/plan <id|@username> [plan] [days]`** shows a user's plan and when it
 ends, or sets it to one of `users.plans()` — for `days` (1 to 3650), or with
@@ -492,11 +619,57 @@ Telegram's pace; a reader who stopped, was banned or blocked the bot since is
 skipped when their turn comes. The outbox counts each row in its broadcast as
 it leaves — sent, skipped, given up on — and when the last has left, the
 admin who sent it gets the report: «Доставлено N из M», what was not
-delivered and what was skipped. The broadcast is marked done only once the
-report went (`store.broadcast_reported`): one the network or Telegram
-failed is tried again a minute later (`REPORT_AGAIN`), or at the next start,
-and a failing report never stops the outbox. `/status` shows a broadcast
+delivered and what was skipped. A message Telegram took while the database
+refused to write it down leaves when the sender writes it down at last, and
+the last one of a broadcast reports it then, with nothing else to send. The
+broadcast is marked done only once the report went
+(`store.broadcast_reported`): one the network or Telegram failed is tried
+again a minute later (`REPORT_AGAIN`), or at the next start, and a failing
+report never stops the outbox. `/status` shows a broadcast
 going out. Under `DRY_RUN` nothing is queued and the text is logged.
+
+### Personal data and a request to erase it
+
+What the bot keeps about the people who use it, and what `/forget` does
+with each:
+
+| What | Where | Kept | `/forget` |
+|---|---|---|---|
+| Telegram id, name, @username, language, when they came and were last active, the flags, the plan | `users` | until erased | goes; a banned person keeps a bare row (below) |
+| Settings | `profiles` (`users.settings` from before profiles) | until erased | goes |
+| Their own numbers, a row a day and kind | `user_days` | never pruned | goes |
+| «Отписал», the cards sent and owed to them | `marks`, `deliveries`, `outbox` | with the order, a week | goes; what was owed is counted `delivery:skipped` |
+| «Беру» in a group, with the name the card shows | `takes` | with the order | let go: the card is free again there, and the group's `took` loses it |
+| The Team groups they pay for: chat id, title, link, plan, and under the chat id its settings, numbers and cards | `groups`, `profiles`, `user_days`, `deliveries`, `outbox`, `takes` | until erased | a group that no longer runs, or was never added, goes with them; one whose feed runs stops the erasure |
+| Payments: plan, term, sum, invoice number and link, the provider's status | `payments` | for the accounts | kept under the id; the link to the provider's page, which can show the payer's wallet, goes, and an open invoice is closed `expired` |
+| The old feed's subscribers | `subscribers` | until erased | their row goes; every start reads the table into `users` again |
+| Log lines with their id | memory (300 lines), journald | until a restart; journald's own retention | not touched |
+
+**A request to erase**, from whatever channel — support, a message — is
+an admin's `/forget <id>`: read what goes, tap «Стереть». It is one
+transaction, and nothing of anyone else's changes: the orders and the claim
+ledger, the other readers' cards and marks, and the counters of `/stats`,
+which hold no name ([stats.md](stats.md) says what changes in the numbers).
+A card in the air at that moment is not written down as theirs. Their
+payments stay for the accounts ([billing.md](billing.md#the-admins)).
+
+* **A banned person stays banned.** The ban is a row of `users`, and with
+  none their next `/start` would make a new user, with a new trial: their
+  row keeps the id, the ban, when they came, the plan, the language and the
+  flags — `set_up` among them, so no trial comes again — and loses the name,
+  @username, settings and the last visit.
+  What they write afterwards is written down as anyone's is.
+* **A Team group whose feed runs** — on Team and bound to a chat — is read
+  by other people, and the erasure is refused, naming the group and the
+  `/plan <chat id> free` that ends it. Tell the person their group's feed
+  stops, end it, and `/forget` again.
+* **Not touched:** what a person posted in a chat the bot reads is not their
+  use of the bot. It is in the orders (a week), the journal (`JOURNAL_DAYS`)
+  and, if blocked, `blocked`; and the cards in their own chat are theirs to
+  delete.
+
+Whether a user may erase themselves, and how long anything is kept once
+unused, is the owner's to decide (R12-004); `/stop` erases nothing.
 
 ## Is it running
 
@@ -658,9 +831,20 @@ else; with no `/start` at all, it says so `groups.GREET_AFTER` (5 s) after
 being added, unless the link's `/start` bound the chat meanwhile. A link
 used in the chat of a group whose Team ended renews that group — its
 profile, numbers and «Беру» kept — rather than making a second one for the
-same chat; in the chat of a group still on Team it binds nothing. The links
+same chat, and the payer is told its feed was kept as it was set up
+(`texts.group_kept_notice`), not made their first profile, which only a chat
+with none gets; in the chat of a group still on Team it binds nothing, the group
+is told its feed is connected, and the link's payer — often a member there,
+who cannot renew a group that is not theirs — is told in the DM that nothing
+changed there, that the link still works in another group (its button is
+under the message), until when the term they paid for runs, counted from the
+payment, and to write to support with the invoice's number if a second feed
+was not what they wanted (`groups._held`, `texts.team_link_held`). The links
 need the bot's username, asked of Telegram at startup and, if that fails,
-again every 30 s in the background until it answers.
+again every 30 s in the background until it answers; a notice drawn
+meanwhile — a Team payment settled in the first pass after a restart — has
+its «➕ Добавить в группу» all the same, leading to the group's menu, which
+draws the link when tapped (`billing.message`).
 
 **What becomes of the bot there** comes as `my_chat_member`: removed or
 banned, or restricted with no right to send messages — the group is marked
@@ -702,7 +886,8 @@ order. The first tap takes it — one row per card and group in `takes`,
 and the card, which everyone in the group sees, is redrawn with «✋ Взял:
 <имя>» under its tags and on its button. A tap by anyone else is told who has
 it, in a window; the one who took it lets it go with the same button, and
-the card is free again. The button carries what it offers (`take:<id>:1` to
+the card is free again. What a tap is told says «карточка», never «заказ»: a
+group's feed may be vacancies. The button carries what it offers (`take:<id>:1` to
 take, `:0` to let go): a tap on a copy drawn before the last change redraws
 it. Kept: who, when, which card, which group. Counted `took` in the group's
 own numbers on the day it was taken, and taken off again when it is let go
@@ -721,7 +906,8 @@ were worth writing to. Every card carries a **📨 Отписал** button besid
 it): whoever wrote to the client presses it.
 
 * The mark is the user's own, and every place that names it says so: the
-  answer to the tap («Отмечено - видно только тебе»), `/help` (a mark for
+  answer to the tap («Отмечено: отклик отправлен. Видно только тебе. Нажми ещё
+  раз - сниму.»), `/help` (a mark for
   yourself that the reply has gone to the client), the menu's `/me` and the
   `/me` line «📨 «Отписал»: N». Only the card tapped is redrawn, and its button
   turns into **✅ Отписал**; nobody else's card changes, and no card names
@@ -740,6 +926,12 @@ it): whoever wrote to the client presses it.
 * The button carries what it offers (`pitch:<id>:1` to mark, `:0` to take
   back), not a toggle: a tap on a copy drawn before the last change — one
   `/last` drew, say — changes nothing and brings that copy up to date.
+* A tap is taken only on the order's own card in that chat — the message its
+  delivery row names, as with «Беру» — or in an admin's DM, where `/last`
+  draws cards no delivery row has. Anything else is answered «Эта кнопка
+  больше не работает» and redraws nothing: order ids count up one by one,
+  and a client that sends button data of its own on any message of the bot
+  would otherwise have it drawn as any order there is, free plan or not.
 
 Marks live in the `marks` table, one row per order and user, written in one
 transaction with both counts. A mark keeps where it was counted — the feed,
@@ -770,6 +962,10 @@ next to «Отписал».
   on its way is dropped the same way at each step that costs something: before
   stage 2, once a stage-2 slot is free, and after stage 2 answers — a bot's
   burst of copies, all past stage 1 together, is exactly when a block lands.
+* A card of theirs still owed in the outbox goes to nobody: it is skipped
+  when its turn comes (`delivery:skipped`), a free user's delayed copy
+  included — a scam blocked the moment its card landed reaches no one else.
+  The copies already sent stay where they are.
 * A blocked author's order is nobody's to fold into: a bot that copied a real
   order got the card first, and the client posting it after gets a card of
   their own rather than a link on the bot's.

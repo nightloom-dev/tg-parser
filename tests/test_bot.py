@@ -3,10 +3,12 @@
 Run through test_pipeline.py at the repo root.
 """
 
+import ast
 import asyncio
 import functools
 import logging
 import os
+import pathlib
 import re
 import time
 from collections import Counter
@@ -27,6 +29,7 @@ from tests.helpers import (
     balanced,
     card_readers,
     forget_users,
+    patched,
     post,
     subreddits,
 )
@@ -192,6 +195,344 @@ def test_a_command_tells_a_stranger_that_it_exists():
     admin = Msg(user_id=7)
     asyncio.run(bot.cmd_status(admin))
     assert "Статус" in admin.replies[0]
+
+
+def test_an_alert_says_whether_an_admin_got_it():
+    """A source owes the admins what it lost until one of them has it, so the
+    hook says whether one did. Telegram down, a message refused, an admin who
+    blocked the bot: no, and the text goes to the log whole, since nobody
+    read it. None of it raises: the caller was already reporting trouble."""
+    import types as _types
+
+    from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+
+    async def down(*a, **kw):
+        raise TelegramNetworkError(method=None, message="Request timeout error")
+
+    async def refused(*a, **kw):
+        raise TelegramBadRequest(method=None, message="Bad Request: chat not found")
+
+    async def arrives(*a, **kw):
+        return object()
+
+    lines: list[str] = []
+    keep = logging.Handler()
+    keep.emit = lambda record: lines.append(record.getMessage())
+    saved = bot.bot
+    bot.log.addHandler(keep)
+    try:
+        for send, got in ((down, False), (refused, False), (arrives, True)):
+            bot.bot = _types.SimpleNamespace(send_message=send)
+            lines.clear()
+            assert asyncio.run(bot.alert("🚨 r/lostsub: с 01.11 12:00 по 02.11 12:00")) is got, \
+                send.__name__
+            assert any("r/lostsub: с 01.11 12:00" in line for line in lines) is not got, \
+                (send.__name__, lines)
+        with patched(cfg, "dry_run", True):
+            assert asyncio.run(bot.alert("x")) is True, "DRY_RUN's alerts go to the log, as asked"
+    finally:
+        bot.bot = saved
+        bot.log.removeHandler(keep)
+
+
+def test_an_alert_telegram_refuses_as_written_holds_nothing_up():
+    """A text Telegram will never take as written — over 4096 characters, as
+    the mail's list of DKIM signers on a busy day, or HTML it cannot parse —
+    failed on every try and stayed owed at the head of the list, so no later
+    alert of that source, or of the outbox, ever went (I1-008). It goes at
+    once as escaped plain text, in pages, links kept; one Telegram takes in
+    no form is logged whole and dropped. What stays owed is only what an
+    admin may yet get: an admin who cannot be reached now."""
+    import types as _types
+
+    from aiogram.exceptions import TelegramBadRequest
+
+    got: list[str] = []
+    state = {"reachable": True, "plain": True}
+
+    async def telegram(chat_id, text, **kw):
+        if not state["reachable"]:
+            raise TelegramBadRequest(method=None, message="Bad Request: chat not found")
+        if len(text) > 4096:
+            raise TelegramBadRequest(method=None, message="Bad Request: message is too long")
+        if text.count("<b>") != text.count("</b>") or not state["plain"]:
+            raise TelegramBadRequest(method=None, message="Bad Request: can't parse entities")
+        got.append(text)
+        return object()
+
+    signers = "⚠️ <b>Почта: темы форума x.example не приняты</b>\n" + "\n".join(
+        f"• signer{i}.example.com: {i}" for i in range(200))
+    broken = '⚠️ <b>Доска A & B: <a href="https://example.org/job/1?a=1&amp;b=2">вакансия</a>'
+
+    lines: list[str] = []
+    keep = logging.Handler()
+    keep.emit = lambda record: lines.append(record.getMessage())
+    saved = bot.bot, notify.alert
+    bot.bot, notify.alert = _types.SimpleNamespace(send_message=telegram), bot.alert
+    bot.log.addHandler(keep)
+    try:
+        owed = notify.Owed()
+        assert asyncio.run(owed.tell(signers)), "the long one went, as it could"
+        assert len(got) == 2 and all(len(page) <= 4096 for page in got) and \
+            "signer0." in got[0] and "signer199." in got[1] and "<b>" not in got[0], got
+        got.clear()
+        assert asyncio.run(owed.tell(broken)) and asyncio.run(owed.tell("✅ следующее")), \
+            "nothing is held behind a text Telegram cannot parse"
+        assert got == ["⚠️ Доска A &amp; B: вакансия (https://example.org/job/1?a=1&amp;b=2)",
+                       "✅ следующее"], got
+
+        with patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))):
+            got.clear()
+            asyncio.run(bot._owed.tell(signers))
+            asyncio.run(bot._owed.tell("🚨 и это"))
+            assert not bot._owed and len(got) == 3 and got[-1] == "🚨 и это", \
+                "nor behind one of the outbox's"
+
+        with patched(notify, "AGAIN", (0,)):
+            state["reachable"] = False
+            assert not asyncio.run(owed.tell("🚨 потом")), "an admin out of reach keeps it owed"
+            state["reachable"] = True
+            assert asyncio.run(owed.tell()) and got[-1] == "🚨 потом", "and it goes once one is not"
+
+        state["plain"] = False
+        lines.clear()
+        assert asyncio.run(owed.tell("🚨 никак")), "one taken in no form is dropped, not owed"
+        assert any("🚨 никак" in line for line in lines), "and logged whole"
+    finally:
+        bot.bot, notify.alert = saved
+        bot.log.removeHandler(keep)
+
+
+def test_alerts_nobody_can_get_are_tried_less_often_and_logged_whole_once():
+    """An admin who never opened the bot, or blocked it, can be out of reach
+    for days. Each source's owed alerts were tried again at every poll and the
+    outbox's every minute, each try an ERROR line with the alert whole, and a
+    traceback for a chat Telegram knows nothing of (I2-010). Now a try that
+    reaches nobody waits the next of notify.AGAIN before another, the last for
+    as long as it lasts; a new alert is still tried at once; and only the
+    first try logs an alert whole — the next say so in one line, with why."""
+    import types as _types
+
+    from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+
+    tried, up = [], [False]
+
+    async def alert(text):
+        tried.append(text)
+        return up[0]
+
+    t = [1000.0]
+    with patched(notify, "alert", alert):
+        owed = notify.Owed(clock=lambda: t[0])
+        assert not asyncio.run(owed.tell("🚨 a")) and tried == ["🚨 a"]
+        t[0] += notify.AGAIN[0] - 1
+        assert not asyncio.run(owed.tell()) and len(tried) == 1, "not before its wait"
+        assert not asyncio.run(owed.tell("🚨 b")) and tried == ["🚨 a", "🚨 a"], \
+            "a new one is tried at once, after what is owed"
+        for wait in (*notify.AGAIN[1:], notify.AGAIN[-1], notify.AGAIN[-1]):
+            t[0] += wait - 1
+            before = len(tried)
+            assert not asyncio.run(owed.tell()) and len(tried) == before, \
+                f"each wait longer, up to the last: not before {wait}s"
+            t[0] += 1
+            assert not asyncio.run(owed.tell()) and len(tried) == before + 1, \
+                f"and at {wait}s"
+        up[0] = True
+        t[0] += notify.AGAIN[-1]
+        assert asyncio.run(owed.tell()) and tried[-2:] == ["🚨 a", "🚨 b"]
+        up[0] = False
+        assert not asyncio.run(owed.tell("🚨 c"))
+        t[0] += notify.AGAIN[0]
+        before = len(tried)
+        asyncio.run(owed.tell())
+        assert len(tried) == before + 1, "the waits start over once one got through"
+
+    async def outbox_alerts() -> None:
+        up[0] = False
+        tried.clear()
+        await bot._owed.tell("🚨 из очереди")
+        await asyncio.sleep(0.15)
+        assert len(tried) == 2, f"the outbox's: tried after the first wait, then the next: {tried}"
+        up[0] = True
+        await asyncio.sleep(0.7)
+        assert len(tried) == 3 and not bot._owed, tried
+
+    with patched(bot, "alert", alert), patched(notify, "AGAIN", (0.01, 0.5)), \
+            patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))):
+        asyncio.run(outbox_alerts())
+
+    async def nowhere(*a, **kw):
+        raise TelegramBadRequest(method=None, message="Bad Request: chat not found")
+
+    async def down(*a, **kw):
+        raise TelegramNetworkError(method=None, message="Request timeout error")
+
+    records: list[logging.LogRecord] = []
+    keep = logging.Handler()
+    keep.emit = records.append
+    saved = bot.bot
+    bot.log.addHandler(keep)
+    try:
+        for send, why in ((nowhere, "chat not found"), (down, "Request timeout error")):
+            bot.bot = _types.SimpleNamespace(send_message=send)
+            text = f"🚨 <b>Reddit: часть постов потеряна ({send.__name__})</b>\nr/lostsub: с 01.11"
+            records.clear()
+            assert not asyncio.run(bot.alert(text))
+            assert not asyncio.run(bot.alert(text))
+            assert all(r.exc_info is None for r in records), f"{send.__name__}: no traceback"
+            first, again = (r.getMessage() for r in records)
+            assert text in first and why in first, (send.__name__, first)
+            assert "\n" not in again and "Reddit: часть постов потеряна" in again and why in again \
+                and "r/lostsub" not in again, (send.__name__, again)
+    finally:
+        bot.bot = saved
+        bot.log.removeHandler(keep)
+
+
+def test_the_bot_s_kept_alerts_start_their_waits_over_once_one_got_through():
+    """The outbox's alerts were kept by a copy of notify.Owed of their own,
+    which kept its long wait after everything owed got through: a loss that
+    then reached nobody waited out the old wait, up to an hour, where a
+    source's would be tried again after a minute (R17-002)."""
+    tried, up = [], [False]
+
+    async def alert(text):
+        tried.append(text)
+        return up[0]
+
+    async def go() -> None:
+        await bot._owed.tell("🚨 1")
+        await asyncio.sleep(0.4)
+        up[0] = True
+        await bot._owed.tell("🚨 2")
+        assert tried[-2:] == ["🚨 1", "🚨 2"], tried
+        up[0] = False
+        await bot._owed.tell("🚨 3")
+        await asyncio.sleep(0.3)
+        assert tried.count("🚨 3") >= 2, f"tried again after the first wait, not the last: {tried}"
+
+    with patched(bot, "alert", alert), patched(notify, "AGAIN", (0.05, 0.1, 3.0)), \
+            patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))):
+        asyncio.run(go())
+
+
+def test_an_outage_s_alerts_reach_the_admins_as_a_few_messages():
+    """An outage longer than the outbox's backoff gives up on every card due,
+    each with an alert of its own, and the keeper held them all: once
+    Telegram was back the admins got dozens of «Не доставлено» in a row, one
+    message each (R17-004). It holds the first few; the rest are logged whole
+    and counted, and one more message says how many there were."""
+    tried, up, lines = [], [False], []
+
+    async def alert(text):
+        tried.append(text)
+        return up[0]
+
+    keep = logging.Handler()
+    keep.emit = lambda record: lines.append(record.getMessage())
+    notify.log.addHandler(keep)
+    try:
+        with patched(notify, "alert", alert), patched(notify, "AGAIN", (0,)):
+            owed = notify.Owed()
+            for n in range(40):
+                asyncio.run(owed.tell(f"⚠️ <b>Не доставлено</b> #{n}"))
+            up[0] = True
+            tried.clear()
+            assert asyncio.run(owed.tell()) and not owed
+    finally:
+        notify.log.removeHandler(keep)
+    kept, fold = tried[:-1], tried[-1]
+    assert len(tried) <= 11 and kept == [f"⚠️ <b>Не доставлено</b> #{n}" for n in range(len(kept))], \
+        f"the first few, oldest first: {tried}"
+    assert str(40 - len(kept)) in fold and "в логе" in fold, f"and how many more: {fold}"
+    assert all(any(f"#{n}" in line for line in lines) for n in range(len(kept), 40)), \
+        "each of those whole in the log"
+
+
+# What the code writes for something other than a reader: a model's prompt,
+# the database's schema.
+FOR_MACHINES = {"CLASSIFY_PROMPT", "PARSE_PROMPT", "SCHEMA"}
+
+
+def _not_said(node) -> bool:
+    """A part of the code whose strings no reader gets: a log line, an
+    exception, a regular expression, a set of characters to strip, a prompt
+    or a schema."""
+    if isinstance(node, ast.Raise):
+        return True
+    if isinstance(node, ast.Assign):
+        return any(isinstance(t, ast.Name) and t.id in FOR_MACHINES for t in node.targets)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        owner = node.func.value
+        return (isinstance(owner, ast.Name) and owner.id in {"log", "logging", "re"}
+                or node.func.attr in {"strip", "rstrip", "lstrip", "maketrans"})
+    return False
+
+
+def test_no_alert_says_a_long_dash():
+    """No long dash in anything the bot says, to an admin too. test_ux and
+    test_lang read the walk and texts*.py, and nothing read the alerts built
+    in core/ and the adapters, where three of the models' had one (R16-004).
+    What the admins read is Russian, so every statement of src/ that builds
+    Russian words is held to it, wherever its text goes: the long dash in an
+    English part of it too, as `_chain_note`'s «model — error»."""
+    russian = re.compile("[а-яё]", re.I)
+    found = []
+    for path in sorted(pathlib.Path(bot.__file__).parents[1].rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        docs = {id(node.body[0].value) for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                                     ast.AsyncFunctionDef))
+                and node.body and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)}
+
+        def strings(node):
+            if _not_said(node):
+                return
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                    and id(node) not in docs:
+                yield node
+            for child in ast.iter_child_nodes(node):
+                yield from strings(child)
+
+        for statement in ast.walk(tree):
+            if isinstance(statement, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Return,
+                                      ast.Expr)):
+                said = list(strings(statement))
+                if any(russian.search(s.value) for s in said):
+                    found += [f"{path.name}:{s.lineno}: {s.value[:60]!r}"
+                              for s in said if "—" in s.value]
+    assert not found, "a long dash where the bot speaks, a plain «-» instead:\n" + "\n".join(
+        sorted(set(found)))
+
+
+def test_an_alert_whose_send_is_cut_off_stays_owed():
+    """Both keepers took an alert off before sending it and put it back only
+    when the send returned or raised an Exception: one cut off mid-send — the
+    source switched off with /off, the process stopping — was gone, told to
+    nobody (R17-002)."""
+
+    async def slow(text):
+        await asyncio.sleep(10)
+        return True
+
+    async def cut(tell) -> None:
+        sending = asyncio.create_task(tell("🚨 в пути"))
+        await asyncio.sleep(0.01)
+        sending.cancel()
+        try:
+            await sending
+        except asyncio.CancelledError:
+            pass
+
+    owed = notify.Owed()
+    with patched(notify, "alert", slow):
+        asyncio.run(cut(owed.tell))
+    assert owed._texts == ["🚨 в пути"], f"a source's: {owed._texts}"
+    with patched(bot, "alert", slow), \
+            patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))):
+        asyncio.run(cut(bot._owed.tell))
+        assert bot._owed._texts == ["🚨 в пути"], f"the outbox's: {bot._owed._texts}"
 
 
 def test_help_names_every_command_and_works_in_a_group():
@@ -391,6 +732,7 @@ def test_the_log_answers_why_a_source_produced_nothing():
 
     async def catch(text):
         told.append(text)
+        return True
 
     saved = llm.parse, notify.deliver, bot._destinations, bot.alert, bot._unsent_told
     llm.parse, notify.deliver, bot.alert, bot._unsent_told = fake_parse, bot.deliver, catch, None

@@ -29,6 +29,7 @@ first.
 """
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -74,7 +75,7 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, facts, llm, logs, match, niches, registry, store, users
+from ..core import config, facts, llm, logs, match, niches, notify, registry, store, users
 from ..core.config import cfg
 from . import account, billing, groups, outbox, texts
 
@@ -155,6 +156,10 @@ async def _in_their_language(handler: Callable[[Any, dict], Awaitable[Any]], eve
         return await handler(event, data)
 
 
+# Before anything else, a person writing or tapping in the DM faster than
+# anybody could is held a while (account.pace).
+dp.message.outer_middleware(account.pace)
+dp.callback_query.outer_middleware(account.pace)
 # Before any handler: whoever writes or taps was active just now, and a banned
 # user is turned away (account.Gate).
 dp.message.outer_middleware(account.Gate())
@@ -209,11 +214,20 @@ def is_admin(m: Message) -> bool:
 
 async def _admin_only(m: Message) -> bool:
     """Say no out loud. A bare `return` made the command look non-existent, and
-    a new operator has no way to tell "not for you" from "typo"."""
-    if is_admin(m):
-        return True
-    await m.answer("Эта команда только для админов. /help - что доступно всем.")
-    return False
+    a new operator has no way to tell "not for you" from "typo".
+
+    An admin's command is answered in the admin's DM alone. An admin is often
+    in a customer's Team group, for support, and an answer goes to the chat
+    the command was typed in: /users or /user there would show the whole
+    group other users' names, plans and numbers, /last the admins' cards. So
+    in a group nothing is shown and nothing done, only where it works."""
+    if not is_admin(m):
+        await m.answer("Эта команда только для админов. /help - что доступно всем.")
+        return False
+    if m.chat.type != ChatType.PRIVATE:
+        await m.answer("Команды админов работают только в личке со мной.")
+        return False
+    return True
 
 
 # --- rendering ---------------------------------------------------------------
@@ -229,6 +243,11 @@ REJECT_LABELS = {
     "no_task": "нет задачи, только обещание денег",
     "closed": "уже закрыто: исполнителя нашли",
     "no_pay": "без оплаты: бесплатно, за отзыв, тестовое, доля",
+    # The code's own, not the prompt's (llm.NO_NICHE, llm.UNKNOWN_REASON): every
+    # model let the post through and none named a niche of the catalog, and a
+    # reason the code does not know, whose words are in the journal.
+    "no_niche": "модели не назвали нишу из каталога",
+    "unknown": "причина не из списка: слова модели - в журнале",
     # What an older prompt called things, still in the counters of the days it
     # ran: `not_dev` was `not_niche` while development was the only niche, and
     # a staff vacancy was turned away before vacancies were a section.
@@ -245,6 +264,7 @@ REJECT_LABELS = {
     "ours": "наш собственный пост",
     "no_topic": "письмо без id темы",
     "unpaid": "вопрос без упоминания оплаты",
+    "unsigned": "письмо форума без подписи форума",
     "li_unsigned": "LinkedIn без подписи DKIM",
     "li_template": "незнакомое письмо LinkedIn",
     "li_empty": "алерт LinkedIn без вакансий",
@@ -1617,6 +1637,19 @@ async def _send(
     chat_id: int, thread_id: int, text: str, markup: InlineKeyboardMarkup | None = None,
 ) -> Message | None:
     try:
+        return await _send_strict(chat_id, thread_id, text, markup)
+    except TelegramBadRequest:
+        log.exception("send failed for %s/%s", chat_id, thread_id)
+    return None
+
+
+async def _send_strict(
+    chat_id: int, thread_id: int, text: str, markup: InlineKeyboardMarkup | None = None,
+) -> Message | None:
+    """_send, but a request Telegram refuses as such is raised
+    (TelegramBadRequest) rather than logged: for alert, which has to tell a
+    text Telegram will never take from an admin it cannot reach now."""
+    try:
         return await bot.send_message(
             chat_id, text,
             message_thread_id=thread_id or None,
@@ -1629,7 +1662,7 @@ async def _send(
         log.warning("throttled by Telegram on %s/%s, waiting %ss",
                     chat_id, thread_id, exc.retry_after)
         await asyncio.sleep(exc.retry_after + 1)
-        return await _send(chat_id, thread_id, text, markup)
+        return await _send_strict(chat_id, thread_id, text, markup)
     except TelegramForbiddenError:
         # The user blocked the bot, or it was kicked from a group a command was
         # answered in. A user is marked unreachable and sent nothing more until
@@ -1641,8 +1674,6 @@ async def _send(
             log.info("user %s blocked the bot: nothing is sent to them now", chat_id)
         else:
             log.warning("Telegram refused a message to %s/%s", chat_id, thread_id)
-    except TelegramBadRequest:
-        log.exception("send failed for %s/%s", chat_id, thread_id)
     return None
 
 
@@ -1677,20 +1708,100 @@ async def _answer_rich(m: Message, content: list | str) -> None:
     await _send_rich(m.chat.id, (m.message_thread_id or 0) if m.is_topic_message else 0, content)
 
 
-async def alert(text: str) -> None:
-    """Operational trouble, to the admins only — never to a user.
+async def alert(text: str) -> bool:
+    """Operational trouble, to the admins only — never to a user. Whether at
+    least one admin got it: a source keeps what it owes them, a loss and its
+    hours, until one did (notify.Owed).
 
     Delivery failures here are swallowed on purpose: an alert that cannot be
     sent must not take down the caller that was already reporting a problem.
+    One that reached nobody is logged whole, since nobody read it.
+
+    Only what an admin may yet get is reported as not got, since that is what
+    a caller keeps: a text Telegram refuses as written — over 4096
+    characters, HTML it cannot parse — would be refused on every try, and,
+    kept, would hold every alert owed behind it for good. It goes at once as
+    escaped plain text instead (_alert_to); one Telegram takes in no form is
+    logged whole and dropped, as got.
+
+    A try that reached nobody is one line in the log, with why for each
+    admin, and the alert whole only the first time: a caller that keeps it
+    tries again, and an admin who never opened the bot can be out of reach
+    for days.
     """
     if cfg.dry_run:
         log.info("[dry-run] alert: %s", text)
-        return
+        return True
+    told = refused = False
+    missed: list[str] = []
     for user_id in ADMINS:
         try:
-            await _send(user_id, 0, text)
+            got = await _alert_to(user_id, text)
+        except TelegramAPIError as exc:
+            # Out of reach for now — Telegram down, a chat it knows nothing
+            # of — and said with the rest, below, without a traceback.
+            missed.append(f"{user_id}: {type(exc).__name__}: {exc}")
+            continue
         except Exception:
             log.exception("alert to %s failed", user_id)
+            missed.append(f"{user_id}: failed")
+            continue
+        if got is False:
+            missed.append(f"{user_id}: blocked the bot")
+        told, refused = told or got is True, refused or got is None
+    if told or refused:
+        _unheard.pop(text, None)
+        if not told:
+            log.error("Telegram takes this alert in no form, dropped: %s", text)
+        return True
+    why = "; ".join(missed) or "ADMIN_IDS is empty"
+    if text in _unheard:
+        _unheard[text] += 1
+        log.warning("an alert still reached no admin, try %d (whole in the log at the"
+                    " first): %s | %s", _unheard[text], text.split("\n", 1)[0][:200], why)
+        return False
+    log.error("an alert reached no admin (%s): %s", why, text)
+    _unheard[text] = 1
+    if len(_unheard) > UNHEARD:
+        del _unheard[next(iter(_unheard))]
+    return False
+
+
+# The alerts that reached no admin and are logged whole already, with the
+# tries each took: kept by a caller, an alert is tried again, and its text
+# once in the log is enough. The oldest are forgotten past UNHEARD, which
+# only logs one of them whole once more.
+UNHEARD = 100
+_unheard: dict[str, int] = {}
+
+
+# A link in an alert, kept as its words and its address in the plain text an
+# alert falls back to: the address of a listing lost is how it is read by hand.
+_LINK = re.compile(r'<a\s[^>]*?href="([^"]*)"[^>]*>(.*?)</a>', re.DOTALL)
+
+
+async def _alert_to(user_id: int, text: str) -> bool | None:
+    """`text` to one admin: whether they got it, or None when Telegram takes
+    it in no form. Refused as written, it goes again as escaped plain text,
+    in as many messages as it takes. An admin Telegram knows no chat of —
+    one who never opened the bot — is only out of reach for now: raised,
+    as Telegram or the network failing are."""
+    try:
+        # None: the admin blocked the bot (_send_strict says so).
+        return await _send_strict(user_id, 0, text) is not None
+    except TelegramBadRequest as exc:
+        if outbox.no_chat(exc):
+            raise  # out of reach, which alert says
+        log.warning("alert to %s refused as written, sent as plain text: %s", user_id, exc)
+    plain = html.escape(_flat(_LINK.sub(r"\2 (\1)", text)))
+    try:
+        for page in _pages(plain.split("\n")):
+            if await _send_strict(user_id, 0, page) is None:
+                return False
+    except TelegramBadRequest as exc:
+        log.warning("alert to %s refused as plain text too: %s", user_id, exc)
+        return None
+    return True
 
 
 def _card(order_id: int, row: sqlite3.Row, viewer: int, notes: Iterable[str] = ()
@@ -1883,6 +1994,10 @@ async def _send_row(row: sqlite3.Row) -> None:
         store.outbox_done(row["id"])
         return
     payload = json.loads(order["payload"])
+    # Its author blocked since it was queued — an admin's «Блок» on a scam
+    # the moment its card landed — it goes to nobody, however long it waited.
+    if _ban(payload) is not None:
+        raise outbox.Skip("its author is blocked")
     # Queued under the settings they had then; narrowed since — a niche or a
     # section dropped, the budget raised, a country or a place left out — it
     # is no longer theirs, however long it waited.
@@ -1893,11 +2008,13 @@ async def _send_row(row: sqlite3.Row) -> None:
         log.info("[dry-run] would send order %s to %s:\n%s\n", order_id, chat_id, text)
         return
     chat_id, message_id = await _post_to(reader, text, markup)
+    kinds = match.counted(reader.wanted, payload, "cards", _place(payload))
     # A plan that holds cards back on purpose is no slowness of the feed's.
-    store.record_delivery(order_id, chat_id, 0, message_id,
-                          match.counted(reader.wanted, payload, "cards", _place(payload)),
-                          outbox_id=row["id"],
-                          also=[] if reader.allows.delay else _lag(row, payload))
+    also = [] if reader.allows.delay else _lag(row, payload)
+    # Telegram has it now: a database that refuses to write it down has the
+    # outbox try the write again, never the card.
+    outbox.written(lambda: store.record_delivery(order_id, chat_id, 0, message_id, kinds,
+                                                 outbox_id=row["id"], also=also))
 
 
 def _lag(row: sqlite3.Row, payload: dict) -> list[str]:
@@ -1912,11 +2029,22 @@ def _lag(row: sqlite3.Row, payload: dict) -> list[str]:
     return [store.lag_kind(_place(payload), max(0.0, time.time() - posted))]
 
 
+# What the bot owes the admins, oldest first: the outbox's alerts and the
+# day's «Карточкам некуда идти». Each is told once and never again — a card
+# given up on, the database refusing writes — so one that reached nobody is
+# the loss told to nobody: kept and tried again until an admin got it, by
+# the keeper itself (alone), since there may never be a next loss to bring
+# it along, at the sources' pace (notify.AGAIN). In memory, as the sources
+# keep theirs: a restart forgets them, and alert() logged each whole. Sent
+# by this module's alert, looked up at each try.
+_owed = notify.Owed(alone=True, send=lambda text: alert(text))
+
+
 async def _lost(row: sqlite3.Row, why: str) -> None:
     """The first message of an order or a batch the outbox gave up on, said
     to the admins — the outbox tells it once, restart or not, since a card
-    that cannot be sent fails for everyone alike. A broadcast's are in its
-    report instead."""
+    that cannot be sent fails for everyone alike; kept until an admin got it
+    (_owed). A broadcast's are in its report instead."""
     order_id = row["order_id"]
     if order_id is not None:
         what = f"Карточка заказа #{order_id} не дошла до пользователя {row['chat_id']}"
@@ -1924,8 +2052,8 @@ async def _lost(row: sqlite3.Row, why: str) -> None:
         return
     else:
         what = f"Сообщение ({html.escape(row['batch'])}) не дошло до {row['chat_id']}"
-    await alert(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
-                "Счёт за день - в /status, по источникам - в /stats.")
+    await _owed.tell(f"⚠️ <b>Не доставлено</b>\n{what}: <code>{html.escape(why[:200])}</code>\n"
+                     "Счёт за день - в /status, по источникам - в /stats.")
 
 
 # Broadcasts whose report is being sent right now. Rows settle side by side,
@@ -1972,11 +2100,25 @@ async def _settle_later() -> None:
     await _settled()
 
 
+async def _stuck(why: str) -> None:
+    """The database refused to write down a message Telegram took
+    (outbox.Sender's `stuck`): said to the admins once each time it starts,
+    since nothing is sent until it passes, and kept until an admin got it
+    (_owed)."""
+    await _owed.tell("⚠️ <b>База не принимает запись</b>\n"
+                     f"Telegram принял сообщение, а записать это не удалось: "
+                     f"<code>{html.escape(why[:200])}</code>\n"
+                     "Отправка стоит и пойдёт сама, когда база снова примет запись; принятое "
+                     "Telegram повторно не уйдёт. Проверь место на диске: перезапуск до этого "
+                     "отправит принятое ещё раз.")
+
+
 def make_sender(clock: outbox.Clock | None = None, rate: float | None = None) -> outbox.Sender:
     """The sender of the outbox with what the bot hangs on it: each row drawn
-    when its turn comes, a loss told, a broadcast reported."""
+    when its turn comes, a loss told, a broadcast reported, a database that
+    refuses writes told."""
     return outbox.Sender(_send_row, rate=rate or send_rate(), clock=clock,
-                         lost=_lost, settled=_settled)
+                         lost=_lost, settled=_settled, stuck=_stuck)
 
 
 async def outbox_loop() -> None:
@@ -1997,7 +2139,11 @@ async def outbox_loop() -> None:
         except Exception:
             log.exception("outbox: the sender crashed, starting it again")
             await asyncio.sleep(5)
+            # What Telegram took and the database has not written down yet
+            # is not to be sent again by the new one either.
+            unwritten = sender.unwritten
             sender = make_sender()
+            sender.unwritten.update(unwritten)
 
 
 async def _sample(user: users.User) -> None:
@@ -2040,7 +2186,6 @@ async def _sample(user: users.User) -> None:
 
 account.after_setup = _sample
 account.support_team = support_team
-billing.alert = alert
 billing.poke = _poke
 groups.poke = _poke
 account.places_of = _places_of
@@ -2054,12 +2199,17 @@ _unsent_told: str | None = None
 
 async def _nobody_subscribed() -> None:
     """A card that reached nobody, said to the admins once a day: the log
-    alone is nobody's, and every card after this one goes nowhere too."""
+    alone is nobody's, and every card after this one goes nowhere too. One
+    that reached no admin is kept and tried again on its own (_owed), not by
+    the next card: with Telegram down every card would wait out the network
+    for each admin, and with an admin who never opened the bot every card
+    would cost a refused request."""
     global _unsent_told
     if _unsent_told == (today := store.day()):
         return
+    # Set before the send, so a card delivered meanwhile does not say it too.
     _unsent_told = today
-    await alert(
+    await _owed.tell(
         "⚠️ <b>Карточкам некуда идти</b>\nНи у кого нет включённой ленты: заказы и "
         "вакансии сохраняются, но никуда не уходят.\n\nНастрой свою: /start в личке."
     )
@@ -2174,6 +2324,18 @@ async def cb_pitch(q: CallbackQuery) -> None:
         await q.answer(texts.order_gone(ORDER_DAYS), show_alert=True)
         return
     order_id, wanted, who = int(ref[1]), ref[2] == "1", q.from_user.id
+    # The card tapped is this order's own in this chat, as with «Беру»: a
+    # button that names another order would redraw the message as that one,
+    # and order ids are counted up one by one, so a client that sends data no
+    # button carries would read every order there is, free. An admin's DM is
+    # let through: /last draws cards there with no delivery row, and an admin
+    # may read every order anyway.
+    chat, message_id = (q.message.chat.id, q.message.message_id) if q.message else (0, 0)
+    if not (who in ADMINS and chat == who) and not any(
+            d["chat_id"] == chat and d["message_id"] == message_id
+            for d in store.list_deliveries(order_id)):
+        await q.answer(texts.STALE, show_alert=True)
+        return
     reader = store.user(who)
     payload = json.loads(row["payload"])
     kinds = match.counted(reader.wanted if reader else users.Settings(), payload, "pitched",
@@ -2361,7 +2523,9 @@ ADMIN_COMMANDS = (
     ("user", "id | @username - настройки, план и карточки пользователя"),
     ("ban", "id | @username - закрыть пользователю доступ к боту"),
     ("unban", "id | @username - вернуть доступ"),
+    ("forget", "id | @username - стереть данные человека по его просьбе"),
     ("plan", "id | @username | -chat id [план [дней]] - тариф: free, plus, pro; группе - team"),
+    ("invoice", "номер - счёт по номеру: кто, за что, статус, заказ в Heleket"),
     ("broadcast", "текст - рассылка всем пользователям, сначала предпросмотр"),
 )
 
@@ -2490,8 +2654,10 @@ async def _invite_old_subscribers() -> None:
 
 @dp.message(Command("help"))
 async def cmd_help(m: Message) -> None:
-    """Deliberately not private-only: in a group this is the only справка there is."""
-    await _answer_rich(m, help_text(is_admin(m)))
+    """Deliberately not private-only: in a group this is the only справка there is.
+    The admins' part is shown in an admin's DM alone: an admin is often in a
+    customer's Team group, and what /help says there the whole group reads."""
+    await _answer_rich(m, help_text(is_admin(m) and m.chat.type == ChatType.PRIVATE))
 
 
 # Between two sources of one /add: about the pace of typing them by hand. A
@@ -3520,16 +3686,23 @@ async def _named(m: Message, command: CommandObject, name: str) -> users.User | 
 
 @dp.message(Command("user"))
 async def cmd_user(m: Message, command: CommandObject) -> None:
-    """One user: who, where they stand, their plan, since when and when last,
-    their settings, and the numbers /me shows them."""
+    """One user: who, where they stand, their plan and where it came from,
+    since when and when last, their last invoices, their settings, and the
+    numbers /me shows them."""
     if not await _admin_only(m):
         return
     if (user := await _named(m, command, "user")) is None:
         return
     spans, kept = account.own_numbers(user)
-    await m.answer(texts.user_html(user, spans, kept, admin=user.id in ADMINS,
-                                   places=account.places_apply(),
-                                   groups=store.groups_of(user.id)))
+    text = texts.user_html(user, spans, kept, admin=user.id in ADMINS,
+                           places=account.places_apply(), groups=store.groups_of(user.id),
+                           source=store.plan_source(user.id),
+                           invoices=store.invoices(user.id, texts.USER_INVOICES))
+    # Paged: five full profiles of a Pro user, their groups and their numbers
+    # run past 4096 characters, and Telegram refuses the whole message — the
+    # admin got nothing at all. Every line of it is whole HTML.
+    for page in _pages(text.split("\n")):
+        await m.answer(page)
 
 
 @dp.message(Command(re.compile(r"user_(\d+)")))
@@ -3544,8 +3717,8 @@ async def cmd_user_link(m: Message, command: CommandObject) -> None:
 async def cmd_ban(m: Message, command: CommandObject) -> None:
     """Close the bot to a user: no cards, no broadcast, «Доступ к боту закрыт»
     to everything (account.Gate). Whatever is queued for them is dropped now,
-    not when its turn comes. An admin is refused: a ban does not hold them,
-    and saying it did would be a lie."""
+    not when its turn comes, and their open invoices are closed. An admin is
+    refused: a ban does not hold them, and saying it did would be a lie."""
     if not await _admin_only(m):
         return
     if (user := await _named(m, command, "ban")) is None:
@@ -3558,8 +3731,11 @@ async def cmd_ban(m: Message, command: CommandObject) -> None:
         return
     dropped = store.outbox_skip(user.id)
     _poke()  # the sender reads the queue again, without their rows
-    log.info("user %s banned by %s: %d queued message(s) dropped", user.id, m.from_user.id,
-             dropped)
+    # Their open invoices too: a plan bought by an account that cannot use
+    # it is the admins' to return (billing reads them again, as any expired).
+    closed = store.payments_expire(user.id, "banned")
+    log.info("user %s banned by %s: %d queued message(s) dropped, %d open invoice(s) closed",
+             user.id, m.from_user.id, dropped, closed)
     await m.answer(texts.banned(user, dropped))
     # A broadcast whose last rows were theirs is done now.
     await _settled()
@@ -3578,6 +3754,127 @@ async def cmd_unban(m: Message, command: CommandObject) -> None:
         return
     log.info("user %s unbanned by %s", user.id, m.from_user.id)
     await m.answer(texts.unbanned(user))
+
+
+# Callback data of /forget's confirmation: `forget:<user id>:1:<stamp>` to
+# erase, `forget:<user id>:0` to cancel — what it does, on the button, and on
+# «Стереть» a stamp of what the preview showed (_forget_stamp). Nothing is
+# kept between the command and the tap: the tap reads the store again and
+# erases only while what the preview showed still holds, so an old preview
+# never takes a plan paid for since, and one on an old copy erases nothing
+# twice.
+FORGET = "forget:"
+_FORGET_REF = re.compile(r"([0-9]{1,18}):([01])(?::([0-9a-f]{8}))?")
+
+
+def _forget_stamp(user_id: int, found: dict[str, int]) -> str:
+    """What a /forget preview showed that must still hold when its «Стереть»
+    is tapped, in 8 hex characters: whose record it is (when they came),
+    their plan and its end, their payments — all, paid and open — their
+    groups and the ban. The counts that move with every card — the numbers,
+    the marks, the cards and the queue — are left out: a card arriving
+    between the preview and the tap is no reason to ask again."""
+    user = store.user(user_id)
+    shown = [[user.joined, user.plan, user.paid_until] if user else None,
+             *(found[key] for key in ("user", "banned", "payments", "paid", "open", "groups"))]
+    return hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:8]
+
+
+def _unforgettable(user_id: int) -> str | None:
+    """Why a person is not erased now, if they are not: an admin, whose rows
+    are the team's work, or the owner of a Team group whose feed goes to a
+    chat other people read."""
+    if user_id in ADMINS:
+        return texts.forget_admin(user_id)
+    if running := store.running_groups(user_id):
+        return texts.forget_running(user_id, running)
+    return None
+
+
+@dp.message(Command("forget"))
+async def cmd_forget(m: Message, command: CommandObject) -> None:
+    """A person's data erased on their request (store.forget): what the
+    store keeps of them shown first — what goes, and what stays — with
+    «Стереть» and «Отмена»; nothing goes before the tap. By @username, or by
+    id, which also finds someone who never pressed /start: a group's member
+    who pressed «Беру»."""
+    if not await _admin_only(m):
+        return
+    words = (command.args or "").split()
+    if not words:
+        await m.answer(texts.user_usage("forget"))
+        return
+    ref = words[0]
+    if ref.isascii() and ref.isdigit() and len(ref) <= 18:
+        user_id, user = int(ref), store.user(int(ref))
+    elif (user := store.find_user(ref)) is None:
+        await m.answer(texts.user_not_found(ref))
+        return
+    else:
+        user_id = user.id
+    if (refusal := _unforgettable(user_id)) is not None:
+        await m.answer(refusal)
+        return
+    found = store.footprint(user_id)
+    if not any(found[key] for key in store.ERASED):
+        await m.answer(texts.forget_nothing(user_id))
+        return
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=texts.FORGET_BUTTON, style=ButtonStyle.DANGER,
+                             callback_data=f"{FORGET}{user_id}:1:{_forget_stamp(user_id, found)}"),
+        InlineKeyboardButton(text=texts.FORGET_CANCEL, callback_data=f"{FORGET}{user_id}:0"),
+    ]])
+    await m.answer(texts.forget_preview(user, user_id, found, store.plan_source(user_id)),
+                   reply_markup=markup)
+
+
+@dp.callback_query(F.data.startswith(FORGET))
+async def cb_forget(q: CallbackQuery) -> None:
+    """«Стереть» or «Отмена» under /forget's confirmation. Admins only. The
+    confirmation is replaced by what was done, which names the id alone, so
+    the admin's chat keeps no name of a person erased. Logged with the
+    counts, and nothing of who it was."""
+    if q.from_user.id not in ADMINS:
+        await _answer(q, texts.FORGET_ADMINS, alert=True)
+        return
+    ref = _FORGET_REF.fullmatch(q.data.removeprefix(FORGET))
+    if ref is None:
+        await _answer(q, texts.STALE)
+        return
+    user_id, done = int(ref[1]), None
+    if ref[2] == "0":
+        said = texts.FORGET_CANCELLED
+    elif (refusal := _unforgettable(user_id)) is not None:
+        said = refusal
+    elif not any((found := store.footprint(user_id))[key] for key in store.ERASED):
+        said = texts.forget_nothing(user_id)
+    elif ref[3] != _forget_stamp(user_id, found):
+        # They came back, paid, or were banned since the preview was drawn —
+        # or it is a button of before the stamp: what the admin read is not
+        # what a tap would erase now.
+        said = texts.forget_stale(user_id)
+    elif (done := store.forget(user_id)) is None:
+        # The store refuses on its own too, whatever the caller checked.
+        said = texts.forget_running(user_id, store.running_groups(user_id))
+    elif not any(done[key] for key in store.ERASED):
+        said = texts.forget_nothing(user_id)
+    else:
+        _poke()  # the sender reads the queue again, without their rows
+        log.info("a person's data erased on request by admin %s: %s", q.from_user.id,
+                 ", ".join(f"{key} {n}" for key, n in done.items() if n))
+        said = texts.forget_done(user_id, done)
+    await _answer(q)
+    chat = q.message.chat.id if q.message else q.from_user.id
+    try:
+        if q.message is None:
+            raise LookupError("no message to edit")
+        await bot.edit_message_text(said, chat_id=chat, message_id=q.message.message_id,
+                                    link_preview_options=NO_PREVIEW, reply_markup=None)
+    except (LookupError, TelegramBadRequest, TelegramForbiddenError):
+        await _send(chat, 0, said)
+    if done is not None:
+        # A broadcast whose last rows were theirs is done now.
+        await _settled()
 
 
 @dp.message(Command("plan"))
@@ -3629,6 +3926,26 @@ async def cmd_plan(m: Message, command: CommandObject) -> None:
         log.info("%s %s: plan %s -> %s until %s, by %s", "group" if user.group else "user",
                  user.group or user.id, user.plan, plan, until, m.from_user.id)
     await m.answer(texts.plan_set(after or user, changed))
+
+
+@dp.message(Command("invoice"))
+async def cmd_invoice(m: Message, command: CommandObject) -> None:
+    """`/invoice <номер>`: one invoice whole, by the number every notice
+    about money tells its payer to name to support — `#17` and `№17` as
+    they would write it — with what Heleket's cabinet finds it by."""
+    if not await _admin_only(m):
+        return
+    words = (command.args or "").split()
+    ref = words[0].lstrip("#№") if len(words) == 1 else ""
+    if not (ref.isascii() and ref.isdigit() and len(ref) <= 18):
+        await m.answer(texts.INVOICE_USAGE)
+        return
+    if (row := store.payment(int(ref))) is None:
+        await m.answer(texts.invoice_not_found(ref))
+        return
+    group = store.group(row["group_id"]) if row["group_id"] else None
+    await m.answer(texts.invoice_html(row, store.user(row["user_id"]), group,
+                                      billing._order_id(row)))
 
 
 # Callback data of the broadcast preview's buttons: `bc:<broadcast id>:<1 to

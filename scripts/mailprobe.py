@@ -34,6 +34,7 @@ import email.policy
 import imaplib
 import json
 import os
+import ssl
 import sys
 from pathlib import Path
 
@@ -91,7 +92,8 @@ def main() -> int:
     port = int(os.environ.get("MAIL_PORT", "993"))
     folder = os.environ.get("MAIL_FOLDER", "INBOX")
 
-    conn = imaplib.IMAP4_SSL(host, port, timeout=60)
+    # A verifying context, as the adapter's: imaplib's own checks no certificate.
+    conn = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=60)
     try:
         conn.login(user, password)
         typ, _ = conn.select(folder, readonly=True)  # EXAMINE: no flag can change

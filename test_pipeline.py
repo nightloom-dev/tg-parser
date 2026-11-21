@@ -13,11 +13,20 @@ a filtered run is a shortcut, the full run is the one that counts.
 """
 
 import os
+import pathlib
+import re
 
-# A shell that sourced a real .env for scripts/llmprobe.py carries its keys,
-# providers and chains: the checks are about the defaults, whatever it says.
-for _key in [k for k in os.environ if k.startswith("MODEL_")
-             or k.endswith(("_BASE_URL", "_API_KEY", "_TIMEOUT"))]:
+# A shell that sourced a real .env (for scripts/llmprobe.py, or a deploy run by
+# hand) carries the production settings, and the checks are about the
+# defaults, whatever it says: Heleket's keys would have the walk in test_ux
+# open a real invoice, DRY_RUN and SOURCES change what the checks see. So
+# every setting .env.example names goes, and with them any provider or model
+# chain, named there or not, and dump_all.py's second session.
+_named = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]*)=", (
+    pathlib.Path(__file__).parent / ".env.example").read_text(), re.M))
+for _key in [k for k in os.environ if k in _named or k.startswith("MODEL_")
+             or k.endswith(("_BASE_URL", "_API_KEY", "_TIMEOUT"))
+             or k == "TG_DUMP_SESSION"]:
     os.environ.pop(_key)
 os.environ.update(
     TG_API_ID="1", TG_API_HASH="x", TG_SESSION="",
@@ -27,7 +36,6 @@ os.environ.update(
 
 import importlib  # noqa: E402
 import inspect  # noqa: E402
-import pathlib  # noqa: E402
 import sys  # noqa: E402
 
 # Every project module a check touches is loaded here, before the bootstrap

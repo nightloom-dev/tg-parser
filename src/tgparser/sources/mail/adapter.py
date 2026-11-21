@@ -9,8 +9,10 @@ Read-only twice over: the folder is opened with EXAMINE and every fetch uses
 BODY.PEEK, so no letter can be flagged, moved or deleted even by accident. The
 inbox is still read from a phone while the bot is young.
 
-What the headers can settle is settled here, for free: which forum, whether it
-is the first post of a topic, a contractor's [For Hire] tag, our own account.
+What the headers can settle is settled here, for free: that the forum itself
+signed the letter (auth.py: every other header is its sender's to write), which
+forum, whether it is the first post of a topic, a contractor's [For Hire] tag,
+our own account.
 Everything else is the models' question, exactly as for a Telegram chat — a
 first post becomes a Post and goes through the same two stages and the same
 dedup. It used to be the other way round, a word list and
@@ -35,13 +37,16 @@ and each role in it becomes a post of its own.
 
 import asyncio
 import email
+import email.parser
 import email.policy
 import email.utils
 import html
 import imaplib
+import json
 import logging
 import os
 import re
+import ssl
 import threading
 import time
 from collections import Counter
@@ -53,7 +58,7 @@ from urllib.parse import urlsplit
 from ...core import notify, pipeline, registry, store
 from ...core.models import Post
 from ...core.registry import Sink
-from . import linkedin
+from . import auth, linkedin
 from . import store as mail_store
 
 log = logging.getLogger(__name__)
@@ -198,6 +203,36 @@ FORUMS = (
     ),
 )
 
+# Whose DKIM signature vouches for a forum's mail (auth.signed_by), as
+# "<site>:<domain>" pairs, a site named as often as it has domains: the domain
+# itself or one under it. Every other header is the sender's to write, List-Id
+# included. Both forums are hosted Discourse, which may sign as its host's mail
+# domain rather than the forum's, so this is a setting and not code: a topic
+# letter it does not cover is `unsigned`, never queued, and the admins hear of
+# it once a day with the domains Gmail did see (_unsigned_alert). Never a mail
+# provider's own domain, whose signature anyone with an account there gets too;
+# and a domain the forum's host is not under vouches only with more (_vouched).
+FORUM_DKIM = os.environ.get("MAIL_FORUM_DKIM", "n8n:n8n.io,make:make.com")
+
+
+def _forum_dkim(value: str) -> tuple[dict[str, tuple[str, ...]], list[str]]:
+    """MAIL_FORUM_DKIM read: the domains per site, and every entry that is not
+    a watched site and a domain with a dot in it, for validate() to name."""
+    sites = {forum.site for forum in FORUMS}
+    signers: dict[str, tuple[str, ...]] = {}
+    bad: list[str] = []
+    for entry in filter(None, (part.strip() for part in value.split(","))):
+        site, _, domain = (half.strip() for half in entry.lower().partition(":"))
+        # A dot, or "com" alone would let any .com vouch for a forum.
+        if site not in sites or not auth.DOMAIN.fullmatch(domain) or "." not in domain:
+            bad.append(entry)
+        elif domain not in signers.get(site, ()):
+            signers[site] = (*signers.get(site, ()), domain)
+    return signers, bad
+
+
+SIGNERS, _SIGNERS_BAD = _forum_dkim(FORUM_DKIM)
+
 # What makes a question a request for paid work: an offer to pay, a budget or
 # a sum, a hire. Only opens the door for a paid_only board's topic: the models
 # still judge it like any other post, and its `about` tells them the word may
@@ -233,18 +268,31 @@ SELF_PROMO = re.compile(r"\[for hire\]|\[offer\]|\bfor hire\b|\bhire me\b", re.I
 _TAGS = re.compile(r"^(?:\s*\[[^\]]*\])+")
 # Where the forum's own signature starts. Everything below it is the same three
 # lines on every letter, and they are the same noise to a model as to a person.
+# A post and a letter are untrusted text, so every pattern that cleans one is
+# linear in it, here and below: `[ \t]*` and not `\s*` after `^`, which ran on
+# through every blank line below each line start, quadratic in a run of them.
 _FOOTER = (
-    re.compile(r"^\s*\[?Visit Topic\]?", re.MULTILINE | re.IGNORECASE),
-    re.compile(r"^\s*To respond,? reply to this email", re.MULTILINE | re.IGNORECASE),
-    re.compile(r"^\s*To unsubscribe from these emails", re.MULTILINE | re.IGNORECASE),
-    re.compile(r"^\s*Previous Replies\s*$", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^[ \t]*\[?Visit Topic\]?", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^[ \t]*To respond,? reply to this email", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^[ \t]*To unsubscribe from these emails", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^[ \t]*Previous Replies[ \t]*$", re.MULTILINE | re.IGNORECASE),
 )
-_TRAILING_RULE = re.compile(r"(?:\n\s*-{3,}[ \t]*)+\Z")
 # Only for the HTML fallback in body_text: Discourse mail is plain enough that
-# dropping the tags leaves readable text.
-_SCRIPTS = re.compile(r"<(script|style)\b.*?</\1>", re.IGNORECASE | re.DOTALL)
-_TAGS_HTML = re.compile(r"<[^>]+>")
+# dropping the tags leaves readable text. A script or a style is found by its
+# opening and then its end, as boards/feeds.py does, not by
+# `<(script|style)\b.*?</\1>`, which rescanned the rest of the text from every
+# one left open; and a tag is `[^<>]`, so a bare "<" ends at the next one
+# instead of scanning to the end of the text.
+_CODE = re.compile(r"<(script|style)\b", re.IGNORECASE)
+_CODE_END = {"script": re.compile(r"</script\s*>", re.IGNORECASE),
+             "style": re.compile(r"</style\s*>", re.IGNORECASE)}
+_TAGS_HTML = re.compile(r"<[^<>]*>")
 _URL = re.compile(r"https?://[^\s<>\]]+")
+# The most of a letter's text that is read, in characters. A forum post is a
+# few KB and a LinkedIn digest about ten, and the stages read the first few
+# thousand characters of a post; past this it is no post, and every step that
+# cleans it costs in proportion to it.
+BODY_MAX = 64 * 1024
 
 
 # --- reading one letter ------------------------------------------------------
@@ -279,6 +327,44 @@ def forum_of(msg: EmailMessage) -> Forum | None:
         if category and category in forum.categories and urlsplit(forum.base).netloc in where:
             return forum
     return None
+
+
+def _own(forum: Forum, domain: str) -> bool:
+    """Whether a signing domain is the forum's own: its host is that domain
+    or under it (community.n8n.io, n8n.io)."""
+    host = urlsplit(forum.base).netloc
+    return host == domain or host.endswith("." + domain)
+
+
+# A Message-Id as Discourse writes it, one id in brackets: what is after its
+# "@" is the host of the forum that wrote it.
+_MESSAGE_ID = re.compile(r"<[^<>@\s]+@([^<>@\s]+)>")
+
+
+def _vouched(msg: EmailMessage, forum: Forum) -> bool:
+    """Whether a signature MAIL_FORUM_DKIM accepts for the forum is on the
+    letter, and enough to believe it is the forum's.
+
+    The forum's own domain is enough alone. Any other is a hosting's or a mail
+    service's, and every other forum there signs with it too: a neighbour at
+    community.n8n.io.evil.example names jobs.community.n8n.io in its List-Id
+    and passed for the n8n board. Signed by one of those, the letter counts
+    only with a single Message-Id on the forum's own host, which the hosting's
+    software writes from the forum's address and a neighbour's cannot.
+    """
+    domains = SIGNERS.get(forum.site, ())
+    own = [domain for domain in domains if _own(forum, domain)]
+    if auth.signed_by(msg, *own):
+        return True
+    others = [domain for domain in domains if domain not in own]
+    if not others or not auth.signed_by(msg, *others):
+        return False
+    try:
+        ids = msg.get_all("Message-Id") or []
+        home = _MESSAGE_ID.fullmatch(" ".join(str(ids[0]).split())) if len(ids) == 1 else None
+    except (LookupError, UnicodeError, ValueError):
+        return False
+    return home is not None and home[1].lower() == urlsplit(forum.base).netloc
 
 
 def first_post(msg: EmailMessage) -> str:
@@ -327,21 +413,54 @@ def body_text(msg: EmailMessage) -> str:
     except (LookupError, UnicodeError, KeyError):
         # Unknown or mislabelled charset: take the bytes and salvage what decodes.
         text = (part.get_payload(decode=True) or b"").decode("utf-8", errors="replace")
+    if len(text) > BODY_MAX:
+        log.warning("letter text of %d characters, only the first %d read", len(text), BODY_MAX)
+        text = text[:BODY_MAX]
     if part.get_content_type() == "text/html":
         log.warning("no text/plain part, falling back to the HTML one")
-        text = html.unescape(_TAGS_HTML.sub(" ", _SCRIPTS.sub(" ", text)))
-        text = re.sub(r"[ \t]*\n\s*\n\s*", "\n\n", text)
+        text = html.unescape(_TAGS_HTML.sub(" ", _drop_code(text)))
+        # A paragraph a line and a blank line between, out of whatever the
+        # markup's breaks left. By the line: a pattern that starts with a run
+        # of spaces is tried from each of them, quadratic in a long one.
+        lines = [line.strip() for line in text.split("\n")]
+        text = "\n".join(line for at, line in enumerate(lines) if line or (at and lines[at - 1]))
     return text
 
 
+def _drop_code(markup: str) -> str:
+    """The markup without its scripts and styles."""
+    out, pos = [], 0
+    while opened := _CODE.search(markup, pos):
+        out.append(markup[pos:opened.start()])
+        closed = _CODE_END[opened.group(1).lower()].search(markup, opened.end())
+        if closed is None:
+            # Never closed: the rest of it is the script.
+            return " ".join(out)
+        pos = closed.end()
+    out.append(markup[pos:])
+    return " ".join(out)
+
+
+def _is_rule(line: str) -> bool:
+    line = line.strip()
+    return len(line) >= 3 and not line.strip("-")
+
+
 def strip_footer(text: str) -> str:
-    """Drop the forum's signature block, which is identical on every letter."""
+    """Drop the forum's signature block, which is identical on every letter,
+    and the rules of dashes left above it."""
     cut = len(text)
     for mark in _FOOTER:
         if m := mark.search(text):
             cut = min(cut, m.start())
-    body = text[:cut].rstrip()
-    return _TRAILING_RULE.sub("", body).rstrip()
+    # By the line, not `(?:\n\s*-{3,})+\Z`: that was tried again from every
+    # line of a long run of rules that did not end the text.
+    lines = text[:cut].rstrip().split("\n")
+    while len(lines) > 1 and _is_rule(lines[-1]):
+        lines.pop()
+        while len(lines) > 1 and not lines[-1].strip():
+            lines.pop()
+    return "\n".join(lines).rstrip()
 
 
 def paid_text(subject: str, msg: EmailMessage) -> str:
@@ -351,11 +470,20 @@ def paid_text(subject: str, msg: EmailMessage) -> str:
 
 
 def link_of(msg: EmailMessage, forum: Forum, topic_id: str) -> str:
-    """The topic's own page. List-Archive carries it; /t/<id> is what Discourse
-    itself redirects from, so it works when the header is missing. The board
-    itself when neither is there: an order card always has a source to open."""
+    """The topic's own page. List-Archive carries it, but only a link on the
+    forum's own site is taken from there: the header is the sender's to write,
+    and the link is the card's main button. /t/<id> is what Discourse itself
+    redirects from, so it works when the header is missing or points
+    elsewhere. The board itself when neither is there: an order card always
+    has a source to open."""
     if m := _URL.search(_get(msg, "List-Archive")):
-        return m.group(0)
+        try:
+            if urlsplit(m.group(0)).netloc.lower() == urlsplit(forum.base).netloc:
+                return m.group(0)
+        except ValueError:
+            pass
+        log.warning("%s: List-Archive is not on %s, the link is built instead",
+                    forum.title, forum.base)
     return f"{forum.base}/t/{topic_id}" if topic_id.isdigit() else forum.base
 
 
@@ -376,6 +504,7 @@ VERDICT_LABELS = {
     "ours": "наш собственный пост",
     "no_topic": "письмо без id темы",
     "unpaid": "вопрос без упоминания оплаты",
+    "unsigned": "письмо форума без подписи форума, не принято",
     "li_unsigned": "LinkedIn без подписи DKIM, не принято",
     "li_template": "незнакомое письмо LinkedIn без вакансий",
     "li_empty": "алерт LinkedIn без вакансий: формат поменялся?",
@@ -395,7 +524,10 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     forums, whose verdicts are, in the order they are decided: `foreign` (not
     one of the watched lists), `not_a_post` (a digest or forum admin mail),
     `reply` (a post inside an existing topic), `self_promo` (a contractor
-    advertising), `ours` (our own account), `unpaid` (a question board's topic
+    advertising), `ours` (our own account), `unsigned` (a new topic but for
+    the signature: none MAIL_FORUM_DKIM accepts for that forum is on it, or
+    one that is not the forum's own without the forum's Message-Id (_vouched),
+    so none of its headers is believed), `unpaid` (a question board's topic
     that never mentions pay), `no_topic` (nothing to deduplicate on) and `ok`,
     the only one that carries
     posts: the first post of a topic, or a post per role in a LinkedIn letter,
@@ -412,6 +544,13 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
             # Not read, and not a stranger either: counted apart, or a day of
             # alerts would pass for new mail from somewhere nobody watches.
             return "li_off", None, []
+        if not linkedin.signed(msg):
+            # Before the body is read: a From is anyone's to write, and the
+            # body is where a hostile letter spends the time. Its alert id and
+            # its numbers are not believed either, so it counts under SOURCE.
+            log.warning("LinkedIn letter (%s) without LinkedIn's signature, not read",
+                        _get(msg, "X-LinkedIn-Template"))
+            return "li_unsigned", linkedin.Alert(""), []
         verdict, alert, jobs = linkedin.parse(msg, body_text(msg))
         if verdict != "ok":
             return verdict, alert, []
@@ -431,6 +570,16 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     # empty strings would call every letter our own and drop the lot.
     if sender and sender.strip().lower() == SELF.strip().lower():
         return "ours", forum, []
+    if not _vouched(msg, forum):
+        # Before the body is read or anything is taken off it as fact: what it
+        # says it is, its topic id and its link are all its sender's words.
+        # Queued, it would put a link of theirs on every matching card, and
+        # claim a topic id that the real topic would then be a repeat of, for
+        # good. After the header checks above, which only ever turn a letter
+        # away, so this verdict is a topic lost to its signature alone, which
+        # is what _unsigned_alert tells the admins of.
+        log.warning("letter for %s without the forum's signature, not read", forum.title)
+        return "unsigned", forum, []
     if forum.paid_only and not PAID.search(paid_text(subject, msg)):
         return "unpaid", forum, []
 
@@ -490,13 +639,24 @@ def _post(msg: EmailMessage, forum: Forum, subject: str, sender: str, topic_id: 
 
 _conn: imaplib.IMAP4_SSL | None = None
 _validity = 0
+# The most of one letter that is fetched, in bytes. A forum letter or a
+# LinkedIn alert is tens of KB, and anything in the folder is fetched; a
+# letter with attachments is megabytes, and a batch of fifty of them, held
+# whole before the first was read, was a gigabyte. The headers and the text
+# come first, so this much of a letter is all that is ever read of it anyway.
+LETTER_MAX = 1024 * 1024
+_SIZE = re.compile(rb"RFC822\.SIZE (\d+)")
 # Reentrant: _fetch_new closes a connection that went away while it holds it.
 _IMAP = threading.RLock()
 
 
 def _connect() -> imaplib.IMAP4_SSL:
     global _validity
-    conn = imaplib.IMAP4_SSL(HOST, PORT, timeout=TIMEOUT)
+    # A context of our own, or none of the certificate is checked: imaplib's
+    # default is the unverified one (PEP 476 changed only HTTPS), and LOGIN
+    # hands the app password to whoever answers on HOST:PORT.
+    conn = imaplib.IMAP4_SSL(HOST, PORT, ssl_context=ssl.create_default_context(),
+                             timeout=TIMEOUT)
     conn.login(USER, PASSWORD)
     # EXAMINE rather than SELECT: the server itself refuses every flag change on
     # this session, so no letter here can be marked read.
@@ -559,20 +719,29 @@ def _newest_uid(conn: imaplib.IMAP4_SSL) -> int:
 
 
 def _fetch(conn: imaplib.IMAP4_SSL, uid: int) -> bytes | None:
-    """One whole letter. PEEK, so the server does not set \\Seen.
+    """One letter, up to LETTER_MAX of it. PEEK, so the server does not set
+    \\Seen.
 
     Headers first and the body only for survivors would save a round trip, but
     this mailbox sees a few dozen letters a day and the branch costs more than
-    the bytes do.
+    the bytes do. A partial fetch costs no round trip at all, and the size
+    asked for beside it says whether the letter was cut.
     """
-    typ, dat = conn.uid("FETCH", str(uid), "(BODY.PEEK[])")
+    typ, dat = conn.uid("FETCH", str(uid), f"(RFC822.SIZE BODY.PEEK[]<0.{LETTER_MAX}>)")
     if typ != "OK":
         # Transient as far as we can tell. Raising stops the batch here, so the
         # cursor cannot move past a letter nobody has read.
         raise imaplib.IMAP4.error(f"fetch of uid {uid} answered {typ}")
     for part in dat:
         if isinstance(part, tuple) and len(part) > 1 and part[1]:
-            return bytes(part[1])
+            raw = bytes(part[1])
+            # The size may come before the letter or after it, as the server
+            # pleases: it is looked for in everything but the letter itself.
+            meta = b" ".join(p[0] if isinstance(p, tuple) else p for p in dat if p)
+            if (size := _SIZE.search(meta)) and int(size[1]) > len(raw):
+                log.warning("uid %s is %s bytes, only the first %d read", uid, size[1], len(raw))
+                _cut.add(uid)
+            return raw
     # OK, and nothing in it: the letter is gone from the folder, which is what
     # it looks like when someone clears the inbox from their phone mid-cycle.
     log.info("uid %s is no longer in the folder", uid)
@@ -594,6 +763,7 @@ def _read_new(known_validity: int, last_uid: int) -> tuple[int, int, list[tuple[
         newest = _newest_uid(conn)
         # The uids are about to mean something else, and so are the counts.
         _retries.clear()
+        _cut.clear()
         log.info("mailbox baseline set at uid %s (uidvalidity %s)", newest, _validity)
         return _validity, newest, []
 
@@ -623,6 +793,11 @@ def _read_new(known_validity: int, last_uid: int) -> tuple[int, int, list[tuple[
 # permanent is not something a list of exception classes can be trusted to
 # know — so the count is simply bounded.
 _retries: dict[int, int] = {}
+# Letters a fetch cut at LETTER_MAX, for the cycle to count: the fetch runs in
+# a thread, and the database is the loop's. Counted when the cursor moves past
+# one, which it does once: a cycle that fails after the fetch reads the letter
+# again, and counting each read counted one letter once a failed cycle.
+_cut: set[int] = set()
 
 
 def _attempts_left(counter: dict, key, limit: int) -> bool:
@@ -651,7 +826,9 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
     global _last_letter, _last_lag
     _last_letter = time.time()
     store.bump_platform(NAME, "letters")
-    verdict, feed, posts = examine(raw)
+    # In a thread: however long one letter takes to read, the bot, the outbox
+    # and every other source go on meanwhile. examine() touches no database.
+    verdict, feed, posts = await asyncio.to_thread(examine, raw)
     if feed is None:
         # Everything else in the inbox: password resets, digests, people writing
         # to the address. Not counted against a forum, because it is not theirs
@@ -697,7 +874,7 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
         # A letter with nothing else in it is journalled for its verdict below.
         store.bump(feed.source, "rej:li_block", alert.dropped)
         if posts:
-            _journal(raw, uid, feed, "li_block")
+            await _journal(raw, uid, feed, "li_block")
     if not posts:
         # Every verdict, not only self_promo: "forty letters, two orders" is a
         # question /stats can only answer if it can say the other thirty-eight
@@ -705,7 +882,9 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
         # advertising in a Telegram chat does.
         store.bump(feed.source, f"rej:{verdict}")
         if verdict in JOURNALLED:
-            _journal(raw, uid, feed, verdict)
+            await _journal(raw, uid, feed, verdict)
+        if verdict == "unsigned" and isinstance(feed, Forum):
+            await _unsigned_alert(feed, raw)
         return verdict
     queued = 0
     for post in posts:
@@ -746,26 +925,112 @@ async def _handle(raw: bytes, uid: int, sink: Sink) -> str:
 # a freelancer, or for someone after free advice, can be found. Replies, digests and
 # our own posts are what the headers settle beyond doubt. A LinkedIn letter
 # that was not read — unsigned, an unknown kind, or no jobs where there should
-# be some — is the same: the one to find by eye when the format changes.
-JOURNALLED = frozenset({"self_promo", "unpaid", "no_topic", "li_unsigned", "li_template", "li_empty"})
+# be some — is the same: the one to find by eye when the format changes. So is
+# a forum letter without the forum's signature: forged, or the forum signing
+# differently, and only the second is worth a look.
+JOURNALLED = frozenset({"self_promo", "unpaid", "no_topic", "unsigned",
+                        "li_unsigned", "li_template", "li_empty"})
 # mail_state keys: when the last LinkedIn letter was read, and when reading
 # them was switched on — the silence is counted from the later of the two.
 LI_LAST, LI_SINCE = "li_last", "li_since"
 
 
-def _journal(raw: bytes, uid: int, feed: Feed, verdict: str) -> None:
+# How many different signatures the unsigned tally tells apart before the
+# rest are counted together, and what the two labels that are no domain say.
+UNSIGNED_KINDS = 8
+_NO_LABEL = {"": "подписи нет", "*": "другие подписи"}
+
+
+async def _unsigned_alert(forum: Forum, raw: bytes) -> None:
+    """A topic turned away for its signature alone, told to the admins.
+
+    From here a forgery and a forum signing as a domain MAIL_FORUM_DKIM does
+    not name look the same, and the second is every topic of that forum lost,
+    with only a counter to show for it. So the letters are tallied per forum
+    site by what Gmail saw sign them, and the first one of a day sends the
+    tally since the last alert: once a day per forum, never per letter. The
+    alert names the domains but never offers one as the fix, since a forger
+    can sign as a domain of their own just as well.
+    """
+    domains = await asyncio.to_thread(_signers_of, raw)
+    key = f"unsigned:{forum.site}"
+    today = store.day()
+    try:
+        tally = json.loads(mail_store.state(key) or "{}")
+        seen: dict[str, int] = tally["seen"]
+    except (ValueError, KeyError, TypeError):
+        tally, seen = {"since": today}, {}
+    # Bounded both ways: the signatures on a letter are its sender's to add,
+    # and so is a new domain on every letter.
+    label = ", ".join(domains[:3]) + (", ..." if len(domains) > 3 else "")
+    if label not in seen and len(seen) >= UNSIGNED_KINDS:
+        label = "*"
+    seen[label] = seen.get(label, 0) + 1
+    if tally.get("alerted") == today:
+        mail_store.set_state(key, json.dumps({**tally, "seen": seen}))
+        return
+    # Saved before the alert is sent, so a letter read again after a failure
+    # further on does not send it twice. One that reaches no admin is kept
+    # (_owed) and sent again with the next cycle, not with tomorrow's letter.
+    mail_store.set_state(key, json.dumps({"since": today, "alerted": today, "seen": {}}))
+    shown = "\n".join(
+        f"• {html.escape(label) if label not in ('', '*') else _NO_LABEL[label]}: {count}"
+        for label, count in sorted(seen.items(), key=lambda item: -item[1])
+    )
+    accepted = ", ".join(SIGNERS.get(forum.site, ())) or "ни одного"
+    host = urlsplit(forum.base).netloc
+    labels = host.split(".")
+    owns = ", ".join(".".join(labels[at:]) for at in range(len(labels) - 1))
+    host = html.escape(host)
+    # Never "add the hosting's domain": every forum on a hosting signs with
+    # it, and added, it let any of them post as this one (_vouched).
+    await _owed.tell(
+        f"⚠️ <b>Почта: темы форума {html.escape(forum.site)} не приняты</b> - подпись DKIM"
+        f" на письмах не подтверждает, что они с форума (MAIL_FORUM_DKIM: {html.escape(accepted)}).\n"
+        f"Отклонено с {html.escape(str(tally.get('since', today)))}: {sum(seen.values())},"
+        f" последнее в разделе {html.escape(forum.title)}.\n\n"
+        f"Чем подписаны (dkim=pass в Authentication-Results от Gmail):\n{shown}\n\n"
+        f"Добавляй только домен самого форума ({html.escape(owns)}) и только сверив"
+        " с настоящим письмом форума («Показать оригинал» в Gmail): подделку подписывают"
+        " своим доменом так же. Как: в .env"
+        f" <code>MAIL_FORUM_DKIM=...,{html.escape(forum.site)}:домен</code> и перезапуск.\n"
+        "Общий домен хостинга Discourse или почтового сервиса не добавляй вслепую: им"
+        " подписаны письма всех их клиентов. Если форум подписывает только таким, бот"
+        f" примет письмо с ним лишь с Message-ID на {host}, а ссылку для карточки возьмёт"
+        f" только с {host} - других проверок тогда нет. Сначала сверь в оригинале, что"
+        f" From, List-Id и Message-ID называют {host}. Письма - в /mail."
+    )
+
+
+def _signers_of(raw: bytes) -> list[str]:
+    """The domains Gmail saw sign a letter, off its headers alone."""
+    try:
+        msg = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(raw)
+    except Exception:
+        return []
+    return auth.signers(msg)
+
+
+async def _journal(raw: bytes, uid: int, feed: Feed, verdict: str) -> None:
+    # The letter is read again in a thread, as examine() reads it; the write is
+    # the loop's, where the database is.
+    post, note = await asyncio.to_thread(_skipped, raw, uid, feed)
+    if post is not None:
+        pipeline.skipped(post, verdict, note)
+
+
+def _skipped(raw: bytes, uid: int, feed: Feed) -> tuple[Post | None, str | None]:
+    """A letter that was turned away, as the journal keeps it, and its note."""
     try:
         msg = email.message_from_bytes(raw, policy=email.policy.default)
         subject = _get(msg, "Subject")
         if isinstance(feed, Forum):
             topic_id = _get(msg, H_TOPIC) or _get(msg, "Message-Id") or f"uid:{uid}"
-            post, note = _post(msg, feed, subject, _get(msg, H_SENDER), topic_id), subject
-        else:
-            post, note = _li_skipped(msg, feed, subject, uid), _get(msg, "X-LinkedIn-Template")
+            return _post(msg, feed, subject, _get(msg, H_SENDER), topic_id), subject
+        return _li_skipped(msg, feed, subject, uid), _get(msg, "X-LinkedIn-Template")
     except Exception:
         log.warning("letter %s: could not be read for the journal", uid, exc_info=True)
-        return
-    pipeline.skipped(post, verdict, note)
+        return None, None
 
 
 def _li_skipped(msg: EmailMessage, feed: linkedin.Alert, subject: str, uid: int) -> Post:
@@ -783,6 +1048,9 @@ def _li_skipped(msg: EmailMessage, feed: linkedin.Alert, subject: str, uid: int)
 
 
 async def _cycle(sink: Sink) -> None:
+    # What an earlier cycle could not get through to the admins, first: a
+    # mailbox that will not answer has nothing to do with Telegram.
+    await _owed.tell()
     known = int(mail_store.state("uidvalidity") or 0)
     last_uid = _cursor()
     validity, baseline, letters = await asyncio.to_thread(_fetch_new, known, last_uid)
@@ -804,13 +1072,20 @@ async def _cycle(sink: Sink) -> None:
         # orders quietly; examine() already absorbs the unparsable ones.
         verdicts[await _handle(raw, uid, sink)] += 1
         mail_store.set_state("last_uid", str(uid))
+        if uid in _cut:
+            # What the fetch left out of it, once the letter is behind us.
+            _cut.discard(uid)
+            store.bump_platform(NAME, "too_big")
     if letters:
         log.info("%d letter(s): %s", len(letters),
                  ", ".join(f"{n} {name}" for name, n in verdicts.most_common()))
 
 
 _fails = 0
+# When the alert that the mailbox is down was last handed to the admins'
+# keeper (_owed), and its text, until the mailbox answers again.
 _alerted_at: float | None = None
+_down: str | None = None
 # For /status: when the last letter of any kind was handled, and how long the
 # last new topic took from the forum's outbox to the queue. In memory — "since
 # this process started" is what the operator asks about. The models' share of
@@ -820,6 +1095,11 @@ _last_lag: float | None = None
 # Whether the admins have been told LinkedIn went quiet. In memory: after a
 # restart a silence still going is worth one more message.
 _li_alerted = False
+# The mailbox's alerts that reached no admin — the unsigned topics', the
+# mailbox down and back, LinkedIn's silence — tried again with the cycles
+# until one did, at notify.AGAIN's pace (notify.Owed). In memory, like the
+# marks above: a restart forgets them, and the bot has logged each whole.
+_owed = notify.Owed()
 
 
 def _mailbox_error(exc: BaseException) -> bool:
@@ -829,36 +1109,48 @@ def _mailbox_error(exc: BaseException) -> bool:
 
 async def _health(exc: BaseException | None) -> None:
     """A dead mailbox looks exactly like a quiet one — same as the LLM, so the
-    same treatment: a run of failures reaches the admins, silence does not."""
-    global _fails, _alerted_at
+    same treatment: a run of failures reaches the admins, silence does not.
+
+    The alert is handed to the keeper (_owed), which tries it again with the
+    cycles, at its pace, until an admin got it: the same text each time, the
+    count of failures as it was when it was made, so the bot logs it whole
+    once. Every ALERT_EVERY it is said again with the count as it is then,
+    in place of the old one if nobody got that yet. Back up, an admin who
+    heard it was down hears that it is back; one still owed is taken back,
+    and nothing is said."""
+    global _fails, _alerted_at, _down
     now = asyncio.get_running_loop().time()
     if exc is None:
         if _fails:
             # Only on the way back up: this runs after every clean cycle.
             log.info("mailbox readable again after %d failed cycle(s)", _fails)
         _fails = 0
-        if _alerted_at is not None:
-            _alerted_at = None
-            await notify.alert("✅ Почтовый ящик снова читается.")
+        if _down is not None:
+            heard = not _owed.drop(_down)
+            _alerted_at = _down = None
+            if heard:
+                await _owed.tell("✅ Почтовый ящик снова читается.")
         return
     _fails += 1
     if _fails < ALERT_AFTER:
         return
     if _alerted_at is not None and now - _alerted_at < ALERT_EVERY:
         return
-    _alerted_at = now
     mailbox = _mailbox_error(exc)
     hint = (
         f"Проверь app-пароль и IMAP у {html.escape(USER)}"
         if mailbox
         else "Ошибка не почтовая - письма читаются, встало что-то после. Смотри логи."
     )
-    await notify.alert(
+    if _down is not None:
+        _owed.drop(_down)
+    _alerted_at, _down = now, (
         f"🚨 <b>{'Почта не читается' if mailbox else 'Разбор почты падает'}</b>\n"
         f"{_fails} ошибок подряд, заказы с форумов стоят.\n\n"
         f"<blockquote expandable>{html.escape(f'{type(exc).__name__}: {exc}'[:600])}"
         f"</blockquote>\n\n{hint}"
     )
+    await _owed.tell(_down)
 
 
 def _li_quiet() -> float | None:
@@ -887,16 +1179,20 @@ def _li_arm() -> None:
 
 async def _li_health() -> None:
     """Silence from LinkedIn is the forwarding broken, and nobody asks /status
-    about a feed that is merely quiet. Once per silence, again after it."""
+    about a feed that is merely quiet. Once per silence, again after it; an
+    alert that reached no admin is kept and tried again with the cycles
+    (_owed)."""
     global _li_alerted
     quiet = _li_quiet()
-    if quiet is not None and not _li_alerted:
-        await notify.alert(
+    if quiet is None:
+        _li_alerted = False
+    elif not _li_alerted:
+        _li_alerted = True
+        await _owed.tell(
             f"🚨 <b>LinkedIn: ни одного прочитанного письма</b> {registry.span(quiet)}.\n"
             "Алерты приходят каждый день - проверь пересылку из личного Gmail"
             f" в {html.escape(USER)} и /mail: письма могут приходить и отсеиваться."
         )
-    _li_alerted = quiet is not None
 
 
 class MailSource:
@@ -911,6 +1207,12 @@ class MailSource:
                 raise SystemExit(f"missing required env var: {name}")
         if POLL < 15:
             raise SystemExit(f"MAIL_POLL {POLL} is too eager for one mailbox")
+        # A forum with no domain would take every letter of its for a forgery.
+        if _SIGNERS_BAD:
+            raise SystemExit(f"MAIL_FORUM_DKIM: not <site>:<domain> of a watched forum: "
+                             f"{', '.join(_SIGNERS_BAD)}")
+        if missing := sorted({forum.site for forum in FORUMS} - set(SIGNERS)):
+            raise SystemExit(f"MAIL_FORUM_DKIM names no domain for {', '.join(missing)}")
 
     def reads(self) -> list[str]:
         # The forums always; LinkedIn's alerts only while they are read, so
@@ -953,6 +1255,9 @@ class MailSource:
         # Failures first, a line of their own, and only when there were any.
         warnings = ([f"⚠️ неудачных циклов: {ops['cycle_fail']}"]
                     if ops.get("cycle_fail") else [])
+        if ops.get("too_big"):
+            warnings.append(f"⚠️ писем больше {LETTER_MAX // 2**20} МБ: {ops['too_big']},"
+                            " прочитано только начало")
         if (quiet := _li_quiet()) is not None:
             warnings.append(f"⚠️ LinkedIn молчит {registry.span(quiet)}: проверь пересылку")
         elif LINKEDIN:

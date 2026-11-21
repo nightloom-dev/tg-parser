@@ -49,8 +49,8 @@ The platform-neutral middle: everything between a source handing over a
 - `config.py` — settings, providers and model chains, fail-fast validation.
 - `store.py` — SQLite: claims, `pending`, orders, deliveries, the outbox and
   the broadcasts it sends, marks, blocks, the sources switched off, users
-  and their own numbers, the Team groups and their «Беру» (`groups`,
-  `takes`), stats
+  and their own numbers, one person erased on request (`forget`), the Team
+  groups and their «Беру» (`groups`, `takes`), stats
   (the setup funnel, the cohorts and the speed of the feed with them), the
   journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
@@ -59,5 +59,7 @@ The platform-neutral middle: everything between a source handing over a
 - `dedup.py` — text hash, stemmed word overlap, fuzzy match.
 - `registry.py` — the `Source` protocol, loading by name, the supervisor and `beat`,
   and the switch `/off` and `/on` turn (`switch`, `is_on`).
-- `notify.py` — `deliver`, `alert` and `reposted`, the hooks to the bot.
+- `notify.py` — `deliver`, `alert` and `reposted`, the hooks to the bot;
+  `alert` says whether an admin got it, and `Owed`, the one keeper, keeps
+  the alerts that reached nobody, a source's or the bot's, until one does.
 - `logs.py` — the log line rules and the ring buffer `/logs` reads.

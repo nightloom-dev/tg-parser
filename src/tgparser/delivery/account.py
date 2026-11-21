@@ -394,6 +394,27 @@ def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dic
     today = store.day()
     spans = [(days, store.user_numbers(user.id, store.day(1 - days) if days else "", today))
              for days in texts.ME_SPANS]
+    return spans, _kept_from(user)
+
+
+# How many seconds what a user's filters kept from them is reused. Counting it
+# holds every order of the week against their filters, on the loop that sends
+# everyone's cards, and one user repeating /me or tapping «Мои цифры» did it
+# every time: a few a second halved the cards sent. The cards they got are
+# read afresh each time; what the filters kept changes only with the orders,
+# which a minute hardly moves, or with what the matching reads of them —
+# their profiles and plan — and the places read, either of which counts anew.
+KEPT_FRESH = 60
+# user id -> (when, what it was counted for, {reason: posts}).
+_kept: dict[int, tuple[float, str, dict[str, int]]] = {}
+
+
+def _kept_from(user: users.User) -> dict[str, int]:
+    """own_numbers' second part: counted, or the count of a moment ago."""
+    key = repr((user.allows, user.active_profiles, places()))
+    at = time.monotonic()
+    if (last := _kept.get(user.id)) and last[1] == key and at - last[0] < KEPT_FRESH:
+        return dict(last[2])
     kept: Counter[str] = Counter()
     for row in store.orders_since(time.time() - texts.KEPT_DAYS * 86400):
         payload = json.loads(row["payload"])
@@ -401,7 +422,11 @@ def own_numbers(user: users.User) -> tuple[list[tuple[int, dict[str, int]]], dic
             continue
         reason = match.why_not_user(user, payload, places_of(payload), places())
         kept[reason or texts.FITS] += 1
-    return spans, dict(kept)
+    # One entry a user who asked within the last minute, and no more.
+    for gone in [u for u, (when, _, _) in _kept.items() if at - when >= KEPT_FRESH]:
+        del _kept[gone]
+    _kept[user.id] = (at, key, dict(kept))
+    return dict(kept)
 
 
 def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboardMarkup]:
@@ -1164,10 +1189,12 @@ async def cmd_me(m: Message) -> None:
     await _send_screen(m, user, EDIT, "me")
 
 
-@router.message(Command("support"))
+@router.message(Command("support", "paysupport"))
 async def cmd_support(m: Message) -> None:
     """Whom to write to, with a button for each. Not private-only, like /help:
-    a question asked in a group is answered there. It makes nobody a user."""
+    a question asked in a group is answered there. It makes nobody a user.
+    /paysupport is the same screen: Telegram's terms want a bot that sells to
+    answer it, and the screen asks a payment question for its invoice number."""
     text, markup = support(store.user(m.from_user.id), _private(m))
     await m.answer(text, reply_markup=markup)
 
@@ -1201,7 +1228,8 @@ async def cmd_pause(m: Message) -> None:
         await m.answer(texts.ALREADY_PAUSED, reply_markup=shortcuts(user))
     else:
         store.set_flag(user.id, "paused", True)
-        await m.answer(texts.PAUSED, reply_markup=shortcuts(store.user(user.id) or user))
+        await m.answer(texts.PAUSED + texts.plan_runs(user),
+                       reply_markup=shortcuts(store.user(user.id) or user))
 
 
 @router.message(Command("resume"))
@@ -1234,7 +1262,7 @@ async def cmd_stop(m: Message) -> None:
         return
     store.set_flag(user.id, "stopped", True)
     user = store.user(user.id) or user
-    await m.answer(texts.STOPPED if user.set_up else texts.STOPPED_NEW,
+    await m.answer(texts.STOPPED + texts.plan_runs(user) if user.set_up else texts.STOPPED_NEW,
                    reply_markup=shortcuts(user))
 
 
@@ -1286,6 +1314,78 @@ class Gate(BaseMiddleware):
         elif isinstance(event, Message) and event.chat.type == ChatType.PRIVATE:
             await event.answer(texts.banned_notice(support_team()))
         return None
+
+
+# --- the pace ----------------------------------------------------------------
+
+# How much one person may ask of the bot in its DM, all in one place. Every
+# command and tap is answered at once, on the one loop that runs everything,
+# and the answers share Telegram's ~30 messages a second with the outbox that
+# carries everyone's cards: one account writing or tapping in a loop could
+# hold up the feed for all. So a person has PACE_BURST at once, refilled at
+# PACE_RATE a second — far past anybody tapping through the settings as fast
+# as they can, a whole setup being a few dozen taps over a minute or two —
+# and past that nothing of theirs is handled for PACE_REST seconds, which
+# texts.TOO_FAST, said once, calls half a minute.
+PACE_BURST = 30
+PACE_RATE = 1.0
+PACE_REST = 30
+
+
+class Pace(BaseMiddleware):
+    """Before the gate, for every message and tap in a DM: whoever is past
+    the pace above is told so once, and then nothing they send is handled —
+    not answered, not counted, not even a banned user's refusal — until the
+    rest is over. An admin is never held, and a group's chat is not this."""
+
+    def __init__(self) -> None:
+        self.clock: Callable[[], float] = time.monotonic
+        # user id -> (what is left of the burst, when that was, resting until).
+        self.seen: dict[int, tuple[float, float, float]] = {}
+        self.swept = 0.0
+
+    async def __call__(self, handler: Callable[[Any, dict], Awaitable[Any]],
+                       event: Any, data: dict) -> Any:
+        who = getattr(event, "from_user", None)
+        message = event if isinstance(event, Message) else getattr(event, "message", None)
+        if (who is None or who.is_bot or who.id in ADMINS
+                or (message is not None and message.chat.type != ChatType.PRIVATE)):
+            return await handler(event, data)
+        now = self.clock()
+        self._sweep(now)
+        left, at, rest = self.seen.get(who.id, (PACE_BURST, now, 0.0))
+        left = min(PACE_BURST, left + (now - at) * PACE_RATE)
+        if now < rest:
+            self.seen[who.id] = (left, now, rest)
+            return None
+        if left >= 1:
+            self.seen[who.id] = (left - 1, now, 0.0)
+            return await handler(event, data)
+        self.seen[who.id] = (left, now, now + PACE_REST)
+        log.info("user %s held for %ds: messages and taps faster than the pace",
+                 who.id, PACE_REST)
+        if isinstance(event, CallbackQuery):
+            await answer_tap(event, texts.TOO_FAST)
+        elif isinstance(event, Message):
+            await event.answer(texts.TOO_FAST)
+        return None
+
+    def _sweep(self, now: float) -> None:
+        """Forget, once a minute, whoever has their whole burst back: the
+        same as someone never seen, so the table holds only the last
+        minute's busy ones."""
+        if now - self.swept < 60:
+            return
+        self.swept = now
+        whole = PACE_BURST / PACE_RATE
+        for user_id in [u for u, (_, at, rest) in self.seen.items()
+                        if now - at >= whole and now >= rest]:
+            del self.seen[user_id]
+
+
+# The one pace every message and tap goes through (telegram.dp), so a
+# person's taps and messages draw on one allowance.
+pace = Pace()
 
 
 # --- the old feed's subscribers ----------------------------------------------

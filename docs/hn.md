@@ -63,7 +63,11 @@ once, and never further: switching the source on mid-month does not replay the
 month as orders. A reader stopped longer than that — `/off`, or down — reads
 back to `HN_MAX_AGE` too, and the stretch before it is counted (`gap`, shown
 in `/status`), logged and alerted, once: nobody is to take it for a quiet
-week. Only top-level comments become posts; replies and anything HN
+week. This alert and the missing thread's are each counted once, when they
+happen; one that reaches no admin — Telegram down — is kept and sent with a
+later poll, before anything newer, less often the longer no admin can be
+reached ([bot.md](bot.md)). It is kept in memory: a restart forgets it,
+and the log has it whole. Only top-level comments become posts; replies and anything HN
 took down (`[flagged]`, `[dead]`, `[deleted]`) are skipped. A search answers
 with 1000 hits at most and will not page past them, so a bigger answer is read
 by moving the upper bound of `created_at_i` down to the oldest hit and asking
@@ -86,7 +90,7 @@ other 4xx goes to the supervisor. Every failed attempt is counted in
 To see what the source would read before switching it on — or after, to check
 the title patterns against a new month — dump the real threads, read-only, and
 replay them through the pipeline. The replay needs the provider key from
-`.env`, and is safe with it sourced: `replay.py` always writes into `replay.db`
+`.env`, and is safe with it sourced: `replay.py` always writes into `replay-scratch.db`
 (or `REPLAY_DB`) with `DRY_RUN` on, whatever `.env` says.
 
 ```bash

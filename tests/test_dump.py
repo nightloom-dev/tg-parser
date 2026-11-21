@@ -217,3 +217,40 @@ def test_the_dump_reads_every_subreddit_back_a_week_out_of_the_archive():
         quiet = sum(at >= now - 7 * 86400 for at in posts["q1"])
         assert len(rows) == report["posts"] == 199 + quiet, "each row once, read twice or not"
         known.made -= 86400
+
+
+def test_the_dump_names_a_secret_setting_without_its_value():
+    """manifest.json, in the archive the docs say to copy off the box, has
+    every setting .env.example knows with its value, a secret's by name only.
+    The heartbeat's address is its only key and an off-box copy step may hold
+    one inline, and neither name matched the list of secrets, so both went in
+    clear (R16-001). A URL or a command is held back whatever it is called, so
+    the next such setting is safe before anyone adds its name."""
+    import importlib.util
+    import os
+    from unittest import mock
+
+    spec = importlib.util.spec_from_file_location(
+        "dump_all", pathlib.Path(__file__).parent.parent / "scripts" / "dump_all.py")
+    dump = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dump)
+
+    secret = {
+        "HEARTBEAT_URL": "https://hc-ping.com/FAKE-UUID-0000",
+        "BACKUP_COMMAND": 'rclone copy "$1" offsite:x && curl -fsS https://hc-ping.com/FAKE-UUID-1111',
+        "BOT_TOKEN": "123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+        # Settings nobody has listed as secret, holding what the two above do.
+        "SWEEP_INTERVAL": "https://example.com/hook?key=FAKE-2222",
+        "MAIL_FOLDER": "INBOX; curl https://example.com/FAKE-3333",
+    }
+    shown = {"SOURCES": "telegram,mail", "RECAP_TZ": "Europe/Moscow",
+             "MAIL_FORUM_DKIM": "n8n:n8n.io,make:make.com", "BACKUP_KEEP": "14",
+             "MODEL_CHEAP": "nim:meta/llama-3.1-8b-instruct,openrouter:qwen/qwen3:free"}
+    with mock.patch.dict(os.environ, {**secret, **shown}):
+        config, named = dump._config()
+    assert not set(secret) & set(config), config
+    assert "FAKE" not in json.dumps({"config": config, "secrets_set": named}), \
+        "not a word of any of them"
+    assert set(secret) <= set(named), "each named as set, so the run still says it was"
+    assert all(config[name] == value for name, value in shown.items()), \
+        "the settings a prompt run is read against are still there"

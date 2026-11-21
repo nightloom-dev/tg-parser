@@ -14,7 +14,10 @@ as well. Subreddits are another matter — see [Reddit](reddit.md).
 
 Switch it on by adding `mail` to `SOURCES` and filling the `MAIL_*` block in
 `.env.example` (Gmail: IMAP enabled in settings, 2FA on, an **app password** —
-the account password will not do). It is a source like the others: not listed in
+the account password will not do). The connection checks the server's
+certificate against the system's store before that password is sent:
+`imaplib`'s own default checks none, so the adapter, `mailprobe.py` and
+`dump_all.py` pass a verifying context. It is a source like the others: not listed in
 `SOURCES` it is never loaded, so a host with no mailbox still runs the Telegram
 side, and a mailbox that will not open takes down its own adapter and nothing
 else.
@@ -28,12 +31,64 @@ A letter goes to the models when all of this holds:
 
 | Check | Why |
 |---|---|
-| `X-Discourse-Post-Id` present, no `In-Reply-To` | the first post of a topic; replies carry the reference, digests carry no post id |
 | `List-ID` names a watched section | `jobs.community.n8n.io`, `hire-help.hire-a-pro.community.make.com`, `questions.community.n8n.io` or `help-me-build-my-workflow.community.n8n.io`, with `X-Discourse-Category` as the fallback when the forum's host is in `Message-Id` or `List-Archive` |
+| `X-Discourse-Post-Id` present, no `In-Reply-To` | the first post of a topic; replies carry the reference, digests carry no post id |
 | subject is not an advert | `[for hire]`, `[offer]`, `for hire`, `hire me` — contractors selling themselves, not clients buying |
 | `X-Discourse-Sender` is not us | `MAIL_SELF`, default `nightloom` |
+| the top `Authentication-Results` is Gmail's and has `dkim=pass` for a domain `MAIL_FORUM_DKIM` accepts for that forum, or one under it; for a domain that is not the forum's own, a single `Message-Id` on the forum's host as well (below) | every other header is the sender's to write, `List-ID` and the forum's own included: without it anyone who can mail the box puts a link of their choosing on every matching card, and pre-claims a real topic's id for good. Read as the LinkedIn check is (`sources/mail/auth.py`), before the body. A letter without it is `unsigned`: nothing claimed or queued, counted and journalled, a `WARNING` in the log, and an alert to the admins (below) |
 | a question board's topic talks money | n8n `Questions` and `Help me Build my Workflow` only: an offer to pay, a budget or a sum, a hire, a freelancer (`PAID`). Most topics there are people after free advice; the rest are `unpaid`, counted and journalled |
 | `X-Discourse-Topic-Id` is new | claimed in `mail_seen`, which `prune_seen` never touches. The key names the feed too (`mail:n8n:4120`): topic ids are per forum and the boards are in the same range, so a bare id would let one board silence the other |
+
+Which domains vouch for a forum is a setting, `MAIL_FORUM_DKIM`: `<site>:<domain>`
+pairs, comma-separated, a site named once per domain it may sign as. The
+default is `n8n:n8n.io,make:make.com`, the forums' own domains, and unconfirmed:
+both are hosted Discourse, which may sign as its host's mail domain instead.
+`mailprobe.py 5 --all` shows a real letter's `Authentication-Results`. A value
+that is not such pairs, names a site that is not watched, a domain without a
+dot, or leaves a forum without a domain stops the start. Never a mail
+provider's own domain (`gmail.com`, a bulk sender's): anyone with an account
+there gets that signature too.
+
+Nor, blindly, a hosting's. If hosted Discourse signs with one domain of its
+own, every forum it hosts signs with it, and a real letter of the forum cannot
+tell that from a domain of the forum's. So only a domain the forum's host is
+under (`community.n8n.io`, `n8n.io`) is the forum's own and vouches alone; any
+other vouches only for a letter with a single `Message-Id` on the forum's host
+(`<…@community.n8n.io>`), which the hosting's software writes from the forum's
+address and a neighbour's forum cannot. It used to vouch alone, and the alert
+told the admins to add "the Discourse hosting's" domain: added, a site on the
+same hosting at `community.n8n.io.evil.example`, whose `List-Id` names
+`jobs.community.n8n.io` in passing, was the n8n board. With such a domain that
+`Message-Id` and the link, taken only from the forum's host (`link_of`), are
+all that tie a letter to the forum; before adding one, check in a real letter
+of the forum that `From`, `List-Id` and `Message-Id` all name its host. That
+holds only for a hosting that writes those headers itself and lets no
+customer pick the forum's host. A mail service shared by its customers (the
+`d=` of a SendGrid, Mailgun or SparkPost pool), or a Discourse anyone sets up
+with the forum's hostname behind the same service, signs letters whose
+`Message-Id` the sender writes too, so such a domain ties nothing to the forum:
+losing that forum's topics is safer than adding it.
+
+A wrong value turns every topic of that forum into `unsigned`, so `unsigned`
+is decided only after every header check that turns a letter away for good
+(`not_a_post`, `reply`, `self_promo`, `ours`): it is a topic lost to its
+signature alone. Each one is tallied per forum (`n8n`, `make`, across its
+sections) in `mail_state` under `unsigned:<site>`, by the `dkim=pass` domains
+Gmail's own `Authentication-Results` shows on it, and the first of a day sends
+the admins the tally since the last such alert: how many, signed by what or
+not at all, the section of the last one, the `MAIL_FORUM_DKIM` entry and that
+only the forum's own domain goes there, and, for a forum that signs only with
+a hosting's, the checks above.
+Once a day per forum, never per letter. The day is marked before the alert
+goes, so a letter read again does not send it twice; an alert that reaches no
+admin (Telegram down) is kept and sent again with a later cycle until one
+gets it, less often the longer none can be reached (`notify.Owed`,
+[bot.md](bot.md)). Kept in memory, as the other sources keep theirs: a
+restart forgets it, and the bot has logged it whole. The alert names domains but never
+offers one as the fix: a forger signs with a domain of their own just as
+well, so a domain is added only after it is checked against a letter that is
+the forum's beyond doubt. The tally keeps eight signatures apart and counts
+the rest together, since what signs a letter is its sender's to choose.
 
 The subject's shape (`n8n Community: <title>`, `📣 <title> — Make Community`,
 or Discourse's bracketed `[n8n Community] [Jobs] <title>`) is used to lift the
@@ -42,8 +97,9 @@ and a forum changing its subject format must not quietly cost us orders. A
 subject that does not match is logged and read anyway.
 
 What passes is a `Post` like any other: the title, a blank line, the whole post
-with the forum's signature block cut off; the topic link from `List-Archive`;
-the forum handle as the author; the letter's `Date` as when it was posted; and
+with the forum's signature block cut off; the topic link from `List-Archive`
+when it is on the forum's own site, and `<forum>/t/<topic id>` otherwise, since
+it is the card's main button; the forum handle as the author; the letter's `Date` as when it was posted; and
 an `about` line naming the board, the way an HN comment carries its thread's
 title. It is shown to stage 2 as where the post was made and kept out of the
 `evidence` check: every post from the board carries the same words
@@ -67,7 +123,7 @@ Every section is a feed like any other (`📬` in `/list`, ids `mail:n8n`,
 `letters`, every letter from that section, then `seen`, the new topics that
 reached the models, and on from there. The gap between the first two is what the
 headers stopped, and each of those letters lands in a `rej:<verdict>` bucket —
-`reply`, `not_a_post`, `self_promo`, `ours`, `unpaid`, `no_topic` — next to stage 2's own
+`unsigned`, `reply`, `not_a_post`, `self_promo`, `ours`, `unpaid`, `no_topic` — next to stage 2's own
 reasons, so "forty letters, two orders" is a question `/stats` answers rather
 than one that needs the log. `dupes` also counts a second letter about a topic
 already queued.
@@ -97,7 +153,39 @@ cycles with an `ERROR` naming the uid. A mailbox that stops answering reaches
 the admins exactly like a dead LLM provider does: after `MAIL_ALERT_AFTER`
 failed cycles, repeated every `MAIL_ALERT_EVERY` seconds — and the alert says
 whether it was the mailbox or something after it, so a full disk does not send
-anyone looking at their app password.
+anyone looking at their app password. The alert is handed to the mailbox's
+keeper (`notify.Owed`, as the unsigned topics' are), which tries one that
+reached nobody again with the cycles, at its pace, until an admin got it,
+the same text each time: the count of failures in it is the count when it
+was made, so the bot logs it whole once and each try after in one line.
+A new one after `MAIL_ALERT_EVERY` takes the place of one nobody got yet.
+«✅ Почтовый ящик снова читается» after one that got there is kept the same
+way; one still owed when the mailbox answers again is taken back, and a
+mailbox nobody was told was down is not said to be back.
+
+A letter is anyone's to write and a post its author's, so reading one costs
+time in proportion to it and no more, and never the bot's. Every pattern that
+cleans a letter is linear in it: the old ones were quadratic on a run of rules,
+blank lines or spaces and on unclosed `<script` or `<`, and one letter of a
+megabyte held the whole process for most of an hour, again after every
+restart. Only the first 64 KB of a letter's text are read (`BODY_MAX`; the
+stages read the first few thousand characters of a post), a `WARNING` says
+when a letter was longer, and the letter is read in a thread, so a slow one
+holds up the mailbox and nothing else. A LinkedIn letter's signature is checked
+before its body is read, and a forum letter's before its body too, after
+only the headers that can turn it away.
+
+Memory is bounded the same way. Every letter in the folder is fetched, not
+only the forums' and LinkedIn's, and a cycle holds its batch (`MAIL_BATCH`, 50)
+before it reads the first, so fifty letters with 20 MB attachments were a
+gigabyte, enough for the OOM killer and the same batch again after the
+restart. Only the first megabyte of a letter is fetched (`LETTER_MAX`, a
+partial `BODY.PEEK[]<0.n>`, which is still a peek): a forum letter or an alert
+is tens of KB, and its headers and text come first, so a longer letter is cut
+and still read. The size asked for beside it says when one was cut: counted
+as `too_big` and shown in `/status`. Counted when the cursor moves past it,
+which it does once: a batch read again after a failed cycle used to count
+it again with every read.
 
 Before trusting the filter against a real inbox, dump one:
 
@@ -166,13 +254,13 @@ card, since the title alone says there is paid work. What stage 2 wrote as
 its description from three lines is the title again or a guess, so the
 listing's own lines replace it. The card does not quote them — the title, the
 company and the place are on it already — and says the rest is behind the
-link, a vacancy's:
+link, a vacancy's and an order's alike (`texts.TITLE_ONLY`):
 
-> 📭 _Это только заголовок вакансии — описание по кнопке «🔗 Открыть пост»_
+> 📭 _Это только заголовок - описание по кнопке ниже_
 
-and an order's «Это только заголовок заказа». Its source line is «📬 LinkedIn»
-and no more: the alert's title is the owner's saved search, whose place can
-contradict the card's.
+in English "Only the title came through - open the post for the full
+description". Its source line is «🟦 LinkedIn» and no more: the alert's title
+is the owner's saved search, whose place can contradict the card's.
 
 Stage 2 still reads the niche, the country and the company out of the title,
 the company and the place, as it does for any post.
@@ -182,7 +270,7 @@ is: the role is folded across letters by `mail_seen` already.
 
 | Check | Verdict when it fails |
 |---|---|
-| top `Authentication-Results` is Gmail's (`mx.google.com`) and has `dkim=pass` for `linkedin.com` or a subdomain — without it a forged `From` would become an order | `li_unsigned`: nothing queued, its alert id not believed |
+| top `Authentication-Results` is Gmail's (`mx.google.com`) and has `dkim=pass` for `linkedin.com` or a subdomain — without it a forged `From` would become an order. The header is parsed, not searched: Gmail copies the envelope sender into it, so comments and quoted strings are set aside, a header that does not balance is not believed, and only the `dkim` results Gmail writes first are read. It is read as it came, never as Python's email package decodes it: Gmail echoes every signature's selector and identity, which the signer picks, a failing one's too, and decoded, an RFC 2047 encoded word or a no-break space in one became a `;` and a space that added a `dkim=pass` of the forger's naming. Gmail writes neither, nor any byte outside printable ASCII, so a header that holds one is not believed, and words are split only at spaces and tabs (`sources/mail/auth.py`) | `li_unsigned`: nothing queued, its alert id not believed |
 | at least one job block in the letter | `li_empty` for a known template (the format changed — a `WARNING`), `li_template` for an unknown one |
 
 A block of anything but the three lines — a banner above the title, a new flag,
@@ -242,7 +330,8 @@ LinkedIn reading was switched on (the first start with it, or `MAIL_LINKEDIN`
 back from 0) if none has been since, so a forward broken
 from day one counts and weeks of it being off do not. `/status` says how long
 ago the last one came, with a ⚠️ past 36 hours, and the admins get one message
-per silence.
+per silence — kept and tried again with the cycles until an admin got it
+(`notify.Owed`, the mailbox's other alerts' keeper).
 
 To see what the gates make of real letters without sending anything — the
 number of roles that get past each stage, say after a prompt change:

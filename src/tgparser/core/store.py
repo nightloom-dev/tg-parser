@@ -93,7 +93,8 @@ CREATE TABLE IF NOT EXISTS users (
     invited   INTEGER,                     -- invited to set up, or came on their own
     paid_until INTEGER,                    -- when the plan ends; NULL: free, or no end
     reminded  INTEGER,                     -- the paid_until its last reminder was for
-    lang      TEXT NOT NULL DEFAULT 'ru'   -- the language the bot writes to them in
+    lang      TEXT NOT NULL DEFAULT 'ru',  -- the language the bot writes to them in
+    given     INTEGER                      -- the paid_until /plan last set (plan_source)
 );
 
 -- What each user wants sent, a row a profile (users.py): a section, a niche
@@ -143,7 +144,8 @@ CREATE TABLE IF NOT EXISTS takes (
 -- Every invoice a user opened for a plan (delivery/billing.py), and what
 -- became of it. `open` until the provider says paid — then `paid`, and the
 -- plan is extended in the same transaction, once — or that it never will be
--- (`failed`, `expired`). A group's plan (users.Allows.group) is paid for the
+-- (`failed`, `expired`); an `expired` one is read again for a while, since a
+-- payment confirmed after its invoice ran out still turns it paid. A group's plan (users.Allows.group) is paid for the
 -- group `group_id` names, or with NULL for a new one, which the payment makes
 -- and writes in.
 CREATE TABLE IF NOT EXISTS payments (
@@ -217,6 +219,11 @@ CREATE TABLE IF NOT EXISTS user_days (
     n       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, day, kind)
 ) WITHOUT ROWID;
+-- The owner's numbers (/stats, the recap, /users) read everyone's rows over a
+-- few days. The key starts with the user, so without this every such read
+-- walked the whole table, which only grows; with `n` in it they never touch
+-- the table at all. Built once, on the first start that has it.
+CREATE INDEX IF NOT EXISTS user_days_day ON user_days (day, kind, user_id, n);
 
 -- Where each card went: a chat that has it is never sent it again, and a
 -- tap redraws the copy it was made on.
@@ -524,6 +531,7 @@ def connect() -> sqlite3.Connection:
         ("users", "paid_until", "INTEGER"),
         ("users", "reminded", "INTEGER"),
         ("users", "lang", "TEXT NOT NULL DEFAULT 'ru'"),
+        ("users", "given", "INTEGER"),
         ("payments", "group_id", "INTEGER"),
     ):
         if column not in _columns(table):
@@ -731,11 +739,10 @@ async def prune_loop() -> None:
 
 def prune_seen(max_age: int = CLAIM_KEEP) -> None:
     claims = _db.execute("DELETE FROM seen WHERE at < ?", (now() - max_age,)).rowcount
-    # Orders have to outlive the dedup window, or a repost that lands just
-    # inside it would find nothing left to collapse into.
-    orders = _db.execute(
-        "DELETE FROM orders WHERE created_at < ?", (now() - max(max_age, cfg.dedup_window),)
-    ).rowcount
+    # Orders have to outlive both dedup windows, or a repost that lands just
+    # inside one would find nothing left to collapse into.
+    keep = max(max_age, cfg.dedup_window, cfg.dedup_hash_window)
+    orders = _db.execute("DELETE FROM orders WHERE created_at < ?", (now() - keep,)).rowcount
     sent = _db.execute(
         "DELETE FROM deliveries WHERE order_id NOT IN (SELECT id FROM orders)"
     ).rowcount
@@ -803,20 +810,45 @@ def _user(row: sqlite3.Row, profiles: list[tuple[int, users.Settings]] | None = 
     )
 
 
-def _profiles(user_ids: list[int]) -> dict[int, list[tuple[int, users.Settings]]]:
+# The readers' profiles as active_users last parsed them, by profile id: (the
+# text they were read from, the settings). Every order's fan-out reads every
+# reader, and parsing each profile afresh was two thirds of it — a third of a
+# second a post at 10k users, on the loop that sends the cards. A profile
+# whose text is what it was is not parsed again; one saved since is, and one
+# no longer read is forgotten. The settings are the same objects from one
+# read to the next, so what active_users returns is read, never changed in
+# place: whatever changes a user's settings reads them with user().
+_parsed: dict[int, tuple[str, users.Settings]] = {}
+
+
+def _profiles(user_ids: list[int], reuse: bool = False
+              ) -> dict[int, list[tuple[int, users.Settings]]]:
     """{user id: [(profile id, settings), ...]} for these users, the oldest
-    profile first — one query for any number of them."""
+    profile first — one query for any number of them. With `reuse`, the
+    readers' own (_parsed)."""
+    global _parsed
     out: dict[int, list[tuple[int, users.Settings]]] = {}
+    parsed: dict[int, tuple[str, users.Settings]] = {}
     for r in _db.execute(
             "SELECT id, user_id, settings FROM profiles WHERE user_id IN"
             " (SELECT value FROM json_each(?)) ORDER BY id", (json.dumps(user_ids),)):
-        out.setdefault(r["user_id"], []).append((r["id"], users.Settings.from_json(r["settings"])))
+        text = r["settings"]
+        if reuse and (last := _parsed.get(r["id"])) and last[0] == text:
+            settings = last[1]
+        else:
+            settings = users.Settings.from_json(text)
+        if reuse:
+            parsed[r["id"]] = (text, settings)
+        out.setdefault(r["user_id"], []).append((r["id"], settings))
+    if reuse:
+        _parsed = parsed
     return out
 
 
-def _users(rows: list[sqlite3.Row]) -> list[users.User]:
-    """Users of many rows, their profiles read at once."""
-    found = _profiles([r["user_id"] for r in rows])
+def _users(rows: list[sqlite3.Row], reuse: bool = False) -> list[users.User]:
+    """Users of many rows, their profiles read at once (with `reuse`, as
+    _profiles)."""
+    found = _profiles([r["user_id"] for r in rows], reuse)
     return [_user(r, found.get(r["user_id"], [])) for r in rows]
 
 
@@ -993,11 +1025,14 @@ def ban(user_id: int, on: bool = True) -> bool:
 def set_plan(user_id: int, plan: str, until: int | None = None) -> bool:
     """/plan: the plan, ending at `until` or never. True when either changed.
     Which plans there are is users.plans()'s, and what one allows
-    users.allows()'s; nothing here reads the name."""
+    users.allows()'s; nothing here reads the name. The end it set is kept
+    (`given`), so that /user can tell a plan given from one paid for since
+    (plan_source)."""
     with _db:
         cur = _db.execute(
-            "UPDATE users SET plan = ?, paid_until = ?, reminded = NULL WHERE user_id = ?"
-            " AND (plan IS NOT ? OR paid_until IS NOT ?)", (plan, until, user_id, plan, until))
+            "UPDATE users SET plan = ?, paid_until = ?, reminded = NULL, given = ?"
+            " WHERE user_id = ? AND (plan IS NOT ? OR paid_until IS NOT ?)",
+            (plan, until, until if users.ends(plan) else None, user_id, plan, until))
         if cur.rowcount:
             _release(user_id, plan, now())
     return cur.rowcount > 0
@@ -1052,6 +1087,22 @@ def group_token(group_id: int) -> str | None:
     row = _db.execute("SELECT token, plan FROM groups WHERE id = ? AND chat_id IS NULL",
                       (group_id,)).fetchone()
     return row["token"] if row and users.allows(row["plan"]).group else None
+
+
+def group_of_link(token: str) -> users.User | None:
+    """The group a link's token adds the bot to, while the link is good —
+    paid for, not added yet, on a group's plan, as group_token has it."""
+    row = _db.execute("SELECT * FROM groups WHERE token = ? AND chat_id IS NULL",
+                      (token,)).fetchone()
+    return _group(row) if row and users.allows(row["plan"]).group else None
+
+
+def group_paid(group_id: int) -> int | None:
+    """The last invoice paid for a group: the number its owner names to
+    support."""
+    row = _db.execute("SELECT id FROM payments WHERE group_id = ? AND status = 'paid'"
+                      " ORDER BY done DESC, id DESC LIMIT 1", (group_id,)).fetchone()
+    return row[0] if row else None
 
 
 def active_groups() -> list[users.User]:
@@ -1263,6 +1314,14 @@ def payment_waiting(user_id: int, plan: str, months: int, since: int,
         (user_id, plan, months, group_id, since)).fetchone()
 
 
+def payments_open(user_id: int, since: int) -> int:
+    """How many of the user's invoices made after `since` are still open:
+    those they could still pay, for billing.OPEN_MOST."""
+    return _db.execute(
+        "SELECT COUNT(*) FROM payments WHERE status = 'open' AND user_id = ? AND at > ?",
+        (user_id, since)).fetchone()[0]
+
+
 def payment_invoice(payment_id: int, invoice: str, url: str | None) -> None:
     with _db:
         _db.execute("UPDATE payments SET invoice = ?, url = ? WHERE id = ?",
@@ -1273,51 +1332,136 @@ def payment(payment_id: int) -> sqlite3.Row | None:
     return _db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
 
 
+def invoices(user_id: int, limit: int) -> tuple[list[sqlite3.Row], int]:
+    """A person's last `limit` invoices, the newest first, and how many they
+    opened in all: what /user lists for the admins, by the number every
+    notice about money tells the payer to name."""
+    rows = _db.execute("SELECT * FROM payments WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                       (user_id, limit)).fetchall()
+    (count,) = _db.execute("SELECT COUNT(*) FROM payments WHERE user_id = ?",
+                           (user_id,)).fetchone()
+    return rows, count
+
+
+def plan_source(user_id: int) -> tuple[str, int | None]:
+    """Where a person's plan came from, for /user: `given` by /plan — one
+    with no end, or ending when /plan said it would (`given`) — `paid`, with
+    the last invoice for their own plan paid since they came, or the
+    `trial`; "" for the default plan, which comes from nowhere. A payment
+    after /plan moves the end, and a /plan after a payment sets its own."""
+    row = _db.execute("SELECT plan, paid_until, given, joined FROM users WHERE user_id = ?",
+                      (user_id,)).fetchone()
+    if row is None or not users.ends(row["plan"]):
+        return "", None
+    if row["paid_until"] is None or row["paid_until"] == row["given"]:
+        return "given", None
+    # Since they came: a person erased and back is a new user, whose old
+    # payments are kept for the accounts and bought them nothing.
+    for paid in _db.execute(
+            "SELECT id, plan FROM payments WHERE user_id = ? AND status = 'paid' AND done >= ?"
+            " ORDER BY done DESC, id DESC", (user_id, row["joined"])):
+        if not users.allows(paid["plan"]).group:
+            return "paid", paid["id"]
+    # Nothing else gives a plan with an end: the trial gives TRIAL_PLAN, and
+    # any other came from a /plan of before `given` was kept.
+    return ("trial", None) if row["plan"] == users.TRIAL_PLAN else ("given", None)
+
+
 def open_payments() -> list[sqlite3.Row]:
     """Every invoice the provider has not settled yet, the oldest first."""
     return _db.execute("SELECT * FROM payments WHERE status = 'open' ORDER BY id").fetchall()
 
 
-def payment_close(payment_id: int, status: str, detail: str = "") -> bool:
+def late_payments(since: int) -> list[sqlite3.Row]:
+    """Invoices made since `since` and closed unpaid when they ran out: the
+    provider may say yet that they were paid (billing.check reads them
+    again), the oldest first."""
+    return _db.execute(
+        "SELECT * FROM payments WHERE status = 'expired' AND invoice IS NOT NULL AND at >= ?"
+        " ORDER BY id", (since,)).fetchall()
+
+
+def payment_moved_on(payment_id: int) -> bool:
+    """Whether the payer of this invoice opened another after it, or paid
+    one since it was made: that it ran out unpaid is no news to them."""
+    return _db.execute(
+        "SELECT 1 FROM payments p JOIN payments q ON q.user_id = p.user_id AND q.id != p.id"
+        " WHERE p.id = ? AND (q.id > p.id OR (q.status = 'paid' AND q.done >= p.at)) LIMIT 1",
+        (payment_id,)).fetchone() is not None
+
+
+def payment_close(payment_id: int, status: str, detail: str = "", late: bool = False,
+                  notice: dict | None = None) -> bool:
     """An open invoice that will never be paid — `failed` or `expired` —
-    with the provider's word on why. True when it was open."""
+    with the provider's word on why; with `late`, one closed `expired` that
+    the provider has a new word on. `notice`, the message that tells whoever
+    paid, is queued in the same transaction, so it is said once. True when
+    it was so."""
+    with _db:
+        closed = _db.execute(
+            "UPDATE payments SET status = ?, detail = ?, done = ?"
+            " WHERE id = ? AND status IN ('open', ?)",
+            (status, detail[:300], now(), payment_id, "expired" if late else "open")
+        ).rowcount > 0
+        if closed and notice is not None:
+            (payer,) = _db.execute("SELECT user_id FROM payments WHERE id = ?",
+                                   (payment_id,)).fetchone()
+            _hears(payer, own_feed=False)
+            _owe(payer, "plan", notice)
+        return closed
+
+
+def payments_expire(user_id: int, detail: str) -> int:
+    """The user's open invoices closed `expired` with `detail` (/ban): how
+    many. The provider's page of one still takes money for the rest of its
+    hour, so it is read again for two days like any expired one (billing's
+    late reads), and one paid after all reaches the admins."""
     with _db:
         return _db.execute(
-            "UPDATE payments SET status = ?, detail = ?, done = ? WHERE id = ? AND status = 'open'",
-            (status, detail[:300], now(), payment_id)).rowcount > 0
+            "UPDATE payments SET status = 'expired', detail = ?, done = ?"
+            " WHERE user_id = ? AND status = 'open'", (detail[:300], now(), user_id)).rowcount
 
 
-def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = ""
-        ) -> users.User | None:
+def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
+        late: bool = False) -> users.User | None:
     """An invoice paid, in one transaction: marked so, the plan extended by
     it (users.extend) — the user's own, or for a group's plan
     (users.Allows.group) the group's the payment names, or a new group's,
     made here with the token of the link that adds the bot to it — the cards
     a plan made wait sent at once, and `notice(reader)`, the message that
     says so, queued to the user who paid. A person's plan and a group's are
-    apart: neither is carried into the other. Only an open invoice is paid,
-    so a status read twice extends nothing twice. The user or the group as
-    they are now; None when it was not open."""
+    apart: neither is carried into the other. Only an open invoice is paid —
+    or with `late`, one closed `expired` that the provider says was paid
+    after all — so a status read twice extends nothing twice. The user or
+    the group as they are now; None when it was not open, or was refused
+    (below), and then left as it was for the caller to close."""
     at = now()
     with _db:
         row = _db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
-        payer = row and _db.execute("SELECT plan, paid_until FROM users WHERE user_id = ?",
-                                    (row["user_id"],)).fetchone()
+        payer = row and _db.execute(
+            "SELECT plan, paid_until, banned FROM users WHERE user_id = ?",
+            (row["user_id"],)).fetchone()
         for_group = bool(row) and users.allows(row["plan"]).group
         before = payer
         if for_group:
             # A group's term is its owner's to buy: a payment naming someone
-            # else's group stays open, in front of the admins.
+            # else's group is refused, and billing._trouble closes it
+            # `failed` and tells the admins and the payer.
             before = (users.DEFAULT_PLAN, None) if row["group_id"] is None else _db.execute(
                 "SELECT plan, paid_until FROM groups WHERE id = ? AND owner = ?",
                 (row["group_id"], row["user_id"])).fetchone()
-        # A payment of a user — or a group — who is gone stays open, and so
-        # in front of the admins, rather than paid for nothing.
-        if not payer or not before or _db.execute(
+        # A payment of a user — or a group — who is gone is refused rather
+        # than paid for nothing: billing._trouble closes it `failed` and
+        # tells the admins, who sort it out with /plan or a refund. So is a
+        # banned payer's (their bare row after /forget too): the plan would
+        # be on an account that cannot use the bot, and nothing said to them
+        # reaches them; the admins return it or lift the ban.
+        if not payer or payer["banned"] or not before or _db.execute(
                 "UPDATE payments SET status = 'paid', detail = ?, done = ?"
-                " WHERE id = ? AND status = 'open'",
-                (detail[:300], at, payment_id)).rowcount == 0:
+                " WHERE id = ? AND status IN ('open', ?)",
+                (detail[:300], at, payment_id, "expired" if late else "open")).rowcount == 0:
             return None
+        _hears(row["user_id"], own_feed=not for_group)
         plan, until = users.extend(before[0], before[1], row["plan"], row["months"], at)
         if for_group:
             group_id = row["group_id"]
@@ -1337,6 +1481,23 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = ""
         if found is not None:
             _owe(row["user_id"], "plan", notice(found))
     return found
+
+
+def _hears(user_id: int, own_feed: bool) -> None:
+    """In the caller's transaction: a payer who had stopped the bot hears of
+    their payment, which a stop would hold back with every other message.
+    Paid for their own plan, the stop is lifted, as «Готово» and /start
+    lift it (decisions.md): paying asks for the feed, and a pause from
+    before the stop stays theirs to lift. Paid for a group's feed, or money
+    that bought nothing, the stop becomes a pause: the bot's word on it
+    reaches them, and their own cards stay off as they asked."""
+    if own_feed:
+        if _db.execute("UPDATE users SET stopped = 0 WHERE user_id = ? AND stopped = 1",
+                       (user_id,)).rowcount:
+            _count(GLOBAL, "user:resumed")
+    else:
+        _db.execute("UPDATE users SET stopped = 0, paused = 1 WHERE user_id = ? AND stopped = 1",
+                    (user_id,))
 
 
 def _release(user_id: int, plan: str, at: float) -> None:
@@ -1470,6 +1631,129 @@ def find_user(ref: str) -> users.User | None:
     return _user(row) if row else None
 
 
+# --- a person erased on request ----------------------------------------------
+
+# What forget() changes, of what footprint() counts: anything else it counts
+# is kept. With none of these left, there is nothing to erase.
+ERASED = ("user", "profiles", "days", "marks", "deliveries", "outbox", "takes", "groups",
+          "legacy", "open", "links")
+# A banned person's row once forget() has been through it: the id and the
+# ban, and nothing that says who they are or what they wanted.
+_BARE = "name IS NULL AND username IS NULL AND settings IN ('', '{}') AND active = joined"
+
+
+def _runs(group: sqlite3.Row) -> bool:
+    """A group whose feed goes to a chat: other people read it."""
+    return group["chat_id"] is not None and users.allows(group["plan"]).group
+
+
+def running_groups(user_id: int) -> list[users.User]:
+    """The Team groups a person pays for whose feed goes to a chat: forget()
+    leaves them, and their owner, as they are until the plan is ended."""
+    return [g for g in groups_of(user_id) if g.id and g.allows.group]
+
+
+def footprint(user_id: int) -> dict[str, int]:
+    """What the store keeps under one person's Telegram id, by what forget()
+    does with it. Erased: `user`, their row of `users` with anything of them
+    in it (1 or 0; a `banned` one's row stays, bare); `profiles`; `days`, the
+    rows of their own numbers; `marks`, their «Отписал»; `deliveries`, the
+    cards written down as theirs; `outbox`, what is owed to them or was given
+    up on; `takes`, their «Беру» in groups; `groups`, the Team groups they
+    own that no longer run or were never added; `legacy`, their row of the
+    old feed's `subscribers`. Kept: `payments`, of which `paid` were paid,
+    `open` are closed and `links` lose the link to the provider's page."""
+    def count(sql: str) -> int:
+        return _db.execute(sql, (user_id,)).fetchone()[0]
+
+    row = _db.execute(f"SELECT banned, {_BARE} bare FROM users WHERE user_id = ?",
+                      (user_id,)).fetchone()
+    owned = _db.execute("SELECT chat_id, plan FROM groups WHERE owner = ?", (user_id,)).fetchall()
+    return {
+        "user": int(row is not None and not (row["banned"] and row["bare"])),
+        "banned": int(bool(row and row["banned"])),
+        "profiles": count("SELECT COUNT(*) FROM profiles WHERE user_id = ?"),
+        "days": count("SELECT COUNT(*) FROM user_days WHERE user_id = ?"),
+        "marks": count("SELECT COUNT(*) FROM marks WHERE user_id = ?"),
+        "deliveries": count("SELECT COUNT(*) FROM deliveries WHERE chat_id = ?"),
+        "outbox": count("SELECT COUNT(*) FROM outbox WHERE chat_id = ?"),
+        "takes": count("SELECT COUNT(*) FROM takes WHERE user_id = ?"),
+        "groups": sum(not _runs(g) for g in owned),
+        "legacy": count("SELECT COUNT(*) FROM subscribers WHERE user_id = ?")
+        if "subscribers" in _tables() else 0,
+        "payments": count("SELECT COUNT(*) FROM payments WHERE user_id = ?"),
+        "paid": count("SELECT COUNT(*) FROM payments WHERE user_id = ? AND status = 'paid'"),
+        "open": count("SELECT COUNT(*) FROM payments WHERE user_id = ? AND status = 'open'"),
+        "links": count("SELECT COUNT(*) FROM payments WHERE user_id = ? AND url IS NOT NULL"),
+    }
+
+
+def forget(user_id: int) -> dict[str, int] | None:
+    """/forget: one person's data erased on their request, in one
+    transaction — what footprint() counted, which it returns, as it was just
+    before. Everything that is theirs alone goes: their row of `users`, their
+    profiles and own numbers, their «Отписал», the cards written down as
+    theirs and whatever was owed to them (counted skipped, as a ban counts
+    it), their row of the old feed's `subscribers` — which every start reads
+    into `users` again — and the Team groups they own that no longer run, with
+    everything kept under the group's chat. Their «Беру» in someone else's
+    group is let go, as they would let it go. Nothing of anyone else's
+    changes: the orders, the claims, the other readers' cards and marks, and
+    the counters of /stats, which hold no name.
+
+    Kept: their payments, for the accounts, keyed by the id alone — an open
+    invoice closed `expired`, so that one paid after all still reaches the
+    admins (billing reads an expired one again for two days, and finds no
+    payer to extend), and the link to the provider's page, which can show
+    the payer's wallet, gone. A banned person keeps a bare row with the id
+    and the ban: with none, their next /start would make a new user, with a
+    new trial.
+
+    None, with nothing changed, while they own a group whose feed goes to a
+    chat (running_groups): others read it, and its plan is to be ended first."""
+    with _db:
+        owned = _db.execute("SELECT id, chat_id, plan FROM groups WHERE owner = ?",
+                            (user_id,)).fetchall()
+        if any(_runs(g) for g in owned):
+            return None
+        found = footprint(user_id)
+        for group in owned:
+            if group["chat_id"] is not None:
+                _erase_chat(group["chat_id"])
+        _db.execute("DELETE FROM groups WHERE owner = ?", (user_id,))
+        for held in _db.execute("SELECT chat_id, at FROM takes WHERE user_id = ?",
+                                (user_id,)).fetchall():
+            _bump_user(held["chat_id"], ["took"], -1, day_at(held["at"]))
+        _db.execute("DELETE FROM takes WHERE user_id = ?", (user_id,))
+        _db.execute("DELETE FROM marks WHERE user_id = ?", (user_id,))
+        _erase_chat(user_id)
+        _db.execute("UPDATE payments SET status = 'expired', detail = 'forgotten', done = ?"
+                    " WHERE user_id = ? AND status = 'open'", (now(), user_id))
+        _db.execute("UPDATE payments SET url = NULL WHERE user_id = ?", (user_id,))
+        if found["legacy"]:
+            _db.execute("DELETE FROM subscribers WHERE user_id = ?", (user_id,))
+        if found["banned"]:
+            _db.execute("UPDATE users SET name = NULL, username = NULL, settings = '{}',"
+                        " active = joined WHERE user_id = ?", (user_id,))
+        else:
+            _db.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
+    return found
+
+
+def _erase_chat(chat_id: int) -> None:
+    """In the caller's transaction: everything kept under one chat's id — a
+    person's DM or a group's — gone (_CHAT_COLUMNS). What was still to be
+    sent there is counted `delivery:skipped`, and a broadcast's row as one
+    of its skipped, so the broadcast is reported once the rest has gone."""
+    batches = [r[0] for r in _db.execute(
+        "SELECT batch FROM outbox WHERE chat_id = ? AND lost = 0", (chat_id,))]
+    if batches:
+        _count(GLOBAL, "delivery:skipped", len(batches))
+        _tally(batches, "skipped")
+    for table, column in _CHAT_COLUMNS:
+        _db.execute(f"DELETE FROM {table} WHERE {column} = ?", (chat_id,))
+
+
 def audience() -> list[int]:
     """Whom a broadcast goes to: every user who has not stopped the bot, been
     banned or blocked it (users.User.takes_messages) — paused and not yet set
@@ -1481,10 +1765,12 @@ def audience() -> list[int]:
 
 def active_users() -> list[users.User]:
     """Everyone anything is sent to: set up, and not paused, stopped, banned
-    or unreachable — before what each one wants is matched."""
+    or unreachable — before what each one wants is matched. Their settings
+    are shared from one call to the next (_parsed): read them, never change
+    them in place."""
     return _users(_db.execute(
         "SELECT * FROM users WHERE set_up = 1 AND reachable = 1 AND paused = 0"
-        " AND stopped = 0 AND banned = 0 ORDER BY user_id").fetchall())
+        " AND stopped = 0 AND banned = 0 ORDER BY user_id").fetchall(), reuse=True)
 
 
 def count_users() -> int:
@@ -1798,10 +2084,14 @@ _FOLDABLE = (" AND json_extract(payload, '$.hidden') IS NULL"
 
 def recent_orders(window: int, limit: int = 600, tiers: tuple[str, ...] | None = None
                   ) -> list[sqlite3.Row]:
-    """Dedup candidates, newest first — the most likely match is the most recent."""
+    """Dedup candidates, newest first — the most likely match is the most recent.
+    With the facts the retelling leaves out, which tell two of them apart
+    (dedup.apart): the client, the pay in dollars and a vacancy's company."""
     side, args = _side(tiers)
     return _db.execute(
-        f"SELECT id, norm, client FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}{side}"
+        "SELECT id, norm, client, json_extract(payload, '$.budget_usd') AS pay,"
+        " json_extract(payload, '$.company') AS company"
+        f" FROM orders WHERE created_at > ? AND {_NOT_BLOCKED}{side}"
         f"{_FOLDABLE} ORDER BY id DESC LIMIT ?",
         (now() - window, *args, limit),
     ).fetchall()
@@ -1822,13 +2112,24 @@ def owed(order_id: int, chat_id: int) -> bool:
         (order_id, chat_id)).fetchone() is not None
 
 
-def order_by_hash(text_hash: str, window: int, tiers: tuple[str, ...] | None = None
-                  ) -> int | None:
+def order_by_hash(text_hash: str, window: int, tiers: tuple[str, ...] | None = None,
+                  author: str | None = None) -> int | None:
     """The order this exact message already produced, if it is still in window
-    and its author is not blocked."""
+    and its author is not blocked.
+
+    Not one by another `author` (Post.author_key) of the same platform: the
+    same words from two people are two posts when the contact is whoever
+    wrote them («пишите в лс»). An order whose author is not known, or is
+    of another platform, whose ids say nothing of this one's, still is."""
     if not text_hash:
         return None
     side, args = _side(tiers)
+    if author:
+        platform = author.split(":", 1)[0] + ":"
+        side += (" AND (json_extract(payload, '$.author.key') IS NULL"
+                 " OR json_extract(payload, '$.author.key') = ?"
+                 " OR substr(json_extract(payload, '$.author.key'), 1, ?) <> ?)")
+        args = (*args, author, len(platform), platform)
     row = _db.execute(
         f"SELECT id FROM orders WHERE text_hash=? AND created_at > ? AND {_NOT_BLOCKED}{side}"
         f"{_FOLDABLE} ORDER BY id DESC LIMIT 1",
@@ -2073,6 +2374,12 @@ def record_delivery(order_id: int, chat_id: int, thread_id: int, message_id: int
     twice. `also` are counters of everyone's it adds to for the day (GLOBAL):
     how long it took (lag_kind)."""
     with _db:
+        if outbox_id is not None and chat_id > 0 and _db.execute(
+                "SELECT 1 FROM users WHERE user_id = ?", (chat_id,)).fetchone() is None:
+            # Its reader was erased (forget) while it was in the air: nothing
+            # of them is written down, and its row, gone with them, stays gone.
+            _db.execute("DELETE FROM outbox WHERE id = ?", (outbox_id,))
+            return
         _db.execute(
             "INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?)",
             (order_id, chat_id, thread_id, message_id),

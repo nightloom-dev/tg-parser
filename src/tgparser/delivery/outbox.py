@@ -18,6 +18,9 @@ queued, one row per user, before anything is sent, and sent from here:
             their rows are dropped; a request Telegram rejects as such is
             given up on; anything else is tried again after BACKOFF, then
             given up on. A message given up on is counted and kept (`lost`).
+            A database that refuses to write down a message Telegram took
+            stops everything until it takes writes again, and only the write
+            is tried again, never the message (`written`).
 
 What is sent is the caller's (`send`): it draws the row when its turn comes
 and writes down that it went, in the transaction that takes it off the queue,
@@ -29,6 +32,7 @@ reported when its last row has.
 
 import asyncio
 import collections
+import functools
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -57,6 +61,12 @@ PAGE = 200
 # The longest the sender sleeps with nothing to send: it is woken for every
 # new row, and this is only in case a wake-up is missed.
 IDLE = 30.0
+# Seconds nothing is sent after the database refused a write — a full disk,
+# a read-only remount, a lock held past its timeout — before the write is
+# tried again; each refusal in a row waits the next of these, the last for
+# as long as it lasts. A message sent meanwhile could not be written down
+# either.
+WRITE_AGAIN = (1, 5, 30, 60)
 # Seconds a stop waits for the messages in the air to come back and be
 # written down. A message is off the queue only once Telegram has answered:
 # one cut off in the air is sent again by the next start. Telegram answers
@@ -67,6 +77,26 @@ STOP_GRACE = 10.0
 class Skip(Exception):
     """A row that is no longer to be sent: its order is gone, or its reader no
     longer gets cards. Dropped and counted, never sent and never lost."""
+
+
+class Unwritten(Exception):
+    """Telegram took a message and the database refused to write it down.
+    `write` is that write, which the sender tries again — never the message."""
+
+    def __init__(self, write: Callable[[], object]) -> None:
+        super().__init__("the database refused to write down a message Telegram took")
+        self.write = write
+
+
+def written(write: Callable[[], object]) -> None:
+    """What a `send` calls once Telegram has taken its message, with the write
+    that records it: done now or, refused, raised as Unwritten. Whatever comes
+    after Telegram's answer is the sender's to retry, so a database that
+    takes no writes cannot make one message go twice."""
+    try:
+        write()
+    except Exception as exc:
+        raise Unwritten(write) from exc
 
 
 class Clock:
@@ -96,9 +126,10 @@ class Sender:
         clock: Clock | None = None, per_chat: float = PER_CHAT, per_group: float = PER_GROUP,
         lost: Callable[[object, str], Awaitable[None]] | None = None,
         settled: Callable[[object], Awaitable[None]] | None = None,
+        stuck: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self.send, self.rate, self.per_chat, self.per_group = send, rate, per_chat, per_group
-        self.on_lost, self.on_settled = lost, settled
+        self.on_lost, self.on_settled, self.on_stuck = lost, settled, stuck
         self.clock = clock or Clock()
         self.stir = asyncio.Event()
         # The page needs reading again: rows were added, or came due.
@@ -111,6 +142,12 @@ class Sender:
         # the oldest of them is a second old.
         self.sent_at: collections.deque[float] = collections.deque(maxlen=max(1, int(rate)))
         self.hold = 0.0
+        # Rows Telegram took whose write-down the database refused: row id →
+        # the row and the write. Never sent again by this process; the writes
+        # are tried again before anything else is sent (_write_down).
+        self.unwritten: dict[int, tuple[object, Callable[[], object]]] = {}
+        # Writes the database refused in a row.
+        self.refusals = 0
 
     def poke(self) -> None:
         """Rows were added: read the queue again before the next send."""
@@ -157,13 +194,18 @@ class Sender:
         try:
             while True:
                 now = self.clock.now()
+                if self.unwritten and self.hold <= now:
+                    # A row written down only now has left the queue only
+                    # now: the last of a broadcast is what reports it.
+                    for row in self._write_down():
+                        await self._settle(row)
                 if (slot := self._slot()) > now:
                     await self.clock.sleep(slot - now)
                     continue
                 read = self.stale or not self.page
                 if read:
                     self.stale = False
-                    self.page = store.outbox_due(now, PAGE, self.flying)
+                    self.page = store.outbox_due(now, PAGE, [*self.flying, *self.unwritten])
                 # A Telegram that hangs must not grow the requests in the air
                 # without bound.
                 room = len(self.flying) < 2 * self.rate
@@ -173,7 +215,7 @@ class Sender:
                     # may be only chats just written to while the next row of
                     # each that has been sent waits unread: read it again
                     # before waiting.
-                    self.page = store.outbox_due(now, PAGE, self.flying)
+                    self.page = store.outbox_due(now, PAGE, [*self.flying, *self.unwritten])
                     row = self._pick(now)
                 if row is not None:
                     self._launch(row, now)
@@ -199,19 +241,40 @@ class Sender:
         for task in flying:
             task.cancel()
         await asyncio.gather(*flying, return_exceptions=True)
+        if self.unwritten:
+            # Not settled: the process is stopping, and the caller looks at
+            # what left the queue when it starts again.
+            self._write_down()
+        if self.unwritten:
+            log.error("outbox: %d message(s) Telegram took could not be written down:"
+                      " the next start sends them again", len(self.unwritten))
 
     def _launch(self, row, now: float) -> None:
         chat = row["chat_id"]
         self.busy.add(chat)
         self.last[chat] = now
         self.sent_at.append(now)
-        self.flying[row["id"]] = asyncio.create_task(self._one(row))
+        task = self.flying[row["id"]] = asyncio.create_task(self._one(row))
+        task.add_done_callback(self._ended)
+
+    def _ended(self, task: asyncio.Task) -> None:
+        # Only a write the database refused while a row Telegram did not take
+        # was judged — its try again, its skip, its loss — gets this far. The
+        # row stays as it was, owed, and goes once when its turn comes again;
+        # meanwhile nothing goes.
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            self._refused(exc)
 
     async def _one(self, row) -> None:
         chat = row["chat_id"]
         try:
             await self.send(row)
-            store.outbox_done(row["id"])
+            # A card is off the queue already, written down with its delivery
+            # by `send`; this is for any other message.
+            written(functools.partial(store.outbox_done, row["id"]))
+        except Unwritten as exc:
+            await self._unwritten(row, exc)
+            return  # still owed, and not settled
         except Skip as exc:
             store.outbox_skip(chat, row["id"])
             log.info("outbox: %s for %s skipped: %s", _what(row), chat, exc)
@@ -231,7 +294,7 @@ class Sender:
         except TelegramForbiddenError:
             self._unreachable(chat)
         except TelegramBadRequest as exc:
-            if "chat not found" in str(exc).lower():
+            if no_chat(exc):
                 self._unreachable(chat)
             else:
                 # The request itself is wrong — a card Telegram cannot parse —
@@ -251,13 +314,67 @@ class Sender:
             self.flying.pop(row["id"], None)
             self.busy.discard(chat)
             self.stir.set()
+        # The database took this row's write.
+        self.refusals = 0
         # Not when cancelled: the row is still owed, and the next start
         # settles it.
+        await self._settle(row)
+
+    async def _settle(self, row) -> None:
+        """The row has left the queue: what follows it is the caller's."""
         if self.on_settled is not None:
             try:
                 await self.on_settled(row)
             except Exception:
                 log.exception("outbox: what follows %s could not be done", _what(row))
+
+    async def _unwritten(self, row, exc: Unwritten) -> None:
+        """Telegram took the message and the database refused to write it
+        down: kept here, never sent again by this process, and only its write
+        tried again — nothing else is sent until it goes. The admins are told
+        once, when the first is kept."""
+        first = not self.unwritten
+        self.unwritten[row["id"]] = (row, exc.write)
+        why = _why(exc.__cause__ or exc)
+        self._refused(exc.__cause__ or exc)
+        log.warning("outbox: %s for %s was sent and could not be written down: %s",
+                    _what(row), row["chat_id"], why)
+        if first and self.on_stuck is not None:
+            try:
+                await self.on_stuck(why)
+            except Exception:
+                log.exception("outbox: the refused write could not be told")
+
+    def _write_down(self) -> list:
+        """The writes the database refused, tried again: each that goes now
+        is done with; at the first refused, nothing is sent for a while
+        longer. The rows written down now, which have left the queue only
+        now, for the caller to settle."""
+        done = []
+        for row_id, (row, write) in list(self.unwritten.items()):
+            try:
+                write()
+            except Exception as exc:
+                self._refused(exc)
+                return done
+            del self.unwritten[row_id]
+            done.append(row)
+        self.refusals = 0
+        log.warning("outbox: the database takes writes again, sending goes on")
+        return done
+
+    def _refused(self, exc: BaseException) -> None:
+        """The database refused a write: nothing is sent until the next of
+        WRITE_AGAIN has passed. A refusal while that wait runs — another
+        message in the air — changes nothing."""
+        now = self.clock.now()
+        if self.hold > now:
+            return
+        wait = WRITE_AGAIN[min(self.refusals, len(WRITE_AGAIN) - 1)]
+        self.refusals += 1
+        self.hold = now + wait
+        log.warning("outbox: the database refused a write (%d in a row), nothing is sent"
+                    " for %ss: %s", self.refusals, wait, _why(exc))
 
     def _unreachable(self, chat: int) -> None:
         """The reader blocked the bot or is gone: marked unreachable at the
@@ -292,5 +409,12 @@ def _what(row) -> str:
     return f"order {row['order_id']}" if row["order_id"] is not None else f"{row['batch']}"
 
 
-def _why(exc: Exception) -> str:
+def _why(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:300]
+
+
+def no_chat(exc: TelegramBadRequest) -> bool:
+    """Whether Telegram refused a send for knowing no chat by that id — a
+    person who never opened the bot, or deleted their account — rather than
+    for what was sent: the one refusal that is the reader's, not the text's."""
+    return "chat not found" in str(exc).lower()

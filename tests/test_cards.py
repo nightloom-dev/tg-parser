@@ -194,11 +194,15 @@ def test_pitch_button_is_each_user_s_own():
         assert (button.text, button.callback_data) == ("✅ Отписал", take_back)
         assert "Ops" not in card and "Отписано" not in card, "no names on a card"
 
-        # A copy drawn before the mark — one /last drew — still offers to mark.
-        assert await feed_one(tap(alice, mark, 99)) == {(alice, 99)}, \
+        # Her copy as it was before the mark, its redraw not arrived yet,
+        # still offers to mark.
+        assert await feed_one(tap(alice, mark, 77)) == {(alice, 77)}, \
             "an out-of-date copy is brought up to date, alone"
         assert "Уже отмечено" in answers[-1][0] and count() == 1, \
             "and a tap on it is no tap taking the mark back"
+        assert await feed_one(tap(alice, take_back, 99)) == set(), \
+            "a message that is not her copy of the card is not drawn as it"
+        assert answers[-1] == (texts.STALE, True) and store.marked(order_id, alice)
 
         assert await feed_one(tap(bob, mark, 78)) == {(bob, 78)}
         assert answers[-1][0].startswith("Отмечено") and not answers[-1][1], \
@@ -230,6 +234,46 @@ def test_pitch_button_is_each_user_s_own():
         store.conn().execute("DELETE FROM marks WHERE order_id = ?", (order_id,))
         store.conn().execute("DELETE FROM user_days WHERE user_id IN (?, ?)", (alice, bob))
         store.conn().commit()
+
+
+def test_a_pitch_on_a_message_that_is_not_that_order_s_card_shows_nothing():
+    """«Отписал» names its order in the button, and order ids are counted up
+    one by one. A client that sends a button's data of its own on any message
+    of the bot must not have that message redrawn as an order it was never
+    sent: that would be every order, at once, on the free plan. The tap is
+    taken only on the card the order was delivered as, and on an admin's own
+    DM, where /last draws cards no delivery row has."""
+    from tests.helpers import Phone, forget_users
+
+    order_id = store.insert_order(
+        "pitch forged fixture",
+        dict(SHOP_ORDER, **MATCHED, title="Заказ, который до тебя не дошёл"),
+        ["https://t.me/c/2/7"])
+    eve, admin = Phone(9301, name="Eve"), Phone(7)
+    try:
+        eve.send("/start")
+        welcome = eve.last
+        assert eve.press(f"pitch:{order_id}:1", welcome) == texts.STALE and eve.alerts[-1]
+        assert not eve.edits and "не дошёл" not in eve.text(welcome), \
+            "the screen tapped is not drawn as the order"
+        assert not store.marked(order_id, 9301), "and nothing is counted"
+
+        # Delivered to her as another message: only that one is the card.
+        store.record_delivery(order_id, 9301, 0, welcome + 50)
+        assert eve.press(f"pitch:{order_id}:1", welcome) == texts.STALE and not eve.edits
+        assert eve.press(f"pitch:{order_id}:1", welcome + 50) == texts.PITCH_ON
+        assert eve.edits == [welcome + 50] and store.marked(order_id, 9301)
+
+        # /last draws an admin the card in their DM with no delivery row.
+        admin.send("/help")
+        assert admin.press(f"pitch:{order_id}:1", admin.last) == texts.PITCH_ON
+        assert admin.edits == [admin.last]
+    finally:
+        store.conn().execute("DELETE FROM marks WHERE order_id = ?", (order_id,))
+        store.conn().execute("DELETE FROM deliveries WHERE order_id = ?", (order_id,))
+        store.conn().execute("DELETE FROM user_days WHERE user_id IN (9301, 7)")
+        store.conn().commit()
+        forget_users(9301)
 
 
 def test_card_buttons():
@@ -347,6 +391,7 @@ def test_vacancies_reach_the_users():
 
         async def catch(text):
             told.append(text)
+            return True
 
         vacancy = dict(ORDER, **MATCHED, title="Go-разработчик в штат")
         vacancy.update(tier="v", section="vacancy")
@@ -641,6 +686,7 @@ def test_a_doubtful_card_is_kept_and_counted_and_sent_to_nobody():
 
     async def catch(body):
         told.append(body)
+        return True
 
     saved = llm.parse, notify.deliver, bot.alert, cfg.dry_run, bot._unsent_told
     llm.parse, notify.deliver = parse_by_turn, bot.deliver

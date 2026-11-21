@@ -15,7 +15,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `maybe` | became a new tier-B card: doubtful, stored and sent to nobody, drawn by `/last` |
 | `vacancies` | became a new tier-V card: a vacancy, the section of staff jobs |
 | `hidden` | older days only: of `orders`, `maybe` and `vacancies`, the ones an older version's filter stored and sent nowhere. Nothing counts it now, and the days before still show it |
-| `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](pipeline.md#the-strict-gate)) |
+| `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The two gates](pipeline.md#the-two-gates)) |
 | `no_niche` | a guard that should read zero: a new card stored with no niche of the catalog, which reaches nobody; also counted as the card it became, and logged as an error. Stage 2 takes no answer without a niche and asks the next model instead (see [What is read out of a post](pipeline.md#what-is-read-out-of-a-post)) |
 | `replies` | older days only: the cards an older version drafted a first message to the client for. Nothing counts it now, and the days before still show it |
 | `pitched` | a user pressed «Отписал» on it: one per mark, so two users who wrote to the same client are two — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |
@@ -25,7 +25,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `unparsed` | stage 2 struck out on it: its request kept failing while the model answered others (still queued, tried every 6 h) |
 | `failed` | was an order, and the card never reached a destination; only the mailbox's old direct path counted this, and older days keep what it did |
 | `undelivered` | a card the outbox gave up on, one per user it failed for, on the day it did: refused by Telegram as it was, or tried six times over about an hour (see [the outbox](bot.md#users-setup-settings-and-who-gets-cards)) |
-| `rej:<reason>` | why it was refused — stage 2's reason (`not_niche`, `ad`, `self_promo`, `digest`, `no_task`, `closed`, `no_pay`; see [The two gates](pipeline.md#the-two-gates)) or the mailbox's header verdict. Older days also hold `not_dev`, what `not_niche` was called while development was the only niche, and `vacancy` and `title_only`, a staff vacancy turned away — any, or one that was only a title — before vacancies were a section; `/stats` still labels them, as an old reason |
+| `rej:<reason>` | why it was refused — stage 2's reason (`not_niche`, `ad`, `self_promo`, `digest`, `no_task`, `closed`, `no_pay`; see [The two gates](pipeline.md#the-two-gates)), one the code counts on its own — `no_niche`, every model let the post through and none named a niche of the catalog, and `unknown`, a reason the code does not know, whatever the model wrote (its words are in the journal's `stage2.raw`, so the counters stay a short list) — each labelled in Russian, or the mailbox's header verdict. Older days also hold `not_dev`, what `not_niche` was called while development was the only niche, and `vacancy` and `title_only`, a staff vacancy turned away — any, or one that was only a title — before vacancies were a section; `/stats` still labels them, as an old reason |
 
 `failed` and `undelivered` are deliberately not `dropped`: those above them
 were never orders, these were and were lost on the way out, and counting the two together is how an
@@ -64,6 +64,7 @@ through `store.bump_platform`, and every per-feed report leaves them out:
 | `boards` | `quiet` | a board with nothing new for longer than its `quiet`; alerted once per quiet spell |
 | `mail` | `cycle`, `cycle_fail`, `err:imap`, `err:other` | mailbox cycles, and why the failed ones failed |
 | `mail` | `letters`, `foreign`, `li_off` | every letter handled, the ones from no watched forum, and LinkedIn alerts left unread by `MAIL_LINKEDIN=0` |
+| `mail` | `too_big` | letters over a megabyte, of which only the first megabyte was fetched and read; a line in `/status` |
 
 Users are counted under the process-wide key too, as `user:<what>`, read
 by `store.user_stats`, on the day it happened — counted where the flag
@@ -87,7 +88,8 @@ supergroup under a new id. Each once per change, read by
 The outbox is counted there too, read by `store.delivery_stats` and shown in
 `/status`: `delivery:lost` is every message it gave up on, a card or not, and
 `delivery:skipped` every one it dropped unsent because its reader no longer
-gets it — blocked the bot, paused, stopped, banned — or its order is gone.
+gets it — blocked the bot, paused, stopped, banned, erased — or its order is
+gone.
 
 So is **how long a card took**, from its post's own time (`posted_at`) to the
 reader's chat: `lag:<place>:<bucket>`, one per card delivered, on the day it
@@ -130,7 +132,26 @@ The place is where the post came from, as a user would say it
 forum's letters («Форумы») — counted since it was added, so older days have
 the cards and no places.
 `store.user_numbers` reads one user's, and `store.all_user_numbers`
-everyone's together, for the product block below.
+everyone's together, for the product block below. Since the table is never
+pruned and its key starts with the user, everything that reads everyone's
+numbers over some days (the product block, the recap, `/users`) goes through
+the index `user_days_day` (day, kind, user_id, n), so its cost follows the days
+asked for, not every day the bot has run; `test_the_owners_numbers_read_user_days_by_the_day`
+holds each of those reads to it with `EXPLAIN QUERY PLAN`.
+
+**A person erased** with `/forget` ([bot.md](bot.md#personal-data-and-a-request-to-erase-it))
+takes their row of `users` and their own numbers with them, past days
+included, and leaves every counter of `stats` as it was: those are counts and
+name nobody — the feeds' `pitched` and `undelivered`, `user:*`, `cmd:*`,
+`lag:*`, `delivery:*`. So the numbers read from `users` and `user_days` lose
+them as if they had never come: the users and their states, «карточка пришла» and
+«сами заходили», the cards and marks of the product block, the spread, the
+setup funnel, the cohorts and `/users топ`; a banned one stays counted, among
+the banned. What was still owed to them is counted `delivery:skipped` that
+day; an order they had says «получили» one fewer in `/last`, and a card given
+up on for them leaves its «не доставлено». A Team group erased with them
+leaves the groups' line, its cards and «Беру» with it; a «Беру» they had in
+someone else's group is taken off that group's `took`, as letting it go would.
 
 **`/me`** (`account.own_numbers`, `texts.me_html`) shows a user theirs — and
 `/user` the same to an admin:
@@ -162,7 +183,12 @@ everyone's together, for the product block below.
   when asked, off the orders still kept, and nowhere written down: a row per
   user per post would be the one cost in the product that grows with users
   times posts. So it reaches as far back as the orders do and no further, and
-  says nothing when nothing was kept back.
+  says nothing when nothing was kept back. Counting it holds the whole week
+  of orders against the user's filters on the bot's one loop, so a count is
+  reused for `account.KEPT_FRESH` (60 s) when the same user asks again — a
+  `/me` sent over and over, or «📊 Статистика» tapped — unless their
+  profiles, their plan or the places read changed meanwhile; the cards
+  above it are read afresh every time.
 
 It is a screen of the settings (`u:e:go:me`): «⚙️ Настройки» under it opens
 the menu in place, and the menu's «📊 Статистика» brings it back.
@@ -304,7 +330,7 @@ claimed atomically per day, so restarting inside the recap hour cannot resend it
 
 Counters are keyed by day and never pruned (a handful of rows per source per day),
 unlike `seen`, `orders` and `deliveries`, which `prune_seen` drops after a week
-— or after `DEDUP_WINDOW`, if that is set longer, because dedup cannot match
+— or after `DEDUP_WINDOW` or `DEDUP_HASH_WINDOW`, if either is set longer, because dedup cannot match
 against an order that is no longer there. That horizon also means the top-stack
 line in a long `/stats` range only reflects orders still on disk.
 

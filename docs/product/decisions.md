@@ -532,6 +532,10 @@ Format: **what was decided** — why, and what to change if the owner disagrees.
   guard that should read zero, logged as an error if it does not. — A post
   with no niche reaches nobody, so letting it through only hid it; asking
   again costs a call, and only on the posts a model got wrong.
+  (Changed by the pre-launch review, R05-009: the rule stands, but when every
+  try of the chain answers with no niche, the post is turned away as
+  `no_niche` and counted `rej:no_niche`, rather than set aside and asked again
+  every six hours for a week — about ninety billed calls to the same answer.)
 
 ## Taken while testing the branch on real models
 
@@ -880,10 +884,40 @@ transcript again, as a user and as the owner. What that changed:
 - **The screen says these are the only accounts and that they never ask for
   money, passwords, codes or access.** — A free bot with a public username
   is what scammers pose as; saying what the real team never does is what
-  lets a user tell them apart.
+  lets a user tell them apart. Since plans are sold, it says that payment is
+  only the invoice `/tariff` makes and that the team never asks for money
+  in a private message (review R09-001).
 - **`SUPPORT_CONTACT` takes Telegram usernames only.** — Each becomes a
   link button, and an e-mail address or a typo would be a dead one; what is
   not a username is left out, and with none left the team's own are named.
+
+## A person's data erased on request
+
+The pre-launch review found nothing could erase a user (R12-004). Whether
+users erase themselves and how long data is kept are the owner's questions;
+this much does not depend on them.
+
+- **An admin's `/forget <id|@username>` erases one person, after a
+  confirmation that says what goes and what stays.** No user-facing command
+  and no retention yet. — A request comes through support either way; the
+  owner decides on self-service. Change: a user's command calling
+  `store.forget`.
+- **Payments stay, under the id, without the link to the provider's page;
+  an open invoice is closed `expired`.** — The accounts need the sums; an
+  expired invoice is still read for two days, so one paid after all reaches
+  the admins. Change: `store.forget`.
+- **A banned person keeps a bare row: the id, the ban and the flags.** —
+  With no row, their next `/start` makes a new user with a new trial.
+- **A Team group whose feed runs stops the erasure of its owner**, with the
+  `/plan <chat id> free` that ends it; a group that no longer runs, or was
+  never added, goes with them. A member's «Беру» is let go. — Other people
+  read a running group; an ended one is the owner's alone. Change:
+  `store.running_groups`.
+- **The counters of `/stats` keep the erased person's part**; what is read
+  from `users` and `user_days` loses them, past days included. — A count
+  names nobody. Change: undo their marks with `store.mark` instead.
+- **An admin is not erased.** — Their rows are the team's work: blocks,
+  broadcasts, sources switched off.
 
 ## Plans and paying for them
 
@@ -1013,8 +1047,9 @@ task gave.
 - **Paying for a group is its owner's alone.** — A group's admin may change
   its feed, not spend on it; the invoice is the payer's own, as any other.
 - **«Взял: <имя>» is kept as the owner worded it**, though it reads as
-  masculine; the toasts around it («Заказ твой», «Заказ уже взят: <имя>»)
-  are worded with no gender. Change: `texts.taken_line`,
+  masculine; the toasts around it («Карточка твоя», «Уже взяли: <имя>»)
+  are worded with no gender, and say «карточка», since a group's card may
+  be a vacancy (review R09-013). Change: `texts.taken_line`,
   `texts.taken_button`.
 - **A link used in the chat of a group whose Team ended renews that
   group**, rather than making a second one for the same chat. — The chat

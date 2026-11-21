@@ -17,14 +17,22 @@ import html
 import logging
 import os
 import sqlite3
+import time
 from collections import defaultdict, deque
 
 from telethon import TelegramClient, events, functions, utils
-from telethon.errors import FloodWaitError, RPCError, UserAlreadyParticipantError
+from telethon.errors import (
+    AuthKeyError,
+    FloodWaitError,
+    FrozenMethodInvalidError,
+    RPCError,
+    UnauthorizedError,
+    UserAlreadyParticipantError,
+)
 from telethon.sessions import StringSession
 from telethon.tl import types
 
-from ...core import pipeline, registry
+from ...core import notify, pipeline, registry, store
 from ...core.config import cfg
 from ...core.models import Post
 from ...core.registry import Sink
@@ -44,6 +52,9 @@ SWEEP_INTERVAL = int(os.environ.get("SWEEP_INTERVAL", "180"))
 # Between the pages of a live chat's backlog (_backlog), as between the
 # chats of a sweep: a long one is many requests in a row.
 BACKLOG_PAUSE = 1.0
+# Messages a sweep reads of a live chat in one request; it pages on while one
+# comes back full.
+SWEEP_PAGE = 50
 # Mass-joining in a short window is the classic spam signature. Sources that
 # are publicly readable never count against this — they are not joined.
 MAX_JOINS_PER_DAY = int(os.environ.get("MAX_JOINS_PER_DAY", "3"))
@@ -51,6 +62,51 @@ MAX_JOINS_PER_DAY = int(os.environ.get("MAX_JOINS_PER_DAY", "3"))
 # disconnect. Not a setting: under the unit's TimeoutStopSec, and a clean
 # disconnect takes well under one.
 DISCONNECT_TIMEOUT = 10.0
+# Reads of one chat that may fail in a row before the admins are told: one is
+# a blip, three is a chat that is gone. Not a setting: four minutes for a
+# polled chat, nine for a live one, and nothing to tune about it.
+CHAT_ALERT_AFTER = 3
+# What a failed read of a chat most likely means, by the error's class, in the
+# admins' words. One not here is named by its class alone.
+_HINTS = {
+    "ChannelPrivateError": "аккаунт выгнали или забанили, или чат закрыли",
+    "ChannelInvalidError": "чата больше нет",
+    "ChatIdInvalidError": "чата больше нет",
+    "PeerIdInvalidError": "чата больше нет",
+    "ChatForbiddenError": "аккаунту закрыт доступ",
+    "ValueError": "не найти без access_hash, переподключи через /add",
+}
+
+
+class AccountDown(Exception):
+    """The reader account itself cannot read, whichever chat it asks.
+
+    Not one chat's trouble, so not counted against each of them: the run
+    ends with it and the supervisor reports it — in the alert and in /status,
+    by its words, which say what happened and what fixes it.
+    """
+
+
+def _account_down(exc: BaseException | None) -> AccountDown:
+    """The words for an error of the account's; None for the 401 get_me() hides."""
+    name = type(exc).__name__ if exc is not None else "401"
+    if isinstance(exc, FrozenMethodInvalidError):
+        return AccountDown(
+            f"аккаунт-читатель заморожен Telegram ({name}): не читается ни один чат. "
+            "Обжаловать - через @SpamBot с этого аккаунта; иначе нужен другой "
+            "аккаунт и новая сессия через scripts/login.py."
+        )
+    if isinstance(exc, AuthKeyError):
+        return AccountDown(
+            f"Telegram отозвал сессию TG_SESSION ({name}): её открыли в двух местах "
+            "сразу. Останови второй процесс на ней; новая сессия - scripts/login.py, "
+            "в TG_SESSION в .env и перезапуск."
+        )
+    return AccountDown(
+        f"Telegram не принимает сессию TG_SESSION ({name}): из неё вышли "
+        "(«Завершить другие сеансы»), её отозвали или аккаунт забанен. Новая "
+        "сессия - scripts/login.py, в TG_SESSION в .env и перезапуск."
+    )
 
 
 def source_key(tg_id: int) -> str:
@@ -147,9 +203,21 @@ class TelegramSource:
         self._context: dict[int, deque[str]] = defaultdict(
             lambda: deque(maxlen=cfg.context_size + 1)
         )
+        # chat_id -> the newest message id in that window.
+        self._in_context: dict[int, int] = {}
         # The live chats not yet read up to now in this run (_backlog): their
         # updates wait until they are, see _on_new.
         self._behind: set[int] = set()
+        # The titles of chats the admins were told could not be read and that
+        # read again since, for the next _tell.
+        self._back: list[str] = []
+        # Those alerts that reached no admin, Telegram down, for a later
+        # round (_tell). On the source, which the supervisor keeps across
+        # restarts of the reader; a restart of the process forgets them.
+        self._owed = notify.Owed()
+        # Until when Telegram asked the account to wait (FloodWaitError): a
+        # long one stops a loop for its length, which /status says.
+        self._flood_until = 0.0
 
     # --- lifecycle ----------------------------------------------------------
 
@@ -184,8 +252,16 @@ class TelegramSource:
         self._behind = {row["tg_id"] for row in tg_store.list_sources() if row["mode"] == "live"}
         client = self.client
         try:
-            await client.start()
+            # Not start(): with a session Telegram no longer accepts, start()
+            # is the interactive login, which asks stdin for a phone number.
+            # Under systemd that is /dev/null, so the reader died of EOFError
+            # every few minutes for ever, and that was all the admins heard.
+            if not client.is_connected():
+                await client.connect()
             me = await client.get_me()
+            if me is None:
+                # What get_me() makes of any 401: logged out, revoked, banned.
+                raise _account_down(None)
             rows = tg_store.list_sources()
             live = sum(1 for row in rows if row["mode"] == "live")
             log.info(
@@ -193,15 +269,22 @@ class TelegramSource:
                 me.username or me.id, len(rows), live, len(rows) - live,
                 POLL_INTERVAL, SWEEP_INTERVAL,
             )
+            await self._grown_before()
             # A TaskGroup rather than gather: when one of the three fails the
             # other two are cancelled with it, so the supervisor restarts a
             # clean slate instead of leaving a poll loop running against a dead
             # connection.
-            async with asyncio.TaskGroup() as group:
-                group.create_task(self._until_disconnected())
-                group.create_task(self._backlog())
-                group.create_task(self._poll_loop())
-                group.create_task(self._sweep_loop())
+            try:
+                async with asyncio.TaskGroup() as group:
+                    group.create_task(self._until_disconnected())
+                    group.create_task(self._backlog())
+                    group.create_task(self._poll_loop())
+                    group.create_task(self._sweep_loop())
+            except* AccountDown as down:
+                # Out of its group: the supervisor reports an error by its
+                # name and its words, and a group's are "unhandled errors in
+                # a TaskGroup".
+                raise down.exceptions[0] from None
         finally:
             # However the run ends: cancelled by /off or by the process
             # stopping, or crashed. Left connected, the client would go on
@@ -231,7 +314,12 @@ class TelegramSource:
         client.disconnect() — would return normally and leave the poll and
         sweep loops running forever against a dead connection.
         """
-        await self.client.run_until_disconnected()
+        try:
+            await self.client.run_until_disconnected()
+        except (UnauthorizedError, AuthKeyError) as exc:
+            # A session revoked mid-run meets the update loop first, which
+            # disconnects and hands the 401 over here.
+            raise _account_down(exc) from exc
         raise ConnectionError("telegram client disconnected")
 
     def titles(self) -> dict[str, str]:
@@ -240,29 +328,70 @@ class TelegramSource:
     def describe(self) -> list[str]:
         """The /list block for these chats. HTML, already escaped."""
         # ⚡ rather than 🔴 for live: red is "down" everywhere else in the bot.
-        # ⚠️ first, where a mark is looked for, not after the username.
-        return [
-            f"{'' if s['access_hash'] is not None else '⚠️ '}"
-            f"{'⚡' if s['mode'] == 'live' else '🕓'} {html.escape(s['title'])}"
-            f"{' @' + s['username'] if s['username'] else ''}"
-            f" · <code>{s['tg_id']}</code>"
-            for s in tg_store.list_sources()
-        ]
+        # ⚠️ and ⛔ first, where a mark is looked for, not after the username.
+        lines = []
+        for s in tg_store.list_sources():
+            failing = s["fails"] >= CHAT_ALERT_AFTER
+            mark = "⛔ " if failing else ("" if s["access_hash"] is not None else "⚠️ ")
+            line = (f"{mark}{'⚡' if s['mode'] == 'live' else '🕓'} {html.escape(s['title'])}"
+                    f"{' @' + s['username'] if s['username'] else ''}"
+                    f" · <code>{s['tg_id']}</code>")
+            if failing:
+                line += f" · не читается: {html.escape(s['error'] or '?')}"
+            lines.append(line)
+        return lines
 
     def legend(self) -> list[str]:
         return [
             "⚡ live (аккаунт вступил) · 🕓 опрос истории",
             "⚠️ - нет access_hash, переподключи через /add",
+            "⛔ - не читается, причина в строке: верни аккаунт в чат или убери его",
             "/add @чат - добавить, /remove с id, @username или названием - убрать",
         ]
 
+    def vitals(self) -> list[str]:
+        """Under telegram's line in /status: the chats that cannot be read, a
+        flood wait under way, and today's failed reads."""
+        rows = tg_store.list_sources()
+        now = time.time()
+        warnings = []
+        if (left := self._flood_until - now) > 0:
+            warnings.append(f"⚠️ Telegram велел подождать (FloodWait): чтение стоит ещё "
+                            f"{registry.span(left)}")
+        failing = [s for s in rows if s["fails"] >= CHAT_ALERT_AFTER]
+        for s in failing[:10]:
+            warnings.append(
+                f"⚠️ не читается {html.escape(s['title'])} <code>{s['tg_id']}</code>: "
+                f"{html.escape(s['error'] or '?')}, "
+                f"{registry.span(now - (s['failing_since'] or now))}"
+            )
+        if len(failing) > 10:
+            warnings.append(f"⚠️ и ещё не читаются: {len(failing) - 10}, все в /list")
+        today = store.day()
+        ops = store.platform_stats(today, today).get(NAME, {})
+        errors = " · ".join(
+            f"{kind[4:]}×{n}" for kind, n in sorted(ops.items()) if kind.startswith("err:")
+        )
+        live = sum(1 for s in rows if s["mode"] == "live")
+        line = f"чатов {len(rows)}: ⚡ {live} · 🕓 {len(rows) - live}"
+        if errors:
+            line += f" · ошибок чтения сегодня: {html.escape(errors)}"
+        return [*warnings, line]
+
     # --- reading ------------------------------------------------------------
 
-    async def _offer(self, source: sqlite3.Row, msg) -> bool:
+    async def _offer(self, source: sqlite3.Row, msg, update: bool = False) -> bool:
         """Push one message into the pipeline. True when the core had not seen it.
 
         The answer is what the poll and sweep rounds count: without it the only
         thing this adapter said about a cycle was nothing at all.
+
+        A message from an update is handed over and the cursor left where it
+        is: the cursor is how far the chat's history has been read through,
+        and only a read of the history knows that. Moved by every update, it
+        passed a message whose handler failed or whose update never came, and
+        the sweep, reading from the cursor, never read it. The sweep reads
+        what the updates handed over again, and the claim ledger drops it.
         """
         text = (msg.raw_text or "").strip()
         if not text:
@@ -272,11 +401,16 @@ class TelegramSource:
             # with it. Left in front, a hundred pictures or join notices in a
             # row — one poll's worth — held the cursor where it was for good,
             # and every message after them went unread.
-            tg_store.set_cursor(source["tg_id"], msg.id)
+            if not update:
+                tg_store.set_cursor(source["tg_id"], msg.id)
             return False
         ctx = self._context[source["tg_id"]]
         context = tuple(ctx)
-        ctx.append(text)
+        # Once a message: the sweep reads again what the updates handed over,
+        # and twice in the window, it would crowd out what came before.
+        if msg.id > self._in_context.get(source["tg_id"], 0):
+            ctx.append(text)
+            self._in_context[source["tg_id"]] = msg.id
 
         if self._sink is None:
             raise RuntimeError("_offer called before run() wired up the sink")
@@ -295,13 +429,12 @@ class TelegramSource:
                 "message_id": msg.id,
             },
         )
-        if not await self._sink(post):
-            # Already had it: as handled as a message gets, and the same run of
-            # them could otherwise hold the cursor back.
+        fresh = await self._sink(post)
+        # Had it already or not, as handled as a message gets: one it had, left
+        # in front, and the same run of them could hold the cursor back.
+        if not update:
             tg_store.set_cursor(source["tg_id"], msg.id)
-            return False
-        tg_store.set_cursor(source["tg_id"], msg.id)
-        return True
+        return fresh
 
     @staticmethod
     def _skipped(source: sqlite3.Row, msg) -> None:
@@ -327,28 +460,180 @@ class TelegramSource:
             return
         pipeline.skipped(post, "no_text", note)
 
-    async def _catch_up(self, source: sqlite3.Row, limit: int = 100) -> tuple[int, int]:
-        """Fetch everything above the cursor, oldest first. (read, new)."""
+    async def _catch_up(self, source: sqlite3.Row, limit: int = 100) -> tuple[int, int, bool]:
+        """Fetch everything above the cursor, oldest first. (read, new, and
+        whether the chat could be read)."""
         read = fresh = 0
         try:
             async for msg in self.client.iter_messages(
                 _peer(source), min_id=source["cursor"], reverse=True, limit=limit
             ):
+                if isinstance(getattr(msg, "action", None), types.MessageActionChatMigrateTo):
+                    # The last word of a basic group that became a supergroup.
+                    self._migrated(source, msg)
+                    break
                 read += 1
                 fresh += await self._offer(source, msg)
         except FloodWaitError as exc:
+            # The account's, not the chat's. Above flood_sleep_threshold, so
+            # minutes at the least: said in /status while it lasts.
+            store.bump_platform(NAME, "err:FloodWaitError")
+            self._flood_until = time.time() + exc.seconds
             log.warning("flood wait %ss on %s", exc.seconds, source["title"])
             await asyncio.sleep(exc.seconds + 5)
-        except ValueError:
-            # Unresolvable peer. Not an RPCError, so without this it escapes to
-            # the supervisor and one dead chat restarts the whole account.
-            log.error(
-                "cannot resolve %s (%s) — re-add it with /add to store its access_hash",
-                source["title"], source["tg_id"],
+        except (UnauthorizedError, AuthKeyError, FrozenMethodInvalidError) as exc:
+            # The account's too, whichever chat asked: every chat would fail
+            # the same, and counting it against each says nothing true.
+            raise _account_down(exc) from exc
+        except (ValueError, RPCError) as exc:
+            # ValueError is an unresolvable peer. Not an RPCError, so without
+            # this it escapes to the supervisor and one dead chat restarts the
+            # whole account.
+            self._failed(source, exc)
+            return read, fresh, False
+        self._read(source)
+        return read, fresh, True
+
+    def _failed(self, source: sqlite3.Row, exc: Exception) -> None:
+        """Count a failed read of one chat, where /status, /list and _tell see it."""
+        name = type(exc).__name__
+        store.bump_platform(NAME, f"err:{name}")
+        row = tg_store.read_failed(source["tg_id"], name)
+        fails = row["fails"] if row is not None else 1
+        # A line when it starts and one when it is told, not one a round: a
+        # chat that kicked the account fails every poll for good, and a line
+        # a poll is the whole /logs buffer in a few hours.
+        if fails == 1:
+            log.info("cannot read %s (%s): %s: %s", source["title"], source["tg_id"], name, exc)
+        elif fails == CHAT_ALERT_AFTER:
+            log.warning("%s (%s) failed %d reads in a row (%s): /remove it, or bring the"
+                        " account back into it", source["title"], source["tg_id"], fails, name)
+
+    def _read(self, source: sqlite3.Row) -> None:
+        """A clean read of one chat: whatever run of failures it had is over."""
+        if (was := tg_store.read_ok(source["tg_id"])) is None:
+            return
+        log.info("%s read again after %d failed read(s)", was["title"], was["fails"])
+        if was["alerted"]:
+            self._back.append(was["title"])
+
+    @staticmethod
+    def _migrated(source: sqlite3.Row, msg) -> None:
+        """Follow a basic group to the supergroup it became. Its updates come
+        under the new id from then on, and the old one only ever reads this
+        notice again; the notice carries the new chat, hash and all."""
+        channel_id = msg.action.channel_id
+        new_id = utils.get_peer_id(types.PeerChannel(channel_id))
+        entity = next((e for e in getattr(msg, "action_entities", None) or []
+                       if getattr(e, "id", None) == channel_id), None)
+        tg_store.move_source(source["tg_id"], new_id, getattr(entity, "access_hash", None))
+        log.info("%s (%s) became a supergroup: read as %s from now on",
+                 source["title"], source["tg_id"], new_id)
+
+    async def _grown_before(self) -> None:
+        """Basic groups that became supergroups where _migrated never saw it.
+
+        The reader before it read a group's migration notice as an empty
+        message and moved the cursor past it, so a group that grew up then
+        stayed on the list under its old id, read clean and empty for ever.
+        So each start asks Telegram, in one request for every basic group
+        listed, which of them moved. One whose notice is behind its cursor
+        moves to its supergroup, read from the newest message there: what
+        was said since the migration, months of it perhaps, read as new would
+        be as many stale cards, so the admins are told what was not read. One
+        whose notice is still ahead is left to the read that meets it, which
+        reads all of it. A few requests, none with no basic group listed, and
+        a flood wait leaves it all for the next start: the account's ban risk
+        is not worth hurrying this.
+        """
+        groups = {utils.resolve_id(row["tg_id"])[0]: row for row in tg_store.list_sources()
+                  if utils.resolve_id(row["tg_id"])[1] is types.PeerChat}
+        if not groups:
+            return
+        lines = []
+        try:
+            answer = await self.client(functions.messages.GetChatsRequest(id=list(groups)))
+            for chat in answer.chats:
+                row, to = groups.get(getattr(chat, "id", None)), getattr(chat, "migrated_to", None)
+                if row is None or not isinstance(to, types.InputChannel):
+                    continue
+                notice = await self.client.get_messages(types.InputPeerChat(chat.id), limit=1)
+                if notice and notice[0].id > row["cursor"]:
+                    continue
+                new_id = utils.get_peer_id(types.PeerChannel(to.channel_id))
+                if any(other["tg_id"] == new_id for other in tg_store.list_sources()):
+                    # Read there already: the old row is only dropped.
+                    tg_store.move_source(row["tg_id"], new_id, to.access_hash)
+                    log.info("%s (%s) became %s, which is on the list already",
+                             row["title"], row["tg_id"], new_id)
+                    continue
+                await asyncio.sleep(BACKLOG_PAUSE)
+                newest = await self.client.get_messages(
+                    types.InputPeerChannel(to.channel_id, to.access_hash), limit=1)
+                newest_id = newest[0].id if newest else 0
+                tg_store.move_source(row["tg_id"], new_id, to.access_hash, cursor=newest_id)
+                # Its first message is the migration's own notice.
+                unread = max(newest_id - 1, 0)
+                log.warning("%s (%s) became supergroup %s before it was followed: read from"
+                            " its message %s on, about %d before it not read",
+                            row["title"], row["tg_id"], new_id, newest_id, unread)
+                lines.append(f"«{html.escape(row['title'])}»: теперь <code>{new_id}</code>,"
+                             f" не прочитано сообщений: около {unread}")
+                await asyncio.sleep(BACKLOG_PAUSE)
+        except FloodWaitError as exc:
+            # Not waited out, and not shown as one in /status: it is this
+            # request's, and the reads go on meanwhile.
+            store.bump_platform(NAME, "err:FloodWaitError")
+            log.warning("flood wait %ss asking which basic groups became supergroups:"
+                        " asked again at the next start", exc.seconds)
+        except (UnauthorizedError, AuthKeyError, FrozenMethodInvalidError) as exc:
+            raise _account_down(exc) from exc
+        except RPCError as exc:
+            log.warning("could not ask which basic groups became supergroups (%s): asked again"
+                        " at the next start", type(exc).__name__)
+        if lines:
+            await self._owed.tell(
+                ("⚠️ <b>Группа стала супергруппой незамеченной</b>\n" if len(lines) == 1
+                 else f"⚠️ <b>Группы стали супергруппами незамеченными: {len(lines)}</b>\n")
+                + "\n".join(lines)
+                + "\n\nС перехода оттуда ничего не читалось: прежняя версия бота его не"
+                " замечала. Теперь читается под новым id с последнего сообщения, а"
+                " написанное там до него не прочитано, чтобы не прислать старое как новое."
+                " Загляни туда, если там могли быть заказы."
             )
-        except RPCError:
-            log.exception("catch-up failed for %s", source["title"])
-        return read, fresh
+
+    async def _tell(self) -> None:
+        """One alert for the chats that crossed CHAT_ALERT_AFTER since the
+        last, and the ones told about that read again. Once each: a chat that
+        is gone stays gone, and /status and /list keep saying it. One that
+        reaches no admin is kept and tried again with a later round, before
+        anything newer (notify.Owed)."""
+        news = [s for s in tg_store.failing(CHAT_ALERT_AFTER) if not s["alerted"]]
+        back, self._back = self._back, []
+        if not news and not back:
+            await self._owed.tell()
+            return
+        # Marked as it is handed to the Owed, which keeps it until an admin
+        # got it: marked only once sent, the rounds meanwhile would each have
+        # built it again. It used to be dropped when it reached nobody.
+        tg_store.mark_alerted([s["tg_id"] for s in news])
+        lines = []
+        if news:
+            lines.append("🚨 <b>Чат не читается</b>" if len(news) == 1
+                         else f"🚨 <b>Не читаются чаты: {len(news)}</b>")
+            for s in news[:15]:
+                hint = _HINTS.get(s["error"] or "")
+                lines.append(f"«{html.escape(s['title'])}» <code>{s['tg_id']}</code>: "
+                             f"{html.escape(s['error'] or '?')}{' - ' + hint if hint else ''}")
+            if len(news) > 15:
+                lines.append(f"и ещё {len(news) - 15}, все в /list")
+            lines.append(f"\n{CHAT_ALERT_AFTER} попытки подряд, заказы оттуда не идут. Не нужен "
+                         "больше - /remove с его id. Что читается: /status")
+        if back:
+            titles = ", ".join(f"«{html.escape(title)}»" for title in back)
+            lines.append(f"✅ Снова читается: {titles}" if len(back) == 1
+                         else f"✅ Снова читаются: {titles}")
+        await self._owed.tell("\n".join(lines))
 
     async def _poll_loop(self) -> None:
         """Round-robin over poll-mode sources, pacing requests across the interval."""
@@ -361,13 +646,18 @@ class TelegramSource:
                 await asyncio.sleep(POLL_INTERVAL)
                 continue
             gap = max(1.0, POLL_INTERVAL / len(sources))
-            read = fresh = 0
+            read = fresh = failed = 0
             for source in sources:
-                got, new = await self._catch_up(source)
+                got, new, ok = await self._catch_up(source)
                 read += got
                 fresh += new
+                failed += not ok
                 await asyncio.sleep(gap)
-            registry.beat(NAME)
+            await self._tell()
+            # A round in which no chat could be read is not a clean cycle, and
+            # beating for it kept /status green over a reader reading nothing.
+            if failed < len(sources):
+                registry.beat(NAME)
             # Only when the round read something. A round is POLL_INTERVAL long,
             # so a line either way is a thousand a day and the ring buffer holds
             # three hundred; "alive but quiet" is what /status is for.
@@ -382,28 +672,33 @@ class TelegramSource:
         jumped over by the first update after it, which would move the
         cursor past it for good. Until a chat is done, its updates wait
         (_on_new); the history they are in is read here anyway."""
-        for tg_id in sorted(self._behind):
+        chats = sorted(self._behind)
+        failed = 0
+        for tg_id in chats:
             read = 0
+            ok = True
             # Until a page reads nothing: one that stops short may have been
             # cut by a flood wait, not by the end of the history.
             while (source := self._live(tg_id)) is not None:
-                got, _ = await self._catch_up(source)
+                got, _, ok = await self._catch_up(source)
                 read += got
-                if not got:
+                if not got or not ok:
                     break
                 await asyncio.sleep(BACKLOG_PAUSE)
-            # Its updates are taken from here on. The cursor is read first and
-            # nothing is awaited before the read starts, so what came while
-            # they waited is read from where the backlog ended, whatever an
-            # update moves the cursor to meanwhile.
+            # Its updates are taken from here on, and move no cursor (_offer):
+            # what came while they waited is read from where the backlog ended.
             source = self._live(tg_id)
             self._behind.discard(tg_id)
-            if source is not None:
-                read += (await self._catch_up(source))[0]
+            if source is not None and ok:
+                got, _, ok = await self._catch_up(source)
+                read += got
+            failed += not ok
             if read:
                 log.info("backlog: %d message(s) of %s read since the reader stopped",
                          read, source["title"] if source is not None else tg_id)
-        registry.beat(NAME)
+        await self._tell()
+        if failed < len(chats) or not chats:
+            registry.beat(NAME)
 
     @staticmethod
     def _live(tg_id: int) -> sqlite3.Row | None:
@@ -412,22 +707,35 @@ class TelegramSource:
                      if row["tg_id"] == tg_id and row["mode"] == "live"), None)
 
     async def _sweep_loop(self) -> None:
-        """Safety net for live sources: covers restarts, drops and missed updates."""
+        """Safety net for live sources: covers restarts, drops and missed updates.
+
+        Updates move no cursor (_offer), so a sweep reads all a chat said
+        since the last one, the updates' posts again among it, and pages on
+        while a page comes back full: at one page a sweep, a chat busier than
+        that fell behind for good."""
         while True:
             await asyncio.sleep(SWEEP_INTERVAL)
-            read = fresh = chats = 0
+            read = fresh = chats = failed = 0
             for source in tg_store.list_sources():
                 if source["mode"] == "live":
                     chats += 1
-                    got, new = await self._catch_up(source, limit=50)
-                    read += got
-                    fresh += new
-                    await asyncio.sleep(1)
-            registry.beat(NAME)
+                    while True:
+                        got, new, ok = await self._catch_up(source, limit=SWEEP_PAGE)
+                        read += got
+                        fresh += new
+                        await asyncio.sleep(1)
+                        if not ok or got < SWEEP_PAGE:
+                            break
+                        if (source := self._live(source["tg_id"])) is None:
+                            break
+                    failed += not ok
+            await self._tell()
+            if failed < chats or not chats:
+                registry.beat(NAME)
             # The sweep exists to catch what the update stream dropped, so what
             # it finds is the interesting number: in a healthy run it is zero.
-            if read:
-                log.info("sweep: %d new of %d read across %d live chat(s)",
+            if fresh:
+                log.info("sweep: %d the updates missed, of %d read across %d live chat(s)",
                          fresh, read, chats)
 
     async def _on_new(self, event) -> None:
@@ -436,12 +744,11 @@ class TelegramSource:
         for source in tg_store.list_sources():
             if source["tg_id"] == event.chat_id and source["mode"] == "live":
                 if source["tg_id"] in self._behind:
-                    # Not read up to now yet in this run: taken now, this
-                    # message would move the cursor past everything posted
-                    # while the reader was stopped. _backlog reads it with
-                    # the rest.
+                    # Not read up to now yet in this run: _backlog reads it
+                    # with the rest, in order, so that each of them goes with
+                    # the messages before it as its context.
                     return
-                await self._offer(source, event.message)
+                await self._offer(source, event.message, update=True)
                 return
 
     # --- source management, called from bot commands ------------------------
@@ -478,8 +785,10 @@ class TelegramSource:
 
         if entity is None:
             # Only an actual join costs quota — being in the chat already is free.
+            title = getattr(info, "title", None) or "чат по инвайту"
             if tg_store.joins_today() >= MAX_JOINS_PER_DAY:
-                return _join_limit_msg(getattr(info, "title", None) or "чат по инвайту")
+                return _join_limit_msg(title)
+            tg_store.joined(title)
             try:
                 updates = await self.client(
                     functions.messages.ImportChatInviteRequest(invite_hash)
@@ -542,6 +851,9 @@ class TelegramSource:
         except RPCError:
             if tg_store.joins_today() >= MAX_JOINS_PER_DAY:
                 return _join_limit_msg(title)
+            # Before it is sent: a join that fails halfway, or a chat that is
+            # removed again, was asked for all the same.
+            tg_store.joined(title)
             try:
                 await self.client(functions.channels.JoinChannelRequest(entity))
                 latest = await self.client.get_messages(entity, limit=1)
@@ -576,5 +888,5 @@ class TelegramSource:
 
 
 def build() -> TelegramSource:
-    tg_store.install()
+    tg_store.install(MAX_JOINS_PER_DAY)
     return TelegramSource()

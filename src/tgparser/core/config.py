@@ -203,6 +203,12 @@ class Config:
     # deletes the message and posts it again hours later, or bumps it the next
     # morning. Orders are kept at least this long (see store.prune_seen).
     dedup_window = int(os.environ.get("DEDUP_WINDOW", "86400"))
+    # The exact repost alone, a week: a chat's daily bump of the same words
+    # came back past a day to the minute, a new card to every user each
+    # morning. One indexed probe whatever it spans, unlike the fuzzy scan; a
+    # standing offer reposted monthly is still read anew. Orders are kept at
+    # least this long too (store.prune_seen).
+    dedup_hash_window = int(os.environ.get("DEDUP_HASH_WINDOW", str(7 * 86400)))
     dedup_ratio = float(os.environ.get("DEDUP_RATIO", "0.72"))
     # Same client, reposted: the usual case, and the one where the wording moves
     # most, so it gets a lower bar than a copy-paste between two strangers' chats.
@@ -230,6 +236,14 @@ class Config:
     # --- daily recap, to the admins ---
     recap_hour = int(os.environ.get("RECAP_HOUR", "10"))
     recap_tz = os.environ.get("RECAP_TZ", "Europe/Moscow")
+
+    # --- watched from outside (delivery/heartbeat.py) ---
+    # A monitor's address the bot requests every HEARTBEAT_EVERY seconds while
+    # it is well: a healthchecks.io check's ping URL, or any service that
+    # alerts when the requests stop. Empty, nothing is requested. Whoever has
+    # it can keep the check green, so it is never logged or shown.
+    heartbeat_url = os.environ.get("HEARTBEAT_URL", "").strip()
+    heartbeat_every = float(os.environ.get("HEARTBEAT_EVERY", "300"))
 
     # Shadow mode: run the whole pipeline but log notifications instead of
     # sending them. Everything upstream of delivery is exercised for real.
@@ -318,6 +332,11 @@ def validate() -> None:
         raise SystemExit(f"RECAP_HOUR must be 0-23, got {cfg.recap_hour}")
     if cfg.journal_days < 0:
         raise SystemExit(f"JOURNAL_DAYS is a number of days, 0 for none; got {cfg.journal_days}")
+    # The address itself is never repeated: it is the monitor's secret.
+    if cfg.heartbeat_url and urlsplit(cfg.heartbeat_url).scheme not in ("http", "https"):
+        raise SystemExit("HEARTBEAT_URL has to be the monitor's http(s) address")
+    if cfg.heartbeat_every < 30:
+        raise SystemExit(f"HEARTBEAT_EVERY is seconds, 30 or more; got {cfg.heartbeat_every:g}")
     tz()
     if left := removed():
         log.warning("%s no longer do anything: the features they set are gone."

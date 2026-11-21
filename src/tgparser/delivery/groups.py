@@ -56,6 +56,14 @@ def _bound(group: users.User) -> dict:
         return billing.message(texts.group_bound_notice(group), "menu", group)
 
 
+def _kept(group: users.User) -> dict:
+    """The owner's notice of a chat's ended group renewed by their link: its
+    feed is the one it had — set up by whoever owned it before — not their
+    first profile, which store.group_bind copies only into a chat with none."""
+    with texts.use(group.lang):
+        return billing.message(texts.group_kept_notice(group), "menu", group)
+
+
 def _moved(group: users.User) -> dict:
     """The owner's notice of what became of the bot in their group."""
     with texts.use(group.lang):
@@ -100,12 +108,15 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
     known = store.group_at(m.chat.id)
     if known is not None and (known.allows.group or not token):
         await m.answer(texts.GROUP_ALREADY if known.allows.group else texts.GROUP_ENDED)
+        if token:
+            _held(token, m.chat.title)
         _wrote(known)
         return
     if not token:
         await m.answer(texts.GROUP_HOW)
         return
-    group = store.group_bind(token, m.chat.id, m.chat.title, _bound)
+    group = store.group_bind(token, m.chat.id, m.chat.title,
+                             _kept if known is not None and known.profiles else _bound)
     if group is None:
         await m.answer(texts.GROUP_ENDED if known is not None else texts.GROUP_TOKEN_USED)
         return
@@ -113,6 +124,26 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
              m.from_user.id if m.from_user else "?")
     poke()
     await m.answer(texts.GROUP_BOUND)
+
+
+def _held(token: str, title: str | None) -> None:
+    """A paid group's link used in a chat whose feed runs already: nothing
+    is bound there (store.group_bind), and the group is told only that its
+    feed is connected. The link's payer — maybe a member there, not its
+    owner, who cannot renew it — is told in their DM that the link still
+    works in another group, until when the term they paid for runs, which
+    started at the payment, and the invoice to name to support if a second
+    feed was not what they wanted."""
+    group = store.group_of_link(token)
+    if group is None:
+        return
+    with texts.use(group.lang):
+        body = billing.message(texts.team_link_held(group, title, store.group_paid(group.group)),
+                               "menu", group)
+    store.outbox_add([group.owner], batch=f"group:{group.owner}", body=body)
+    log.info("group %s: its link was used in a chat whose feed runs, its owner told",
+             group.group)
+    poke()
 
 
 @router.message(Command("settings"))

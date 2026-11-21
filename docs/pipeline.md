@@ -18,7 +18,9 @@ shows, it returns:
   hourly, a contract, ГПХ, B2B, outstaffing, even part-time and paid monthly),
   or `vacancy`, a hire onto the employer's own staff (an open-ended salaried
   position, full-time or part-time, office or remote). When unsure, it is an
-  order, and an answer with a section the code does not know is read as one.
+  order, and an answer with a section the code does not know is read as one —
+  after case, spaces, a list and the Russian «вакансия» or «заказ» are read
+  as the word they spell, so "Vacancy" is a vacancy.
 
 * `reject` — the first criterion the message fails, or null:
 
@@ -40,6 +42,23 @@ shows, it returns:
   `vacancy` named as a reason, the way the prompt asked before vacancies were
   a section, is the vacancy section.
 
+  A reason is read whatever its spelling: case, spaces, hyphens and
+  punctuation, and the first of a list ("Self-Promo", `["self_promo"]` are
+  `self_promo`), and a reason with a sentence after it is the reason it
+  starts with ("self_promo because the author…" is `self_promo`). A reason
+  that is none of these is still a reason, never an order: a model that
+  writes "spam", "advertisement", a number, `true` or an object has turned
+  the post away, and it is counted as `rej:unknown`. Not under the model's
+  own words: a counter per wording would fill `/stats` with sentences, and
+  the words are in the journal's `raw`. What a model writes for "nothing" is
+  no reason: null, false, 0, an empty string or list, a dash, and the words
+  "null", "none", "N/A", "no", «нет», "none of the above" and the like
+  (`llm._NOTHING`); read as a reason, they turned clean orders away. An
+  unknown reason used to be read as no reason, and a self-promotion that
+  quoted its own work went out as a clean order.
+  The journal keeps stage 2's answer twice: as read (`answer`) and as the
+  model wrote it (`raw`).
+
 * `evidence` — a fragment copied verbatim out of the message that names the
   work to do: the thing to build, design or film, or the technology, tool or
   format to do it with («лендинг на Tilda», «логотип для кофейни»,
@@ -57,6 +76,12 @@ of work as much as an order: written beside `"section": "order" | "vacancy"`,
 `is_order` read to nemotron-3.5-super as "an order, not a vacancy", and it
 answered `false` for a third of the vacancies in `evals/hard_cases.jsonl`,
 which dropped them, though the paragraph after the keys said otherwise.
+`is_order` is read as a model writes it: true and false, 1 and 0, and
+"true", "yes", «да», "false", "no", «нет» in any case. Anything else is no
+verdict, and the next model is asked (see
+[llm.md](llm.md#models-and-providers)); a model that wrote 1 for true and
+was not read had every post it answered cost a paid call, and was set aside
+as down after three.
 
 Chatter, news, a question or a CV is nobody offering work. A business owner
 asking whom to hire, or which agency or freelancer to pick, to build or fix
@@ -148,18 +173,29 @@ cost the post its card. They are stored in the order's payload:
 and answers `{"design": ["brand"]}`; the code keeps only keys the catalog has
 (`niches.clean`), so a niche or sub-niche it invents never reaches the stored
 order. A sub-niche filed under the wrong niche moves to its own: sub-niche
-keys are unique across the catalog for that reason. A post that spans two
+keys are unique across the catalog for that reason. The niche it was filed
+under is kept only when the model named something else under it, a
+sub-niche of its own or one the catalog does not know: `{"dev": ["uiux"]}` is
+`{"design": ["uiux"]}`, as `["dev/uiux"]` always was. Left behind with `[]`
+it read as "development, any sub-niche", and a web-design order reached every
+developer. A post that spans two
 niches — a design and its layout, a video and its motion graphics — carries
 both. The niche is required: users are matched on it, so a post let through
 without one would reach nobody. An answer that lets a post through and names
 no niche the catalog has — the key left out, or only keys it does not have —
 is not taken (`llm._verdict`): the next model of the chain is asked, as for an
-answer with no JSON, and if none of them names one the post is set aside and
-tried again like any post with no verdict, counted `unparsed` once it keeps
-failing (see [llm.md](llm.md)). Work outside the three niches is turned away
-as `not_niche`, never let through with none. The `no_niche` counter is a
-guard that should read zero: an order stored with no niche anyway is logged
-as an error and reaches nobody.
+answer with no JSON (see [llm.md](llm.md)). When every one of the
+`LLM_JSON_ATTEMPTS` tries answers that way, that is the chain's verdict: the
+post is turned away as `no_niche`, a reason of the code's own that the prompt
+never names, counted `rej:no_niche` and journalled with what the model wrote.
+It used to be set aside and asked again every six hours for the week the
+queue keeps a post — about ninety billed calls, at temperature 0 to the same
+answer — and end as nothing. A try that got no answer at all among them (a
+refusal, no JSON) is still no verdict, and the post is set aside as before.
+Work outside the three niches is turned away as `not_niche`, never let
+through with none. The `no_niche` counter (no `rej:` in front) is a guard
+that should read zero: an order stored with no niche anyway is logged as an
+error and reaches nobody.
 
 **The pay in dollars.** A model is no good at sums, so it only copies the pay
 as written, and the code works out the dollars: the first figure, or the top
@@ -243,7 +279,12 @@ its author — is never on a user's.
 Every post is held against every user's settings once its card is stored, by
 plain filtering on what was read out of it — no model is asked, so a post
 costs the same whether ten users get it or a thousand. `core/match.py` is the
-whole of it, and `telegram._readers` the one place that calls it. A user
+whole of it, and `telegram._readers` the one place that calls it. The readers
+are read afresh for every post (`store.active_users`), but a profile whose
+settings are as they were is not parsed again (`store._parsed`): that was two
+thirds of a post's fan-out, a third of a second at 10k users on the loop
+that sends the cards; what it returns is therefore read and never changed in
+place. A user
 gets the card when they get cards at all — set up, and not paused, stopped,
 banned or unreachable — and all of these hold for one of the profiles their
 plan matches them on (the oldest first, as many as it allows;
@@ -278,12 +319,20 @@ The same order shows up more than once: copied between chats, bumped the next
 morning, or — the case that used to slip through — deleted and posted again a
 few hours later. A reposted message carries a new id and a new link, so nothing
 upstream recognises it, and `DEDUP_WINDOW` used to forget it after 30 minutes.
-It is a day now, and the matching runs in three passes, cheapest first:
+It is a day now, and a week (`DEDUP_HASH_WINDOW`) for the same words posted
+again: freelance chats are bumped every morning, and a day to the minute let
+a bump a few minutes later than the day before through as a new order, the
+same card to every user each day. The hash is one indexed lookup however far
+back it looks, where the fuzzy passes scan; a standing offer reposted monthly
+is still read anew. The price: a user who set up after the first card is not
+sent it on a bump either, since a fold reaches only who the repost rule below
+adds. The matching runs in four passes, cheapest first:
 
 | Pass | Catches | Cost |
 |---|---|---|
-| `text_hash` of the message | a verbatim repost, incl. deleted-and-resent | one indexed lookup, **before** stage 2 |
+| `text_hash` of the message | a verbatim repost, incl. deleted-and-resent, unless two people of one platform posted it | one indexed lookup, **before** stage 2 |
 | stemmed word overlap | throws out everything unrelated | a set intersection per candidate |
+| client, pay, company | keeps apart two orders the retelling cannot tell apart | three comparisons per candidate |
 | `SequenceMatcher` on the parsed fields | a repost that was reworded | full ratio, only on what survived |
 
 Which orders a new one may be folded into goes by tier
@@ -320,7 +369,28 @@ of orders cost ~2 ms instead of ~150 ms.
 
 The last pass takes `DEDUP_RATIO_CLIENT` (0.6) instead of `DEDUP_RATIO` (0.72)
 when both orders name the same client: one person reposting their own task
-rewrites more of it than a copy-paste between two chats does.
+rewrites more of it than a copy-paste between two chats does. `DEDUP_RATIO`
+is for the rest: one of the two names no client, or the names may be one
+written two ways.
+
+Two orders that read alike are still two when what the retelling leaves out
+tells them apart (`dedup.apart`). Stage 2 retells every order in one shape,
+what to do and what to hand over, and the client, the pay and a vacancy's
+company are not in it: two clients asking for a logo on the same day, one for
+a coffee shop and one for a bakery, read as one repost, 0.8 to 0.9 alike, and
+the second order used to be folded into the first and reach nobody. So the
+fuzzy pass folds neither two clients whose names cannot be one (`@kate` and
+`@ivan`, where `@kate` and `t.me/kate`, `Acme` and `Acme Inc.` may be one), nor
+two sums (`budget_usd`), nor two employers. Each counts only when both orders
+name it: a repost that leaves out the budget is still the repost. A miss goes
+the safe way, a repost that names its client another way is a second card,
+never an order lost. The hash pass, before stage 2 has read any of this, keeps
+apart the same words from two authors of one platform (`Post.author_key`):
+«пишите в лс» is a different person each time. A channel's own post names no
+author, and two platforms' ids cannot be compared, so a channel's copy and the
+same post on Reddit and on a forum are still folded by the hash.
+`tests/test_dedup.py` holds both sides: the review's pairs of two clients'
+orders that were folded, and the reposts that must stay one card.
 
 A repost never re-sends a card, and reaches nobody a second time. It is
 appended to the original's link list and counted (`dupes`), where it came
