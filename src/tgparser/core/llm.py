@@ -432,7 +432,7 @@ def _chain_note(spec: str | None) -> str:
         return ""
     # A model a line: eight whole links in one ran across the whole screen.
     return "Не отвечает ни одна модель, по очереди:\n" + "".join(
-        "• " + html.escape(f"{one} — {_gate(one).error}" if _gate(one).error else str(one)) + "\n"
+        "• " + html.escape(f"{one} - {_gate(one).error}" if _gate(one).error else str(one)) + "\n"
         for one in chain
     ) + "\n"
 
@@ -499,11 +499,11 @@ async def _billed(spec: str, chain: tuple[config.Link, ...], one: config.Link) -
     free = dict.fromkeys(other for each in chains for other in each[:-1])
     reserves = dict.fromkeys(str(each[-1]) for each in chains)
     models = "".join(
-        "• " + html.escape(f"{other} — {_gate(other).error or 'на паузе'}") + "\n" for other in free
+        "• " + html.escape(f"{other} - {_gate(other).error or 'на паузе'}") + "\n" for other in free
     ) + "→ резерв: " + html.escape(", ".join(reserves))
     await notify.alert(
         f"🟡 <b>Бесплатные модели не отвечают {int((now - min(_on_reserve.values())) // 60)}"
-        " мин</b> — работаю на резерве, это платно.\n\n"
+        " мин</b> - работаю на резерве, это платно.\n\n"
         + models
         + f"\n\nОтветов резерва за это время: {_reserve['answers']}. "
         "Скажу, когда бесплатные вернутся."

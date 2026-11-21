@@ -3,10 +3,12 @@
 Run through test_pipeline.py at the repo root.
 """
 
+import ast
 import asyncio
 import functools
 import logging
 import os
+import pathlib
 import re
 import time
 from collections import Counter
@@ -445,6 +447,63 @@ def test_an_outage_s_alerts_reach_the_admins_as_a_few_messages():
     assert str(40 - len(kept)) in fold and "в логе" in fold, f"and how many more: {fold}"
     assert all(any(f"#{n}" in line for line in lines) for n in range(len(kept), 40)), \
         "each of those whole in the log"
+
+
+# What the code writes for something other than a reader: a model's prompt,
+# the database's schema.
+FOR_MACHINES = {"CLASSIFY_PROMPT", "PARSE_PROMPT", "SCHEMA"}
+
+
+def _not_said(node) -> bool:
+    """A part of the code whose strings no reader gets: a log line, an
+    exception, a regular expression, a set of characters to strip, a prompt
+    or a schema."""
+    if isinstance(node, ast.Raise):
+        return True
+    if isinstance(node, ast.Assign):
+        return any(isinstance(t, ast.Name) and t.id in FOR_MACHINES for t in node.targets)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        owner = node.func.value
+        return (isinstance(owner, ast.Name) and owner.id in {"log", "logging", "re"}
+                or node.func.attr in {"strip", "rstrip", "lstrip", "maketrans"})
+    return False
+
+
+def test_no_alert_says_a_long_dash():
+    """No long dash in anything the bot says, to an admin too. test_ux and
+    test_lang read the walk and texts*.py, and nothing read the alerts built
+    in core/ and the adapters, where three of the models' had one (R16-004).
+    What the admins read is Russian, so every statement of src/ that builds
+    Russian words is held to it, wherever its text goes: the long dash in an
+    English part of it too, as `_chain_note`'s «model — error»."""
+    russian = re.compile("[а-яё]", re.I)
+    found = []
+    for path in sorted(pathlib.Path(bot.__file__).parents[1].rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        docs = {id(node.body[0].value) for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                                     ast.AsyncFunctionDef))
+                and node.body and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)}
+
+        def strings(node):
+            if _not_said(node):
+                return
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                    and id(node) not in docs:
+                yield node
+            for child in ast.iter_child_nodes(node):
+                yield from strings(child)
+
+        for statement in ast.walk(tree):
+            if isinstance(statement, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Return,
+                                      ast.Expr)):
+                said = list(strings(statement))
+                if any(russian.search(s.value) for s in said):
+                    found += [f"{path.name}:{s.lineno}: {s.value[:60]!r}"
+                              for s in said if "—" in s.value]
+    assert not found, "a long dash where the bot speaks, a plain «-» instead:\n" + "\n".join(
+        sorted(set(found)))
 
 
 def test_an_alert_whose_send_is_cut_off_stays_owed():
