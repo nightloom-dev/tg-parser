@@ -602,6 +602,63 @@ def test_a_backup_made_as_root_is_the_deploying_user_s():
         assert code == 0 and not given, (said, given)
 
 
+def test_a_backup_follows_no_link_planted_at_its_copy_s_name():
+    """A copy is written under a name known in advance, the timer's second
+    with `.partial` after it, and whoever can write in BACKUP_DIR could put
+    a link there: the backup, as root, opened what it pointed at with SQLite,
+    creating it if it was not there, set it 0600 and gave it to the
+    checkout's owner (R13-003). The copy is made only as a new file of its
+    own and nothing is handed over through a link: the run fails saying
+    why, and what the link points at is as it was, or still not there."""
+    at = datetime(2026, 11, 21, 1, 17, 0, tzinfo=UTC)
+    through: list[str] = []
+
+    def chown(path, uid: int, gid: int, *, dir_fd=None, follow_symlinks: bool = True) -> None:
+        if follow_symlinks and os.path.islink(path):
+            through.append(str(path))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        db = str(tmp / "tgparser.db")
+        _database(db)
+        kept = tmp / "backups"
+        kept.mkdir()
+        roots, nothing = tmp / "root-s", tmp / "nothing"
+        roots.write_text("root's\n")
+        roots.chmod(0o644)
+        for target in (roots, nothing):
+            planted = kept / "tgparser-20261121T011700Z.db.partial"
+            planted.unlink(missing_ok=True)
+            planted.symlink_to(target)
+            with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+                code, said = _backup(now=at, DB_PATH=db, BACKUP_DIR=str(kept))
+            assert code == 1 and planted.name in said, (target.name, said)
+            assert not through, f"handed over through the link: {through}"
+            assert not [name for name in os.listdir(kept) if COPY.fullmatch(name)], said
+        assert (roots.read_text(), roots.stat().st_mode & 0o777) == ("root's\n", 0o644)
+        assert not nothing.exists(), "the link made the file it pointed at"
+
+        # A day later the link, pointing nowhere, is a stale partial like
+        # any other: removed itself, and the day's copy made.
+        old = at.timestamp() - 86400
+        os.utime(planted, (old, old), follow_symlinks=False)
+        later = datetime(2026, 11, 22, 1, 17, 0, tzinfo=UTC)
+        with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+            code, said = _backup(now=later, DB_PATH=db, BACKUP_DIR=str(kept))
+        assert code == 0 and not planted.is_symlink() and not through, said
+        assert os.listdir(kept) == ["tgparser-20261122T011700Z.db"], os.listdir(kept)
+
+        # A link swapped in after the file was made is given over itself.
+        spec = importlib.util.spec_from_file_location("backup_script", ROOT / "scripts" / "backup.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        swapped = kept / "swapped"
+        swapped.symlink_to(roots)
+        with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+            script._hand_over(swapped)
+        assert not through, f"handed over through the link: {through}"
+
+
 def test_the_deploy_renders_every_unit_it_installs():
     """deploy.sh renders the templates under deploy/ against the checkout and
     installs them: a placeholder it does not fill would be installed as

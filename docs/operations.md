@@ -277,7 +277,10 @@ before a migration, say — `sudo systemctl start tgparser-backup`;
 **How.** `scripts/backup.py` copies the database with SQLite's backup API, on
 a read-only connection: what is committed, the `-wal` included, and nothing of
 a write in progress, while the bot runs and writes, and never a write to the
-bot's database. The copy is written beside its final name, checked with
+bot's database. The copy is written beside its final name, as a new file of
+its own: anything already at that name, a link included, fails the run and is
+left as it is, and nothing is given to the checkout's owner through a link.
+It is checked with
 `PRAGMA integrity_check`, and only if that says `ok` named after the bot and
 the UTC date and time, `<SERVICE>-<…>Z.db` (`tgparser-20261121T011700Z.db`),
 synced to the disk, one file without a `-wal`, readable by its owner alone:

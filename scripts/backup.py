@@ -81,15 +81,24 @@ def copy(db: pathlib.Path, into: pathlib.Path, now: datetime, service: str) -> p
     if final.exists():
         raise Failed(f"{final} is there already: one copy a second")
     partial = final.with_name(final.name + PARTIAL)
+    # Made new, as a file of its own, before SQLite opens it: the name is
+    # known in advance (the timer fires at 01:17:00), and a link put there by
+    # whoever can write in the folder had root open, chmod and chown whatever
+    # it pointed at. O_EXCL refuses anything already at the name, a link
+    # included, and leaves it as it is.
     try:
+        os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    except FileExistsError:
+        raise Failed(f"{partial} is there already: a copy of this second's still being"
+                     " written, or something else put at its name; nothing was copied") from None
+    try:
+        _hand_over(partial)
         # Read-only: the bot's database is never written to, not even by the
         # checkpoint a last connection would make on closing.
         source = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
         try:
             target = sqlite3.connect(partial)
             try:
-                os.chmod(partial, 0o600)
-                _hand_over(partial)
                 # One step: a consistent snapshot of what is committed, while
                 # the bot goes on writing beside it (WAL lets it).
                 source.backup(target)
@@ -128,10 +137,11 @@ def _hand_over(path: pathlib.Path) -> None:
     that user, could not list, fetch or put back a copy without sudo. The
     deploying user owns the checkout and deploys what runs as root: a copy
     is no more than they can read already. Run as anyone else, what it
-    makes is that user's, as it should be."""
+    makes is that user's, as it should be. A link put at `path` is given
+    over itself, never what it points at."""
     if os.geteuid() == 0:
         owner = ROOT.stat()
-        os.chown(path, owner.st_uid, owner.st_gid)
+        os.chown(path, owner.st_uid, owner.st_gid, follow_symlinks=False)
 
 
 def _sync(path: pathlib.Path) -> None:
@@ -150,9 +160,11 @@ def prune(into: pathlib.Path, keep: int, service: str) -> list[pathlib.Path]:
     the folder is touched, another bot's copies included."""
     named = _copies(service)
     copies = sorted(p for p in into.iterdir() if named.fullmatch(p.name))
+    # lstat: a link at a partial's name is aged and removed itself, and one
+    # that points nowhere fails nothing.
     stale = [p for p in into.iterdir() if p.name.endswith(PARTIAL)
              and named.fullmatch(p.name.removesuffix(PARTIAL))
-             and p.stat().st_mtime < time.time() - 3600]
+             and p.lstat().st_mtime < time.time() - 3600]
     gone = copies[:-keep] + stale
     for path in gone:
         path.unlink(missing_ok=True)
