@@ -15,6 +15,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd -P)"
 SERVICE="${SERVICE:-tgparser}"
+# SERVICE names the files installed as root under /etc/systemd/system, so it
+# is held to the characters of a unit's name, as scripts/backup.py holds it.
+case "$SERVICE" in
+    "" | *[!A-Za-z0-9_.@:-]*)
+        echo "SERVICE names the unit: letters, digits and _.@:- only, not '$SERVICE'" >&2
+        exit 1 ;;
+esac
 UNIT="/etc/systemd/system/$SERVICE.service"
 
 # The unit is rendered against this checkout rather than a path baked into the
@@ -26,6 +33,17 @@ UNIT="/etc/systemd/system/$SERVICE.service"
 PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 UV="$(command -v uv || true)"
 [ -n "$UV" ] || { echo "uv is not on PATH" >&2; exit 1; }
+# The three paths are written into the units by sed's s|…|…|, where a | ends
+# the expression, & stands for the placeholder and \ escapes, and a line
+# break ends the unit's line: sed would fail after the self-check, or render
+# a unit that crash-loops. Refused here, before anything has changed.
+for path in "$ROOT" "$UV" "$HOME"; do
+    case "$path" in
+        *[\|\&\\]* | *$'\n'*)
+            echo "'$path' holds |, & or \\ or a line break, which the units cannot be written with: deploy from a path without them" >&2
+            exit 1 ;;
+    esac
+done
 [ -f "$ROOT/.env" ] || { echo "no .env in $ROOT — copy .env.example and fill it in" >&2; exit 1; }
 
 # What the running bot was deployed from, as far as this checkout knows: where

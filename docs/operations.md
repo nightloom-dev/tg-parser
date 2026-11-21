@@ -76,7 +76,10 @@ checkout), as `scripts/dump_all.py` does while the unit runs; both take a
 second session as `TG_DUMP_SESSION`.
 
 Those three paths are rendered rather than written into the repo because each
-one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
+one fails quietly when it is wrong. sed writes them into the units, so a
+checkout, `uv` or `HOME` whose path holds `|`, `&`, `\` or a line break is
+refused before the pull, as is a `SERVICE=` with anything but letters,
+digits and `_.@:-`, which names files installed under `/etc/systemd/system`. A `WorkingDirectory` pointing at a checkout
 that is not there resolves the default relative `DB_PATH` beside a database that
 does not exist, so the bot starts clean and simply never finds anything; a
 missing `EnvironmentFile`, or an `ExecStart` naming a `uv` that was installed

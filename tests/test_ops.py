@@ -819,6 +819,28 @@ def test_a_deploy_that_fails_puts_the_bot_back_on_the_commit_it_found():
         assert "rolling back to" in run.said, (case, run.said)
 
 
+def test_the_deploy_refuses_a_path_or_service_it_cannot_write_into_a_unit():
+    """The checkout's path, uv's and HOME go into the units through sed's
+    s|…|…|, and SERVICE names the files installed as root under
+    /etc/systemd/system (R13-004). A `|` failed sed after the self-check,
+    leaving the new commit on disk with no rollback; an `&` rendered a unit
+    whose WorkingDirectory held the placeholder, which crash-looped; a
+    SERVICE with a slash installed a unit elsewhere. Each is refused before
+    the pull, with nothing run and nothing changed."""
+    for case, settings in (("& in the checkout's path", {"folder": "a&b"}),
+                           ("| in HOME", {"home": "x|y"}),
+                           ("\\ in the checkout's path", {"folder": "a\\b"}),
+                           ("a line break in HOME", {"home": "x\ny"}),
+                           ("a SERVICE with a slash", {"service": "../tgparser"}),
+                           ("a SERVICE with a space", {"service": "tg parser"})):
+        run = _deploy(**settings)
+        if run is None:
+            return  # no bash or git here to run the deploy with
+        assert run.code != 0 and run.on == "A", (case, run.on, run.said)
+        assert not run.calls and not run.units, (case, run.calls)
+        assert not run.dirty and "unit" in run.said, (case, run.said)
+
+
 # --- the checkout ------------------------------------------------------------
 
 
