@@ -62,7 +62,9 @@ person whose own plan allows less than Pro has Pro's allowances
 limit a day. Nothing is written: the plan they hold, its end, its reminder,
 what each plan is sold as in `/tariff` and a group's plan stay as they are,
 and past the date nothing is left of it. A tap on «Тарифы» meanwhile says so
-in a toast (`texts.PROMO`); `/tariff` typed shows the plans with none. The
+in a toast (`texts.PROMO`); a typed `/tariff`, which has no tap to answer,
+sends the same line under the plans and deletes it `account.TOAST_SECONDS`
+later. The
 self-check runs with it off (`test_pipeline.py`), and one check turns it on.
 
 ## Profiles

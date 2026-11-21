@@ -251,6 +251,12 @@ def test_pro_is_every_person_s_until_the_promo_ends_and_the_plans_tap_says_so():
         assert users.allows(users.DEFAULT_PLAN) != pro, "the plans are sold as they are"
         assert account.go(free, account.EDIT, "plan")[2] == texts.PROMO
         assert account.go(free, account.EDIT, "menu")[2] == "", "only the plans say it"
+        with patched(account, "TOAST_SECONDS", 0):
+            typed = Phone(6104)
+            assert texts.PROMO in typed.send("/tariff"), "a typed /tariff says it too"
+            assert texts.PROMO not in [text for text, _ in typed.screens.values()], \
+                "and the line goes by itself"
+            assert texts.PROMO not in Phone(6105).send("/tariff"), "on Pro already: not said"
         assert paid.allows == pro and not paid.promoted
         assert account.go(paid, account.EDIT, "plan")[2] == "", "on Pro already: no toast"
         team = dataclasses.replace(free, plan="team", group=-100)
