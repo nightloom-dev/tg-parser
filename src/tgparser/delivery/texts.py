@@ -721,6 +721,16 @@ def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
             f"номер счёта - №{payment_id}.")
 
 
+def payment_failed_notice(payment_id: int) -> str:
+    """To whoever opened it: the provider closed an invoice on an error of
+    the payment (`fail`, `system_fail`), which may follow money sent. The
+    admins are told too (payment_failed), and the number is what support
+    finds it by."""
+    return (f"⚠️ <b>Оплата по счёту №{payment_id} не прошла</b>: платёжный сервис сообщил "
+            "об ошибке.\n\nЕсли деньги уже ушли, напиши в /support и назови номер счёта - "
+            f"№{payment_id}: разберёмся. Оплатить заново можно новым счётом в /tariff.")
+
+
 def invoice_expired_notice(payment_id: int) -> str:
     """To whoever opened it: an invoice ran out with nothing paid. A
     payment the network confirms after that is still settled, and says so:
@@ -1762,13 +1772,15 @@ def plan_set(user: users.User, changed: bool) -> str:
 
 
 def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int,
-                  late: bool = False) -> str:
+                  late: bool = False, told: bool = True) -> str:
     """To the admins: a plan paid for - `late`, after its invoice ran out and
-    was closed unpaid."""
+    was closed unpaid - and whether its payer can be told so: not when they
+    blocked the bot."""
     return (f"💳 Оплата: {who(user)} ({user.id}) - {plan_name(plan)} на {months} мес., "
             f"${usd}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}."
-            + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан, "
-               "пользователю написано." if late else ""))
+            + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан"
+               + (", пользователю написано." if told else ".") if late else "")
+            + ("" if told else " Сообщить об этом пользователю не выйдет: он заблокировал бота."))
 
 
 def invoice_not_made(payment_id: int, error: str) -> str:
@@ -1777,13 +1789,16 @@ def invoice_not_made(payment_id: int, error: str) -> str:
 
 
 def payments_unread(count: int, minutes: int, error: str) -> str:
-    """To the admins: the open invoices' statuses have not been read for a
-    while - a key or an endpoint, since nothing settles meanwhile."""
-    invoices = plural(count, "открытого счёта", "открытых счетов", "открытых счетов")
-    return (f"⚠️ Heleket уже {minutes} мин не отдаёт статус {count} {invoices}: "
-            f"{html.escape(error[:300])}\nПока так, оплаты не засчитываются - проверь "
-            "HELEKET_MERCHANT, HELEKET_KEY и кабинет Heleket. Счёт, который не прочитается "
-            "двое суток, закроется, и о нём придёт отдельное сообщение.")
+    """To the admins: the invoices' statuses - the open ones', and those
+    read again after they ran out - have not been read for a while: a key
+    or an endpoint, since nothing settles meanwhile. `count` failed in the
+    last pass that read any."""
+    return (f"⚠️ Heleket уже {minutes} мин не отдаёт статус счетов (в последний раз не "
+            f"прочитано: {count}): {html.escape(error[:300])}\nПока так, оплаты не "
+            "засчитываются - проверь HELEKET_MERCHANT, HELEKET_KEY и кабинет Heleket. Открытый "
+            "счёт, который не прочитается двое суток, закроется, и о нём придёт отдельное "
+            "сообщение. Истёкшие счета перечитываются двое суток после выставления: оплату, "
+            "которая подтвердится позже, ищи в кабинете Heleket.")
 
 
 def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = False) -> str:
@@ -1803,6 +1818,30 @@ def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = Fal
             "через /plan."
             + (" Пользователю написано, что тариф не включился и что писать в /support с "
                "номером счёта." if told else ""))
+
+
+def payment_failed(payment_id: int, user_id: int, status: str, told: bool = False) -> str:
+    """To the admins: the provider closed an invoice on an error of the
+    payment, which may follow money sent - and whether the payer was told
+    so (payment_failed_notice). It is read again as any invoice closed
+    unpaid, and settles by itself if it turns paid."""
+    return (f"⚠️ Счёт #{payment_id} пользователя {user_id} закрыт: Heleket ответил "
+            f"«{html.escape(status)}» - ошибка платежа. Деньги могли уйти: проверь счёт в "
+            "кабинете Heleket. Двое суток он ещё перечитывается, и если Heleket отметит его "
+            "оплаченным, тариф включится сам; если нет, а деньги пришли - выдай тариф через "
+            "/plan или верни оплату."
+            + (" Пользователю написано, что оплата не прошла и что писать в /support с "
+               "номером счёта." if told else ""))
+
+
+def payment_banned(payment_id: int, user_id: int, status: str) -> str:
+    """To the admins: money moved on the invoice of someone banned, and no
+    plan came of it - the bot is closed to them, and so is anything it would
+    say to them."""
+    return (f"⚠️ Счёт #{payment_id} пользователя {user_id}, который в бане: статус "
+            f"«{html.escape(status)}» - тариф не выдан, и сам он об этом не узнает: бот ему "
+            "закрыт. Верни оплату в кабинете Heleket - или сними бан (/unban "
+            f"{user_id}) и выдай тариф через /plan.")
 
 
 # --- /broadcast ----------------------------------------------------------------

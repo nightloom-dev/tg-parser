@@ -1355,6 +1355,17 @@ def payment_close(payment_id: int, status: str, detail: str = "", late: bool = F
         return closed
 
 
+def payments_expire(user_id: int, detail: str) -> int:
+    """The user's open invoices closed `expired` with `detail` (/ban): how
+    many. The provider's page of one still takes money for the rest of its
+    hour, so it is read again for two days like any expired one (billing's
+    late reads), and one paid after all reaches the admins."""
+    with _db:
+        return _db.execute(
+            "UPDATE payments SET status = 'expired', detail = ?, done = ?"
+            " WHERE user_id = ? AND status = 'open'", (detail[:300], now(), user_id)).rowcount
+
+
 def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
         late: bool = False) -> users.User | None:
     """An invoice paid, in one transaction: marked so, the plan extended by
@@ -1371,8 +1382,9 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
     at = now()
     with _db:
         row = _db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
-        payer = row and _db.execute("SELECT plan, paid_until FROM users WHERE user_id = ?",
-                                    (row["user_id"],)).fetchone()
+        payer = row and _db.execute(
+            "SELECT plan, paid_until, banned FROM users WHERE user_id = ?",
+            (row["user_id"],)).fetchone()
         for_group = bool(row) and users.allows(row["plan"]).group
         before = payer
         if for_group:
@@ -1384,8 +1396,11 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
                 (row["group_id"], row["user_id"])).fetchone()
         # A payment of a user — or a group — who is gone is refused rather
         # than paid for nothing: billing._trouble closes it `failed` and
-        # tells the admins, who sort it out with /plan or a refund.
-        if not payer or not before or _db.execute(
+        # tells the admins, who sort it out with /plan or a refund. So is a
+        # banned payer's (their bare row after /forget too): the plan would
+        # be on an account that cannot use the bot, and nothing said to them
+        # reaches them; the admins return it or lift the ban.
+        if not payer or payer["banned"] or not before or _db.execute(
                 "UPDATE payments SET status = 'paid', detail = ?, done = ?"
                 " WHERE id = ? AND status IN ('open', ?)",
                 (detail[:300], at, payment_id, "expired" if late else "open")).rowcount == 0:

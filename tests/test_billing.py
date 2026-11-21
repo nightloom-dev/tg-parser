@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 import json
 
-from src.tgparser.core import match, store, users
+from src.tgparser.core import match, notify, store, users
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, billing, texts
 from src.tgparser.delivery import telegram as bot
@@ -27,6 +27,17 @@ def _owed(user_id: int) -> list:
 def _said(user_id: int) -> list[str]:
     """The texts of the messages (not cards) owed to a user."""
     return [json.loads(r["body"])["text"] for r in _owed(user_id) if r["body"]]
+
+
+@contextlib.contextmanager
+def _admins(told):
+    """The admins' alerts through `told`, each got unless it says False, and
+    billing's keeper of the ones that reached nobody as a fresh start has it."""
+    async def alert(text: str) -> bool:
+        return await told(text) is not False
+
+    with patched(notify, "alert", alert), patched(billing, "_owed", notify.Owed()):
+        yield
 
 
 def test_a_paid_term_carries_over_what_is_left():
@@ -95,7 +106,7 @@ def test_the_provider_s_answers_settle_close_or_tell_the_admins():
         return statuses[row["invoice"]]
 
     with nobody(8002), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
-            patched(billing, "_status", status), patched(billing, "alert", told):
+            patched(billing, "_status", status), _admins(told):
         set_up(8002)
         store.set_plan(8002, "free")
         ids = {}
@@ -154,7 +165,7 @@ def test_a_payment_confirmed_after_its_invoice_expired_still_buys_the_plan():
         return statuses[row["invoice"]]
 
     with nobody(8017), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
-            patched(billing, "_status", status), patched(billing, "alert", told):
+            patched(billing, "_status", status), _admins(told):
         set_up(8017)
         store.set_plan(8017, "free")
         now = store.now()
@@ -202,7 +213,7 @@ def test_the_open_invoices_are_read_first_and_the_expired_a_few_a_pass():
     tapper, payer = 8040, 8041
     with nobody(tapper, payer), patched(cfg, "heleket_merchant", "m"), \
             patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
-            patched(billing, "alert", told), patched(billing, "poke", lambda: None), \
+            _admins(told), patched(billing, "poke", lambda: None), \
             patched(billing, "_late_seen", {}):
         for who in (tapper, payer):
             set_up(who)
@@ -258,7 +269,7 @@ def test_money_that_bought_no_plan_is_told_to_whoever_paid_it():
 
     with nobody(8018, 8019), patched(cfg, "heleket_merchant", "m"), \
             patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
-            patched(billing, "alert", told), patched(billing, "poke", lambda: None):
+            _admins(told), patched(billing, "poke", lambda: None):
         for who in (8018, 8019):
             set_up(who)
             store.set_plan(who, "free")
@@ -294,7 +305,7 @@ def test_an_invoice_whose_status_cannot_be_read_is_told_and_given_up_on():
         raise billing.ProviderError('/payment/info: HTTP 401: {"state":1}')
 
     with nobody(8020), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
-            patched(billing, "_status", status), patched(billing, "alert", told), \
+            patched(billing, "_status", status), _admins(told), \
             patched(billing, "_unread", {"since": None, "told": False}):
         set_up(8020)
         store.set_plan(8020, "free")
@@ -380,7 +391,7 @@ def test_a_paid_invoice_the_store_will_not_settle_is_closed_and_told():
     payer, other = 8024, 8025
     with team._team(payer, other), patched(cfg, "heleket_merchant", "m"), \
             patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
-            patched(billing, "alert", told), patched(billing, "poke", lambda: None):
+            _admins(told), patched(billing, "poke", lambda: None):
         set_up(payer)
         set_up(other)
         group = store.pay(store.payment_open(other, "team", 1, users.PRICES[("team", 1)]),
@@ -511,7 +522,7 @@ def test_a_provider_that_will_not_make_an_invoice_is_told_and_nothing_is_left_op
         raise billing.ProviderError("HTTP 401")
 
     with nobody(8003), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
-            patched(billing, "_call", refused), patched(billing, "alert", told):
+            patched(billing, "_call", refused), _admins(told):
         set_up(8003)
         user = store.user(8003)
         assert asyncio.run(billing.open_invoice(user, "pro", 1)) is None
@@ -734,7 +745,7 @@ def test_the_stub_sells_to_admins_alone_with_a_test_invoice():
     async def told(text: str) -> None:
         alerts.append(text)
 
-    with nobody(user_id, admin_id), patched(billing, "alert", told), \
+    with nobody(user_id, admin_id), _admins(told), \
             patched(account, "ADMINS", {admin_id}):
         assert not billing.live()
         for who in (admin_id, user_id):
@@ -794,7 +805,7 @@ def test_a_live_provider_s_invoice_is_its_page():
         raise billing.ProviderError("HTTP 401: <b>no</b>")
 
     with nobody(8012), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
-            patched(billing, "alert", told):
+            _admins(told):
         set_up(8012)
         store.set_plan(8012, "free")
         phone = Phone(8012)
@@ -963,9 +974,10 @@ def _live(answers: dict, sent: list, told) -> contextlib.ExitStack:
     for owner, name, value in (
             (cfg, "heleket_merchant", "merchant-1"), (cfg, "heleket_key", "key-1"),
             (billing.aiohttp, "ClientSession", _heleket(answers, sent)),
-            (billing, "alert", told), (billing, "poke", lambda: None),
+            (billing, "poke", lambda: None),
             (billing, "_late_seen", {}), (billing, "_unread", {"since": None, "told": False})):
         stack.enter_context(patched(owner, name, value))
+    stack.enter_context(_admins(told))
     return stack
 
 
@@ -1112,7 +1124,7 @@ def test_a_test_invoice_nobody_pressed_is_closed_two_days_on_and_never_asked_of_
         store.payment_invoice(real, "uuid-real", "https://pay.heleket.com/pay/uuid-real")
         now = store.now()
 
-        with patched(billing, "alert", told):
+        with _admins(told):
             assert not billing.live()
             asyncio.run(billing.check(now + billing.GIVE_UP - 60))
             assert [store.payment(at)["status"] for at in (dummy, real)] == ["open", "open"]
@@ -1137,8 +1149,8 @@ def test_an_invoice_that_ran_out_unpaid_is_told_to_its_payer_once():
     number, that a new one is in /tariff - and that a payment the network
     is still confirming needs nothing, since it is settled when it comes
     (the late read), and says so. Not told: an invoice they moved on from -
-    another opened since, or one paid - one that failed rather than ran out,
-    and a payer who stopped the bot or blocked it."""
+    another opened since, or one paid - and a payer who stopped the bot or
+    blocked it. One that failed rather than ran out is told otherwise."""
     from src.tgparser.delivery import texts_en
 
     sent: list[dict] = []
@@ -1162,7 +1174,7 @@ def test_an_invoice_that_ran_out_unpaid_is_told_to_its_payer_once():
         store.set_flag(stopped, "stopped", True)
         store.set_flag(blocked, "reachable", False)
         ran_out = {who: invoice(who, "cancel") for who in (alone, english, stopped, blocked)}
-        invoice(failed, "fail")
+        error = invoice(failed, "fail")
         # Another term tapped while the first was open, or the same one again
         # with minutes left: a new invoice, and the first is no news.
         older, newer = invoice(moved, "cancel"), invoice(moved, "check", 3)
@@ -1178,7 +1190,8 @@ def test_an_invoice_that_ran_out_unpaid_is_told_to_its_payer_once():
         assert [b["text"] for row in body["markup"]["inline_keyboard"] for b in row] == \
             [texts.TARIFF], "and the button to the plans"
         assert _said(english) == [texts_en.invoice_expired_notice(ran_out[english])]
-        assert not _said(failed), "a payment error is not an invoice that ran out"
+        assert _said(failed) == [texts.payment_failed_notice(error)], \
+            "a payment error is not an invoice that ran out"
         assert store.payment(older)["status"] == "expired" and not _said(moved), \
             "a newer invoice is open: the older one is no news"
         assert store.payment(lapsed)["status"] == "expired" and \
@@ -1200,3 +1213,353 @@ def test_an_invoice_that_ran_out_unpaid_is_told_to_its_payer_once():
         asyncio.run(billing.check(now + billing.LATE_POLL + 1))
         assert store.payment(ran_out[alone])["status"] == "paid"
         assert [t.split("\n")[0] for t in _said(alone)][1:] == ["✅ <b>Оплата получена!</b>"]
+
+
+def test_a_money_alert_that_reached_no_admin_is_kept_until_one_did():
+    """An invoice closed for the admins to sort out is closed in the pass
+    that reads it, and no later pass reads it again; reads that keep failing
+    are told once while they last. Said once to nobody - Telegram down, or
+    no admin who has opened the bot yet - each was a loss told to nobody
+    (R17-001). Kept (notify.Owed), and said by a later pass once an admin is
+    reached, once."""
+    heard: list[str] = []
+    admins = {"up": False}
+
+    async def told(text: str) -> bool:
+        if admins["up"]:
+            heard.append(text)
+        return admins["up"]
+
+    async def status(row) -> str:
+        if row["invoice"] == "unread":
+            raise billing.ProviderError("/payment/info: HTTP 401")
+        return "wrong_amount"
+
+    payer = 8042
+    with nobody(payer), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_status", status), _admins(told), patched(notify, "AGAIN", (0,)), \
+            patched(billing, "poke", lambda: None), \
+            patched(billing, "_unread", {"since": None, "told": False}):
+        set_up(payer)
+        store.set_plan(payer, "free")
+        short = store.payment_open(payer, "plus", 1, 10)
+        store.payment_invoice(short, "short", "https://pay.example")
+        unread = store.payment_open(payer, "plus", 1, 10)
+        store.payment_invoice(unread, "unread", "https://pay.example")
+        now = store.now()
+        for seconds in (0, billing.UNREAD + 1):
+            asyncio.run(billing.check(now + seconds))
+        assert store.payment(short)["status"] == "failed" and not heard, "nobody reached"
+
+        admins["up"] = True
+        asyncio.run(billing.check(now + billing.UNREAD + billing.POLL))
+        assert [a for a in heard if f"#{short}" in a and "wrong_amount" in a], heard
+        assert [a for a in heard if "не отдаёт статус" in a], heard
+        asyncio.run(billing.check(now + billing.UNREAD + 2 * billing.POLL))
+        assert len(heard) == 2, ("each once", heard)
+
+
+def test_a_banned_payer_s_money_buys_nothing_and_is_the_admins_to_return():
+    """A payment of someone banned - the invoice's page still open in their
+    browser, or the network confirming it late - put the plan on an account
+    that cannot use the bot, told the payer nothing (a ban drops every
+    message) and reached the admins as an ordinary sale (R14-001). /ban
+    closes the person's open invoices; one paid all the same is refused and
+    closed, and the admins told plainly: return it in Heleket, or /unban and
+    /plan. The same for a banned person erased since (/forget keeps their
+    bare row). An alert says the payer was written to only when they can be:
+    not when they blocked the bot."""
+    alerts: list[str] = []
+    statuses: dict[str, str] = {}
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        return statuses[row["invoice"]]
+
+    people = banned, before, erased, blocked, short = range(8043, 8048)
+    with nobody(*people), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            _admins(told), patched(billing, "poke", lambda: None), \
+            patched(billing, "_late_seen", {}):
+        ids = {}
+        for who in people:
+            set_up(who)
+            store.set_plan(who, "free")
+            ids[who] = store.payment_open(who, "plus", 1, 10)
+            store.payment_invoice(ids[who], f"inv-{who}", "https://pay.example")
+            statuses[f"inv-{who}"] = "check"
+        Phone(ADMIN).send(f"/ban {banned}")
+        # Banned before /ban closed anything: an invoice still open.
+        store.ban(before)
+        store.ban(erased)
+        assert store.forget(erased) is not None
+        for who in (blocked, short):
+            store.set_flag(who, "reachable", False)
+        statuses.update({f"inv-{banned}": "paid", f"inv-{before}": "paid",
+                         f"inv-{erased}": "paid", f"inv-{blocked}": "cancel",
+                         f"inv-{short}": "wrong_amount"})
+        now = store.now()
+
+        asyncio.run(billing.check(now))
+        assert store.payment(ids[before])["status"] == "failed", "refused, not settled"
+        assert store.user(before).plan == "free" and not _said(before)
+        assert store.payment(ids[banned])["status"] == "expired", "/ban closed it"
+
+        statuses[f"inv-{blocked}"] = "paid"
+        asyncio.run(billing.check(now + billing.LATE_POLL + 1))
+        for who in (banned, before, erased):
+            assert store.payment(ids[who])["status"] == "failed", (who, store.payment(ids[who]))
+            assert store.user(who).plan == "free" and not _said(who), who
+            (alert,) = [a for a in alerts if f"#{ids[who]}" in a]
+            assert "бан" in alert and f"/unban {who}" in alert and "Heleket" in alert, alert
+            assert "написано" not in alert, alert
+        assert store.user(blocked).plan == "plus", "a block is no ban: the plan is theirs"
+        for who in (blocked, short):
+            (alert,) = [a for a in alerts if f"#{ids[who]}" in a]
+            assert "написано" not in alert, ("nobody can write to them", alert)
+
+
+def test_a_payment_error_is_told_to_its_payer_and_to_the_admins():
+    """Heleket's `fail` (a payment error) and `system_fail` (a system error)
+    may follow money the payer sent, unlike `cancel` - and both closed the
+    invoice in silence (R14-003). Its payer is told, in their language and
+    by its number, that the payment did not go through, to write to
+    /support with the number if money left them, and that a new invoice is
+    in /tariff; the admins are told by its number. It is read again as any
+    invoice closed unpaid, and settled if it turns paid."""
+    from src.tgparser.delivery import texts_en
+
+    alerts: list[str] = []
+    statuses: dict[str, str] = {}
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        return statuses[row["invoice"]]
+
+    ru, en = 8048, 8049
+    with nobody(ru, en), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_status", status), _admins(told), \
+            patched(billing, "poke", lambda: None), patched(billing, "_late_seen", {}):
+        ids = {}
+        for who, error in ((ru, "fail"), (en, "system_fail")):
+            set_up(who)
+            store.set_plan(who, "free")
+            ids[who] = store.payment_open(who, "plus", 1, 10)
+            store.payment_invoice(ids[who], f"inv-{who}", "https://pay.example")
+            statuses[f"inv-{who}"] = error
+        store.set_lang(en, "en")
+        now = store.now()
+
+        asyncio.run(billing.check(now))
+        for who, error in ((ru, "fail"), (en, "system_fail")):
+            assert store.payment(ids[who])["status"] == "expired"
+            (alert,) = [a for a in alerts if f"#{ids[who]}" in a]
+            assert f"«{error}»" in alert and "Heleket" in alert and "написано" in alert, alert
+        (said,) = _said(ru)
+        assert f"№{ids[ru]}" in said and "/support" in said and "/tariff" in said, said
+        assert "истёк" not in said, "an error is not an invoice that ran out"
+        assert _said(en) == [texts_en.payment_failed_notice(ids[en])]
+
+        statuses[f"inv-{ru}"] = "paid"
+        asyncio.run(billing.check(now + billing.LATE_POLL + 1))
+        assert store.payment(ids[ru])["status"] == "paid" and store.user(ru).plan == "plus"
+
+
+@contextlib.contextmanager
+def _reads_only(*user_ids: int):
+    """billing's passes reading these users' invoices alone, open or closed
+    unpaid: other checks share the database, and one they left would be
+    read beside them, in their place in line."""
+    every_open, every_late = store.open_payments, store.late_payments
+    with patched(store, "open_payments",
+                 lambda: [r for r in every_open() if r["user_id"] in user_ids]), \
+            patched(store, "late_payments",
+                    lambda since: [r for r in every_late(since) if r["user_id"] in user_ids]):
+        yield
+
+
+def _expired(user_id: int, invoice: str, made: float) -> int:
+    """An invoice of `user_id` that ran out unpaid an hour after `made`."""
+    payment = store.payment_open(user_id, "plus", 1, 10)
+    store.conn().execute(
+        "UPDATE payments SET at = ?, invoice = ?, status = 'expired', detail = 'cancel',"
+        " done = ? WHERE id = ?", (int(made), invoice, int(made) + billing.LIFETIME, payment))
+    store.conn().commit()
+    return payment
+
+
+def test_late_reads_that_keep_failing_are_told_though_no_invoice_is_open():
+    """Only the open invoices' reads were watched (R14-004): with none open -
+    the common case at night - Heleket down or its key revoked for the rest
+    of an expired invoice's two days meant a payment confirmed after it ran
+    out was never seen, and nobody was told the reads failed. A late read
+    that fails counts as an open one's does, and a pass with nothing to read
+    neither starts that nor ends it: failing for UNREAD, the admins are told
+    once."""
+    alerts: list[str] = []
+    heleket = {"up": False}
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        if not heleket["up"]:
+            raise billing.ProviderError("/payment/info: HTTP 503")
+        return "paid"
+
+    payer = 8050
+    with nobody(payer), _reads_only(payer), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            _admins(told), patched(billing, "poke", lambda: None), \
+            patched(billing, "_late_seen", {}), \
+            patched(billing, "_unread", {"since": None, "told": False}):
+        set_up(payer)
+        store.set_plan(payer, "free")
+        now = store.now()
+        late = _expired(payer, "uuid-late", now - 2 * billing.LIFETIME)
+        assert not _open(payer), "nothing open: only the late reads ask Heleket"
+        for seconds in range(0, 3 * int(billing.LATE_POLL) + 1, int(billing.POLL)):
+            asyncio.run(billing.check(now + seconds))
+        (unread,) = [a for a in alerts if "не отдаёт статус" in a]
+        assert "HTTP 503" in unread, unread
+
+        heleket["up"] = True
+        asyncio.run(billing.check(now + 4 * billing.LATE_POLL))
+        assert store.payment(late)["status"] == "paid" and store.user(payer).plan == "plus"
+
+
+def test_an_invoice_never_made_is_no_sign_that_heleket_is_down():
+    """A restart between asking Heleket for an invoice and writing its id
+    down leaves one read by its order id, which Heleket may never have
+    heard of: its failed reads say nothing of the key or the endpoint, and
+    alone, past UNREAD, tell the admins nothing (R15-003)."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        raise billing.ProviderError('/payment/info: HTTP 422: {"state": 1}')
+
+    payer = 8051
+    with nobody(payer), _reads_only(payer), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            _admins(told), patched(billing, "_late_seen", {}), \
+            patched(billing, "_unread", {"since": None, "told": False}):
+        set_up(payer)
+        never = store.payment_open(payer, "plus", 1, 10)
+        now = store.now()
+        for seconds in (0, billing.POLL, billing.UNREAD, 2 * billing.UNREAD):
+            asyncio.run(billing.check(now + seconds))
+        assert store.payment(never)["status"] == "open" and not alerts, alerts
+
+
+def test_money_that_moved_on_a_late_read_is_closed_and_told():
+    """An invoice that ran out, read again: money that moved on it and
+    bought nothing - an exchange's fee taken out of a payment confirmed
+    late - is closed for the admins and told to the payer, as an open
+    invoice's is, rather than left `expired` with nobody told (R15-003)."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        return "wrong_amount"
+
+    payer = 8052
+    with nobody(payer), _reads_only(payer), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            _admins(told), patched(billing, "poke", lambda: None), \
+            patched(billing, "_late_seen", {}):
+        set_up(payer)
+        store.set_plan(payer, "free")
+        now = store.now()
+        late = _expired(payer, "uuid-short", now - 2 * billing.LIFETIME)
+        asyncio.run(billing.check(now))
+        assert store.payment(late)["status"] == "failed" and store.user(payer).plan == "free"
+        (alert,) = alerts
+        assert f"#{late}" in alert and "wrong_amount" in alert and "написано" in alert, alert
+        (said,) = _said(payer)
+        assert f"№{late}" in said and "меньше $10" in said, said
+
+
+def test_the_late_reads_go_longest_unread_first_and_a_failed_one_to_the_back():
+    """LATE_MOST a pass, the longest unread first - by when each was last
+    read or closed, not by its number - and one Heleket will not answer for
+    goes to the back with the rest, read or not: eleven whose reads fail
+    hold a payment confirmed late back by one pass at most, not until
+    GIVE_UP (R15-003)."""
+    calls: list[int] = []
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        calls.append(row["id"])
+        if row["invoice"] == "uuid-paid":
+            return "paid"
+        raise billing.ProviderError("/payment/info: HTTP 500")
+
+    payer, tapper = 8053, 8054
+    with nobody(payer, tapper), _reads_only(payer, tapper), \
+            patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_status", status), _admins(told), \
+            patched(billing, "poke", lambda: None), patched(billing, "_late_seen", {}), \
+            patched(billing, "_unread", {"since": None, "told": False}):
+        for who in (payer, tapper):
+            set_up(who)
+            store.set_plan(who, "free")
+        now = store.now()
+        # The paid one is made first and ran out last; each of the others
+        # ran out a minute before the one made before it.
+        paid = _expired(payer, "uuid-paid", now - 2 * billing.LIFETIME)
+        failing = [_expired(tapper, f"uuid-{i}", now - 3 * billing.LIFETIME - i * 60)
+                   for i in range(billing.LATE_MOST + 1)]
+
+        asyncio.run(billing.check(now))
+        assert calls == failing[::-1][:billing.LATE_MOST], \
+            ("the longest unread first, whatever their numbers", calls)
+        assert store.payment(paid)["status"] == "expired"
+
+        calls.clear()
+        asyncio.run(billing.check(now + billing.POLL))
+        assert calls == [failing[0], paid], ("the failed ones went to the back", calls)
+        assert store.payment(paid)["status"] == "paid" and store.user(payer).plan == "plus"
+
+
+def test_an_invoice_its_payer_never_saw_is_not_told_to_them():
+    """A restart between Heleket making an invoice and the bot writing it
+    down leaves a row read by its order id whose page the payer never got:
+    the tap was never answered. It ran out an hour on, and the payer was
+    told «Счёт №7 истёк» of an invoice they never saw (R14-008). Closed all
+    the same, and not told - nor an error on it, which nobody could have
+    paid."""
+    alerts: list[str] = []
+    statuses: dict[int, str] = {}
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        return statuses[row["id"]]
+
+    people = (8055, 8056)
+    with nobody(*people), _reads_only(*people), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            _admins(told), patched(billing, "poke", lambda: None), \
+            patched(billing, "_late_seen", {}):
+        ids = []
+        for who, answer in zip(people, ("cancel", "fail"), strict=True):
+            set_up(who)
+            store.set_plan(who, "free")
+            ids.append(store.payment_open(who, "plus", 1, 10))
+            statuses[ids[-1]] = answer
+        asyncio.run(billing.check())
+        assert [store.payment(at)["status"] for at in ids] == ["expired", "expired"]
+        assert not _said(people[0]) and not _said(people[1]), [_said(who) for who in people]

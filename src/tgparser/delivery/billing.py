@@ -24,7 +24,9 @@ settles neither way within GIVE_UP — or whose status cannot be read that
 long — and one where money moved and no plan came of it (an underpayment, a
 refund, a hold), is told to the admins by its number; reads that keep
 failing (a revoked key, a broken endpoint) are told to them once, after
-UNREAD.
+UNREAD. Each of these, and every payment, is said once — the pass that
+closes or settles an invoice never reads it again — so one that reached no
+admin is kept and said again by a later pass until one got it (notify.Owed).
 
 Polled, not a webhook: the bot polls Telegram, and there is no public address
 for the provider to call back. An open invoice is a call every half minute,
@@ -38,13 +40,13 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 
 import aiohttp
 from aiogram import F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
-from ..core import store, users
+from ..core import notify, store, users
 from ..core.config import cfg
 from . import account, texts
 
@@ -92,6 +94,9 @@ REMIND = users.DAY
 # Heleket's payment_status values, by what they mean here.
 PAID = frozenset({"paid", "paid_over"})
 UNPAID = frozenset({"fail", "cancel", "system_fail"})
+# Of those, a payment's error rather than nothing paid: money may have left
+# the payer all the same, so the payer and the admins hear of it (_ran_out).
+FAILED = frozenset({"fail", "system_fail"})
 # Money moved and no plan comes of it by itself: the admins sort it out.
 TROUBLE = frozenset({"wrong_amount", "refund_paid", "refund_fail", "locked"})
 # A test invoice's id: `stub-<payment id>`, settled by an admin's button.
@@ -99,14 +104,15 @@ STUB = "stub-"
 TEST_PAID = "pay:ok:"
 
 
-async def _no_alert(text: str) -> None:
-    return None
-
-
-# The bot's hooks (telegram.py fills them in): the admins' alert, and the
-# outbox's sender woken for what was queued.
-alert: Callable[[str], Awaitable[None]] = _no_alert
+# The bot's hook (telegram.py fills it in): the outbox's sender woken for
+# what was queued.
 poke: Callable[[], None] = lambda: None
+# The admins' alerts about money, through notify.alert, oldest first: one
+# that reached no admin — Telegram down, every admin's chat refusing it — is
+# kept and said before anything newer, at the next pass once the wait after
+# it has passed (check). In memory, as the sources keep theirs: a restart
+# forgets them, and the bot logged each one whole that reached nobody.
+_owed = notify.Owed()
 # When each invoice closed unpaid was last read again (_late), by its id; one
 # not read since it was closed counts from its closing.
 _late_seen: dict[int, float] = {}
@@ -257,7 +263,7 @@ async def open_invoice(user: users.User, plan: str, months: int, group: int | No
     except Exception as exc:
         log.warning("invoice #%s for %s not made: %s", payment_id, user.id, exc)
         store.payment_close(payment_id, "failed", str(exc))
-        await alert(texts.invoice_not_made(payment_id, str(exc)))
+        await _owed.tell(texts.invoice_not_made(payment_id, str(exc)))
         return None
     store.payment_invoice(payment_id, invoice, url)
     log.info("invoice #%s for %s: %s for %s month(s), $%s", payment_id, user.id, plan,
@@ -268,8 +274,10 @@ async def open_invoice(user: users.User, plan: str, months: int, group: int | No
 async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.User | None:
     """A payment the provider says is paid: the plan extended and the user
     told (store.pay), the admins told — that it came after its invoice was
-    closed unpaid, when `late`. The user, or the group it was for; None when
-    it was settled already."""
+    closed unpaid, when `late` — and whether its payer can be told: not one
+    who blocked the bot, whose notice the outbox drops. The user, or the
+    group it was for; None when it was settled already, or refused (a payer
+    gone or banned, a group someone else's)."""
     user = store.pay(row["id"], _paid, detail, late=late)
     if user is None:
         return None
@@ -277,8 +285,10 @@ async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.Use
     log.info("payment #%s of %s settled (%s%s): %s until %s%s", row["id"], row["user_id"], detail,
              ", late" if late else "", user.plan, user.paid_until,
              f", group {user.group}" if user.group else "")
-    await alert(texts.payment_alert(user, row["plan"], row["months"], row["usd"], row["id"],
-                                    late))
+    payer = store.user(row["user_id"])
+    await _owed.tell(texts.payment_alert(user, row["plan"], row["months"], row["usd"],
+                                         row["id"], late,
+                                         payer is not None and payer.takes_messages))
     return user
 
 
@@ -288,29 +298,51 @@ async def _trouble(row: sqlite3.Row, status: str, late: bool = False) -> None:
     paid is told too when money moved — that the plan did not come, and to
     write to support with the number — rather than left to wonder; an
     invoice the provider never settled may never have been paid, and is
-    the admins' alone."""
-    payer = store.user(row["user_id"]) if status in TROUBLE | PAID else None
+    the admins' alone. Nor is a payer told who would never get it: one who
+    blocked the bot, or one banned, to whom the bot is closed — whose money
+    the admins return, or lift the ban and give the plan, and are told so."""
+    moved = status in TROUBLE | PAID
+    payer = store.user(row["user_id"]) if moved else None
     notice = None
-    if payer is not None:
+    if payer is not None and payer.reachable and not payer.banned:
         with texts.use(payer.lang):
             notice = message(texts.payment_trouble_notice(row["id"], row["usd"], status), "sup")
     if store.payment_close(row["id"], "failed", status, late=late, notice=notice):
         log.warning("invoice #%s of %s closed as %s", row["id"], row["user_id"], status)
         if notice is not None:
             poke()
-        await alert(texts.payment_trouble(row["id"], row["user_id"], status, notice is not None))
+        await _owed.tell(
+            texts.payment_banned(row["id"], row["user_id"], status)
+            if payer is not None and payer.banned else
+            texts.payment_trouble(row["id"], row["user_id"], status, notice is not None))
 
 
-def _ran_out(row: sqlite3.Row, status: str) -> None:
+async def _ran_out(row: sqlite3.Row, status: str) -> None:
     """An invoice the provider says will not be paid: closed `expired`. One
     that ran out with nothing paid (`cancel`) is told to its payer, once, in
     the transaction that closes it — not when they moved on from it (opened
     another since, or paid one), and not to a payer who stopped the bot or
     blocked it, whom a stop or a block keeps out of it: logged, never the
-    admins'. A payment the network confirms after it ran out is still
-    settled (_check_late), and says so."""
+    admins'. One closed on a payment's error (FAILED) may follow money sent,
+    as `cancel` does not: its payer is told so with the number for support,
+    as money that bought nothing is (_trouble) — moved on or not, and not
+    one banned or who blocked the bot — and the admins are told its number.
+    Neither is told to a payer who never saw the invoice: one whose id never
+    got written down, a restart between the provider making it and the bot
+    writing it, left the tap that asked for it unanswered, and nobody had
+    its page to pay on. A payment the network confirms after either is
+    still settled (_check_late), and says so."""
     notice = None
-    if status == "cancel" and not store.payment_moved_on(row["id"]):
+    failed = status in FAILED
+    if not row["invoice"]:
+        log.info("invoice #%s of %s closed as %s: not told, its page was never shown",
+                 row["id"], row["user_id"], status)
+    elif failed:
+        payer = store.user(row["user_id"])
+        if payer is not None and payer.reachable and not payer.banned:
+            with texts.use(payer.lang):
+                notice = message(texts.payment_failed_notice(row["id"]), "sup")
+    elif status == "cancel" and not store.payment_moved_on(row["id"]):
         payer = store.user(row["user_id"])
         if payer is not None and payer.takes_messages:
             with texts.use(payer.lang):
@@ -318,8 +350,14 @@ def _ran_out(row: sqlite3.Row, status: str) -> None:
         else:
             log.info("invoice #%s of %s ran out unpaid: not told, they take no messages",
                      row["id"], row["user_id"])
-    if store.payment_close(row["id"], "expired", status, notice=notice) and notice is not None:
+    if not store.payment_close(row["id"], "expired", status, notice=notice):
+        return
+    if notice is not None:
         poke()
+    if failed:
+        log.warning("invoice #%s of %s closed as %s", row["id"], row["user_id"], status)
+        await _owed.tell(texts.payment_failed(row["id"], row["user_id"], status,
+                                              notice is not None))
 
 
 async def check(at: float | None = None) -> None:
@@ -327,18 +365,18 @@ async def check(at: float | None = None) -> None:
     up on; the plans that ended moved back to the default, and the ones
     ending within REMIND reminded of it once; then a few of the invoices
     closed unpaid lately read again (_late) - last, so that however many
-    there are, nothing else waits for them."""
+    there are, nothing else waits for them. What the admins are owed from
+    an earlier pass is said first, once the wait after it has passed."""
     at = time.time() if at is None else at
+    await _owed.tell()
     # One payment or user that fails is logged and left for the next pass;
     # it never stops the rest of this one.
-    unread: list[str] = []
+    reads: list[str | None] = []
     for row in store.open_payments():
         try:
-            if (error := await _check_payment(row, at)) is not None:
-                unread.append(error)
+            await _check_payment(row, at, reads)
         except Exception:
             log.exception("invoice #%s not checked", row["id"])
-    await _watch_reads(at, unread)
     queued = 0
     for user in store.plans_ended(int(at)):
         try:
@@ -385,14 +423,16 @@ async def check(at: float | None = None) -> None:
     if queued:
         poke()
     if live():
-        await _late(at)
+        await _late(at, reads)
+    await _watch_reads(at, reads)
 
 
-async def _late(at: float) -> None:
+async def _late(at: float, reads: list[str | None]) -> None:
     """The invoices closed unpaid within GIVE_UP read again: those not read
     for LATE_POLL, the longest unread first, LATE_MOST a pass. However many
     one account left to run out, each still comes round, and no open
-    invoice waits for them: they are read after it, a few at a time."""
+    invoice waits for them: they are read after it, a few at a time. Each
+    read is put in `reads` as the open ones' are: None, or why it failed."""
     rows = [row for row in store.late_payments(int(at - GIVE_UP))
             if not str(row["invoice"]).startswith(STUB)]
     for gone in set(_late_seen) - {row["id"] for row in rows}:
@@ -405,22 +445,30 @@ async def _late(at: float) -> None:
         # the back, and holds no other up.
         _late_seen[row["id"]] = at
         try:
-            await _check_late(row)
+            status = await _status(row)
         except Exception as exc:
             log.warning("invoice #%s not read again: %s", row["id"], exc)
+            reads.append(str(exc))
+            continue
+        reads.append(None)
+        try:
+            await _check_late(row, status)
+        except Exception:
+            log.exception("invoice #%s read again, and not settled", row["id"])
 
 
-async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
+async def _check_payment(row: sqlite3.Row, at: float, reads: list[str | None]) -> None:
     """One open payment read back from the provider and settled, closed or
-    given up on. Why the status of an invoice the provider made could not be
-    read, if it could not: one whose id never got written down may be
-    unknown to it, and says nothing of the key or the endpoint."""
+    given up on; the read put in `reads`: None, or why the status of an
+    invoice the provider made could not be read. One whose id never got
+    written down may be unknown to it, and its failure says nothing of the
+    key or the endpoint: it is left out."""
     if str(row["invoice"] or "").startswith(STUB) or not live():
         # A test invoice nobody pressed, or a payment of a provider since
         # switched off: nothing to ask.
         if at - row["at"] > GIVE_UP:
             store.payment_close(row["id"], "expired", "never paid")
-        return None
+        return
     try:
         status = await _status(row)
     except Exception as exc:
@@ -434,7 +482,10 @@ async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
                 # Never made, as far as the provider can say: an order id it
                 # does not know, two days on.
                 store.payment_close(row["id"], "expired", "never made")
-        return str(exc) if row["invoice"] else None
+        if row["invoice"]:
+            reads.append(str(exc))
+        return
+    reads.append(None)
     if status in PAID:
         if await settle(row, status) is None:
             # Paid, and the store would not settle it: its payer is gone, or
@@ -442,20 +493,27 @@ async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
             # be refused again, every pass for ever.
             await _trouble(row, status)
     elif status in UNPAID:
-        _ran_out(row, status)
+        await _ran_out(row, status)
     elif status in TROUBLE or at - row["at"] > GIVE_UP:
         await _trouble(row, status)
-    return None
 
 
-async def _watch_reads(at: float, unread: list[str]) -> None:
-    """The admins told once when some open invoice's status has failed to
-    be read in every pass for UNREAD seconds — a revoked key, a broken
-    endpoint: nothing settles meanwhile — with how many failed this pass
-    and why. A pass with no failed read ends it, and the next one is told
-    again."""
+async def _watch_reads(at: float, reads: list[str | None]) -> None:
+    """The admins told once when the provider's statuses have failed to be
+    read for UNREAD seconds — a revoked key, a broken endpoint: nothing
+    settles meanwhile — with how many failed in the last pass and why: some
+    read failed in every pass that read any, an open invoice's or one read
+    again after it ran out (_late). A pass that read and failed none ends
+    it, and the next one is told again; a pass with nothing to read leaves
+    it as it was: with no invoice open, as at night, only the late reads
+    ask, one every LATE_POLL, and the provider down until a payment
+    confirmed late is past GIVE_UP would be told to nobody. Told means
+    handed to the keeper (_owed), which says it again until an admin got
+    it."""
+    unread = [error for error in reads if error is not None]
     if not unread:
-        _unread.update(since=None, told=False)
+        if reads:
+            _unread.update(since=None, told=False)
         return
     if _unread["since"] is None:
         _unread["since"] = at
@@ -463,17 +521,15 @@ async def _watch_reads(at: float, unread: list[str]) -> None:
         _unread["told"] = True
         log.warning("billing: %s invoice(s) unread for %ss: %s", len(unread),
                     int(at - _unread["since"]), unread[-1])
-        await alert(texts.payments_unread(len(unread), int(at - _unread["since"]) // 60,
-                                          unread[-1]))
+        await _owed.tell(texts.payments_unread(len(unread), int(at - _unread["since"]) // 60,
+                                               unread[-1]))
 
 
-async def _check_late(row: sqlite3.Row) -> None:
-    """An invoice closed unpaid when it ran out, read again: paid since, it
-    is settled as any other, and the admins told it came late; money that
-    moved on it and bought nothing is theirs, as an open invoice's is."""
-    if str(row["invoice"] or "").startswith(STUB):
-        return
-    status = await _status(row)
+async def _check_late(row: sqlite3.Row, status: str) -> None:
+    """An invoice closed unpaid when it ran out, read again (_late) and
+    found `status`: paid since, it is settled as any other, and the admins
+    told it came late; money that moved on it and bought nothing is theirs,
+    as an open invoice's is."""
     if status in PAID:
         if await settle(row, status, late=True) is None:
             await _trouble(row, status, late=True)

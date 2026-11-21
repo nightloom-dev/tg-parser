@@ -162,8 +162,17 @@ no webhook: every 30 seconds `billing.check` reads every open invoice back.
 Paid (`paid`, `paid_over`) — `store.pay`, in one transaction, marks it paid,
 extends the plan, releases the held cards and queues the message that says
 so; only an open invoice is paid, so a status read twice extends nothing
-twice. The admins are told of every payment. Not paid (`fail`, `cancel`,
-`system_fail`) — closed `expired`, the admins not told. One that ran out with
+twice. The admins are told of every payment, and whether its payer could be
+told: not one who blocked the bot. Not paid (`fail`, `cancel`,
+`system_fail`) — closed `expired`. A payment's error (`fail`, `system_fail`)
+may follow money the payer sent, as nothing paid does not: its payer is told
+in the transaction that closes it and in their language
+(`texts.payment_failed_notice`, with a button to support) — its number, that
+the payment did not go through, to write to `/support` with the number if
+money left them, and that a new invoice is in `/tariff` — moved on or not,
+but not one banned or who blocked the bot; and the admins are told its
+number, whether the payer was, and that it settles by itself if Heleket
+marks it paid later (below). One that ran out with
 nothing paid (`cancel`) is told to its payer once, in the transaction that
 closes it and in their language (`texts.invoice_expired_notice`): its number,
 that a new invoice is in `/tariff`, and that a payment the network is still
@@ -184,8 +193,8 @@ by hand. Paid then, it is settled as any other — the plan, the payer told —
 and the admins are told it came after the invoice expired; money that moved
 on it and bought nothing goes to them as below. Money that moved with no plan
 of it (`wrong_amount`, `refund_paid`, `refund_fail`, `locked`), a paid
-invoice `store.pay` refuses (its payer is gone, or the group it renews is
-someone else's since — read again, it would be refused again), or an
+invoice `store.pay` refuses (its payer is gone or banned, or the group it
+renews is someone else's since — read again, it would be refused again), or an
 invoice still open after two days — closed `failed`, and the admins told its
 number: sorting it out is theirs, with `/plan`. When money moved, whoever
 paid is told too, in the same transaction and in their language: that the
@@ -193,19 +202,38 @@ payment came and the plan did not — less than the sum, most likely an
 exchange's fee taken out of it, or held or returned by the provider — that
 the team knows, and to write to `/support` with the invoice's number
 (`texts.payment_trouble_notice`, with a button to support); the admins'
-alert says they were told. An invoice merely never settled is the admins'
+alert says they were told. Not one who blocked the bot, who would never get
+it, nor one banned (below). An invoice merely never settled is the admins'
 alone: it may never have been paid. A status that cannot be read
-is tried again on the next pass; when some open invoice's read has failed in
-every pass for ten minutes (`UNREAD`) — a revoked key or a broken endpoint,
-with which nothing settles — the admins are told once, with how many failed
-and why, and told again only after a pass that read them all. An invoice
+is tried again on the next pass; when some read has failed in every pass
+that read any for ten minutes (`UNREAD`) — a revoked key or a broken
+endpoint, with which nothing settles — the admins are told once, with how
+many failed and why, and told again only after a pass that read them all.
+The late reads of the invoices closed `expired` count as the open ones' do,
+and a pass with nothing to read neither starts that nor ends it: with no
+invoice open, as at night, only the late reads ask, one every ten minutes,
+and Heleket down until a payment confirmed late was past its two days would
+otherwise have been missed with nobody told. An invoice
 still unread two days after it was made is closed `failed` and told by its
 number, as one never settled is: whether it was paid is for the admins to
 see in Heleket's cabinet. A payment whose invoice id never got
 written down — a restart between asking and writing — is read by its order
 id, and closed only when the provider still does not know it two days on.
+Its payer's tap was never answered with its page, so that it ran out or
+failed is not told to them: they never saw it, and nobody could have paid
+on it. Paid all the same, it is settled and told as any other.
 One payment or user that fails is logged and left for the next pass; the
 rest of the pass goes on.
+
+Each of the admins' alerts here — a payment, a payment's error, money that
+bought nothing, an invoice the provider would not make, reads that keep
+failing — is said once:
+the pass that settles or closes an invoice never reads it again. So one that
+reached no admin (Telegram down, no admin who has opened the bot yet) is
+kept and said again by a later pass, before anything newer, until one got
+it (`billing._owed`, a `notify.Owed`, at its pace: a minute, then less and
+less often). It is kept in memory: a restart forgets it, and the bot logged
+it whole.
 
 **A payer who had stopped the bot** (`/stop`, which holds every message)
 still hears of the payment, in the transaction that queues it
@@ -215,6 +243,19 @@ stays theirs to lift, and «Оплата получена» says so with «▶�
 above its button. Paid for a group's plan, or money that bought nothing
 (above), the stop becomes a pause instead: the notice — and a new group's
 link — reaches them, and their own cards stay off as they asked.
+
+**A banned payer.** `/ban` closes the person's open invoices `expired`
+(`banned`, `store.payments_expire`), but the provider's page of one still
+takes money for the rest of its hour, so it is read again for two days like
+any expired one. A payment of someone banned that comes all the same — on
+such an invoice, late, or on one opened before bans closed invoices — is
+refused by `store.pay` and closed `failed`: the plan would be on an account
+that cannot use the bot, and nothing said to them would reach them, since a
+ban drops every message. The payer is told nothing; the admins are told
+plainly (`texts.payment_banned`): return it in Heleket's cabinet, or lift
+the ban with `/unban` and give the plan with `/plan`. A banned person erased
+since with `/forget` keeps a bare row with the ban, and is refused the same
+way.
 
 **What a payment buys** (`users.extend`): the term is added to what is left
 of the plan running — the same plan's days as they are, another's at the
@@ -306,8 +347,10 @@ erases a person on their request, keeps their payments for the accounts —
 plan, term, sum, invoice number, status and dates, under their id — and takes
 out the link to the provider's page, which can show the payer's wallet. An
 open invoice of theirs is closed `expired`: one paid after all is read again
-for two days like any expired one, finds no payer to extend, and reaches the
-admins by its number as money that bought nothing. A Team group whose feed
+for two days like any expired one, finds no payer to extend — or, for a
+banned person, whose bare row stays, a payer refused as banned
+([above](#a-banned-payer)) — and reaches the admins by its number as money
+that bought nothing. A Team group whose feed
 runs stops the erasure until its plan is ended with `/plan <chat id> free`;
 one that no longer runs, or was never added, goes with its owner.
 
