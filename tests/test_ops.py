@@ -351,16 +351,19 @@ def test_the_heartbeat_runs_only_when_asked_and_never_ends_the_bot():
 COPY = re.compile(r"tgparser-\d{8}T\d{6}Z\.db")
 
 
-def _backup(now: datetime | None = None, **settings: str | None) -> tuple[int, str]:
+def _backup(now: datetime | None = None, checkout: pathlib.Path | None = None,
+            **settings: str | None) -> tuple[int, str]:
     """scripts/backup.py run as the timer runs it, under these settings, the
-    rest of BACKUP_* and SERVICE unset, at `now` if given: its exit code, and
-    what it said. The umask it sets for its copies is put back, for the
-    checks after this one."""
+    rest of BACKUP_* and SERVICE unset, at `now` and out of `checkout` if
+    given: its exit code, and what it said. The umask it sets for its copies
+    is put back, for the checks after this one."""
     spec = importlib.util.spec_from_file_location("backup_script", ROOT / "scripts" / "backup.py")
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     if now is not None:
         script.datetime = types.SimpleNamespace(now=lambda tz: now)
+    if checkout is not None:
+        script.ROOT = checkout
     # SERVICE too: a deploy run as SERVICE=<other> runs this check with it set.
     unset = dict.fromkeys(("DB_PATH", "BACKUP_DIR", "BACKUP_KEEP", "BACKUP_COMMAND", "SERVICE"))
     said = io.StringIO()
@@ -530,6 +533,45 @@ def test_two_bots_on_one_box_keep_their_own_copies():
     template = (ROOT / "deploy" / "tgparser-backup.service.in").read_text()
     assert re.search(r"^Environment=SERVICE=@SERVICE@$", template, re.M), \
         "the backup unit says whose copies it makes"
+
+
+def test_a_backup_made_as_root_is_the_deploying_user_s():
+    """While the units have no User=, the bot and its backup run as root,
+    with HOME the deploying user's: the folder was made in that user's home
+    as root's alone, and the restore, done as that user, could not list,
+    fetch or put back a copy without sudo (I2-004). Made as root, the folders
+    it makes and each copy are the checkout's owner's, the deploying user's;
+    a folder that was there already keeps its owner. Run as anyone else,
+    they are that user's, as they always were."""
+    with tempfile.TemporaryDirectory() as tmp:
+        checkout, home = pathlib.Path(tmp, "checkout"), pathlib.Path(tmp, "home")
+        checkout.mkdir()
+        home.mkdir()
+        db = os.path.join(tmp, "tgparser.db")
+        _database(db)
+        if os.geteuid() == 0:
+            # A deploying user who is not root: the checkout and the home
+            # are theirs.
+            for path in (checkout, home):
+                os.chown(path, 4_100_001, 4_100_001)
+        deployer = checkout.stat().st_uid
+
+        code, said = _backup(checkout=checkout, DB_PATH=db, HOME=str(home))
+        assert code == 0, said
+        folder = home / "tgparser-backups"
+        [made] = folder.iterdir()
+        for path, mode in ((folder, 0o700), (made, 0o600)):
+            assert (path.stat().st_uid, path.stat().st_mode & 0o777) == (deployer, mode), path
+
+        # Every folder it makes on the way, and none it did not make.
+        there = pathlib.Path(tmp, "there")
+        there.mkdir()
+        before = there.stat().st_uid
+        code, said = _backup(checkout=checkout, DB_PATH=db, BACKUP_DIR=str(there / "a" / "b"))
+        assert code == 0, said
+        assert there.stat().st_uid == before
+        for path in (there / "a", there / "a" / "b", *(there / "a" / "b").iterdir()):
+            assert path.stat().st_uid == deployer, path
 
 
 def test_the_deploy_renders_every_unit_it_installs():

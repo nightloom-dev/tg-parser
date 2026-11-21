@@ -27,7 +27,8 @@ It reads:
 A copy is one file, `<SERVICE>-<UTC date and time>.db` —
 tgparser-20261121T011700Z.db — made with SQLite's backup API from a read-only
 connection: what is committed, the -wal included, and nothing of a write in
-progress, without stopping the bot or ever writing to its database. It is
+progress, without stopping the bot or ever writing to its database. Made as
+root, it is the checkout's owner's, as are the folders made for it. It is
 checked with `PRAGMA integrity_check` before it takes its name, and only then
 are this bot's copies beyond BACKUP_KEEP removed. It exits non-zero, saying
 why, when the copy cannot be made, does not check out, or BACKUP_COMMAND
@@ -72,7 +73,10 @@ def copy(db: pathlib.Path, into: pathlib.Path, now: datetime, service: str) -> p
     # a writable one would make an empty database where the bot's should be.
     if not db.is_file():
         raise Failed(f"no database at {db}: DB_PATH is wrong, or the bot never started there")
+    missing = [path for path in (into, *into.parents) if not path.exists()]
     into.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for path in missing:
+        _hand_over(path)
     final = into / f"{service}-{now.strftime(STAMP)}.db"
     if final.exists():
         raise Failed(f"{final} is there already: one copy a second")
@@ -85,6 +89,7 @@ def copy(db: pathlib.Path, into: pathlib.Path, now: datetime, service: str) -> p
             target = sqlite3.connect(partial)
             try:
                 os.chmod(partial, 0o600)
+                _hand_over(partial)
                 # One step: a consistent snapshot of what is committed, while
                 # the bot goes on writing beside it (WAL lets it).
                 source.backup(target)
@@ -112,6 +117,21 @@ def copy(db: pathlib.Path, into: pathlib.Path, now: datetime, service: str) -> p
     finally:
         partial.unlink(missing_ok=True)
     return final
+
+
+def _hand_over(path: pathlib.Path) -> None:
+    """`path` given to the owner of the checkout, when this runs as root.
+
+    The bot runs as root while its unit has no User=, and so does its
+    backup, with HOME the deploying user's: the folder in that user's home,
+    and the copies in it, would be root's alone, and the restore, done as
+    that user, could not list, fetch or put back a copy without sudo. The
+    deploying user owns the checkout and deploys what runs as root: a copy
+    is no more than they can read already. Run as anyone else, what it
+    makes is that user's, as it should be."""
+    if os.geteuid() == 0:
+        owner = ROOT.stat()
+        os.chown(path, owner.st_uid, owner.st_gid)
 
 
 def _sync(path: pathlib.Path) -> None:

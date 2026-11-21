@@ -8,7 +8,9 @@ Description=tg-parser database backup
 [Service]
 Type=oneshot
 # As the bot is run: the same checkout, the same .env (DB_PATH and BACKUP_*),
-# and the same user, the one that can open the database's -wal and -shm.
+# and the same user, the one that can open the database's -wal and -shm. The
+# day the bot's unit gets a User=, this one gets the same; until then both run
+# as root, and the script gives its copies to the checkout's owner.
 WorkingDirectory=@WORKDIR@
 EnvironmentFile=@WORKDIR@/.env
 ExecStart=@UV@ run --frozen --no-sync python scripts/backup.py

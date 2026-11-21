@@ -272,7 +272,9 @@ a write in progress, while the bot runs and writes, and never a write to the
 bot's database. The copy is written beside its final name, checked with
 `PRAGMA integrity_check`, and only if that says `ok` named after the bot and
 the UTC date and time, `<SERVICE>-<…>Z.db` (`tgparser-20261121T011700Z.db`),
-synced to the disk, one file without a `-wal`, readable by its owner alone.
+synced to the disk, one file without a `-wal`, readable by its owner alone:
+the deploying user's, the owner of the checkout, as are the folders made for
+it, even while the bot and its backup run as root.
 Then this bot's copies beyond the newest `BACKUP_KEEP` (14) are removed;
 nothing else in the folder is touched, and a run that failed removes nothing.
 It fails, saying why, when the database is not where `DB_PATH` says or is
@@ -280,7 +282,8 @@ empty, when the copy does not check out, the disk is full, or
 `BACKUP_COMMAND` fails: the unit is then `failed`, in `systemctl --failed`
 and the journal. The unit runs as the bot does — the same checkout, `.env`
 and user, which can open the database's `-wal` — under a lower CPU and disk
-priority.
+priority: as root while the units have no `User=`, and the day the bot's
+unit gets one, the backup's gets the same.
 
 **Where.** `BACKUP_DIR`, by default `~/<SERVICE>-backups` of the deploying
 user (the units' `HOME`): `~/tgparser-backups`. A folder in the checkout is
@@ -315,17 +318,26 @@ command with a ping of a second monitor check whose period is a day (see
 [Watched from outside](#watched-from-outside)):
 `… && curl -fsS -m 10 --retry 3 https://hc-ping.com/<its uuid>`.
 
-**Restore.** Stop the bot, put the copy in the database's place, start it:
+**Restore.** As the deploying user, root or not: stop the bot, put the copy
+in the database's place, start it.
 
 ```bash
 sudo systemctl stop tgparser                 # every write stops with it
 cd /path/to/tg-parser                        # or the folder of DB_PATH, if it is absolute
 ls ~/tgparser-backups                        # the newest copy is last
 mkdir ~/tgparser-replaced
-sudo mv tgparser.db* ~/tgparser-replaced/    # the database, and its -wal, -shm and .lock
-sudo cp ~/tgparser-backups/tgparser-20261121T011700Z.db tgparser.db
+mv tgparser.db* ~/tgparser-replaced/         # the database, and its -wal, -shm and .lock
+cp ~/tgparser-backups/tgparser-20261121T011700Z.db tgparser.db
 sudo systemctl start tgparser
 ```
+
+Only `systemctl` takes `sudo`: the copies and the checkout are the deploying
+user's, and the copy put back is theirs, which a bot run as root reads and a
+bot run as that user (`User=` in the units) owns. Not `sudo cp`: as root it
+puts back a copy readable by root alone, and a bot that runs as another user
+cannot open it. A `DB_PATH` in a folder that is not the deploying user's
+takes `sudo` for the `mv`, and the copy goes in as the bot's user's:
+`sudo install -m 600 -o <the bot's user> <the copy> <DB_PATH>`.
 
 For a bot deployed with `SERVICE=<other>`, read `<other>` for `tgparser` in
 the unit, the folder and the copy's name. The `-wal` and `-shm` go with the
