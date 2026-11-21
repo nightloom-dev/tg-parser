@@ -279,10 +279,10 @@ def test_an_alert_telegram_refuses_as_written_holds_nothing_up():
         assert got == ["⚠️ Доска A &amp; B: вакансия (https://example.org/job/1?a=1&amp;b=2)",
                        "✅ следующее"], got
 
-        with patched(bot, "_owed", []), patched(bot, "_owed_retry", None):
+        with patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))):
             got.clear()
-            asyncio.run(bot._tell(signers))
-            asyncio.run(bot._tell("🚨 и это"))
+            asyncio.run(bot._owed.tell(signers))
+            asyncio.run(bot._owed.tell("🚨 и это"))
             assert not bot._owed and len(got) == 3 and got[-1] == "🚨 и это", \
                 "nor behind one of the outbox's"
 
@@ -320,9 +320,8 @@ def test_alerts_nobody_can_get_are_tried_less_often_and_logged_whole_once():
         return up[0]
 
     t = [1000.0]
-    with patched(notify, "alert", alert), \
-            patched(notify, "time", _types.SimpleNamespace(monotonic=lambda: t[0])):
-        owed = notify.Owed()
+    with patched(notify, "alert", alert):
+        owed = notify.Owed(clock=lambda: t[0])
         assert not asyncio.run(owed.tell("🚨 a")) and tried == ["🚨 a"]
         t[0] += notify.AGAIN[0] - 1
         assert not asyncio.run(owed.tell()) and len(tried) == 1, "not before its wait"
@@ -349,15 +348,15 @@ def test_alerts_nobody_can_get_are_tried_less_often_and_logged_whole_once():
     async def outbox_alerts() -> None:
         up[0] = False
         tried.clear()
-        await bot._tell("🚨 из очереди")
+        await bot._owed.tell("🚨 из очереди")
         await asyncio.sleep(0.15)
         assert len(tried) == 2, f"the outbox's: tried after the first wait, then the next: {tried}"
         up[0] = True
         await asyncio.sleep(0.7)
         assert len(tried) == 3 and not bot._owed, tried
 
-    with patched(bot, "alert", alert), patched(bot, "_owed", []), \
-            patched(bot, "_owed_retry", None), patched(bot, "ALERT_AGAIN", (0.01, 0.5)):
+    with patched(bot, "alert", alert), patched(notify, "AGAIN", (0.01, 0.5)), \
+            patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))):
         asyncio.run(outbox_alerts())
 
     async def nowhere(*a, **kw):
@@ -386,6 +385,62 @@ def test_alerts_nobody_can_get_are_tried_less_often_and_logged_whole_once():
     finally:
         bot.bot = saved
         bot.log.removeHandler(keep)
+
+
+def test_the_bot_s_kept_alerts_start_their_waits_over_once_one_got_through():
+    """The outbox's alerts were kept by a copy of notify.Owed of their own,
+    which kept its long wait after everything owed got through: a loss that
+    then reached nobody waited out the old wait, up to an hour, where a
+    source's would be tried again after a minute (R17-002)."""
+    tried, up = [], [False]
+
+    async def alert(text):
+        tried.append(text)
+        return up[0]
+
+    async def go() -> None:
+        await bot._owed.tell("🚨 1")
+        await asyncio.sleep(0.4)
+        up[0] = True
+        await bot._owed.tell("🚨 2")
+        assert tried[-2:] == ["🚨 1", "🚨 2"], tried
+        up[0] = False
+        await bot._owed.tell("🚨 3")
+        await asyncio.sleep(0.3)
+        assert tried.count("🚨 3") >= 2, f"tried again after the first wait, not the last: {tried}"
+
+    with patched(bot, "alert", alert), patched(notify, "AGAIN", (0.05, 0.1, 3.0)), \
+            patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))):
+        asyncio.run(go())
+
+
+def test_an_alert_whose_send_is_cut_off_stays_owed():
+    """Both keepers took an alert off before sending it and put it back only
+    when the send returned or raised an Exception: one cut off mid-send — the
+    source switched off with /off, the process stopping — was gone, told to
+    nobody (R17-002)."""
+
+    async def slow(text):
+        await asyncio.sleep(10)
+        return True
+
+    async def cut(tell) -> None:
+        sending = asyncio.create_task(tell("🚨 в пути"))
+        await asyncio.sleep(0.01)
+        sending.cancel()
+        try:
+            await sending
+        except asyncio.CancelledError:
+            pass
+
+    owed = notify.Owed()
+    with patched(notify, "alert", slow):
+        asyncio.run(cut(owed.tell))
+    assert owed._texts == ["🚨 в пути"], f"a source's: {owed._texts}"
+    with patched(bot, "alert", slow), \
+            patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))):
+        asyncio.run(cut(bot._owed.tell))
+        assert bot._owed._texts == ["🚨 в пути"], f"the outbox's: {bot._owed._texts}"
 
 
 def test_help_names_every_command_and_works_in_a_group():

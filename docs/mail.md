@@ -153,11 +153,15 @@ cycles with an `ERROR` naming the uid. A mailbox that stops answering reaches
 the admins exactly like a dead LLM provider does: after `MAIL_ALERT_AFTER`
 failed cycles, repeated every `MAIL_ALERT_EVERY` seconds — and the alert says
 whether it was the mailbox or something after it, so a full disk does not send
-anyone looking at their app password. The interval counts from the last alert
-an admin got: one that reached nobody is tried again with the next failed
-cycle, and «✅ Почтовый ящик снова читается» after one that got there is
-tried with every clean cycle until it gets there too. A mailbox nobody was
-told was down is not said to be back.
+anyone looking at their app password. The alert is handed to the mailbox's
+keeper (`notify.Owed`, as the unsigned topics' are), which tries one that
+reached nobody again with the cycles, at its pace, until an admin got it,
+the same text each time: the count of failures in it is the count when it
+was made, so the bot logs it whole once and each try after in one line.
+A new one after `MAIL_ALERT_EVERY` takes the place of one nobody got yet.
+«✅ Почтовый ящик снова читается» after one that got there is kept the same
+way; one still owed when the mailbox answers again is taken back, and a
+mailbox nobody was told was down is not said to be back.
 
 A letter is anyone's to write and a post its author's, so reading one costs
 time in proportion to it and no more, and never the bot's. Every pattern that
@@ -326,7 +330,8 @@ LinkedIn reading was switched on (the first start with it, or `MAIL_LINKEDIN`
 back from 0) if none has been since, so a forward broken
 from day one counts and weeks of it being off do not. `/status` says how long
 ago the last one came, with a ⚠️ past 36 hours, and the admins get one message
-per silence — tried again after every cycle until an admin got it.
+per silence — kept and tried again with the cycles until an admin got it
+(`notify.Owed`, the mailbox's other alerts' keeper).
 
 To see what the gates make of real letters without sending anything — the
 number of roles that get past each stage, say after a prompt change:

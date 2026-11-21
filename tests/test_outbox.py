@@ -270,8 +270,8 @@ def test_a_loss_told_to_nobody_is_told_once_an_admin_can_be_told():
     """A card given up on is told to the admins once, restart or not, and so
     is the database refusing writes: an alert of either that reaches no
     admin, Telegram down or every admin's chat refusing it, would tell the
-    loss to nobody. Kept, oldest first, and tried again every ALERT_AGAIN
-    until one got it; and once it got there, never again."""
+    loss to nobody. Kept, oldest first, and tried again at notify.AGAIN's
+    pace until one got it; and once it got there, never again."""
     reader = 720_030
     lost, _ = _order("не разобрать никому")
     other, _ = _order("не разобрать потом")
@@ -301,8 +301,8 @@ def test_a_loss_told_to_nobody_is_told_once_an_admin_can_be_told():
         await asyncio.sleep(0.1)
         assert len(tried) == 4, f"and once each, once they got there: {tried}"
 
-    with card_readers(reader), patched(bot, "alert", alert), \
-            patched(bot, "ALERT_AGAIN", (0.01,)):
+    with card_readers(reader), patched(bot, "alert", alert), patched(notify, "AGAIN", (0.01,)), \
+            patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))):
         try:
             store.outbox_add([reader], batch=f"order:{lost}", order_id=lost)
             flush(telegram, lost=bot._lost)
@@ -318,8 +318,8 @@ def test_a_loss_told_to_nobody_is_told_once_an_admin_can_be_told():
 
 def test_cards_with_nowhere_to_go_are_told_until_an_admin_got_it():
     """Once a day, the admins hear that cards reach nobody because nobody is
-    set up. One that reached no admin is kept and tried again on its own every
-    ALERT_AGAIN, not by every next card that goes nowhere: with Telegram down
+    set up. One that reached no admin is kept and tried again on its own at
+    notify.AGAIN's pace, not by every next card that goes nowhere: with Telegram down
     each card waited out the network for every admin, and with an admin who
     never opened the bot each cost a refused request (I1-003)."""
     order_id, payload = _order("никому не дойдёт")
@@ -344,8 +344,8 @@ def test_cards_with_nowhere_to_go_are_told_until_an_admin_got_it():
             f"tried again on its own until it got there, and once a day then: {tried}"
 
     with patched(bot, "alert", alert), patched(bot, "_unsent_told", None), \
-            patched(bot, "_owed", []), patched(bot, "_owed_retry", None), \
-            patched(bot, "ALERT_AGAIN", (0.01,)), \
+            patched(bot, "_owed", notify.Owed(alone=True, send=lambda text: bot.alert(text))), \
+            patched(notify, "AGAIN", (0.01,)), \
             patched(cfg, "dry_run", False), patched(store, "active_users", list), \
             patched(store, "active_groups", list):
         asyncio.run(go())

@@ -1249,9 +1249,36 @@ def test_mail_cycle_after_a_stop_waits_for_the_one_still_in_its_thread():
     assert most[0] == 1, "two threads were on the connection at once"
 
 
+def test_mail_a_dead_mailbox_nobody_can_hear_of_is_one_alert_kept():
+    """With the mailbox down and no admin reachable, the alert was tried at
+    every cycle, with the count of failures in its text: never the same text
+    twice, so the bot's log-once never knew it, and every minute logged it
+    whole at ERROR (R17-002). Now it is one text, kept until an admin got it
+    and tried again at notify.AGAIN's pace."""
+    tried = []
+
+    async def alert(text):
+        tried.append(text)
+        return False
+
+    async def cycles() -> None:
+        for _ in range(mail.ALERT_AFTER + 5):
+            await mail._owed.tell()  # what a cycle starts with
+            await mail._health(OSError("connection reset"))
+
+    with patched(notify, "alert", alert), patched(mail, "_fails", 0), \
+            patched(mail, "_alerted_at", None), patched(mail, "_down", None), \
+            patched(mail, "_owed", notify.Owed()):
+        asyncio.run(cycles())
+        assert len(tried) == 1, f"tried at once, and again at its pace, not every cycle: {tried}"
+        mail._owed._next = 0.0  # its wait is over
+        asyncio.run(cycles())
+    assert len(set(tried)) == 1 and len(tried) == 2, f"one text, kept: {tried}"
+
+
 def test_mail_a_dead_mailbox_is_told_once_an_admin_can_be_told():
     """The alert that the mailbox stopped answering, and the one that it is
-    back, are each kept until an admin got it: tried again with the next cycle
+    back, are each kept until an admin got it: tried again with a later cycle
     rather than marked sent whatever came of it, which told nobody for
     MAIL_ALERT_EVERY or, the second, for good. Once one got there, not again
     before MAIL_ALERT_EVERY; and a mailbox nobody heard was down is not said
@@ -1264,16 +1291,23 @@ def test_mail_a_dead_mailbox_is_told_once_an_admin_can_be_told():
 
     down = OSError("connection reset")
 
-    def cycle(exc):
-        asyncio.run(mail._health(exc))
+    async def a_cycle(exc) -> None:
+        await mail._owed.tell()  # what a cycle starts with
+        await mail._health(exc)
 
+    def cycle(exc):
+        asyncio.run(a_cycle(exc))
+
+    # No wait before the next try: notify.AGAIN's pace is test_bot's to check.
     with patched(notify, "alert", alert), patched(mail, "_fails", 0), \
-            patched(mail, "_alerted_at", None):
+            patched(mail, "_alerted_at", None), patched(mail, "_down", None), \
+            patched(mail, "_owed", notify.Owed()), patched(notify, "AGAIN", (0,)):
         for _ in range(mail.ALERT_AFTER):
             cycle(down)
         assert len(alerts) == 1 and "Почта не читается" in alerts[0], alerts
         cycle(down)
-        assert len(alerts) == 2, "it reached nobody: tried again with the next cycle"
+        assert len(alerts) == 2 and alerts[1] == alerts[0], \
+            "it reached nobody: tried again with the next cycle, as it was"
         up[0] = True
         cycle(down)
         assert len(alerts) == 3
@@ -1295,5 +1329,8 @@ def test_mail_a_dead_mailbox_is_told_once_an_admin_can_be_told():
         for _ in range(mail.ALERT_AFTER):
             cycle(down)
         cycle(None)
-        assert len(alerts) == 7 and "снова" not in alerts[-1], \
+        assert len(alerts) == 8 and alerts[-1] == alerts[-2] and "снова" not in alerts[-1], \
             "down and back before anyone heard of it: nothing to say"
+        up[0] = True
+        cycle(None)
+        assert len(alerts) == 8 and not mail._owed, "and the alert it was down is taken back"
