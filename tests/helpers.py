@@ -535,6 +535,10 @@ class Phone:
                     phone.sent.append(method.text)
                     phone.screens[phone._ids] = (method.text, method.reply_markup)
                     phone.last = phone._ids
+                    return Message(message_id=phone._ids, date=0, text=method.text,
+                                   chat=Chat(id=method.chat_id, type="private"))
+                elif kind == "DeleteMessage":
+                    phone.screens.pop(method.message_id, None)
                 elif kind == "EditMessageText":
                     if phone.fail_edit:
                         raise TelegramBadRequest(method=method, message=phone.fail_edit)

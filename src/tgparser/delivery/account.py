@@ -50,6 +50,8 @@ g<id>`). What happens in the group itself is delivery/groups.py's.
 Every word on these screens is in texts.py.
 """
 
+import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -1205,6 +1207,10 @@ async def cmd_support(m: Message) -> None:
     text, markup = support(store.user(m.from_user.id), _private(m))
     await m.answer(text, reply_markup=markup)
 
+# Seconds the line that Pro is everyone's stays under a typed /tariff.
+TOAST_SECONDS = 5.0
+
+
 @router.message(Command("tariff"))
 async def cmd_tariff(m: Message) -> None:
     """The plans: the user's, what each gives and costs, and the buttons
@@ -1217,6 +1223,13 @@ async def cmd_tariff(m: Message) -> None:
         await _not_set_up(m)
         return
     await _send_screen(m, user, EDIT, "plan")
+    if user.promoted:
+        # A typed command has no tap to answer with a toast: a message that
+        # goes by itself after TOAST_SECONDS stands in for one.
+        note = await m.answer(texts.PROMO)
+        await asyncio.sleep(TOAST_SECONDS)
+        with contextlib.suppress(TelegramAPIError):
+            await m.bot.delete_message(m.chat.id, note.message_id)
 
 
 @router.message(Command("pause"))
