@@ -644,12 +644,21 @@ def card_readers(*user_ids: int):
 
 # --- the outbox --------------------------------------------------------------
 
+def _clock_start() -> float:
+    """Where a fake clock starts: past the real time by more than any plan's
+    delay, so a row queued now is due on it at once, whatever today's date.
+    Started at a fixed moment instead, every row queued after that moment lay
+    in the clock's future, and the sender crept up on it IDLE fake seconds at
+    a time: the gate slowed by the day once the calendar passed it (R15-008)."""
+    return float(int(time.time()) + max(a.delay for a in users.PLANS.values()) + 86_400)
+
+
 class FakeClock(outbox.Clock):
     """Time that passes only when the sender waits: a minute of Telegram's
     limits in no time at all, and every moment a send was made at known."""
 
-    def __init__(self, at: float = 1_800_000_000.0) -> None:
-        self.t = at
+    def __init__(self, at: float | None = None) -> None:
+        self.t = _clock_start() if at is None else at
 
     def now(self) -> float:
         return self.t
@@ -673,8 +682,8 @@ class LatencyClock(outbox.Clock):
     request that takes a while overlaps the ones sent after it, the way a
     request to Telegram does. `drive` moves it on until a task ends."""
 
-    def __init__(self, at: float = 1_800_000_000.0) -> None:
-        self.t = at
+    def __init__(self, at: float | None = None) -> None:
+        self.t = _clock_start() if at is None else at
         self.timers: list = []
         self.order = itertools.count()
 
