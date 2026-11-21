@@ -342,11 +342,15 @@ in the database's place, start it.
 sudo systemctl stop tgparser                 # every write stops with it
 cd /path/to/tg-parser                        # or the folder of DB_PATH, if it is absolute
 ls ~/tgparser-backups                        # the newest copy is last
-mkdir ~/tgparser-replaced
-mv tgparser.db* ~/tgparser-replaced/         # the database, and its -wal, -shm and .lock
+aside=~/tgparser-replaced-$(date +%F-%H%M%S) # this restore's own folder
+mkdir "$aside" && mv tgparser.db* "$aside"/  # the database, and its -wal, -shm and .lock
 cp ~/tgparser-backups/tgparser-20261121T011700Z.db tgparser.db
 sudo systemctl start tgparser
 ```
+
+The database replaced goes into a folder of this restore's own, named for
+when it was made: a second restore never writes over the first one's, which
+may be the only record of what was paid between that copy and that restore.
 
 Only `systemctl` takes `sudo`: the copies and the checkout are the deploying
 user's, and the copy put back is theirs, which a bot run as root reads and a
@@ -364,9 +368,13 @@ back first (`rclone copy offsite:tgparser-backups/<name> ~/tgparser-backups/`).
 The start runs the migrations on the copy as on any database. What happened since the copy is
 gone: users who came, settings changed, the cards sent — and payments. An
 invoice paid since is not in `payments` and is settled by nobody: find it in
-Heleket's cabinet and give the plan with `/plan`. Posts read since may come
-again as cards. The self-check restores a copy this way and starts the store
-on it (`tests/test_ops.py`).
+Heleket's cabinet and give the plan with `/plan`. The invoice numbers made
+since the copy are issued again, so a payer who writes about «№57» may mean
+a №57 that `/user` now shows as somebody else's: find a lost payment in
+Heleket by its order id, `tgparser-<number>-<unix time it was opened>`, not
+by the number alone; the `payments` of the database set aside still has the
+row as it was. Posts read since may come again as cards. The self-check
+restores a copy this way and starts the store on it (`tests/test_ops.py`).
 
 ## The journal
 
