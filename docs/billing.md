@@ -253,7 +253,9 @@ NULL for a new one. When it is paid, `store.pay` extends the group's plan —
 never the owner's own, which a Team payment neither reads nor changes — or,
 for a new one, makes the group with a one-time token and writes its id back
 to the payment, so a status read twice still makes one group. The owner is
-told with a button to `t.me/<bot>?startgroup=<token>`; Telegram adds the bot
+told with a button to `t.me/<bot>?startgroup=<token>` — or, settled before
+the bot knows its own name (the first pass after a restart), with the same
+button to the group's menu, which draws the link when tapped; Telegram adds the bot
 to the group they pick and sends `/start <token>` there, which binds the
 chat (`store.group_bind`): the token is used up, the owner's first profile is
 copied as the group's, and the owner is told. As many groups as are paid

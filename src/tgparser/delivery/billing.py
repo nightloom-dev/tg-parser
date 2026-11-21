@@ -189,10 +189,16 @@ def message(text: str, target: str = "plan", group: users.User | None = None,
     else:
         label = texts.GROUP_RENEW if target == "plan" else texts.GROUP_OPEN
         rows = [[account._button(label, account._edit(group), "go", target)]]
-        if not group.set_up and (token := store.group_token(group.group)) and account.bot_name:
+        if not group.set_up and (token := store.group_token(group.group)):
+            # The link needs the bot's name, which Telegram is asked for at
+            # startup: a notice drawn before it answered — a payment settled
+            # in the first pass after a restart — still has the button the
+            # text names, to the group's menu, which draws the link when tapped.
             rows.insert(0, [InlineKeyboardButton(
                 text=texts.GROUP_ADD,
-                url=f"https://t.me/{account.bot_name}?startgroup={token}")])
+                url=f"https://t.me/{account.bot_name}?startgroup={token}")
+                if account.bot_name else
+                account._button(texts.GROUP_ADD, account._edit(group), "go", "menu")])
     markup = InlineKeyboardMarkup(inline_keyboard=rows)
     return {"text": text, "markup": markup.model_dump(mode="json", exclude_none=True)}
 

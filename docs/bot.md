@@ -830,7 +830,10 @@ under the message), until when the term they paid for runs, counted from the
 payment, and to write to support with the invoice's number if a second feed
 was not what they wanted (`groups._held`, `texts.team_link_held`). The links
 need the bot's username, asked of Telegram at startup and, if that fails,
-again every 30 s in the background until it answers.
+again every 30 s in the background until it answers; a notice drawn
+meanwhile — a Team payment settled in the first pass after a restart — has
+its «➕ Добавить в группу» all the same, leading to the group's menu, which
+draws the link when tapped (`billing.message`).
 
 **What becomes of the bot there** comes as `my_chat_member`: removed or
 banned, or restricted with no right to send messages — the group is marked

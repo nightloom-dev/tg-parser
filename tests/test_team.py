@@ -659,6 +659,31 @@ def test_a_group_taken_over_by_a_new_link_is_told_its_feed_was_kept():
         assert texts.GROUP_OPEN in json.dumps(notice["markup"], ensure_ascii=False)
 
 
+def test_a_team_payment_settled_before_the_bot_knows_its_name_keeps_its_add_button():
+    """The notice is drawn when the payment settles, and the link needs the
+    bot's name, which Telegram is asked for at startup: a payment settled in
+    the first pass after a restart, before it answered, said «добавь меня
+    кнопкой «➕ Добавить в группу»» with no such button, for good (R14-007).
+    The button is there all the same, and leads to the group's menu, which
+    draws the link when it is tapped."""
+    owner_id = 8821
+    with _team(owner_id):
+        set_up(owner_id)
+        with patched(account, "bot_name", ""):
+            payment = store.payment_open(owner_id, "team", 1, users.PRICES[("team", 1)])
+            group = store.pay(payment, billing._paid, "test")
+        (notice,) = [json.loads(r["body"]) for r in _owed(owner_id)
+                     if r["batch"].startswith("plan:")]
+        assert texts.GROUP_ADD in notice["text"]
+        (add,) = [b for row in notice["markup"]["inline_keyboard"] for b in row
+                  if b["text"] == texts.GROUP_ADD]
+        owner = Phone(owner_id)
+        owner.press(add["callback_data"])
+        link = f"https://t.me/{BOT_NAME}?startgroup={store.group_token(group.group)}"
+        assert [b.url for b in owner.buttons() if b.text == texts.GROUP_ADD] == [link], \
+            "tapped once the name is known, the link is there"
+
+
 def test_team_s_end_stops_the_group_and_tells_both():
     owner_id, chat, late_chat = 8751, -100_875_100, -100_875_200
     with _team(owner_id, chats=(chat, late_chat)), patched(billing, "poke", lambda: None):
