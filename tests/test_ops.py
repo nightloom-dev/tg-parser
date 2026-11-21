@@ -1,5 +1,5 @@
-"""Operations: the start as the unit runs it, and the heartbeat a monitor
-outside the box listens for.
+"""Operations: the start as the unit runs it, the heartbeat a monitor outside
+the box listens for, and the daily backup of the database.
 
 Run through test_pipeline.py at the repo root.
 """
@@ -7,14 +7,21 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import collections.abc
 import contextlib
+import importlib.util
+import io
 import logging
 import os
 import pathlib
+import re
+import shlex
+import shutil
+import sqlite3
 import tempfile
 import time
 import types
 import typing
 from collections import Counter
+from datetime import UTC, datetime
 
 import aiohttp
 from aiogram.client.session.base import BaseSession
@@ -30,6 +37,7 @@ from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.mail import adapter as mail
 from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import other_database, patched
+from tests.test_outbox import _environ
 
 ROOT = pathlib.Path(__file__).parent.parent
 # Every platform there is: production reads several at once, and some take a
@@ -335,3 +343,162 @@ def test_the_heartbeat_runs_only_when_asked_and_never_ends_the_bot():
                 assert "secret" not in str(exc), exc
             else:
                 raise AssertionError(f"{setting}={value!r} starts the bot")
+
+
+# --- the backup --------------------------------------------------------------
+
+# A copy's name: the UTC date and time it was made, which sorts as it was made.
+COPY = re.compile(r"tgparser-\d{8}T\d{6}Z\.db")
+
+
+def _backup(**settings: str | None) -> tuple[int, str]:
+    """scripts/backup.py run as the timer runs it, under these settings, the
+    rest of BACKUP_* unset: its exit code, and what it said. The umask it
+    sets for its copies is put back, for the checks after this one."""
+    spec = importlib.util.spec_from_file_location("backup_script", ROOT / "scripts" / "backup.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    unset = dict.fromkeys(("DB_PATH", "BACKUP_DIR", "BACKUP_KEEP", "BACKUP_COMMAND"))
+    said = io.StringIO()
+    umask = os.umask(0o022)
+    os.umask(umask)
+    try:
+        with _environ(**(unset | settings)), contextlib.redirect_stdout(said), \
+                contextlib.redirect_stderr(said):
+            code = script.main()
+    finally:
+        os.umask(umask)
+    return code, said.getvalue()
+
+
+def _database(path: str, rows: int = 10) -> None:
+    """A database of `rows` rows, closed."""
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE t (n INTEGER PRIMARY KEY, words TEXT)")
+    db.executemany("INSERT INTO t (words) VALUES (?)", [("слово " * 40,)] * rows)
+    db.commit()
+    db.close()
+
+
+def test_a_backup_is_a_checked_copy_of_the_live_database_that_restores():
+    """The database — users, their paid plans, payments, Team groups — was
+    copied nowhere (R08-002). scripts/backup.py copies it while the bot runs
+    on it, with SQLite's backup API: what is committed, the -wal included,
+    and nothing of a write still in progress. It checks the copy, keeps it
+    outside the checkout under the UTC time it was made, readable by its
+    owner alone and in one file, and keeps the newest BACKUP_KEEP. Put back
+    in the database's place, the copy is the bot's database again."""
+    until = int(time.time()) + 30 * 86400
+    with tempfile.TemporaryDirectory() as tmp:
+        live, kept = os.path.join(tmp, "tgparser.db"), pathlib.Path(tmp, "backups")
+        kept.mkdir()
+        older = ["tgparser-20260101T011700Z.db", "tgparser-20260102T011700Z.db",
+                 "tgparser-20260103T011700Z.db"]
+        for name in older:
+            (kept / name).write_bytes(b"older")
+        (kept / "notes.txt").write_text("not a copy")
+
+        with other_database(live):
+            store.join(5_100_001, "Платит")
+            store.set_plan(5_100_001, "pro", until)
+            assert os.path.getsize(live + "-wal"), "the plan is in the -wal, not yet in the file"
+            # The bot in the middle of a write, holding the lock: the copy
+            # is made all the same, and has none of it.
+            db = store.conn()
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO users (user_id, name, joined, active) VALUES (5100002, 'x', 0, 0)")
+            try:
+                code, said = _backup(DB_PATH=live, BACKUP_DIR=str(kept), BACKUP_KEEP="3")
+            finally:
+                db.rollback()
+        assert code == 0, said
+
+        copies = sorted(p.name for p in kept.iterdir() if COPY.fullmatch(p.name))
+        assert len(copies) == 3 and copies[:2] == older[1:], f"the newest three: {copies}"
+        made = kept / copies[-1]
+        assert sorted(os.listdir(kept)) == sorted([*copies, "notes.txt"]), \
+            "a copy is one file, with no -wal beside it, and nothing else is touched"
+        assert made.name in said, said
+        stamp = datetime.strptime(made.name, "tgparser-%Y%m%dT%H%M%SZ.db").replace(tzinfo=UTC)
+        assert abs(stamp.timestamp() - time.time()) < 60, "named by the UTC time it was made"
+        assert made.stat().st_mode & 0o777 == 0o600, "users' data: its owner's alone"
+
+        # The restore: the bot stopped, the copy in the database's place, the
+        # bot started — its migrations and all.
+        restored = os.path.join(tmp, "restored.db")
+        shutil.copy(made, restored)
+        with other_database(restored):
+            user = store.user(5_100_001)
+            assert user is not None and user.plan == "pro" and user.paid_until == until
+            assert store.user(5_100_002) is None, "a write not committed is not in the copy"
+
+
+def test_a_backup_that_fails_says_so_and_keeps_the_copies_it_had():
+    """A backup that cannot be made exits non-zero, saying why, and removes
+    no copy made before: no database where DB_PATH says (and none is made
+    there), an empty one, a copy that does not check out, or a folder in the
+    checkout, which a `git clean` would take with the database. BACKUP_COMMAND,
+    the step off the box, is run with the copy's path as $1; when it fails,
+    the run fails and the copy is kept here, and the command itself, which
+    may carry a key, is never repeated."""
+    with tempfile.TemporaryDirectory() as tmp:
+        kept = pathlib.Path(tmp, "backups")
+        kept.mkdir()
+        (kept / "tgparser-20260101T011700Z.db").write_bytes(b"older")
+        good, empty, damaged = (os.path.join(tmp, name) for name in ("good.db", "empty.db",
+                                                                     "damaged.db"))
+        _database(good)
+        pathlib.Path(empty).touch()
+        # A page in the middle of the table written over: the file still
+        # opens, and only a check of every page finds it.
+        _database(damaged, rows=400)
+        with open(damaged, "r+b") as file:
+            file.seek(4096 * 3)
+            file.write(b"\xff" * 512)
+
+        missing = os.path.join(tmp, "missing.db")
+        for db, why in ((missing, "missing.db"), (empty, "empty"), (damaged, "check")):
+            code, said = _backup(DB_PATH=db, BACKUP_DIR=str(kept), BACKUP_KEEP="1")
+            assert code == 1 and why in said, said
+            assert os.listdir(kept) == ["tgparser-20260101T011700Z.db"], \
+                f"nothing made, nothing removed: {os.listdir(kept)}"
+        assert not os.path.exists(missing), "and no empty database is made where it was not"
+
+        inside = ROOT / "backups"
+        code, said = _backup(DB_PATH=good, BACKUP_DIR=str(inside))
+        assert code == 1 and "checkout" in said and not inside.exists(), said
+
+        offsite = pathlib.Path(tmp, "offsite")
+        offsite.mkdir()
+        first = pathlib.Path(tmp, "first")
+        code, said = _backup(DB_PATH=good, BACKUP_DIR=str(first),
+                             BACKUP_COMMAND=f'cp "$1" {shlex.quote(str(offsite))}/')
+        assert code == 0, said
+        assert os.listdir(offsite) == os.listdir(first) and COPY.fullmatch(os.listdir(first)[0])
+
+        second = pathlib.Path(tmp, "second")
+        code, said = _backup(DB_PATH=good, BACKUP_DIR=str(second),
+                             BACKUP_COMMAND="exit 3  # token-5f1c")
+        assert code == 1 and "BACKUP_COMMAND" in said and "3" in said, said
+        assert "token-5f1c" not in said, said
+        assert [name for name in os.listdir(second) if COPY.fullmatch(name)], "kept here"
+
+
+def test_the_deploy_renders_every_unit_it_installs():
+    """deploy.sh renders the templates under deploy/ against the checkout and
+    installs them: a placeholder it does not fill would be installed as
+    written, and systemd would quietly run nothing, or the wrong thing. Each
+    template is one it installs, and each script a unit runs is there."""
+    deploy = (ROOT / "scripts" / "deploy.sh").read_text()
+    filled = set(re.findall(r"s\|(@[A-Z]+@)\|", deploy))
+    assert {"@WORKDIR@", "@UV@", "@HOME@"} <= filled, filled
+    templates = sorted((ROOT / "deploy").glob("*.in"))
+    assert {t.name for t in templates} >= {"tgparser.service.in", "tgparser-backup.service.in",
+                                            "tgparser-backup.timer.in"}
+    for template in templates:
+        text = template.read_text()
+        settings = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+        assert not set(re.findall(r"@[A-Z]+@", settings)) - filled, template.name
+        assert template.name.removesuffix(".in") in deploy, f"{template.name} is installed by nobody"
+        for script in re.findall(r"^ExecStart=.* (scripts/\S+\.py)$", text, re.M):
+            assert (ROOT / script).is_file(), script

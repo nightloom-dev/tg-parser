@@ -35,6 +35,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `sources/mail/`, `scripts/mailprobe.py` | [mail.md](docs/mail.md) |
 | `scripts/llmprobe.py` | [llm.md](docs/llm.md) |
 | `scripts/deploy.sh`, `deploy/`, `.github/workflows/` | [operations.md](docs/operations.md#deployment) |
+| `scripts/backup.py`, `deploy/tgparser-backup.*` | [operations.md](docs/operations.md#backups) |
 | `scripts/eval.py`, `evals/` | [operations.md](docs/operations.md#testing-the-gates) |
 | `scripts/replay.py`, `scripts/capture.py`, `scripts/dump_all.py` | [the journal](docs/operations.md#the-journal), and the doc of the source replayed |
 | `test_pipeline.py`, `tests/` | [operations.md](docs/operations.md#tests) |

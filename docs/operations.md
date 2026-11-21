@@ -16,7 +16,8 @@ the posts, `scripts/llmprobe.py` tries it.
 > `seen` and `stats` tables from Telegram-shaped keys to `(source,
 > external_id)`, carrying every existing row over. Nothing is replayed into the
 > feed and yesterday's numbers survive. It runs once, automatically — but take a
-> copy of the database first, as with any migration.
+> copy of the database first, as with any migration
+> (`sudo systemctl start tgparser-backup`, see [Backups](#backups)).
 
 > **An `.env` from the team's feed** may still set `SCORE_TIERS`, `SCORE_MIN`,
 > `SCORE_TIMEOUT`, `MODEL_SCORE`, `VACANCY_CHECK`, `REPLY_TIERS`,
@@ -54,7 +55,9 @@ caught. A failing self-check stops the deploy before the new commit is
 started, so a broken commit never reaches the running bot. `SERVICE=` names
 the unit (`tgparser` by default); it is no way to a second bot, whose unit would
 read this checkout's `.env` and database. `SKIP_PULL=1` redeploys the working
-tree as it stands without fetching.
+tree as it stands without fetching. Once the bot is up on the new commit, the
+deploy renders, installs and enables the daily backup's timer the same way
+(`deploy/tgparser-backup.*.in`, [Backups](#backups)); `SERVICE=` names it too.
 
 **One bot per database.** Two processes on one database would both send every
 card and both read every post, and two Telegram clients on one `TG_SESSION`
@@ -243,6 +246,87 @@ ends — `heartbeat: withheld, …` and `heartbeat: the bot is well again` — i
 reach is logged the same way. The address is the check's only key: whoever has
 it can keep the check green, so it is never logged or shown, and it belongs in
 `.env` alone.
+
+## Backups
+
+**What.** The whole database, `DB_PATH` (`tgparser.db` in the checkout):
+the users, their settings and profiles, their plans and `paid_until`, the
+payments, the Team groups, the outbox, the journal, the platforms' own tables
+— everything the bot knows. Not `.env`: the bot token, `TG_SESSION`, the
+Heleket and mail keys are on the same disk, and belong in a password manager
+as well; `TG_SESSION` can only be minted again with the reader account's
+phone (`scripts/login.py`).
+
+**When.** Daily at 01:17 UTC (04:17 in Moscow), by `tgparser-backup.timer`,
+which `scripts/deploy.sh` renders from `deploy/` like the bot's unit and
+installs and enables beside it, once the bot is up on the new commit. A day the
+box was off at that hour is copied when it is up again. To take a copy now —
+before a migration, say — `sudo systemctl start tgparser-backup`;
+`systemctl list-timers tgparser-backup.timer` says when the next is due, and
+`journalctl -u tgparser-backup` what each said.
+
+**How.** `scripts/backup.py` copies the database with SQLite's backup API, on
+a read-only connection: what is committed, the `-wal` included, and nothing of
+a write in progress, while the bot runs and writes, and never a write to the
+bot's database. The copy is written beside its final name, checked with
+`PRAGMA integrity_check`, and only if that says `ok` named
+`tgparser-<UTC date and time>Z.db` (`tgparser-20261121T011700Z.db`), synced
+to the disk, one file without a `-wal`, readable by its owner alone. Then the
+copies beyond the newest `BACKUP_KEEP` (14) are removed; nothing else in the
+folder is touched, and a run that failed removes nothing. It fails, saying
+why, when the database is not where `DB_PATH` says or is empty, when the copy
+does not check out, the disk is full, or `BACKUP_COMMAND` fails: the unit is
+then `failed`, in `systemctl --failed` and the journal. The unit runs as the
+bot does — the same checkout, `.env` and user, which can open the database's
+`-wal` — under a lower CPU and disk priority.
+
+**Where.** `BACKUP_DIR`, by default `~/tgparser-backups` of the deploying
+user (the units' `HOME`). A folder in the checkout is refused: whatever takes
+the database there — a `git clean -fdx`, a checkout deleted and cloned again —
+would take the copies with it. Fourteen copies take fourteen times the
+database (`du -sh ~/tgparser-backups`).
+
+**Off the box.** A disk that dies takes the copies beside it, so the step that
+takes them away is a setting: `BACKUP_COMMAND`, run after each copy through
+`sh`, with the copy's path as `$1` (and in `BACKUP_FILE`). Unset, nothing
+leaves the box. Its failure fails the run, and the copy stays here; its words
+are never repeated in what the script says, since they may carry a key, and
+what it prints goes to the journal. It runs as the bot does, with `HOME` the
+deploying user's — rclone reads its configuration from there; ssh, its keys
+from the home of the user it runs as. For example:
+
+```bash
+BACKUP_COMMAND='rclone copy "$1" offsite:tgparser-backups'   # an rclone remote: S3, B2, …
+BACKUP_COMMAND='scp -q "$1" backup@other-host:tgparser/'
+```
+
+To hear of a backup that stopped being made or leaving the box, end the
+command with a ping of a second monitor check whose period is a day (see
+[Watched from outside](#watched-from-outside)):
+`… && curl -fsS -m 10 --retry 3 https://hc-ping.com/<its uuid>`.
+
+**Restore.** Stop the bot, put the copy in the database's place, start it:
+
+```bash
+sudo systemctl stop tgparser                 # every write stops with it
+cd /path/to/tg-parser                        # or the folder of DB_PATH, if it is absolute
+ls ~/tgparser-backups                        # the newest copy is last
+mkdir ~/tgparser-replaced
+sudo mv tgparser.db* ~/tgparser-replaced/    # the database, and its -wal, -shm and .lock
+sudo cp ~/tgparser-backups/tgparser-20261121T011700Z.db tgparser.db
+sudo systemctl start tgparser
+```
+
+The `-wal` and `-shm` go with the database they belong to: a `-wal` left
+beside the copy would be played into it at the start, and break it. A copy
+that is only off the box is fetched back first (`rclone copy
+offsite:tgparser-backups/<name> ~/tgparser-backups/`). The start runs the
+migrations on the copy as on any database. What happened since the copy is
+gone: users who came, settings changed, the cards sent — and payments. An
+invoice paid since is not in `payments` and is settled by nobody: find it in
+Heleket's cabinet and give the plan with `/plan`. Posts read since may come
+again as cards. The self-check restores a copy this way and starts the store
+on it (`tests/test_ops.py`).
 
 ## The journal
 
