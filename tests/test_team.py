@@ -32,7 +32,7 @@ from aiogram.types import (
     User,
 )
 
-from src.tgparser.core import store, users
+from src.tgparser.core import notify, store, users
 from src.tgparser.delivery import account, billing, groups, outbox, texts
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
@@ -162,11 +162,12 @@ def test_team_is_paid_once_by_an_admin_under_the_stub_and_bound_by_its_link():
     owner_id, chat, stray = 8701, -100_870_100, -100_870_200
     alerts: list[str] = []
 
-    async def told(text: str) -> None:
+    async def told(text: str) -> bool:
         alerts.append(text)
+        return True
 
     with _team(owner_id, chats=(chat, stray)), patched(account, "ADMINS", {owner_id}), \
-            patched(billing, "alert", told):
+            patched(notify, "alert", told), patched(billing, "_owed", notify.Owed()):
         assert not billing.live()
         set_up(owner_id)
         pro_until = store.now() + 10 * DAY

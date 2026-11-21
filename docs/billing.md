@@ -207,6 +207,15 @@ id, and closed only when the provider still does not know it two days on.
 One payment or user that fails is logged and left for the next pass; the
 rest of the pass goes on.
 
+Each of the admins' alerts here — a payment, money that bought nothing, an
+invoice the provider would not make, reads that keep failing — is said once:
+the pass that settles or closes an invoice never reads it again. So one that
+reached no admin (Telegram down, no admin who has opened the bot yet) is
+kept and said again by a later pass, before anything newer, until one got
+it (`billing._owed`, a `notify.Owed`, at its pace: a minute, then less and
+less often). It is kept in memory: a restart forgets it, and the bot logged
+it whole.
+
 **A payer who had stopped the bot** (`/stop`, which holds every message)
 still hears of the payment, in the transaction that queues it
 (`store._hears`). Paid for their own plan, the stop is lifted, as «Готово»

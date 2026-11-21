@@ -24,7 +24,9 @@ settles neither way within GIVE_UP — or whose status cannot be read that
 long — and one where money moved and no plan came of it (an underpayment, a
 refund, a hold), is told to the admins by its number; reads that keep
 failing (a revoked key, a broken endpoint) are told to them once, after
-UNREAD.
+UNREAD. Each of these, and every payment, is said once — the pass that
+closes or settles an invoice never reads it again — so one that reached no
+admin is kept and said again by a later pass until one got it (notify.Owed).
 
 Polled, not a webhook: the bot polls Telegram, and there is no public address
 for the provider to call back. An open invoice is a call every half minute,
@@ -38,13 +40,13 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 
 import aiohttp
 from aiogram import F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
-from ..core import store, users
+from ..core import notify, store, users
 from ..core.config import cfg
 from . import account, texts
 
@@ -99,14 +101,15 @@ STUB = "stub-"
 TEST_PAID = "pay:ok:"
 
 
-async def _no_alert(text: str) -> None:
-    return None
-
-
-# The bot's hooks (telegram.py fills them in): the admins' alert, and the
-# outbox's sender woken for what was queued.
-alert: Callable[[str], Awaitable[None]] = _no_alert
+# The bot's hook (telegram.py fills it in): the outbox's sender woken for
+# what was queued.
 poke: Callable[[], None] = lambda: None
+# The admins' alerts about money, through notify.alert, oldest first: one
+# that reached no admin — Telegram down, every admin's chat refusing it — is
+# kept and said before anything newer, at the next pass once the wait after
+# it has passed (check). In memory, as the sources keep theirs: a restart
+# forgets them, and the bot logged each one whole that reached nobody.
+_owed = notify.Owed()
 # When each invoice closed unpaid was last read again (_late), by its id; one
 # not read since it was closed counts from its closing.
 _late_seen: dict[int, float] = {}
@@ -257,7 +260,7 @@ async def open_invoice(user: users.User, plan: str, months: int, group: int | No
     except Exception as exc:
         log.warning("invoice #%s for %s not made: %s", payment_id, user.id, exc)
         store.payment_close(payment_id, "failed", str(exc))
-        await alert(texts.invoice_not_made(payment_id, str(exc)))
+        await _owed.tell(texts.invoice_not_made(payment_id, str(exc)))
         return None
     store.payment_invoice(payment_id, invoice, url)
     log.info("invoice #%s for %s: %s for %s month(s), $%s", payment_id, user.id, plan,
@@ -277,8 +280,8 @@ async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.Use
     log.info("payment #%s of %s settled (%s%s): %s until %s%s", row["id"], row["user_id"], detail,
              ", late" if late else "", user.plan, user.paid_until,
              f", group {user.group}" if user.group else "")
-    await alert(texts.payment_alert(user, row["plan"], row["months"], row["usd"], row["id"],
-                                    late))
+    await _owed.tell(texts.payment_alert(user, row["plan"], row["months"], row["usd"],
+                                         row["id"], late))
     return user
 
 
@@ -298,7 +301,8 @@ async def _trouble(row: sqlite3.Row, status: str, late: bool = False) -> None:
         log.warning("invoice #%s of %s closed as %s", row["id"], row["user_id"], status)
         if notice is not None:
             poke()
-        await alert(texts.payment_trouble(row["id"], row["user_id"], status, notice is not None))
+        await _owed.tell(texts.payment_trouble(row["id"], row["user_id"], status,
+                                               notice is not None))
 
 
 def _ran_out(row: sqlite3.Row, status: str) -> None:
@@ -327,8 +331,10 @@ async def check(at: float | None = None) -> None:
     up on; the plans that ended moved back to the default, and the ones
     ending within REMIND reminded of it once; then a few of the invoices
     closed unpaid lately read again (_late) - last, so that however many
-    there are, nothing else waits for them."""
+    there are, nothing else waits for them. What the admins are owed from
+    an earlier pass is said first, once the wait after it has passed."""
     at = time.time() if at is None else at
+    await _owed.tell()
     # One payment or user that fails is logged and left for the next pass;
     # it never stops the rest of this one.
     unread: list[str] = []
@@ -453,7 +459,8 @@ async def _watch_reads(at: float, unread: list[str]) -> None:
     be read in every pass for UNREAD seconds — a revoked key, a broken
     endpoint: nothing settles meanwhile — with how many failed this pass
     and why. A pass with no failed read ends it, and the next one is told
-    again."""
+    again. Told means handed to the keeper (_owed), which says it again
+    until an admin got it."""
     if not unread:
         _unread.update(since=None, told=False)
         return
@@ -463,8 +470,8 @@ async def _watch_reads(at: float, unread: list[str]) -> None:
         _unread["told"] = True
         log.warning("billing: %s invoice(s) unread for %ss: %s", len(unread),
                     int(at - _unread["since"]), unread[-1])
-        await alert(texts.payments_unread(len(unread), int(at - _unread["since"]) // 60,
-                                          unread[-1]))
+        await _owed.tell(texts.payments_unread(len(unread), int(at - _unread["since"]) // 60,
+                                               unread[-1]))
 
 
 async def _check_late(row: sqlite3.Row) -> None:
