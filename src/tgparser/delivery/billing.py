@@ -17,8 +17,9 @@ provider is asked, and it is read back every POLL seconds until the provider
 says it is paid — then `store.pay` extends the plan and queues the message
 that says so in one transaction, once — or that it never will be. One that
 ran out unpaid is read again every LATE_POLL seconds until GIVE_UP after it
-was made: a payment the network confirms after its invoice expired turns it
-paid at the provider, and it is settled then. An invoice the provider
+was made — after the open ones, and a few a pass — since a payment the
+network confirms after its invoice expired turns it paid at the provider,
+and it is settled then. An invoice the provider
 settles neither way within GIVE_UP — or whose status cannot be read that
 long — and one where money moved and no plan came of it (an underpayment, a
 refund, a hold), is told to the admins by its number; reads that keep
@@ -75,6 +76,13 @@ GIVE_UP = 2 * users.DAY
 # for the network's confirmations turns `paid` once they come, and its staff
 # may mark one paid by hand. Rarer than POLL: most of them were never paid.
 LATE_POLL = 600.0
+# Invoices closed unpaid read again in one pass at most, the longest unread
+# first, after the open ones. OPEN_MOST caps the invoices open at once, not
+# the ones made: one account tapping terms leaves a hundred and more within
+# GIVE_UP, and read all at once, before the open ones, they held every real
+# payment's settling up behind them. Ten a pass, every POLL, still read two
+# hundred within LATE_POLL.
+LATE_MOST = 10
 # Seconds the open invoices' reads may fail, pass after pass, before the
 # admins are told: a revoked key or a broken endpoint fails every read, and
 # no single invoice would say so before GIVE_UP.
@@ -99,8 +107,9 @@ async def _no_alert(text: str) -> None:
 # outbox's sender woken for what was queued.
 alert: Callable[[str], Awaitable[None]] = _no_alert
 poke: Callable[[], None] = lambda: None
-# When the invoices closed unpaid were last read again (check).
-_late_read = 0.0
+# When each invoice closed unpaid was last read again (_late), by its id; one
+# not read since it was closed counts from its closing.
+_late_seen: dict[int, float] = {}
 # Since when some open invoice's status has failed to be read in every pass,
 # and whether the admins were told (_watch_reads).
 _unread: dict = {"since": None, "told": False}
@@ -292,20 +301,34 @@ async def _trouble(row: sqlite3.Row, status: str, late: bool = False) -> None:
         await alert(texts.payment_trouble(row["id"], row["user_id"], status, notice is not None))
 
 
+def _ran_out(row: sqlite3.Row, status: str) -> None:
+    """An invoice the provider says will not be paid: closed `expired`. One
+    that ran out with nothing paid (`cancel`) is told to its payer, once, in
+    the transaction that closes it — not when they moved on from it (opened
+    another since, or paid one), and not to a payer who stopped the bot or
+    blocked it, whom a stop or a block keeps out of it: logged, never the
+    admins'. A payment the network confirms after it ran out is still
+    settled (_check_late), and says so."""
+    notice = None
+    if status == "cancel" and not store.payment_moved_on(row["id"]):
+        payer = store.user(row["user_id"])
+        if payer is not None and payer.takes_messages:
+            with texts.use(payer.lang):
+                notice = message(texts.invoice_expired_notice(row["id"]))
+        else:
+            log.info("invoice #%s of %s ran out unpaid: not told, they take no messages",
+                     row["id"], row["user_id"])
+    if store.payment_close(row["id"], "expired", status, notice=notice) and notice is not None:
+        poke()
+
+
 async def check(at: float | None = None) -> None:
-    """One pass: the invoices closed unpaid lately read again, every
-    LATE_POLL; every open invoice read back and settled, closed or given up
-    on; then the plans that ended moved back to the default, and the ones
-    ending within REMIND reminded of it once."""
-    global _late_read
+    """One pass: every open invoice read back and settled, closed or given
+    up on; the plans that ended moved back to the default, and the ones
+    ending within REMIND reminded of it once; then a few of the invoices
+    closed unpaid lately read again (_late) - last, so that however many
+    there are, nothing else waits for them."""
     at = time.time() if at is None else at
-    if live() and not 0 <= at - _late_read < LATE_POLL:
-        _late_read = at
-        for row in store.late_payments(int(at - GIVE_UP)):
-            try:
-                await _check_late(row)
-            except Exception as exc:
-                log.warning("invoice #%s not read again: %s", row["id"], exc)
     # One payment or user that fails is logged and left for the next pass;
     # it never stops the rest of this one.
     unread: list[str] = []
@@ -361,6 +384,30 @@ async def check(at: float | None = None) -> None:
             log.exception("group %s: not reminded", group.group)
     if queued:
         poke()
+    if live():
+        await _late(at)
+
+
+async def _late(at: float) -> None:
+    """The invoices closed unpaid within GIVE_UP read again: those not read
+    for LATE_POLL, the longest unread first, LATE_MOST a pass. However many
+    one account left to run out, each still comes round, and no open
+    invoice waits for them: they are read after it, a few at a time."""
+    rows = [row for row in store.late_payments(int(at - GIVE_UP))
+            if not str(row["invoice"]).startswith(STUB)]
+    for gone in set(_late_seen) - {row["id"] for row in rows}:
+        del _late_seen[gone]
+    last = {row["id"]: _late_seen.get(row["id"], row["done"] or row["at"]) for row in rows}
+    due = sorted((row for row in rows if at - last[row["id"]] >= LATE_POLL),
+                 key=lambda row: last[row["id"]])
+    for row in due[:LATE_MOST]:
+        # Tried, read or not: one the provider will not answer for goes to
+        # the back, and holds no other up.
+        _late_seen[row["id"]] = at
+        try:
+            await _check_late(row)
+        except Exception as exc:
+            log.warning("invoice #%s not read again: %s", row["id"], exc)
 
 
 async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
@@ -395,7 +442,7 @@ async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
             # be refused again, every pass for ever.
             await _trouble(row, status)
     elif status in UNPAID:
-        store.payment_close(row["id"], "expired", status)
+        _ran_out(row, status)
     elif status in TROUBLE or at - row["at"] > GIVE_UP:
         await _trouble(row, status)
     return None

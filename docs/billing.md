@@ -130,10 +130,14 @@ behind its own. The screen shows what it is for — its number (the row's id, wh
 sum — until when it can be paid («до 14:35 МСК», the row's time plus the
 hour, in `RECAP_TZ`: shown again, it may have minutes left, and the row is
 written before the provider is asked, so it never reads later than the
-provider's end), that the whole sum has to arrive, the
-exchange's withdrawal fee on top, and to write to `/support` with the number
-if something goes wrong; a button to the provider's page, and one back to
-the plan's terms. A provider that refuses closes the row `failed`, tells
+provider's end), how to pay, in steps for someone who never paid in crypto —
+the button opens the provider's page, a coin and a network are chosen there,
+the exact sum it shows is sent from an exchange or a wallet with the
+exchange's withdrawal fee on top (less buys nothing by itself), and the plan
+turns on by itself minutes after the network confirms — that a card does not
+work, and to write to `/support` with the number if something goes wrong; a
+button to the provider's page, and one back to the plan's terms. No coin is
+named: which are offered is the owner's setting in Heleket's cabinet. A provider that refuses closes the row `failed`, tells
 the admins and answers the tap «Не получилось выставить счёт».
 
 **The provider** is Heleket, a crypto gateway: `POST /v1/payment` makes an
@@ -145,8 +149,13 @@ dollars, lives an hour, counts as paid up to 1% under its sum
 (`accuracy_payment_percent`: a wallet that sends the network fee short still
 bought the plan) and leads back to the bot from the provider's page
 (`url_return`, `url_success`). `HELEKET_MERCHANT` and `HELEKET_KEY` are the
-two settings; how its answers are read is from its public docs and has not
-been run against it yet.
+two settings. How its answers are read is from its public docs: the
+self-check feeds the docs' own `/payment/info` answers — each status, an
+invoice it does not know, its server error, and a page that is not JSON —
+through the real call and `billing.check`, with only the HTTP session faked
+(`tests/test_billing.py`), but none has been read from Heleket itself yet.
+One real invoice of the smallest sum, paid end to end, is what would confirm
+them.
 
 **Settling.** The bot polls Telegram and has no public address, so there is
 no webhook: every 30 seconds `billing.check` reads every open invoice back.
@@ -154,8 +163,21 @@ Paid (`paid`, `paid_over`) — `store.pay`, in one transaction, marks it paid,
 extends the plan, releases the held cards and queues the message that says
 so; only an open invoice is paid, so a status read twice extends nothing
 twice. The admins are told of every payment. Not paid (`fail`, `cancel`,
-`system_fail`) — closed `expired`, quietly, and read again every ten minutes
-(`LATE_POLL`) until two days after it was made: Heleket's FAQ says an
+`system_fail`) — closed `expired`, the admins not told. One that ran out with
+nothing paid (`cancel`) is told to its payer once, in the transaction that
+closes it and in their language (`texts.invoice_expired_notice`): its number,
+that a new invoice is in `/tariff`, and that a payment the network is still
+confirming needs nothing — it is settled when it comes, below. Not told: an
+invoice its payer moved on from — another opened after it, as a tap on
+another term or on the same one with minutes left does, or one paid since
+(`store.payment_moved_on`) — nor a payer who stopped the bot or blocked it
+(logged; unlike a payment, it lifts no stop). Every invoice closed `expired`
+is read again every ten minutes (`LATE_POLL`) until two days after it was
+made — at the end of a pass, after the open invoices and the plans' ends,
+and ten a pass at most (`LATE_MOST`), the longest unread first: `OPEN_MOST`
+caps the invoices open at once, not the ones made, and one account tapping
+terms leaves a hundred and more within two days, which read first held
+every real payment behind them. Heleket's FAQ says an
 invoice that expires while its payment waits for the network's
 confirmations turns `paid` once they come, and its staff may mark one paid
 by hand. Paid then, it is settled as any other — the plan, the payer told —
