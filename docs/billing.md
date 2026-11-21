@@ -301,6 +301,16 @@ what the one before it held back, as a payment does. A plan given with an
 end is extended by a payment like any other; one given with no end has
 nothing on offer in `/tariff`.
 
+`/forget` ([bot.md](bot.md#personal-data-and-a-request-to-erase-it)), which
+erases a person on their request, keeps their payments for the accounts —
+plan, term, sum, invoice number, status and dates, under their id — and takes
+out the link to the provider's page, which can show the payer's wallet. An
+open invoice of theirs is closed `expired`: one paid after all is read again
+for two days like any expired one, finds no payer to extend, and reaches the
+admins by its number as money that bought nothing. A Team group whose feed
+runs stops the erasure until its plan is ended with `/plan <chat id> free`;
+one that no longer runs, or was never added, goes with its owner.
+
 ## Not done yet
 
 * **The AI features** — the plan's line is ready for them.

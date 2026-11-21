@@ -2463,6 +2463,7 @@ ADMIN_COMMANDS = (
     ("user", "id | @username - настройки, план и карточки пользователя"),
     ("ban", "id | @username - закрыть пользователю доступ к боту"),
     ("unban", "id | @username - вернуть доступ"),
+    ("forget", "id | @username - стереть данные человека по его просьбе"),
     ("plan", "id | @username | -chat id [план [дней]] - тариф: free, plus, pro; группе - team"),
     ("broadcast", "текст - рассылка всем пользователям, сначала предпросмотр"),
 )
@@ -3684,6 +3685,102 @@ async def cmd_unban(m: Message, command: CommandObject) -> None:
         return
     log.info("user %s unbanned by %s", user.id, m.from_user.id)
     await m.answer(texts.unbanned(user))
+
+
+# Callback data of /forget's confirmation: `forget:<user id>:<1 to erase, 0
+# to cancel>` — what it does, on the button. Nothing is kept between the
+# command and the tap: the tap reads the store again, so one after a restart
+# erases what is there then, and one on an old copy erases nothing twice.
+FORGET = "forget:"
+
+
+def _unforgettable(user_id: int) -> str | None:
+    """Why a person is not erased now, if they are not: an admin, whose rows
+    are the team's work, or the owner of a Team group whose feed goes to a
+    chat other people read."""
+    if user_id in ADMINS:
+        return texts.forget_admin(user_id)
+    if running := store.running_groups(user_id):
+        return texts.forget_running(user_id, running)
+    return None
+
+
+@dp.message(Command("forget"))
+async def cmd_forget(m: Message, command: CommandObject) -> None:
+    """A person's data erased on their request (store.forget): what the
+    store keeps of them shown first — what goes, and what stays — with
+    «Стереть» and «Отмена»; nothing goes before the tap. By @username, or by
+    id, which also finds someone who never pressed /start: a group's member
+    who pressed «Беру»."""
+    if not await _admin_only(m):
+        return
+    words = (command.args or "").split()
+    if not words:
+        await m.answer(texts.user_usage("forget"))
+        return
+    ref = words[0]
+    if ref.isascii() and ref.isdigit() and len(ref) <= 18:
+        user_id, user = int(ref), store.user(int(ref))
+    elif (user := store.find_user(ref)) is None:
+        await m.answer(texts.user_not_found(ref))
+        return
+    else:
+        user_id = user.id
+    if (refusal := _unforgettable(user_id)) is not None:
+        await m.answer(refusal)
+        return
+    found = store.footprint(user_id)
+    if not any(found[key] for key in store.ERASED):
+        await m.answer(texts.forget_nothing(user_id))
+        return
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=texts.FORGET_BUTTON, style=ButtonStyle.DANGER,
+                             callback_data=f"{FORGET}{user_id}:1"),
+        InlineKeyboardButton(text=texts.FORGET_CANCEL, callback_data=f"{FORGET}{user_id}:0"),
+    ]])
+    await m.answer(texts.forget_preview(user, user_id, found), reply_markup=markup)
+
+
+@dp.callback_query(F.data.startswith(FORGET))
+async def cb_forget(q: CallbackQuery) -> None:
+    """«Стереть» or «Отмена» under /forget's confirmation. Admins only. The
+    confirmation is replaced by what was done, which names the id alone, so
+    the admin's chat keeps no name of a person erased. Logged with the
+    counts, and nothing of who it was."""
+    if q.from_user.id not in ADMINS:
+        await _answer(q, texts.FORGET_ADMINS, alert=True)
+        return
+    ref = _INTENT_REF.fullmatch(q.data.removeprefix(FORGET))
+    if ref is None:
+        await _answer(q, texts.STALE)
+        return
+    user_id, done = int(ref[1]), None
+    if ref[2] == "0":
+        said = texts.FORGET_CANCELLED
+    elif (refusal := _unforgettable(user_id)) is not None:
+        said = refusal
+    elif (done := store.forget(user_id)) is None:
+        # The store refuses on its own too, whatever the caller checked.
+        said = texts.forget_running(user_id, store.running_groups(user_id))
+    elif not any(done[key] for key in store.ERASED):
+        said = texts.forget_nothing(user_id)
+    else:
+        _poke()  # the sender reads the queue again, without their rows
+        log.info("a person's data erased on request by admin %s: %s", q.from_user.id,
+                 ", ".join(f"{key} {n}" for key, n in done.items() if n))
+        said = texts.forget_done(user_id, done)
+    await _answer(q)
+    chat = q.message.chat.id if q.message else q.from_user.id
+    try:
+        if q.message is None:
+            raise LookupError("no message to edit")
+        await bot.edit_message_text(said, chat_id=chat, message_id=q.message.message_id,
+                                    link_preview_options=NO_PREVIEW, reply_markup=None)
+    except (LookupError, TelegramBadRequest, TelegramForbiddenError):
+        await _send(chat, 0, said)
+    if done is not None:
+        # A broadcast whose last rows were theirs is done now.
+        await _settled()
 
 
 @dp.message(Command("plan"))

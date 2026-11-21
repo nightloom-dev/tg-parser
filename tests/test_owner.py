@@ -50,7 +50,7 @@ from tests.helpers import (
 ADMIN = 7
 METHOD = SendMessage(chat_id=1, text="x")
 # The owner's commands, each with an argument it would take.
-OWNER_COMMANDS = ("/users", "/user 1", "/ban 1", "/unban 1", "/plan 1 free",
+OWNER_COMMANDS = ("/users", "/user 1", "/ban 1", "/unban 1", "/forget 1", "/plan 1 free",
                   "/broadcast Привет")
 LABEL = {n.key: f"{n.icon} {n.label}" for n in catalog.CATALOG}
 
@@ -740,6 +740,210 @@ def test_ban_and_unban_a_user_and_never_an_admin():
     finally:
         if saved is None:
             forget_users(ADMIN)
+
+
+# --- /forget -----------------------------------------------------------------------
+
+# Where the store keeps something under one person's id, table by column.
+_THEIRS = (("users", "user_id"), ("profiles", "user_id"), ("user_days", "user_id"),
+           ("marks", "user_id"), ("deliveries", "chat_id"), ("outbox", "chat_id"),
+           ("takes", "user_id"), ("groups", "owner"))
+
+
+def _kept_of(user_id: int) -> dict[str, int]:
+    """How many rows each table keeps under this person's id."""
+    db = store.conn()
+    return {table: db.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} = ?",
+                              (user_id,)).fetchone()[0] for table, column in _THEIRS}
+
+
+def test_forget_erases_one_person_on_request_and_keeps_their_payments():
+    """A deletion request (R12-004): `/forget` shows what goes and what
+    stays, with a button, and nothing goes before it. Then every row that is
+    theirs alone goes, in one transaction — their record, profiles, own
+    numbers, «Отписал», the cards written down as theirs and what was still
+    owed to them, counted skipped as a ban counts it — and nothing of anyone
+    else's: the order, the other reader's card and mark, the counters of
+    /stats. Their payments stay for the accounts, keyed by the id alone,
+    without the link to the provider's page; an open invoice is closed."""
+    target, other = 9501, 9502
+    admin = Phone(ADMIN)
+    with nobody(target, other):
+        set_up(target)
+        set_up(other)
+        phone = Phone(target)  # Анна, @u9501
+        phone.send("/me")
+        source = "telegram:-1009501"
+        order_id = store.insert_order(f"forget fixture {gibberish(9501)}",
+                                      dict(ORDER, **MATCHED, source=source), ["l"])
+        for reader, message_id in ((target, 11), (other, 12)):
+            store.record_delivery(order_id, reader, 0, message_id, ["cards"])
+            store.mark(order_id, reader, True, ["pitched"])
+        paid = store.payment_open(target, "plus", 1, 10)
+        store.payment_invoice(paid, "inv-paid", "https://pay.example/paid")
+        assert store.pay(paid, lambda u: {"text": "оплачено"}, "paid") is not None
+        waiting = store.payment_open(target, "plus", 3, 25)
+        store.payment_invoice(waiting, "inv-open", "https://pay.example/open")
+        store.outbox_skip(target)  # the payment's notice: not what is checked here
+        later = store.insert_order(f"forget later {gibberish(9502)}",
+                                   dict(ORDER, **MATCHED, source=source), ["l"])
+        store.outbox_add([target, other], batch=f"order:{later}", order_id=later)
+        draft = store.broadcast_draft(ADMIN, "Привет")
+        assert store.broadcast_send(draft, [target]) == 1
+        pitched = store.stats_between(store.day(), store.day())[source]["pitched"]
+        skipped = store.delivery_stats(store.day(), store.day()).get("delivery:skipped", 0)
+        before = _kept_of(target)
+        assert all(before[t] for t in ("users", "profiles", "user_days", "marks", "deliveries",
+                                       "outbox")), before
+
+        assert admin.send("/forget") == [texts.user_usage("forget")]
+        assert "Не нашёл" in admin.send("/forget @nosuchname")[0]
+        (preview,) = admin.send("/forget @U9501")
+        shown = admin.last
+        assert "Анна @u9501" in preview and "<code>9501</code>" in preview, \
+            "the admin sees it is the right person"
+        for said in ("Сотру", "профили настроек: 1", "отметки «Отписал»: 1", "Оставлю",
+                     "платежи: 2", "ссылка на страницу оплаты", "открытый счёт: 1"):
+            assert said in preview, (said, preview)
+        assert "—" not in preview and "–" not in preview
+        assert _kept_of(target) == before, "nothing is erased before the tap"
+        data = [b.callback_data for b in admin.buttons()]
+        assert data == ["forget:9501:1", "forget:9501:0"], data
+        assert all(len(d.encode()) <= 64 for d in data)
+
+        admin.tap(texts.FORGET_BUTTON)
+        assert _kept_of(target) == dict.fromkeys(before, 0), _kept_of(target)
+        assert store.find_user("9501") is None and store.find_user("@u9501") is None
+        answer = admin.text(shown)
+        assert "стёрт" in answer and "<code>9501</code>" in answer, answer
+        assert "Анна" not in answer and "u9501" not in answer, \
+            "the confirmation is replaced: the admin's chat keeps no name either"
+        assert not admin.buttons(shown), "and its buttons are gone"
+
+        # Nobody else's: the order, the other reader's card, mark and queue.
+        assert store.get_order(order_id) and store.get_order(later)
+        assert store.delivered(order_id, other) and store.marked(order_id, other)
+        assert [r["chat_id"] for r in store.conn().execute(
+            "SELECT chat_id FROM outbox WHERE order_id = ?", (later,))] == [other]
+        assert store.stats_between(store.day(), store.day())[source]["pitched"] == pitched, \
+            "a count of /stats holds no name, and keeps theirs"
+        assert store.delivery_stats(store.day(), store.day())["delivery:skipped"] \
+            == skipped + 2, "what was owed to them is counted skipped, as a ban counts it"
+        assert (store.broadcast(draft)["skipped"], store.broadcast(draft)["state"]) \
+            == (1, "done"), "and a broadcast whose last row was theirs is reported, and done"
+        kept = store.conn().execute(
+            "SELECT * FROM payments WHERE user_id = ? ORDER BY id", (target,)).fetchall()
+        assert [(r["invoice"], r["plan"], r["months"], r["usd"], r["status"]) for r in kept] \
+            == [("inv-paid", "plus", 1, 10, "paid"), ("inv-open", "plus", 3, 25, "expired")]
+        assert all(r["url"] is None for r in kept), "no link to a page that shows the payer"
+
+        # A card that was in the air writes nothing of them down.
+        store.record_delivery(later, target, 0, 13, ["cards"], outbox_id=10**9)
+        assert _kept_of(target) == dict.fromkeys(before, 0)
+        assert texts.forget_nothing(target) in admin.send("/forget 9501")
+        # A tap on a copy of the confirmation erases nothing twice.
+        admin.press("forget:9501:1", message_id=shown)
+        assert admin.text(shown) == texts.forget_nothing(target)
+
+        # Back again, they are a new user like any other.
+        phone.send("/start")
+        assert store.user(target) is not None and not store.user(target).set_up
+
+    # «Отмена» erases nothing, and an admin is never erased.
+    with nobody(9503):
+        set_up(9503)
+        admin.send("/forget 9503")
+        admin.tap(texts.FORGET_CANCEL)
+        assert admin.text() == texts.FORGET_CANCELLED and store.user(9503) is not None
+    assert admin.send(f"/forget {ADMIN}") == [texts.forget_admin(ADMIN)]
+
+
+def test_forget_keeps_a_banned_person_banned_and_nothing_else_of_them():
+    """The ban is a row of `users`, and a person with none who presses
+    /start is new, with a new trial: a banned one keeps a row with the id and
+    the ban, and nothing that says who they are."""
+    target = 9504
+    admin = Phone(ADMIN)
+    with nobody(target):
+        set_up(target)
+        Phone(target).send("/me")
+        admin.send(f"/ban {target}")
+        (preview,) = admin.send(f"/forget {target}")
+        assert "бан" in preview, preview
+        admin.tap(texts.FORGET_BUTTON)
+        row = store.conn().execute("SELECT * FROM users WHERE user_id = ?", (target,)).fetchone()
+        assert row["banned"] and row["set_up"], "banned, and the trial is not to be had again"
+        assert (row["name"], row["username"], row["settings"]) == (None, None, "{}")
+        assert row["active"] == row["joined"]
+        assert not any(n for t, n in _kept_of(target).items() if t != "users")
+        assert texts.forget_nothing(target) in admin.send(f"/forget {target}")
+        assert Phone(target).send("/start") == [texts.banned_notice(bot.support_team())], \
+            "still turned away"
+
+
+def test_forget_waits_for_a_running_team_group_and_takes_an_ended_one_along():
+    """A Team group whose feed goes to a chat is read by other people:
+    its owner is not erased until its plan is ended (/plan <chat id> free).
+    A group that no longer runs, or was never added, goes with its owner,
+    with everything kept under its chat. A member's «Беру» is let go."""
+    from tests import test_team as team
+
+    owner, member, chat = 9511, 9512, -100_951_100
+    admin = Phone(ADMIN)
+    with team._team(owner, member, chats=(chat,)):
+        set_up(owner)
+        set_up(member)
+        group = team._bound(owner, chat)
+        unbound = store.pay(store.payment_open(owner, "team", 1, users.PRICES[("team", 1)]),
+                            lambda g: {"text": "оплачено"}, "test")
+        order_id, _ = team._order("forget")
+        store.record_delivery(order_id, chat, 0, 21, ["cards"])
+        store.take(chat, order_id, member, "Мария", True)
+        took = store.group_counts(store.day(), store.day())["took"]
+
+        (refused,) = admin.send(f"/forget {owner}")
+        assert f"/plan {chat} free" in refused and not admin.buttons(), refused
+        assert store.user(owner) is not None
+
+        admin.send(f"/forget {member}")
+        admin.tap(texts.FORGET_BUTTON)
+        assert store.taken(chat, order_id) is None, "the card is free again in the group"
+        assert store.group_counts(store.day(), store.day())["took"] == took - 1
+        assert store.group(group.group) is not None, "and the group is untouched"
+
+        admin.send(f"/plan {chat} free")
+        (preview,) = admin.send(f"/forget {owner}")
+        assert "его группы: 2" in preview, preview
+        admin.tap(texts.FORGET_BUTTON)
+        assert store.group(group.group) is None and store.group(unbound.group) is None
+        for table, column in (("profiles", "user_id"), ("user_days", "user_id"),
+                              ("deliveries", "chat_id"), ("outbox", "chat_id")):
+            assert not store.conn().execute(f"SELECT 1 FROM {table} WHERE {column} = ?",
+                                            (chat,)).fetchone(), table
+        assert store.conn().execute("SELECT COUNT(*) FROM payments WHERE user_id = ?",
+                                    (owner,)).fetchone()[0] == 2, "its payments stay"
+
+
+def test_forget_takes_an_old_subscriber_off_the_old_list_too():
+    """`subscribers` is read into `users` at every start: a subscriber of the
+    old feed erased from `users` alone would be back, and invited, after the
+    next restart."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/old-feed.db"
+        old = sqlite3.connect(path)
+        old.execute("CREATE TABLE subscribers (user_id INTEGER PRIMARY KEY,"
+                    " added_at INTEGER NOT NULL)")
+        old.executemany("INSERT INTO subscribers VALUES (?, ?)",
+                        [(9521, 1_700_000_000), (9522, 1_700_000_100)])
+        old.commit()
+        old.close()
+        with other_database(path):
+            assert store.user(9521).legacy
+            admin = Phone(ADMIN)
+            assert "старой ленты" in admin.send("/forget 9521")[0]
+            admin.tap(texts.FORGET_BUTTON)
+            store.connect()  # a restart reads the old list again
+            assert store.user(9521) is None and [u.id for u in store.to_invite()] == [9522]
 
 
 # --- /plan -------------------------------------------------------------------------

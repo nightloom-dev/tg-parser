@@ -49,8 +49,8 @@ The platform-neutral middle: everything between a source handing over a
 - `config.py` — settings, providers and model chains, fail-fast validation.
 - `store.py` — SQLite: claims, `pending`, orders, deliveries, the outbox and
   the broadcasts it sends, marks, blocks, the sources switched off, users
-  and their own numbers, the Team groups and their «Беру» (`groups`,
-  `takes`), stats
+  and their own numbers, one person erased on request (`forget`), the Team
+  groups and their «Беру» (`groups`, `takes`), stats
   (the setup funnel, the cohorts and the speed of the feed with them), the
   journal.
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.

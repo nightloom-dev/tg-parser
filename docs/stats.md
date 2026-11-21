@@ -88,7 +88,8 @@ supergroup under a new id. Each once per change, read by
 The outbox is counted there too, read by `store.delivery_stats` and shown in
 `/status`: `delivery:lost` is every message it gave up on, a card or not, and
 `delivery:skipped` every one it dropped unsent because its reader no longer
-gets it — blocked the bot, paused, stopped, banned — or its order is gone.
+gets it — blocked the bot, paused, stopped, banned, erased — or its order is
+gone.
 
 So is **how long a card took**, from its post's own time (`posted_at`) to the
 reader's chat: `lag:<place>:<bucket>`, one per card delivered, on the day it
@@ -137,6 +138,20 @@ numbers over some days (the product block, the recap, `/users`) goes through
 the index `user_days_day` (day, kind, user_id, n), so its cost follows the days
 asked for, not every day the bot has run; `test_the_owners_numbers_read_user_days_by_the_day`
 holds each of those reads to it with `EXPLAIN QUERY PLAN`.
+
+**A person erased** with `/forget` ([bot.md](bot.md#personal-data-and-a-request-to-erase-it))
+takes their row of `users` and their own numbers with them, past days
+included, and leaves every counter of `stats` as it was: those are counts and
+name nobody — the feeds' `pitched` and `undelivered`, `user:*`, `cmd:*`,
+`lag:*`, `delivery:*`. So the numbers read from `users` and `user_days` lose
+them as if they had never come: the users and their states, «карточка пришла» and
+«сами заходили», the cards and marks of the product block, the spread, the
+setup funnel, the cohorts and `/users топ`; a banned one stays counted, among
+the banned. What was still owed to them is counted `delivery:skipped` that
+day; an order they had says «получили» one fewer in `/last`, and a card given
+up on for them leaves its «не доставлено». A Team group erased with them
+leaves the groups' line, its cards and «Беру» with it; a «Беру» they had in
+someone else's group is taken off that group's `took`, as letting it go would.
 
 **`/me`** (`account.own_numbers`, `texts.me_html`) shows a user theirs — and
 `/user` the same to an admin:
