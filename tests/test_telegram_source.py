@@ -30,6 +30,37 @@ def test_join_throttle():
     assert tg_store.joins_today() == 0
 
 
+def test_the_day_the_join_ledger_starts_allows_no_more_than_the_quota():
+    """The quota counts a ledger of joins that the upgrade creates empty: three
+    joins in the morning, a deploy at noon, and three more were allowed in the
+    afternoon (I2-008). Which joins the morning made is not on record — the
+    list kept only the chats still on it — so a database that had a chat list
+    before the ledger starts it with the day's quota used. A new one starts
+    empty, and a restart adds nothing."""
+    import os
+    import tempfile
+
+    from tests.helpers import other_database
+
+    with tempfile.TemporaryDirectory() as tmp:
+        with other_database(os.path.join(tmp, "before.db")):
+            db = store.conn()
+            db.execute("CREATE TABLE sources (tg_id INTEGER PRIMARY KEY, title TEXT NOT NULL,"
+                       " username TEXT, mode TEXT NOT NULL DEFAULT 'poll',"
+                       " cursor INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL)")
+            db.execute("INSERT INTO sources (tg_id, title, mode, added_at) VALUES (?,?,?,?)",
+                       (-1003000000001, "Вступили утром", "live", store.now() - 4 * 3600))
+            db.commit()
+            reader.build()
+            assert tg_store.joins_today() == reader.MAX_JOINS_PER_DAY, \
+                "the joins before the ledger are not known, so the day's quota is spent"
+            reader.build()
+            assert tg_store.joins_today() == reader.MAX_JOINS_PER_DAY, "once, not per start"
+        with other_database(os.path.join(tmp, "new.db")):
+            reader.build()
+            assert tg_store.joins_today() == 0, "a new database has joined nothing"
+
+
 def test_a_join_counts_whatever_becomes_of_the_chat():
     """The quota of joins a day counted the live chats added in the last day
     that were still on the list: /remove gave a join back, and a join whose

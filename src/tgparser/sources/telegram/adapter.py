@@ -815,5 +815,5 @@ class TelegramSource:
 
 
 def build() -> TelegramSource:
-    tg_store.install()
+    tg_store.install(MAX_JOINS_PER_DAY)
     return TelegramSource()

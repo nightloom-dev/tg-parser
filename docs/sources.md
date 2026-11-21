@@ -96,7 +96,11 @@ chats added that day and still on the list, so `/remove` gave a join back and
 a join whose read then failed was never counted — though both were joins to
 Telegram, and a dozen in an afternoon is the signature it exists to avoid.
 `/remove` still leaves the account in the chat: leaving en masse is a ban
-signal of its own.
+signal of its own. The first start on a database that had a chat list before
+the ledger starts it with the day's quota used, and says so in the log: the
+joins of the hours before are not on record, and an empty ledger let the day
+around the upgrade join the quota twice. So no chat is joined for a day after
+that upgrade; one the account is in already is added as ever.
 
 The cursor of a chat moves past every message read, text or not. It used to
 move only on a new message with text, so a hundred pictures or join notices in
