@@ -5,6 +5,7 @@ deploy pulls into.
 Run through test_pipeline.py at the repo root.
 """
 
+import ast
 import asyncio
 import collections.abc
 import contextlib
@@ -954,6 +955,57 @@ def test_the_deploy_refuses_a_path_or_service_it_cannot_write_into_a_unit():
         assert run.code != 0 and run.on == "A", (case, run.on, run.said)
         assert not run.calls and not run.units, (case, run.calls)
         assert not run.dirty and "unit" in run.said, (case, run.said)
+
+
+# --- the self-check's own settings -------------------------------------------
+
+
+def _preamble(script: pathlib.Path) -> types.CodeType:
+    """The statements of `script` up to its os.environ.update(...): what it
+    does to the environment before it imports anything of the project."""
+    tree = ast.parse(script.read_text(), str(script))
+    for at, statement in enumerate(tree.body):
+        if (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+                and ast.unparse(statement.value.func) == "os.environ.update"):
+            return compile(ast.Module(body=tree.body[:at + 1], type_ignores=[]), str(script),
+                           "exec")
+    raise AssertionError(f"{script.name} sets no settings of its own")
+
+
+def test_the_self_check_and_the_screens_drop_what_a_sourced_env_carries():
+    """A deploy by hand runs from a shell that may have sourced the
+    production .env: Heleket's keys had the UX walk open a real invoice, and
+    DRY_RUN or SOURCES failed good commits (R08-016). test_pipeline.py and
+    scripts/screens.py drop every setting .env.example names, any provider
+    or model chain, and the dump's second session, before they set their own.
+    The check of it read the shell the gate runs in, so in CI and any clean
+    shell it could not fail, and the screens' copy had none (R15-006): here
+    each file's own preamble runs with a sourced .env's settings set, and
+    none of them is left."""
+    sourced = {"HELEKET_MERCHANT": "merchant-5f1c", "HELEKET_KEY": "heleket-key-5f1c",
+               "DRY_RUN": "0", "SOURCES": "telegram,mail,reddit", "MAIL_PASS": "mail-key-5f1c",
+               "WEB3CAREER_TOKEN": "web3-key-5f1c", "MODEL_CHEAP": "gpt-5f1c",
+               "BOT_TOKEN": "654321:production-5f1c", "DB_PATH": "/srv/tgparser.db",
+               "TG_SESSION": "session-5f1c", "TG_DUMP_SESSION": "dump-session-5f1c",
+               # Named nowhere in .env.example: a chain, a provider's key,
+               # endpoint and timeout of the operator's own.
+               "MODEL_NIGHT": "acme:big-5f1c", "ACME_API_KEY": "acme-key-5f1c",
+               "ACME_BASE_URL": "https://acme.example/v1", "ACME_TIMEOUT": "5"}
+    saved = dict(os.environ)
+    for script in (ROOT / "test_pipeline.py", ROOT / "scripts" / "screens.py"):
+        code = _preamble(script)
+        try:
+            os.environ.update(sourced)
+            exec(code, {"__file__": str(script), "__name__": "preamble"})
+            left = sorted(name for name, value in sourced.items() if os.environ.get(name) == value)
+        finally:
+            for name in set(os.environ) - set(saved):
+                del os.environ[name]
+            for name, value in saved.items():
+                if os.environ.get(name) != value:
+                    os.environ[name] = value
+        assert not left, f"{script.name} runs on the shell's {left}"
+        assert os.environ.get("DB_PATH") == ":memory:", "the runner's own settings are back"
 
 
 # --- the checkout ------------------------------------------------------------

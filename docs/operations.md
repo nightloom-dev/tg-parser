@@ -499,7 +499,9 @@ uv run python test_pipeline.py test_hn.py   # one module
 token, an in-memory database, no provider keys) before anything imports the
 project, and drops every other setting `.env.example` names, so a shell that
 sourced the production `.env` neither changes what the checks see nor has the
-walk open a real Heleket invoice. Then it collects every `test_*` from the
+walk open a real Heleket invoice; a check runs that preamble, and
+`scripts/screens.py`'s copy of it, with such a shell's settings set
+(`tests/test_ops.py`). Then it collects every `test_*` from the
 `tests/test_<area>.py` modules and runs them sorted by name across all of them
 — the order they always ran in, since they share one database and some read what an earlier one left.
 Shared fakes and fixtures live in `tests/helpers.py`. Two checks with the same
