@@ -1,5 +1,6 @@
 """Operations: the start as the unit runs it, the heartbeat a monitor outside
-the box listens for, and the daily backup of the database.
+the box listens for, the daily backup of the database, and the checkout the
+deploy pulls into.
 
 Run through test_pipeline.py at the repo root.
 """
@@ -7,6 +8,7 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import collections.abc
 import contextlib
+import fnmatch
 import importlib.util
 import io
 import logging
@@ -16,6 +18,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import time
 import types
@@ -37,6 +40,7 @@ from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.mail import adapter as mail
 from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import other_database, patched
+from tests.test_eval import _eval_module
 from tests.test_outbox import _environ
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -351,14 +355,21 @@ def test_the_heartbeat_runs_only_when_asked_and_never_ends_the_bot():
 COPY = re.compile(r"tgparser-\d{8}T\d{6}Z\.db")
 
 
-def _backup(**settings: str | None) -> tuple[int, str]:
+def _backup(now: datetime | None = None, checkout: pathlib.Path | None = None,
+            **settings: str | None) -> tuple[int, str]:
     """scripts/backup.py run as the timer runs it, under these settings, the
-    rest of BACKUP_* unset: its exit code, and what it said. The umask it
-    sets for its copies is put back, for the checks after this one."""
+    rest of BACKUP_* and SERVICE unset, at `now` and out of `checkout` if
+    given: its exit code, and what it said. The umask it sets for its copies
+    is put back, for the checks after this one."""
     spec = importlib.util.spec_from_file_location("backup_script", ROOT / "scripts" / "backup.py")
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
-    unset = dict.fromkeys(("DB_PATH", "BACKUP_DIR", "BACKUP_KEEP", "BACKUP_COMMAND"))
+    if now is not None:
+        script.datetime = types.SimpleNamespace(now=lambda tz: now)
+    if checkout is not None:
+        script.ROOT = checkout
+    # SERVICE too: a deploy run as SERVICE=<other> runs this check with it set.
+    unset = dict.fromkeys(("DB_PATH", "BACKUP_DIR", "BACKUP_KEEP", "BACKUP_COMMAND", "SERVICE"))
     said = io.StringIO()
     umask = os.umask(0o022)
     os.umask(umask)
@@ -464,7 +475,10 @@ def test_a_backup_that_fails_says_so_and_keeps_the_copies_it_had():
                 f"nothing made, nothing removed: {os.listdir(kept)}"
         assert not os.path.exists(missing), "and no empty database is made where it was not"
 
-        inside = ROOT / "backups"
+        # A name of the check's own: this runs as the deploy gate, in the
+        # production checkout, where a `backups/` somebody made by hand once
+        # failed every deploy with what read like a bad .env (I2-003).
+        inside = ROOT / f"backups-check-{os.getpid()}-{time.monotonic_ns()}"
         code, said = _backup(DB_PATH=good, BACKUP_DIR=str(inside))
         assert code == 1 and "checkout" in said and not inside.exists(), said
 
@@ -482,6 +496,86 @@ def test_a_backup_that_fails_says_so_and_keeps_the_copies_it_had():
         assert code == 1 and "BACKUP_COMMAND" in said and "3" in said, said
         assert "token-5f1c" not in said, said
         assert [name for name in os.listdir(second) if COPY.fullmatch(name)], "kept here"
+
+
+def test_two_bots_on_one_box_keep_their_own_copies():
+    """A second bot beside the first, from a checkout of its own deployed
+    with SERVICE=<other>, gets a backup timer of its own that fires in the
+    same second. The copies were named by the time alone, in one default
+    folder: the second run in a second failed, each bot's pruning took the
+    other's copies, and the restore's newest copy could be the other bot's
+    database (I2-001). A copy is named after its bot's SERVICE, which the
+    unit passes on, in a folder named after it by default, and a bot prunes
+    its own copies only."""
+    with tempfile.TemporaryDirectory() as tmp:
+        first, second = os.path.join(tmp, "first.db"), os.path.join(tmp, "second.db")
+        _database(first, rows=1)
+        _database(second, rows=2)
+        shared = pathlib.Path(tmp, "backups")
+        for day in (21, 22, 23):
+            at = datetime(2026, 11, day, 1, 17, 0, tzinfo=UTC)
+            for db, service in ((first, None), (second, "other")):
+                code, said = _backup(now=at, DB_PATH=db, BACKUP_DIR=str(shared),
+                                     BACKUP_KEEP="2", SERVICE=service)
+                assert code == 0, said
+        assert sorted(os.listdir(shared)) == [
+            "other-20261122T011700Z.db", "other-20261123T011700Z.db",
+            "tgparser-20261122T011700Z.db", "tgparser-20261123T011700Z.db"]
+        for name in os.listdir(shared):
+            with contextlib.closing(sqlite3.connect(shared / name)) as copy:
+                rows = copy.execute("SELECT COUNT(*) FROM t").fetchone()[0]
+            assert rows == (2 if name.startswith("other-") else 1), f"{name} is the other bot's"
+
+        # BACKUP_DIR left empty: each bot's own folder in the deploying
+        # user's home, the units' HOME.
+        at = datetime(2026, 11, 24, 1, 17, 0, tzinfo=UTC)
+        code, said = _backup(now=at, DB_PATH=second, SERVICE="other", HOME=tmp)
+        assert code == 0, said
+        assert os.listdir(pathlib.Path(tmp, "other-backups")) == ["other-20261124T011700Z.db"]
+        assert not os.path.exists(pathlib.Path(tmp, "tgparser-backups"))
+
+    template = (ROOT / "deploy" / "tgparser-backup.service.in").read_text()
+    assert re.search(r"^Environment=SERVICE=@SERVICE@$", template, re.M), \
+        "the backup unit says whose copies it makes"
+
+
+def test_a_backup_made_as_root_is_the_deploying_user_s():
+    """While the units have no User=, the bot and its backup run as root,
+    with HOME the deploying user's: the folder was made in that user's home
+    as root's alone, and the restore, done as that user, could not list,
+    fetch or put back a copy without sudo (I2-004). Made as root, the folders
+    it makes and each copy are the checkout's owner's, the deploying user's;
+    a folder that was there already keeps its owner. Run as anyone else,
+    they are that user's, as they always were."""
+    with tempfile.TemporaryDirectory() as tmp:
+        checkout, home = pathlib.Path(tmp, "checkout"), pathlib.Path(tmp, "home")
+        checkout.mkdir()
+        home.mkdir()
+        db = os.path.join(tmp, "tgparser.db")
+        _database(db)
+        if os.geteuid() == 0:
+            # A deploying user who is not root: the checkout and the home
+            # are theirs.
+            for path in (checkout, home):
+                os.chown(path, 4_100_001, 4_100_001)
+        deployer = checkout.stat().st_uid
+
+        code, said = _backup(checkout=checkout, DB_PATH=db, HOME=str(home))
+        assert code == 0, said
+        folder = home / "tgparser-backups"
+        [made] = folder.iterdir()
+        for path, mode in ((folder, 0o700), (made, 0o600)):
+            assert (path.stat().st_uid, path.stat().st_mode & 0o777) == (deployer, mode), path
+
+        # Every folder it makes on the way, and none it did not make.
+        there = pathlib.Path(tmp, "there")
+        there.mkdir()
+        before = there.stat().st_uid
+        code, said = _backup(checkout=checkout, DB_PATH=db, BACKUP_DIR=str(there / "a" / "b"))
+        assert code == 0, said
+        assert there.stat().st_uid == before
+        for path in (there / "a", there / "a" / "b", *(there / "a" / "b").iterdir()):
+            assert path.stat().st_uid == deployer, path
 
 
 def test_the_deploy_renders_every_unit_it_installs():
@@ -502,3 +596,29 @@ def test_the_deploy_renders_every_unit_it_installs():
         assert template.name.removesuffix(".in") in deploy, f"{template.name} is installed by nobody"
         for script in re.findall(r"^ExecStart=.* (scripts/\S+\.py)$", text, re.M):
             assert (ROOT / script).is_file(), script
+
+
+# --- the checkout ------------------------------------------------------------
+
+
+def test_a_replay_leaves_the_checkout_as_the_deploy_pulled_it():
+    """scripts/replay.py writes its scratch database into the folder it is run
+    from, the checkout, and by default that was replay.db, a file git tracks
+    (a replay's leftovers, committed in September and ignored since, but
+    tracked all the same). A replay on the box, which the docs call safe
+    there, left the checkout modified, and the deploy's pull and its
+    rollback refuse to overwrite a modified tracked file (I2-005). By
+    default it writes a file git ignores, -wal and all, and tracks not."""
+    with _environ(REPLAY_DB=None), _eval_module("replay"):
+        scratch = os.environ["DB_PATH"]
+    ignored = [line for line in (ROOT / ".gitignore").read_text().splitlines()
+               if line and not line.startswith(("#", "!"))]
+    for name in (scratch, f"{scratch}-wal", f"{scratch}-shm"):
+        assert any(fnmatch.fnmatch(name, pattern) for pattern in ignored), name
+    try:
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--", scratch],
+                                capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return  # no git to ask: a checkout that is not one, or no git on PATH
+    if listed.returncode == 0:
+        assert not listed.stdout.strip(), f"{scratch} is tracked: a replay modifies the checkout"

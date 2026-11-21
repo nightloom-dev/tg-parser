@@ -49,7 +49,8 @@ RENDERED="$(mktemp)"
 trap 'rm -f "$RENDERED"' EXIT
 # A template of deploy/ rendered against this checkout, into $RENDERED.
 render() {
-    sed -e "s|@WORKDIR@|$ROOT|g" -e "s|@UV@|$UV|g" -e "s|@HOME@|$HOME|g" "$1" > "$RENDERED"
+    sed -e "s|@WORKDIR@|$ROOT|g" -e "s|@UV@|$UV|g" -e "s|@HOME@|$HOME|g" \
+        -e "s|@SERVICE@|$SERVICE|g" "$1" > "$RENDERED"
 }
 install_unit() {
     render deploy/tgparser.service.in

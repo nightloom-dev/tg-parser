@@ -1,4 +1,5 @@
 tgparser.db*
+replay-scratch.db*
 .env
 __pycache__/
 .venv/
