@@ -414,6 +414,39 @@ def test_the_bot_s_kept_alerts_start_their_waits_over_once_one_got_through():
         asyncio.run(go())
 
 
+def test_an_outage_s_alerts_reach_the_admins_as_a_few_messages():
+    """An outage longer than the outbox's backoff gives up on every card due,
+    each with an alert of its own, and the keeper held them all: once
+    Telegram was back the admins got dozens of «Не доставлено» in a row, one
+    message each (R17-004). It holds the first few; the rest are logged whole
+    and counted, and one more message says how many there were."""
+    tried, up, lines = [], [False], []
+
+    async def alert(text):
+        tried.append(text)
+        return up[0]
+
+    keep = logging.Handler()
+    keep.emit = lambda record: lines.append(record.getMessage())
+    notify.log.addHandler(keep)
+    try:
+        with patched(notify, "alert", alert), patched(notify, "AGAIN", (0,)):
+            owed = notify.Owed()
+            for n in range(40):
+                asyncio.run(owed.tell(f"⚠️ <b>Не доставлено</b> #{n}"))
+            up[0] = True
+            tried.clear()
+            assert asyncio.run(owed.tell()) and not owed
+    finally:
+        notify.log.removeHandler(keep)
+    kept, fold = tried[:-1], tried[-1]
+    assert len(tried) <= 11 and kept == [f"⚠️ <b>Не доставлено</b> #{n}" for n in range(len(kept))], \
+        f"the first few, oldest first: {tried}"
+    assert str(40 - len(kept)) in fold and "в логе" in fold, f"and how many more: {fold}"
+    assert all(any(f"#{n}" in line for line in lines) for n in range(len(kept), 40)), \
+        "each of those whole in the log"
+
+
 def test_an_alert_whose_send_is_cut_off_stays_owed():
     """Both keepers took an alert off before sending it and put it back only
     when the send returned or raised an Exception: one cut off mid-send — the

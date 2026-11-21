@@ -63,6 +63,12 @@ reposted: Callable[[int, str], Awaitable[None]] = _no_more
 # out of reach for days, and a try at every poll is a log line at every poll
 # with nobody to read it. Every Owed keeps this pace, the bot's included.
 AGAIN = (60, 120, 300, 600, 1800, 3600)
+# The most alerts one keeper holds. An outage longer than the outbox's
+# backoff gives up on every card due, each with an alert of its own, and
+# the admins would get them one message each once Telegram is back: past
+# these, an alert is logged whole and only counted, and one more message
+# says how many.
+KEPT = 10
 
 
 class Owed:
@@ -77,7 +83,9 @@ class Owed:
     it is owed until then; a new one is tried at once all the same, behind
     it. Once everything owed got through, the waits start over from the
     first. An alert is let go only once an admin got it: a send cut off —
-    the source switched off, the process stopping — leaves it owed.
+    the source switched off, the process stopping — leaves it owed. Past
+    KEPT owed, a new one is logged whole and counted instead, and the count
+    is the last message once the rest got through.
 
     A source calls `tell()` with every read. `alone`: the keeper also tries
     again by itself, in a task it holds, once each wait is over — for a
@@ -93,6 +101,8 @@ class Owed:
                  send: Callable[[str], Awaitable[bool]] | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self._texts: list[str] = []
+        # The alerts past KEPT, logged and not kept: how many.
+        self._cut = 0
         # Tries in a row that reached nobody, and when the next may be made.
         self._missed = 0
         self._next = 0.0
@@ -106,8 +116,8 @@ class Owed:
         self._raised: set[str] = set()
 
     def __len__(self) -> int:
-        """How many alerts are owed: none is `not owed`."""
-        return len(self._texts)
+        """How many messages are owed: none is `not owed`."""
+        return len(self._texts) + bool(self._cut)
 
     def drop(self, text: str) -> bool:
         """Take back an alert that is no longer true before an admin got it
@@ -120,20 +130,33 @@ class Owed:
 
     async def tell(self, text: str | None = None) -> bool:
         """Whether nothing is owed any more."""
-        if text is not None:
+        if text is not None and len(self._texts) < KEPT:
             self._texts.append(text)
-        elif self._texts and self._clock() < self._next:
+        elif text is not None:
+            self._cut += 1
+            log.error("an alert past the %d kept for the admins, counted and not kept: %s",
+                      KEPT, text)
+        elif self and self._clock() < self._next:
             return False
-        while self._texts:
+        while self:
             # Taken off before the send, so that two telling at once do not
             # both send the same one, and put back unless an admin got it —
             # in a finally, since a cancelled send raises past everything else.
-            first = self._texts.pop(0)
+            cut = 0 if self._texts else self._cut
+            if cut:
+                self._cut, first = 0, (
+                    f"⚠️ <b>Ещё алертов, не дошедших до админов: {cut}</b>\n"
+                    f"Пока до админов было не достучаться, хранились только первые {KEPT},"
+                    " остальные целиком в логе бота.")
+            else:
+                first = self._texts.pop(0)
             told = False
             try:
                 told = await self._try(first)
             finally:
-                if not told:
+                if not told and cut:
+                    self._cut += cut
+                elif not told:
                     self._texts.insert(0, first)
             if not told:
                 self._next = self._clock() + AGAIN[min(self._missed, len(AGAIN) - 1)]
@@ -177,7 +200,7 @@ class Owed:
 
     async def _retry(self) -> None:
         me = asyncio.current_task()
-        while self._texts:
+        while self:
             self._asleep = me
             try:
                 await asyncio.sleep(max(0.0, self._next - self._clock()))

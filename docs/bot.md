@@ -392,9 +392,15 @@ owed. What is kept is tried again less often the longer no admin can be
 reached — an admin who never opened the bot, or blocked it, can be out of
 reach for days: after 1, 2, 5, 10 and 30 minutes, then every hour
 (`notify.AGAIN`), from the start again once everything owed got through;
-a new alert is tried at once all the same. Each try that reaches nobody is
-one line in the log, with why for each admin and no traceback, and the alert
-whole only the first time. Only what an admin may yet get is kept: a text
+a new alert is tried at once all the same. A keeper holds at most ten
+(`notify.KEPT`): an outage longer than the outbox's backoff gives up on every
+card due, each with an alert of its own, and the admins got dozens of
+«Не доставлено» in a row once Telegram was back. Past ten, an alert is
+logged whole and counted, and once the ten got through one more message
+says how many more there were and that they are in the log. Each try that
+reaches nobody is one line in the log, with why for each admin and no
+traceback, and the alert whole only the first time. Only what an admin may
+yet get is kept: a text
 Telegram refuses as written — over 4096 characters, as the mailbox's list of
 DKIM signers of a busy day, or HTML it cannot parse — would be refused on
 every try and hold every alert kept behind it, so it goes at once as escaped
