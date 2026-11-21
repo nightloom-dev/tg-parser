@@ -747,6 +747,67 @@ def test_a_card_telegram_took_is_not_sent_again_while_the_database_refuses_write
             _clean(*readers)
 
 
+def test_a_broadcast_whose_last_message_was_held_aside_is_reported_once_written_down():
+    """A broadcast's last message, taken by Telegram while the database
+    refused to write it down, is written down later by the sender alone. That
+    row settled nothing, so the report went only when another row of any
+    batch did: with the outbox otherwise empty, whoever sent the broadcast
+    heard nothing until the next card (I1-007)."""
+    reader = 720_240
+    clock = FakeClock()
+    db = store.conn()
+    reports: list[tuple[int, str]] = []
+
+    async def telegram(chat_id, text, markup):
+        if chat_id == reader:
+            # Telegram took it; from now on the disk is full.
+            db.execute("PRAGMA query_only=1")
+        return 1
+
+    async def report(chat_id, thread_id, text, markup=None):
+        reports.append((chat_id, text))
+        return object()
+
+    async def alert(text):
+        return True
+
+    async def go(sender: outbox.Sender) -> None:
+        task = asyncio.create_task(sender.run())
+        try:
+            for _ in range(10_000):
+                await asyncio.sleep(0)
+                if sender.unwritten:
+                    break
+            assert sender.unwritten, "held aside"
+            db.execute("PRAGMA query_only=0")  # the disk freed
+            for _ in range(10_000):
+                await asyncio.sleep(0)
+                if not sender.unwritten:
+                    break
+            for _ in range(1_000):
+                await asyncio.sleep(0)
+        finally:
+            db.execute("PRAGMA query_only=0")
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with card_readers(reader), patched(bot, "alert", alert), patched(bot, "_post", telegram), \
+            patched(bot, "_send", report), patched(bot, "_report_wait", 0.0):
+        sent = store.broadcast_draft(7, "Новость, ушедшая на полный диск")
+        try:
+            assert store.broadcast_send(sent, [reader]) == 1
+            asyncio.run(go(bot.make_sender(clock=clock)))
+            assert not db.execute("SELECT 1 FROM outbox WHERE chat_id = ?", (reader,)
+                                  ).fetchone(), "written down once the disk freed"
+            assert store.broadcast(sent)["state"] == "done" and \
+                [chat for chat, _ in reports] == [7], \
+                f"reported to whoever sent it, with nothing else to send: {reports}"
+        finally:
+            _clean(reader)
+            db.execute("DELETE FROM broadcasts WHERE id = ?", (sent,))
+            db.commit()
+
+
 def test_a_repost_reaches_nobody_twice():
     """The same order posted again, an hour later and elsewhere: folded into
     the first, and its card, already out, is sent to nobody again."""

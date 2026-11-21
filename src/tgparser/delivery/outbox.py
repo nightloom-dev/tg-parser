@@ -143,9 +143,9 @@ class Sender:
         self.sent_at: collections.deque[float] = collections.deque(maxlen=max(1, int(rate)))
         self.hold = 0.0
         # Rows Telegram took whose write-down the database refused: row id →
-        # the write. Never sent again by this process; the writes are tried
-        # again before anything else is sent (_write_down).
-        self.unwritten: dict[int, Callable[[], object]] = {}
+        # the row and the write. Never sent again by this process; the writes
+        # are tried again before anything else is sent (_write_down).
+        self.unwritten: dict[int, tuple[object, Callable[[], object]]] = {}
         # Writes the database refused in a row.
         self.refusals = 0
 
@@ -195,7 +195,10 @@ class Sender:
             while True:
                 now = self.clock.now()
                 if self.unwritten and self.hold <= now:
-                    self._write_down()
+                    # A row written down only now has left the queue only
+                    # now: the last of a broadcast is what reports it.
+                    for row in self._write_down():
+                        await self._settle(row)
                 if (slot := self._slot()) > now:
                     await self.clock.sleep(slot - now)
                     continue
@@ -239,6 +242,8 @@ class Sender:
             task.cancel()
         await asyncio.gather(*flying, return_exceptions=True)
         if self.unwritten:
+            # Not settled: the process is stopping, and the caller looks at
+            # what left the queue when it starts again.
             self._write_down()
         if self.unwritten:
             log.error("outbox: %d message(s) Telegram took could not be written down:"
@@ -313,6 +318,10 @@ class Sender:
         self.refusals = 0
         # Not when cancelled: the row is still owed, and the next start
         # settles it.
+        await self._settle(row)
+
+    async def _settle(self, row) -> None:
+        """The row has left the queue: what follows it is the caller's."""
         if self.on_settled is not None:
             try:
                 await self.on_settled(row)
@@ -325,7 +334,7 @@ class Sender:
         tried again — nothing else is sent until it goes. The admins are told
         once, when the first is kept."""
         first = not self.unwritten
-        self.unwritten[row["id"]] = exc.write
+        self.unwritten[row["id"]] = (row, exc.write)
         why = _why(exc.__cause__ or exc)
         self._refused(exc.__cause__ or exc)
         log.warning("outbox: %s for %s was sent and could not be written down: %s",
@@ -336,19 +345,23 @@ class Sender:
             except Exception:
                 log.exception("outbox: the refused write could not be told")
 
-    def _write_down(self) -> None:
+    def _write_down(self) -> list:
         """The writes the database refused, tried again: each that goes now
         is done with; at the first refused, nothing is sent for a while
-        longer."""
-        for row_id, write in list(self.unwritten.items()):
+        longer. The rows written down now, which have left the queue only
+        now, for the caller to settle."""
+        done = []
+        for row_id, (row, write) in list(self.unwritten.items()):
             try:
                 write()
             except Exception as exc:
                 self._refused(exc)
-                return
+                return done
             del self.unwritten[row_id]
+            done.append(row)
         self.refusals = 0
         log.warning("outbox: the database takes writes again, sending goes on")
+        return done
 
     def _refused(self, exc: BaseException) -> None:
         """The database refused a write: nothing is sent until the next of

@@ -552,10 +552,13 @@ Telegram's pace; a reader who stopped, was banned or blocked the bot since is
 skipped when their turn comes. The outbox counts each row in its broadcast as
 it leaves — sent, skipped, given up on — and when the last has left, the
 admin who sent it gets the report: «Доставлено N из M», what was not
-delivered and what was skipped. The broadcast is marked done only once the
-report went (`store.broadcast_reported`): one the network or Telegram
-failed is tried again a minute later (`REPORT_AGAIN`), or at the next start,
-and a failing report never stops the outbox. `/status` shows a broadcast
+delivered and what was skipped. A message Telegram took while the database
+refused to write it down leaves when the sender writes it down at last, and
+the last one of a broadcast reports it then, with nothing else to send. The
+broadcast is marked done only once the report went
+(`store.broadcast_reported`): one the network or Telegram failed is tried
+again a minute later (`REPORT_AGAIN`), or at the next start, and a failing
+report never stops the outbox. `/status` shows a broadcast
 going out. Under `DRY_RUN` nothing is queued and the text is logged.
 
 ## Is it running
