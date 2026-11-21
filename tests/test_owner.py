@@ -890,7 +890,7 @@ def test_forget_erases_one_person_on_request_and_keeps_their_payments():
         assert "—" not in preview and "–" not in preview
         assert _kept_of(target) == before, "nothing is erased before the tap"
         data = [b.callback_data for b in admin.buttons()]
-        assert data == ["forget:9501:1", "forget:9501:0"], data
+        assert data[0].startswith("forget:9501:1:") and data[1:] == ["forget:9501:0"], data
         assert all(len(d.encode()) <= 64 for d in data)
 
         admin.tap(texts.FORGET_BUTTON)
@@ -961,6 +961,51 @@ def test_forget_keeps_a_banned_person_banned_and_nothing_else_of_them():
         assert texts.forget_nothing(target) in admin.send(f"/forget {target}")
         assert Phone(target).send("/start") == [texts.banned_notice(bot.support_team())], \
             "still turned away"
+
+
+def test_an_old_forget_confirmation_erases_nothing_that_changed_since():
+    """A preview an admin left untapped erased, days later, whatever was
+    there by then — a plan paid for since included — and never said a paid
+    plan goes with the person (R13-002). The preview names the plan, until
+    when and where it came from, and the payments paid and open; its button
+    carries a stamp of what it showed, and a tap whose stamp no longer holds
+    erases nothing and says to look again."""
+    target = 9531
+    admin = Phone(ADMIN)
+    with nobody(target):
+        store.join(target, "Анна")
+        store.save_settings(target, everything())
+        store.finish_setup(target, users.TRIAL_PLAN, users.TRIAL_DAYS)
+        Phone(target).send("/me")
+        (preview,) = admin.send(f"/forget {target}")
+        old = admin.last
+        assert "пробный" in preview and "Plus" in preview, preview
+        stale = [b.callback_data for b in admin.buttons(old)][0]
+
+        # They changed their mind and paid for a year of Pro.
+        paid = store.payment_open(target, "pro", 12, 200)
+        store.payment_invoice(paid, "uuid-9531", "https://pay.example/9531")
+        assert store.pay(paid, lambda u: {"text": "оплачено"}, "paid") is not None
+        store.payment_open(target, "plus", 1, 10)
+        until = store.user(target).paid_until
+
+        admin.press(stale, message_id=old)
+        assert admin.text(old) == texts.forget_stale(target), admin.text(old)
+        assert not admin.buttons(old), "the old buttons are gone"
+        me = store.user(target)
+        assert me is not None and (me.plan, me.paid_until) == ("pro", until), \
+            "nothing is erased: the year they paid for is theirs"
+        admin.press(f"forget:{target}:1", message_id=old)
+        assert store.user(target) is not None, "nor by a button of before the stamp"
+
+        # Looked at again, the preview says what the tap would destroy.
+        (preview,) = admin.send(f"/forget {target}")
+        for said in ("Pro", texts._when(until, year=True), f"оплачен, счёт #{paid}",
+                     "оплачено: 1", "открытый счёт: 1"):
+            assert said in preview, (said, preview)
+        assert "—" not in preview and "–" not in preview
+        admin.tap(texts.FORGET_BUTTON)
+        assert store.user(target) is None, "a fresh preview's tap erases"
 
 
 def test_forget_waits_for_a_running_team_group_and_takes_an_ended_one_along():

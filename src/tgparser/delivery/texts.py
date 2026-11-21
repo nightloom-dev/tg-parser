@@ -1765,23 +1765,31 @@ def forget_running(user_id: int, running: list[users.User]) -> str:
     ])
 
 
-def forget_preview(user: users.User | None, user_id: int, found: dict[str, int]) -> str:
+def forget_preview(user: users.User | None, user_id: int, found: dict[str, int],
+                   source: tuple[str, int | None] = ("", None)) -> str:
     """/forget's confirmation: whom, what goes and what stays
-    (store.footprint)."""
+    (store.footprint) - a plan running among what goes, until when and where
+    it came from (`source`, store.plan_source), since a paid one goes too."""
     head = f"{who(user)} · " if user else ""
     gone = []
     if found["user"]:
         gone.append("имя, @username, настройки и когда заходил; запись с id и баном останется, "
                     "иначе с /start он вернулся бы новым, с пробным Plus" if found["banned"]
                     else "запись пользователя: имя, @username, язык, план, когда пришёл и заходил")
+        if user and not found["banned"] and users.ends(user.plan):
+            came = _plan_from(source)
+            gone.append(f"тариф <b>{plan_name(user.plan)}</b>{_plan_term(user)}"
+                        + (f", {came}" if came else "") + " - уйдёт вместе с записью: если он "
+                        "вернётся, начнёт как новый пользователь")
     gone += [f"{label}: {found[key]}" + (f" - {about}" if about else "")
              for key, label, about in _FORGET_GOES if found[key]]
     if found["legacy"]:
         gone.append("его строка в списке подписчиков старой ленты")
     kept = []
     if found["payments"]:
-        kept.append(f"платежи: {found['payments']} - для учёта, только по id: план, срок, сумма, "
-                    "номер счёта, статус и даты"
+        kept.append(f"платежи: {found['payments']}"
+                    + (f", из них оплачено: {found['paid']}" if found["paid"] else "")
+                    + " - для учёта, только по id: план, срок, сумма, номер счёта, статус и даты"
                     + ("; ссылка на страницу оплаты сотрётся" if found["links"] else ""))
     if found["open"]:
         kept.append(f"открытый счёт: {found['open']} - закроется; если по нему всё же "
@@ -1794,6 +1802,14 @@ def forget_preview(user: users.User | None, user_id: int, found: dict[str, int])
         "Не трогаю посты, которые он сам писал в читаемых чатах: они уходят сами, со сроком "
         "заказов и журнала. Карточки в его чате удаляет только он.",
     ])
+
+
+def forget_stale(user_id: int) -> str:
+    """/forget's «Стереть» on a preview that no longer holds: the person
+    came back, paid, was banned or lost a group since it was drawn."""
+    return (f"Ничего не стёрто: с этого предпросмотра у <code>{user_id}</code> изменились "
+            "запись, тариф, платежи, группы или бан. Посмотри, что есть сейчас, - "
+            f"/forget {user_id}")
 
 
 def forget_done(user_id: int, done: dict[str, int]) -> str:

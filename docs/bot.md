@@ -30,7 +30,7 @@
 | `/users [тихие\|топ]` | DM | admin | how many users there are, joined today and this week, got set up; how many were sent a card this week and how many came to the bot themselves; whose feed is on, and who is paused, stopped, unreachable or banned; what the ones whose feed is on chose and how they set their filters; the ten newest, each with the `/user_<id>` that opens them. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week, and who was sent most cards (see [The owner's view](#the-owners-view)) |
 | `/user <id\|@username>`, `/user_<id>` | DM | admin | one user: their state, plan — and whether it is the trial, paid for (by which invoice) or given by `/plan` — when they joined and were last active, the Team groups they pay for — each with its chat id, plan and state — their last five invoices — number, plan and term, sum, status and when — their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings; past one message — a Pro user's five full profiles can be — in parts, a whole line each. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
 | `/ban <id\|@username>`, `/unban …` | DM | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (the support team) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
-| `/forget <id\|@username>` | DM | admin | erase one person's data on their request: first what goes and what stays, with «🗑 Стереть» and «Отмена»; then their record, settings, own numbers, «Отписал», the cards written down as theirs and what was owed to them, their «Беру», and a Team group of theirs that no longer runs. Their payments stay, without the link to the provider's page; a banned person keeps the id and the ban. Refused for an admin, and while they pay for a group whose feed runs (see [Personal data](#personal-data-and-a-request-to-erase-it)) |
+| `/forget <id\|@username>` | DM | admin | erase one person's data on their request: first what goes and what stays — a plan running among what goes, until when and whether paid, and their payments, paid and open — with «🗑 Стереть» and «Отмена», which erases nothing if their record, plan, payments, groups or ban changed since the preview; then their record, settings, own numbers, «Отписал», the cards written down as theirs and what was owed to them, their «Беру», and a Team group of theirs that no longer runs. Their payments stay, without the link to the provider's page; a banned person keeps the id and the ban. Refused for an admin, and while they pay for a group whose feed runs (see [Personal data](#personal-data-and-a-request-to-erase-it)) |
 | `/plan <id\|@username\|chat id> [plan] [days]` | DM | admin | a user's plan and when it ends, shown or set — for `days`, or with no end; a group's by its chat id (negative), which takes a group's plan only; a plan that is not in `users.plans()` is refused with the list (see [billing.md](billing.md#the-admins)) |
 | `/invoice <number>` | DM | admin | one invoice, by the number every notice about money tells its payer to name to support (`17`, `#17` or `№17`): the payer with their `/user_<id>`, plan, term and sum — and the group, for Team — the status with the provider's last word, when it was opened and paid or closed, and the order id and uuid Heleket's cabinet finds it by; never the payment page's link (see [The owner's view](#the-owners-view)) |
 | `/broadcast <text>` | DM | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
@@ -563,9 +563,21 @@ anyway, and the answer says so.
 (`store.forget`: what goes and what stays is in [Personal
 data](#personal-data-and-a-request-to-erase-it)). It first shows what the store keeps of them
 (`store.footprint`) — what goes, with counts, and what stays — under «🗑
-Стереть» and «Отмена» (`forget:<id>:1` and `:0`: what it does is on the
-button, and the tap reads the store again, so a tap after a restart erases
-what is there then and a second tap erases nothing twice). The tap replaces
+Стереть» and «Отмена». A plan running is named among what goes, with its
+end and where it came from, as `/user` says it («оплачен, счёт #N»): a paid
+term lives in the person's record and goes with it, and someone who comes
+back starts as a new user. The payments that stay are counted, paid and
+open. The buttons are `forget:<id>:1:<stamp>` and `forget:<id>:0`: what
+each does is on it, and «Стереть» carries 8 hex characters of a hash of
+what the preview showed that must still hold — when the person came (a
+record made again after an erasure is another), their plan and its end,
+their payments, paid and open, their groups and the ban. The tap reads the
+store again and erases only while that stamp holds: a preview left untapped
+while the person came back, paid or was banned erases nothing and says to
+look again with `/forget`, as does a button of before the stamp. The counts
+that move with every card — numbers, marks, cards, the queue — are not in
+it, so a card arriving meanwhile is no reason to ask again. A second tap
+erases nothing twice. The tap replaces
 the confirmation with what was done, by the id alone, so the admin's chat keeps
 no name either; the log line has the counts and the admin, and nothing of who
 it was. By id it also finds someone who never pressed `/start` — a group's

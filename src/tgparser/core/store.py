@@ -1630,8 +1630,8 @@ def footprint(user_id: int) -> dict[str, int]:
     cards written down as theirs; `outbox`, what is owed to them or was given
     up on; `takes`, their «Беру» in groups; `groups`, the Team groups they
     own that no longer run or were never added; `legacy`, their row of the
-    old feed's `subscribers`. Kept: `payments`, of which `open` are closed and
-    `links` lose the link to the provider's page."""
+    old feed's `subscribers`. Kept: `payments`, of which `paid` were paid,
+    `open` are closed and `links` lose the link to the provider's page."""
     def count(sql: str) -> int:
         return _db.execute(sql, (user_id,)).fetchone()[0]
 
@@ -1651,6 +1651,7 @@ def footprint(user_id: int) -> dict[str, int]:
         "legacy": count("SELECT COUNT(*) FROM subscribers WHERE user_id = ?")
         if "subscribers" in _tables() else 0,
         "payments": count("SELECT COUNT(*) FROM payments WHERE user_id = ?"),
+        "paid": count("SELECT COUNT(*) FROM payments WHERE user_id = ? AND status = 'paid'"),
         "open": count("SELECT COUNT(*) FROM payments WHERE user_id = ? AND status = 'open'"),
         "links": count("SELECT COUNT(*) FROM payments WHERE user_id = ? AND url IS NOT NULL"),
     }

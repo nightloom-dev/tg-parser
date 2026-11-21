@@ -29,6 +29,7 @@ first.
 """
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -3783,11 +3784,28 @@ async def cmd_unban(m: Message, command: CommandObject) -> None:
     await m.answer(texts.unbanned(user))
 
 
-# Callback data of /forget's confirmation: `forget:<user id>:<1 to erase, 0
-# to cancel>` — what it does, on the button. Nothing is kept between the
-# command and the tap: the tap reads the store again, so one after a restart
-# erases what is there then, and one on an old copy erases nothing twice.
+# Callback data of /forget's confirmation: `forget:<user id>:1:<stamp>` to
+# erase, `forget:<user id>:0` to cancel — what it does, on the button, and on
+# «Стереть» a stamp of what the preview showed (_forget_stamp). Nothing is
+# kept between the command and the tap: the tap reads the store again and
+# erases only while what the preview showed still holds, so an old preview
+# never takes a plan paid for since, and one on an old copy erases nothing
+# twice.
 FORGET = "forget:"
+_FORGET_REF = re.compile(r"([0-9]{1,18}):([01])(?::([0-9a-f]{8}))?")
+
+
+def _forget_stamp(user_id: int, found: dict[str, int]) -> str:
+    """What a /forget preview showed that must still hold when its «Стереть»
+    is tapped, in 8 hex characters: whose record it is (when they came),
+    their plan and its end, their payments — all, paid and open — their
+    groups and the ban. The counts that move with every card — the numbers,
+    the marks, the cards and the queue — are left out: a card arriving
+    between the preview and the tap is no reason to ask again."""
+    user = store.user(user_id)
+    shown = [[user.joined, user.plan, user.paid_until] if user else None,
+             *(found[key] for key in ("user", "banned", "payments", "paid", "open", "groups"))]
+    return hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:8]
 
 
 def _unforgettable(user_id: int) -> str | None:
@@ -3831,10 +3849,11 @@ async def cmd_forget(m: Message, command: CommandObject) -> None:
         return
     markup = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text=texts.FORGET_BUTTON, style=ButtonStyle.DANGER,
-                             callback_data=f"{FORGET}{user_id}:1"),
+                             callback_data=f"{FORGET}{user_id}:1:{_forget_stamp(user_id, found)}"),
         InlineKeyboardButton(text=texts.FORGET_CANCEL, callback_data=f"{FORGET}{user_id}:0"),
     ]])
-    await m.answer(texts.forget_preview(user, user_id, found), reply_markup=markup)
+    await m.answer(texts.forget_preview(user, user_id, found, store.plan_source(user_id)),
+                   reply_markup=markup)
 
 
 @dp.callback_query(F.data.startswith(FORGET))
@@ -3846,7 +3865,7 @@ async def cb_forget(q: CallbackQuery) -> None:
     if q.from_user.id not in ADMINS:
         await _answer(q, texts.FORGET_ADMINS, alert=True)
         return
-    ref = _INTENT_REF.fullmatch(q.data.removeprefix(FORGET))
+    ref = _FORGET_REF.fullmatch(q.data.removeprefix(FORGET))
     if ref is None:
         await _answer(q, texts.STALE)
         return
@@ -3855,6 +3874,13 @@ async def cb_forget(q: CallbackQuery) -> None:
         said = texts.FORGET_CANCELLED
     elif (refusal := _unforgettable(user_id)) is not None:
         said = refusal
+    elif not any((found := store.footprint(user_id))[key] for key in store.ERASED):
+        said = texts.forget_nothing(user_id)
+    elif ref[3] != _forget_stamp(user_id, found):
+        # They came back, paid, or were banned since the preview was drawn —
+        # or it is a button of before the stamp: what the admin read is not
+        # what a tap would erase now.
+        said = texts.forget_stale(user_id)
     elif (done := store.forget(user_id)) is None:
         # The store refuses on its own too, whatever the caller checked.
         said = texts.forget_running(user_id, store.running_groups(user_id))
