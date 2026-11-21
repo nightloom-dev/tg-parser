@@ -176,6 +176,54 @@ def test_mail_forum_signing_domains_are_a_setting():
                     raise AssertionError(f"{value!r} must stop the start")
 
 
+def test_mail_a_hosting_signature_vouches_only_for_the_forums_own_host():
+    """A domain the forum's host is not under is a hosting's or a provider's,
+    and every other forum on it signs with it too. The unsigned alert advised
+    adding "the Discourse hosting's" domain, and once added it vouched for any
+    site there: a neighbour forum at community.n8n.io.evil.example names
+    jobs.community.n8n.io in its List-Id, and was the n8n board (I2-002). Such
+    a domain vouches only for a letter whose Message-Id the hosting wrote on
+    the forum's own host; the forum's own domain still vouches alone."""
+    signed = "mx.google.com; dkim=pass header.i=@{} header.s=s1 header.b=abc"
+    hosting = signed.format("discoursemail.com")
+    neighbour = {"list_id": "Evil | Jobs <jobs.community.n8n.io.evil.example>",
+                 "message_id": "<topic/5/6@community.n8n.io.evil.example>",
+                 "list_archive": "<https://community.n8n.io.evil.example/t/x/5>"}
+    twice = letter(authentication_results=hosting).replace(
+        b"Message-Id:", b"Message-Id: <topic/5/6@forum.evil.example>\r\nMessage-Id:", 1)
+    with patched(mail, "SIGNERS", {"n8n": ("n8n.io", "discoursemail.com"), "make": ("make.com",)}):
+        assert mail.examine(letter(authentication_results=hosting))[0] == "ok", \
+            "the forum's own letter, signed by its hosting"
+        for raw, why in (
+            (letter(authentication_results=hosting, **neighbour), "a neighbour on the hosting"),
+            (letter(authentication_results=hosting, message_id="<topic/5/6@forum.evil.example>"),
+             "a Message-Id off the forum's host"),
+            (letter(authentication_results=hosting, message_id=None), "no Message-Id"),
+            (twice, "two Message-Ids"),
+        ):
+            assert mail.examine(raw)[0] == "unsigned", why
+        assert mail.examine(letter(authentication_results=signed.format("n8n.io"),
+                                   message_id="<abc@mail.n8n.io>"))[0] == "ok", \
+            "the forum's own domain needs nothing more"
+
+    alerts = []
+
+    async def alert(text):
+        alerts.append(text)
+        return True
+
+    mail_store.set_state("unsigned:n8n", "")
+    with patched(notify, "alert", alert):
+        asyncio.run(mail._handle(letter(x_discourse_topic_id="61101", authentication_results=hosting),
+                                 0, collecting([])))
+    assert len(alerts) == 1 and "discoursemail.com: 1" in alerts[0], alerts
+    assert "или хостинга Discourse)" not in alerts[0], "a hosting's domain is never the advice"
+    assert "не добавляй вслепую" in alerts[0], alerts[0]
+    assert "только домен самого форума" in alerts[0] and "community.n8n.io" in alerts[0], alerts[0]
+    assert "Message-ID" in alerts[0] and "List-Id" in alerts[0], "what else to check, and the guard"
+    assert "—" not in alerts[0]
+
+
 def test_mail_turned_away_topics_reach_the_admins_once_a_day_per_forum():
     """A topic turned away for its signature alone is forged, or signed by a
     domain MAIL_FORUM_DKIM does not name, and from here the two look the same.

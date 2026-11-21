@@ -210,7 +210,8 @@ FORUMS = (
 # domain rather than the forum's, so this is a setting and not code: a topic
 # letter it does not cover is `unsigned`, never queued, and the admins hear of
 # it once a day with the domains Gmail did see (_unsigned_alert). Never a mail
-# provider's own domain, whose signature anyone with an account there gets too.
+# provider's own domain, whose signature anyone with an account there gets too;
+# and a domain the forum's host is not under vouches only with more (_vouched).
 FORUM_DKIM = os.environ.get("MAIL_FORUM_DKIM", "n8n:n8n.io,make:make.com")
 
 
@@ -326,6 +327,44 @@ def forum_of(msg: EmailMessage) -> Forum | None:
         if category and category in forum.categories and urlsplit(forum.base).netloc in where:
             return forum
     return None
+
+
+def _own(forum: Forum, domain: str) -> bool:
+    """Whether a signing domain is the forum's own: its host is that domain
+    or under it (community.n8n.io, n8n.io)."""
+    host = urlsplit(forum.base).netloc
+    return host == domain or host.endswith("." + domain)
+
+
+# A Message-Id as Discourse writes it, one id in brackets: what is after its
+# "@" is the host of the forum that wrote it.
+_MESSAGE_ID = re.compile(r"<[^<>@\s]+@([^<>@\s]+)>")
+
+
+def _vouched(msg: EmailMessage, forum: Forum) -> bool:
+    """Whether a signature MAIL_FORUM_DKIM accepts for the forum is on the
+    letter, and enough to believe it is the forum's.
+
+    The forum's own domain is enough alone. Any other is a hosting's or a mail
+    service's, and every other forum there signs with it too: a neighbour at
+    community.n8n.io.evil.example names jobs.community.n8n.io in its List-Id
+    and passed for the n8n board. Signed by one of those, the letter counts
+    only with a single Message-Id on the forum's own host, which the hosting's
+    software writes from the forum's address and a neighbour's cannot.
+    """
+    domains = SIGNERS.get(forum.site, ())
+    own = [domain for domain in domains if _own(forum, domain)]
+    if auth.signed_by(msg, *own):
+        return True
+    others = [domain for domain in domains if domain not in own]
+    if not others or not auth.signed_by(msg, *others):
+        return False
+    try:
+        ids = msg.get_all("Message-Id") or []
+        home = _MESSAGE_ID.fullmatch(" ".join(str(ids[0]).split())) if len(ids) == 1 else None
+    except (LookupError, UnicodeError, ValueError):
+        return False
+    return home is not None and home[1].lower() == urlsplit(forum.base).netloc
 
 
 def first_post(msg: EmailMessage) -> str:
@@ -486,8 +525,9 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     one of the watched lists), `not_a_post` (a digest or forum admin mail),
     `reply` (a post inside an existing topic), `self_promo` (a contractor
     advertising), `ours` (our own account), `unsigned` (a new topic but for
-    the signature: none MAIL_FORUM_DKIM accepts for that forum is on it, so
-    none of its headers is believed), `unpaid` (a question board's topic
+    the signature: none MAIL_FORUM_DKIM accepts for that forum is on it, or
+    one that is not the forum's own without the forum's Message-Id (_vouched),
+    so none of its headers is believed), `unpaid` (a question board's topic
     that never mentions pay), `no_topic` (nothing to deduplicate on) and `ok`,
     the only one that carries
     posts: the first post of a topic, or a post per role in a LinkedIn letter,
@@ -530,7 +570,7 @@ def examine(raw: bytes) -> tuple[str, Feed | None, list[Post]]:
     # empty strings would call every letter our own and drop the lot.
     if sender and sender.strip().lower() == SELF.strip().lower():
         return "ours", forum, []
-    if not auth.signed_by(msg, *SIGNERS.get(forum.site, ())):
+    if not _vouched(msg, forum):
         # Before the body is read or anything is taken off it as fact: what it
         # says it is, its topic id and its link are all its sender's words.
         # Queued, it would put a link of theirs on every matching card, and
@@ -938,16 +978,27 @@ async def _unsigned_alert(forum: Forum, raw: bytes) -> None:
         for label, count in sorted(seen.items(), key=lambda item: -item[1])
     )
     accepted = ", ".join(SIGNERS.get(forum.site, ())) or "ни одного"
+    host = urlsplit(forum.base).netloc
+    labels = host.split(".")
+    owns = ", ".join(".".join(labels[at:]) for at in range(len(labels) - 1))
+    host = html.escape(host)
+    # Never "add the hosting's domain": every forum on a hosting signs with
+    # it, and added, it let any of them post as this one (_vouched).
     await _owed.tell(
-        f"⚠️ <b>Почта: темы форума {html.escape(forum.site)} не приняты</b> - на письмах"
-        f" нет подписи DKIM, которую разрешает MAIL_FORUM_DKIM ({html.escape(accepted)}).\n"
+        f"⚠️ <b>Почта: темы форума {html.escape(forum.site)} не приняты</b> - подпись DKIM"
+        f" на письмах не подтверждает, что они с форума (MAIL_FORUM_DKIM: {html.escape(accepted)}).\n"
         f"Отклонено с {html.escape(str(tally.get('since', today)))}: {sum(seen.values())},"
         f" последнее в разделе {html.escape(forum.title)}.\n\n"
         f"Чем подписаны (dkim=pass в Authentication-Results от Gmail):\n{shown}\n\n"
-        "Если форум подписывает письма другим доменом (своим или хостинга Discourse),"
-        f" добавь его в .env: <code>MAIL_FORUM_DKIM=...,{html.escape(forum.site)}:домен</code>"
-        " и перезапусти бота. Сначала сверь с настоящим письмом форума («Показать оригинал»"
-        " в Gmail): подделку подписывают своим доменом так же. Письма - в /mail."
+        f"Добавляй только домен самого форума ({html.escape(owns)}) и только сверив"
+        " с настоящим письмом форума («Показать оригинал» в Gmail): подделку подписывают"
+        " своим доменом так же. Как: в .env"
+        f" <code>MAIL_FORUM_DKIM=...,{html.escape(forum.site)}:домен</code> и перезапуск.\n"
+        "Общий домен хостинга Discourse или почтового сервиса не добавляй вслепую: им"
+        " подписаны письма всех их клиентов. Если форум подписывает только таким, бот"
+        f" примет письмо с ним лишь с Message-ID на {host}, а ссылку для карточки возьмёт"
+        f" только с {host} - других проверок тогда нет. Сначала сверь в оригинале, что"
+        f" From, List-Id и Message-ID называют {host}. Письма - в /mail."
     )
 
 
