@@ -182,6 +182,65 @@ def test_a_payment_confirmed_after_its_invoice_expired_still_buys_the_plan():
             "read again for a while, not for ever"
 
 
+def test_the_open_invoices_are_read_first_and_the_expired_a_few_a_pass():
+    """Every invoice closed unpaid is read again for two days (LATE_POLL),
+    and OPEN_MOST caps the invoices open at once, not the ones made: one
+    account tapping terms leaves about 144 expired in two days. Read first
+    and all at once, they held a real payment behind them (I1-002). The open
+    invoices are read first, and the expired ones a few a pass - the longest
+    unread first, each at most every LATE_POLL - so every one still comes
+    round."""
+    calls: list[int] = []
+
+    async def status(row) -> str:
+        calls.append(row["id"])
+        return "paid" if row["invoice"] == "uuid-real" else "cancel"
+
+    async def told(text: str) -> None:
+        pass
+
+    tapper, payer = 8040, 8041
+    with nobody(tapper, payer), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            patched(billing, "alert", told), patched(billing, "poke", lambda: None), \
+            patched(billing, "_late_seen", {}):
+        for who in (tapper, payer):
+            set_up(who)
+            store.set_plan(who, "free")
+        now = store.now()
+        expired = []
+        for i in range(144):
+            made = now - billing.GIVE_UP + 600 + i * 1000
+            expired.append(store.payment_open(tapper, "plus", 1, 10))
+            store.conn().execute(
+                "UPDATE payments SET at = ?, invoice = ?, status = 'expired', detail = 'cancel',"
+                " done = ? WHERE id = ?", (made, f"uuid-{i}", made + billing.LIFETIME, expired[-1]))
+        store.conn().commit()
+        real = store.payment_open(payer, "plus", 1, 10)
+        store.payment_invoice(real, "uuid-real", "https://pay.example")
+
+        asyncio.run(billing.check(now))
+        late = [c for c in calls if c in expired]
+        assert real in calls and not [c for c in calls[:calls.index(real)] if c in expired], \
+            "the real payment is read before any expired invoice"
+        assert store.payment(real)["status"] == "paid"
+        assert 0 < len(late) <= billing.LATE_MOST, len(late)
+
+        passes = 1
+        while len(set(late)) < len(expired):
+            calls.clear()
+            asyncio.run(billing.check(now + passes * billing.POLL))
+            fresh = [c for c in calls if c in expired]
+            assert 0 < len(fresh) <= billing.LATE_MOST and not set(fresh) & set(late), \
+                "the longest unread first: none twice before every one once"
+            late += fresh
+            passes += 1
+        assert passes * billing.POLL < billing.LATE_POLL, "every one within LATE_POLL"
+        calls.clear()
+        asyncio.run(billing.check(now + passes * billing.POLL))
+        assert not [c for c in calls if c in expired], "and none again before LATE_POLL"
+
+
 def test_money_that_bought_no_plan_is_told_to_whoever_paid_it():
     """Paying $10 from an exchange that takes its fee out of the sum lands
     short: the invoice is closed for the admins to sort out, and the payer
@@ -905,7 +964,7 @@ def _live(answers: dict, sent: list, told) -> contextlib.ExitStack:
             (cfg, "heleket_merchant", "merchant-1"), (cfg, "heleket_key", "key-1"),
             (billing.aiohttp, "ClientSession", _heleket(answers, sent)),
             (billing, "alert", told), (billing, "poke", lambda: None),
-            (billing, "_late_read", 0.0), (billing, "_unread", {"since": None, "told": False})):
+            (billing, "_late_seen", {}), (billing, "_unread", {"since": None, "told": False})):
         stack.enter_context(patched(owner, name, value))
     return stack
 

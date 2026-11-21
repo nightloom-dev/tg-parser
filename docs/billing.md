@@ -173,7 +173,11 @@ another term or on the same one with minutes left does, or one paid since
 (`store.payment_moved_on`) — nor a payer who stopped the bot or blocked it
 (logged; unlike a payment, it lifts no stop). Every invoice closed `expired`
 is read again every ten minutes (`LATE_POLL`) until two days after it was
-made: Heleket's FAQ says an
+made — at the end of a pass, after the open invoices and the plans' ends,
+and ten a pass at most (`LATE_MOST`), the longest unread first: `OPEN_MOST`
+caps the invoices open at once, not the ones made, and one account tapping
+terms leaves a hundred and more within two days, which read first held
+every real payment behind them. Heleket's FAQ says an
 invoice that expires while its payment waits for the network's
 confirmations turns `paid` once they come, and its staff may mark one paid
 by hand. Paid then, it is settled as any other — the plan, the payer told —
