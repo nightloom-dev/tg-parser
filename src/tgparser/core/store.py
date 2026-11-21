@@ -1315,11 +1315,13 @@ def payment_waiting(user_id: int, plan: str, months: int, since: int,
                     group_id: int | None = None, stars: bool = False) -> sqlite3.Row | None:
     """The user's open invoice for the same plan, term and group made since
     `since`, in Stars or not as `stars` says, if any: a second tap shows it
-    again rather than asking the provider for another."""
+    again rather than asking the provider for another. One in Stars that
+    Telegram was told yes to is not shown again: it is never told yes twice
+    (payment_checkout)."""
     return _db.execute(
         "SELECT * FROM payments WHERE user_id = ? AND plan = ? AND months = ? AND status = 'open'"
         " AND group_id IS ? AND invoice IS NOT NULL AND at >= ? AND (stars IS NOT NULL) = ?"
-        " ORDER BY id DESC LIMIT 1",
+        " AND COALESCE(detail, '') != 'checkout' ORDER BY id DESC LIMIT 1",
         (user_id, plan, months, group_id, since, stars)).fetchone()
 
 
@@ -1427,11 +1429,14 @@ def payment_checkout(payment_id: int) -> bool:
     """An open invoice in Stars that Telegram is about to take the Stars for,
     the bot having said yes: marked so (its `detail`), and never closed
     unpaid since, until the payment is found or GIVE_UP has gone by
-    (billing). True when it was open."""
+    (billing). True when it was open and not told yes before: a second yes
+    could let a second payment through whose message, if lost, nothing
+    would look for."""
     with _db:
         return _db.execute(
             "UPDATE payments SET detail = 'checkout' WHERE id = ? AND status = 'open'"
-            " AND stars IS NOT NULL", (payment_id,)).rowcount > 0
+            " AND stars IS NOT NULL AND COALESCE(detail, '') != 'checkout'",
+            (payment_id,)).rowcount > 0
 
 
 def payment_charge(payment_id: int, charge: str) -> bool:
@@ -1463,15 +1468,23 @@ def payment_refunded(payment_id: int, detail: str, notice: dict | None = None) -
         return done
 
 
+# An invoice in Stars Telegram was told yes to, whose payment may be on its
+# way: whatever else closes a user's invoices leaves it open, so that billing
+# finds its payment and gives it back, or closes it once it never came.
+_NOT_TOLD_YES = "NOT (stars IS NOT NULL AND COALESCE(detail, '') = 'checkout')"
+
+
 def payments_expire(user_id: int, detail: str) -> int:
     """The user's open invoices closed `expired` with `detail` (/ban): how
     many. The provider's page of one still takes money for the rest of its
     hour, so it is read again for two days like any expired one (billing's
-    late reads), and one paid after all reaches the admins."""
+    late reads), and one paid after all reaches the admins. One in Stars
+    Telegram was told yes to is left to billing (_NOT_TOLD_YES)."""
     with _db:
         return _db.execute(
             "UPDATE payments SET status = 'expired', detail = ?, done = ?"
-            " WHERE user_id = ? AND status = 'open'", (detail[:300], now(), user_id)).rowcount
+            f" WHERE user_id = ? AND status = 'open' AND {_NOT_TOLD_YES}",
+            (detail[:300], now(), user_id)).rowcount
 
 
 def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
@@ -1756,10 +1769,11 @@ def forget(user_id: int) -> dict[str, int] | None:
     Kept: their payments, for the accounts, keyed by the id alone — an open
     invoice closed `expired`, so that one paid after all still reaches the
     admins (billing reads an expired one again for two days, and finds no
-    payer to extend), and the link to the provider's page, which can show
-    the payer's wallet, gone. A banned person keeps a bare row with the id
-    and the ban: with none, their next /start would make a new user, with a
-    new trial.
+    payer to extend) — or, in Stars and told yes, left open for billing to
+    find its payment and give it back — and the link to the provider's
+    page, which can show the payer's wallet, gone. A banned person keeps a
+    bare row with the id and the ban: with none, their next /start would
+    make a new user, with a new trial.
 
     None, with nothing changed, while they own a group whose feed goes to a
     chat (running_groups): others read it, and its plan is to be ended first."""
@@ -1780,7 +1794,8 @@ def forget(user_id: int) -> dict[str, int] | None:
         _db.execute("DELETE FROM marks WHERE user_id = ?", (user_id,))
         _erase_chat(user_id)
         _db.execute("UPDATE payments SET status = 'expired', detail = 'forgotten', done = ?"
-                    " WHERE user_id = ? AND status = 'open'", (now(), user_id))
+                    f" WHERE user_id = ? AND status = 'open' AND {_NOT_TOLD_YES}",
+                    (now(), user_id))
         _db.execute("UPDATE payments SET url = NULL WHERE user_id = ?", (user_id,))
         if found["legacy"]:
             _db.execute("DELETE FROM subscribers WHERE user_id = ?", (user_id,))

@@ -668,7 +668,7 @@ def stars_invoice_text(plan: str, months: int, usd: int, stars: int, payment_id:
             f"1. Tap “{stars_pay_button(stars)}” below - Telegram opens its payment window.\n"
             "2. Not enough Stars - Telegram offers to buy the rest right there.\n"
             "3. The plan turns on as soon as it is paid, and I'll write to you.\n\n"
-            + (f"Rather pay in crypto - “{CRYPTO_PAY}”, {money(usd)}.\n\n" if crypto else "")
+            + (f"Prefer crypto? Tap “{CRYPTO_PAY}” - {money(usd)}.\n\n" if crypto else "")
             + "If something went wrong, write to /support and quote the invoice number: "
             "Telegram's own support can't help with purchases in bots.")
 

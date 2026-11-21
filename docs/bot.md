@@ -559,7 +559,8 @@ word on it, when it was opened and when paid or closed; and what Heleket's
 cabinet finds it by — the order id (`tgparser-<number>-<unix time>`) and the
 uuid, or that the uuid was never written down and the order id is what the
 provider knows it by; for one in Telegram Stars, its payload and Telegram's
-id of the payment, and `/refund <number>` while it is paid. Never the link
+id of the payment, and `/refund <number>` while Stars are on it not given
+back. Never the link
 to the payment page, which can show the
 payer's wallet. It is how "I paid, №17, nothing happened" is answered
 without a shell on the server.

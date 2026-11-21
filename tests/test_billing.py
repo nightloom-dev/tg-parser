@@ -1585,6 +1585,22 @@ def _stars_row(user_id: int):
         (user_id,)).fetchone()
 
 
+def _star_tx(payload: str, charge: str, user_id: int, stars: int, at: float,
+             affiliate: int = 0):
+    """A payment in the bot's list of Stars, as getStarTransactions gives it:
+    `stars` paid, of which an affiliate program took `affiliate` — the bot's
+    share is what the list says it got."""
+    from aiogram.types import AffiliateInfo, StarTransaction, TransactionPartnerUser
+    from aiogram.types import User as TgUser
+
+    return StarTransaction(id=charge, amount=stars - affiliate, date=int(at),
+                           source=TransactionPartnerUser(
+                               transaction_type="invoice_payment", invoice_payload=payload,
+                               user=TgUser(id=user_id, is_bot=False, first_name="x"),
+                               affiliate=AffiliateInfo(commission_per_mille=180, amount=affiliate)
+                               if affiliate else None))
+
+
 def test_a_plan_is_paid_in_stars_through_telegram_s_own_window():
     """A term's button opens an invoice in Stars: a link to Telegram's own
     window, its one price in XTR and the order id as its payload. Telegram
@@ -1736,21 +1752,14 @@ def test_a_payment_whose_message_was_lost_is_found_in_the_bot_s_stars():
     written down — a restart between the two. The bot's own list of Stars
     is looked through, from the first pass after a start and every
     LATE_POLL while such an invoice is open: found, it is settled as the
-    message would have. One never found is closed two days on: quietly when
-    the list was read, and told to the admins when it could not be."""
-    from aiogram.types import StarTransaction, TransactionPartnerUser
-    from aiogram.types import User as TgUser
-
+    message would have, for what its payer paid — an affiliate program's
+    share added back to the bot's. One never found is closed two days on:
+    quietly when the list was read, and told to the admins when it could
+    not be."""
     alerts: list[str] = []
 
     async def told(text: str) -> None:
         alerts.append(text)
-
-    def paid(payload: str, charge: str, user_id: int, amount: int, at: float):
-        return StarTransaction(id=charge, amount=amount, date=int(at),
-                               source=TransactionPartnerUser(
-                                   transaction_type="invoice_payment", invoice_payload=payload,
-                                   user=TgUser(id=user_id, is_bot=False, first_name="x")))
 
     with nobody(8106, 8107), _admins(told):
         for who in (8106, 8107):
@@ -1764,8 +1773,9 @@ def test_a_payment_whose_message_was_lost_is_found_in_the_bot_s_stars():
         assert quiet.checkout(billing._order_id(never), 500) == (True, None)
         # Newest first, and older payments past them: the list is read until
         # it reaches back past the invoices it looks for.
-        phone.stars_list = [paid(billing._order_id(row), "charge-l", 8106, 1000, store.now())] + [
-            paid(f"tgparser-{n}-1", f"old-{n}", 9, 1, 1_000_000 + n) for n in range(250)]
+        phone.stars_list = [_star_tx(billing._order_id(row), "charge-l", 8106, 1000, store.now(),
+                                     affiliate=180)] + [
+            _star_tx(f"tgparser-{n}-1", f"old-{n}", 9, 1, 1_000_000 + n) for n in range(250)]
         reads: list[int] = []
         real = phone.bot.get_star_transactions
 
@@ -1779,6 +1789,7 @@ def test_a_payment_whose_message_was_lost_is_found_in_the_bot_s_stars():
             asyncio.run(billing.check())
             assert reads == [0], "one page: it reached back past the invoice"
             assert store.user(8106).plan == "pro" and _stars_row(8106)["charge"] == "charge-l"
+            assert not phone.refunds, "820 to the bot and 180 to an affiliate: the 1 000 asked"
             assert any("Оплата получена" in said for said in _said(8106)) and len(alerts) == 1
             asyncio.run(billing.check())
             assert reads == [0], "not again before LATE_POLL"
@@ -1825,3 +1836,194 @@ def test_a_payment_message_is_neither_held_nor_turned_away():
             account.pace.seen.pop(8108, None)
         assert store.user(8108).plan == "plus" and _stars_row(8108)["status"] == "paid"
 
+
+
+def test_stars_in_billionths_add_up_to_what_was_paid():
+    """An affiliate program's share is counted in Stars and billionths of
+    one, and so is the bot's: together they are the invoice's price."""
+    from aiogram.types import AffiliateInfo, StarTransaction, TransactionPartnerUser
+    from aiogram.types import User as TgUser
+
+    source = TransactionPartnerUser(
+        transaction_type="invoice_payment", invoice_payload="p",
+        user=TgUser(id=1, is_bot=False, first_name="x"),
+        affiliate=AffiliateInfo(commission_per_mille=180, amount=179, nanostar_amount=820_000_000))
+    tx = StarTransaction(id="c", amount=819, nanostar_amount=180_000_000, date=1, source=source)
+    assert billing._paid_stars(tx, source) == 999
+    plain = source.model_copy(update={"affiliate": None})
+    assert billing._paid_stars(tx.model_copy(update={"amount": 999, "nanostar_amount": None}),
+                               plain) == 999
+
+
+def test_an_invoice_is_told_yes_once_and_kept_for_its_payment_through_a_ban_or_an_erasure():
+    """Yes is said once: a second window on an invoice is told no, and a tap
+    of its term makes a new one. An invoice told yes stays open through /ban
+    and /forget, which close the rest: its payment, if its message was lost,
+    is still found in the bot's Stars — and given back, since it can buy
+    nothing for whom it was paid by."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    with nobody(8109, 8110), _admins(told):
+        for who in (8109, 8110):
+            set_up(who)
+            store.set_plan(who, "free")
+        phone, gone = Phone(8109), Phone(8110)
+        phone.press(f"{account.BUY}plus:1")
+        row = _stars_row(8109)
+        payload = billing._order_id(row)
+        assert phone.checkout(payload, 500) == (True, None)
+        assert phone.checkout(payload, 500) == (False, texts.STARS_GONE), "a second window"
+        phone.press(f"{account.BUY}plus:1")
+        assert _stars_row(8109)["id"] != row["id"], "a new invoice, not the one told yes"
+        assert len(phone.links) == 2
+
+        gone.press(f"{account.BUY}plus:1")
+        erased = _stars_row(8110)
+        assert gone.checkout(billing._order_id(erased), 500) == (True, None)
+
+        store.ban(8109)
+        store.payments_expire(8109, "banned")  # as /ban does it
+        assert store.forget(8110) is not None
+        assert store.payment(row["id"])["status"] == "open", "told yes: left to billing"
+        assert _stars_row(8109)["status"] == "expired", "the other one closed by the ban"
+        assert store.payment(erased["id"])["status"] == "open"
+
+        phone.stars_list = [
+            _star_tx(payload, "charge-ban", 8109, 500, store.now()),
+            _star_tx(billing._order_id(erased), "charge-gone", 8110, 500, store.now())]
+        with patched(billing, "api", phone.bot), \
+                patched(billing, "_stars_read", {"at": 0.0, "error": None}):
+            asyncio.run(billing.check())
+        assert sorted(phone.refunds) == [(8109, "charge-ban"), (8110, "charge-gone")]
+        assert store.payment(row["id"])["status"] == "refunded" \
+            and store.payment(row["id"])["detail"] == "banned"
+        assert store.payment(erased["id"])["status"] == "refunded" \
+            and store.payment(erased["id"])["detail"] == "gone"
+        assert store.user(8109).plan == "free" and not _said(8109)
+        assert sorted(alerts) == sorted([
+            texts.stars_refunded(row["id"], 8109, 500, "banned", False),
+            texts.stars_refunded(erased["id"], 8110, 500, "gone", False)])
+
+
+def test_a_paid_invoice_is_never_closed_as_if_unpaid():
+    """Two days on, an invoice told yes is closed `expired` only when the
+    bot's list of Stars was read whole and its payment was not there. A list
+    longer than is read is as good as unread: the admins are told. Stars
+    that came and whose plan could not be given, each try failing, are told
+    to the admins too — and /refund gives them back, once, whatever the
+    invoice's status."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    with nobody(8111, 8112), _admins(told):
+        for who in (8111, 8112):
+            set_up(who)
+            store.set_plan(who, "free")
+        phone, stuck = Phone(8111), Phone(8112)
+        phone.press(f"{account.BUY}plus:1")
+        row = _stars_row(8111)
+        assert phone.checkout(billing._order_id(row), 500) == (True, None)
+        # Oldest first, and the payment past the pages that are read.
+        phone.stars_list = [_star_tx(f"tgparser-{n}-1", f"old-{n}", 9, 1, 1_000_000 + n)
+                            for n in range(5)] + [
+            _star_tx(billing._order_id(row), "charge-far", 8111, 500, store.now())]
+        with patched(billing, "api", phone.bot), patched(billing, "STARS_PAGE", 2), \
+                patched(billing, "STARS_PAGES", 2), \
+                patched(billing, "_stars_read", {"at": 0.0, "error": None}):
+            asyncio.run(billing.check(at=row["at"] + billing.GIVE_UP + 1))
+        assert _stars_row(8111)["status"] == "failed"
+        assert alerts == [texts.stars_unsettled(row["id"], 8111,
+                                                "over 4 payments, the rest not read")]
+
+        # Paid, and settling it fails every time: closed, and the admins told.
+        alerts.clear()
+        stuck.press(f"{account.BUY}plus:1")
+        paid = _stars_row(8112)
+        payload = billing._order_id(paid)
+        assert stuck.checkout(payload, 500) == (True, None)
+        stuck.stars_list = [_star_tx(payload, "charge-s", 8112, 500, store.now())]
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("the database is locked")
+
+        with patched(billing, "api", stuck.bot), patched(billing, "settle", broken), \
+                patched(billing, "_stars_read", {"at": 0.0, "error": None}):
+            asyncio.run(billing.check())
+            assert _stars_row(8112)["status"] == "open" \
+                and _stars_row(8112)["charge"] == "charge-s"
+            asyncio.run(billing.check(at=paid["at"] + billing.GIVE_UP + 1))
+        assert _stars_row(8112)["status"] == "failed" and not stuck.refunds
+        assert alerts == [texts.stars_stuck(paid["id"], 8112, 500, "charge-s")]
+        assert f"/refund {paid['id']}" in alerts[0]
+
+        admin = Phone(ADMIN)
+        assert admin.send(f"/refund {paid['id']}") == [texts.refund_done(_stars_row(8112))]
+        assert admin.refunds == [(8112, "charge-s")]
+        stuck.pay(payload, 500, "charge-s")
+        assert not stuck.refunds and _stars_row(8112)["status"] == "refunded", \
+            "its message, late: dealt with already"
+        assert store.user(8112).plan == "free"
+
+
+def test_one_payment_brought_twice_at_once_is_dealt_with_once():
+    """A payment's message and the bot's list of Stars can bring it at the
+    same moment. When it buys nothing it goes back once, and its payer and
+    the admins hear of it once."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    with nobody(8113), _admins(told):
+        set_up(8113)
+        store.set_plan(8113, "free")
+        phone = Phone(8113)
+        phone.press(f"{account.BUY}plus:1")
+        row = _stars_row(8113)
+        payload = billing._order_id(row)
+        assert phone.checkout(payload, 500) == (True, None)
+        store.ban(8113)
+        real = phone.bot.refund_star_payment
+
+        async def slow(**kwargs):
+            await asyncio.sleep(0)
+            return await real(**kwargs)
+
+        async def both():
+            await asyncio.gather(*(billing.take(phone.bot, 8113, payload, "charge-x", 500)
+                                   for _ in range(2)))
+
+        with patched(phone.bot, "refund_star_payment", slow), \
+                patched(billing, "_taking", asyncio.Lock()):
+            asyncio.run(both())
+        assert phone.refunds == [(8113, "charge-x")]
+        assert alerts == [texts.stars_refunded(row["id"], 8113, 500, "banned", False)]
+
+
+def test_stars_for_no_invoice_of_this_one_go_back_and_are_told():
+    """Stars for an invoice the bot does not know, or for another sum than
+    its own: given back, and the admins told — the invoice, if any, left as
+    it was."""
+    alerts: list[str] = []
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    with nobody(8114), _admins(told):
+        set_up(8114)
+        store.set_plan(8114, "free")
+        phone = Phone(8114)
+        phone.press(f"{account.BUY}plus:1")
+        row = _stars_row(8114)
+        phone.pay("tgparser-999999-1", 5, "charge-u")
+        phone.pay(billing._order_id(row), 499, "charge-a")
+        assert phone.refunds == [(8114, "charge-u"), (8114, "charge-a")]
+        assert alerts == [texts.stars_refunded(None, 8114, 5, "unknown", False),
+                          texts.stars_refunded(row["id"], 8114, 499, "amount", False)]
+        assert _stars_row(8114)["status"] == "open" and _stars_row(8114)["charge"] is None
+        assert store.user(8114).plan == "free"

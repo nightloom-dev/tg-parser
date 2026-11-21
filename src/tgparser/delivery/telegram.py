@@ -3966,9 +3966,9 @@ async def cmd_refund(m: Message, command: CommandObject) -> None:
     if (row := store.payment(int(ref))) is None:
         await m.answer(texts.invoice_not_found(ref))
         return
-    answer = await billing.refund(bot, row)
-    log.info("/refund %s by %s: %s", row["id"], m.from_user.id, answer[:80])
-    await m.answer(answer)
+    # What became of it billing.refund logs itself; its answer is the admin's.
+    log.info("/refund %s by %s", row["id"], m.from_user.id)
+    await m.answer(await billing.refund(bot, row))
 
 
 # Callback data of the broadcast preview's buttons: `bc:<broadcast id>:<1 to

@@ -63,6 +63,7 @@ from aiogram.types import (
     LabeledPrice,
     Message,
     PreCheckoutQuery,
+    StarTransaction,
     TransactionPartnerUser,
 )
 
@@ -128,6 +129,8 @@ XTR = "XTR"
 # most), and STARS_PAGES calls at most each time it is looked through.
 STARS_PAGE = 100
 STARS_PAGES = 50
+# Billionths of a Star: what an affiliate program's share is counted in.
+NANO = 10**9
 
 
 # The bot's hook (telegram.py fills it in): the outbox's sender woken for
@@ -657,23 +660,32 @@ def _stars_row(payload: str) -> sqlite3.Row | None:
     return row if row is not None and row["stars"] and _order_id(row) == payload else None
 
 
+# Why Telegram is told no, as the log says it, and in the payer's words —
+# drawn when said, in their language.
+_REFUSED: dict[str, Callable[[], str]] = {
+    "gone": lambda: texts.STARS_GONE,
+    "not theirs": lambda: texts.STARS_NOT_YOURS,
+    "banned": lambda: texts.BANNED,
+}
+
+
 def _payable(row: sqlite3.Row | None, user_id: int, currency: str, amount: int) -> str:
-    """Why Telegram is told no for these Stars, in the payer's words — "" for
+    """Why Telegram is told no for these Stars, a key of _REFUSED — "" for
     yes: an invoice of this bot's in Stars, for its sum, still open and
     within its hour, its payer's own and not banned; for a group's plan,
     a group still theirs. Whatever store.pay would refuse later is refused
     here, before anything is taken."""
     if row is None or currency != XTR or amount != row["stars"]:
-        return texts.STARS_GONE
+        return "gone"
     if row["user_id"] != user_id:
-        return texts.STARS_NOT_YOURS
+        return "not theirs"
     payer = store.user(user_id)
     if payer is not None and payer.banned:
-        return texts.BANNED
+        return "banned"
     group = store.group(row["group_id"]) if row["group_id"] else None
     if payer is None or row["status"] != "open" or time.time() - row["at"] > LIFETIME \
             or row["group_id"] and (group is None or group.owner != user_id):
-        return texts.STARS_GONE
+        return "gone"
     return ""
 
 
@@ -682,15 +694,17 @@ async def on_checkout(q: PreCheckoutQuery) -> None:
     """Telegram about to take Stars for an invoice, asking the bot first —
     within ten seconds, or it takes nothing. Yes is written down before it
     is said: from then on the invoice is never closed unpaid until its
-    payment is found or GIVE_UP has gone by (_look_for_stars). No is said
-    in Telegram's window, with why, and nothing is taken."""
+    payment is found or GIVE_UP has gone by (_look_for_stars). It is said
+    once: a second yes could let a second payment through, which nothing
+    would look for if its message were lost. No is said in Telegram's
+    window, with why, and nothing is taken."""
     row = _stars_row(q.invoice_payload)
     why = _payable(row, q.from_user.id, q.currency, q.total_amount)
     if not why and not store.payment_checkout(row["id"]):
-        why = texts.STARS_GONE
+        why = "gone"
     if why:
         log.info("Stars of %s for %r refused: %s", q.from_user.id, q.invoice_payload[:64], why)
-        await q.answer(ok=False, error_message=why)
+        await q.answer(ok=False, error_message=_REFUSED[why]())
         return
     log.info("invoice #%s of %s: Telegram told yes for %s Stars", row["id"], row["user_id"],
              row["stars"])
@@ -723,24 +737,41 @@ async def on_refunded(m: Message) -> None:
              back.total_amount, back.invoice_payload[:64])
 
 
+# One payment at a time: its message and the bot's list of Stars can bring
+# the same one at once, and the two would each settle or give it back.
+_taking = asyncio.Lock()
+
+
 async def take(bot: Bot, user_id: int, payload: str, charge: str, amount: int) -> None:
     """Stars Telegram took from `user_id` for the invoice `payload` names,
     as its payment `charge`: settled once, or given back. Telegram's id of
     the payment is written down before anything else, so a refund can
     always name it; one payment found twice — its message, and the bot's
-    list of Stars after a restart — is settled once and given back never."""
-    row = _stars_row(payload)
-    if row is None or row["user_id"] != user_id:
-        await _give_back(bot, user_id, charge, amount, "unknown")
-        return
-    if amount != row["stars"]:
-        await _give_back(bot, user_id, charge, amount, "amount", row)
-        return
-    if not store.payment_charge(row["id"], charge):
-        # Paid already, with other Stars: a second payment of one invoice.
-        await _give_back(bot, user_id, charge, amount, "twice", row)
-        return
-    row = store.payment(row["id"])
+    list of Stars after a restart — is settled once and given back never:
+    once its invoice is closed, it was dealt with. Only an open one with
+    this charge written down, which a failure left unsettled, is tried
+    again."""
+    async with _taking:
+        row = _stars_row(payload)
+        if row is None or row["user_id"] != user_id:
+            await _give_back(bot, user_id, charge, amount, "unknown")
+            return
+        if row["charge"] == charge and row["status"] != "open":
+            return
+        if amount != row["stars"]:
+            await _give_back(bot, user_id, charge, amount, "amount", row)
+            return
+        if not store.payment_charge(row["id"], charge):
+            # Paid already, with other Stars: a second payment of one invoice.
+            await _give_back(bot, user_id, charge, amount, "twice", row)
+            return
+        await _settle_stars(bot, user_id, charge, amount, store.payment(row["id"]))
+
+
+async def _settle_stars(bot: Bot, user_id: int, charge: str, amount: int,
+                        row: sqlite3.Row) -> None:
+    """take's last step: Stars written down on their invoice, settled — or,
+    when the store refuses the plan, given back."""
     if row["status"] in ("paid", "refunded"):
         return
     if await settle(row, "stars", late=row["status"] != "open") is not None:
@@ -812,8 +843,10 @@ async def _give_back(bot: Bot, user_id: int, charge: str, stars: int, why: str,
 async def refund(bot: Bot, row: sqlite3.Row) -> str:
     """/refund: the Stars paid on an invoice back to its payer, and what the
     admin is answered. The plan they bought is left as it is: what it was
-    before cannot be told from what it is now, and /plan sets it."""
-    if not row["stars"] or not row["charge"] or row["status"] not in ("paid", "failed"):
+    before cannot be told from what it is now, and /plan sets it. Whatever
+    the invoice's status, Stars written down on it came, and can go back
+    once."""
+    if not row["stars"] or not row["charge"] or row["status"] == "refunded":
         return texts.refund_refused(row)
     try:
         await bot.refund_star_payment(user_id=row["user_id"],
@@ -826,13 +859,24 @@ async def refund(bot: Bot, row: sqlite3.Row) -> str:
     return texts.refund_done(row)
 
 
-async def _stars_paid(bot: Bot, since: float) -> dict[str, tuple[int, str, int]]:
+def _paid_stars(tx: StarTransaction, source: TransactionPartnerUser) -> int:
+    """How many Stars a payment in the bot's list was of: what the bot got,
+    and what an affiliate program took of it, if any — the bot's share is
+    what the list says, in Stars and the billionths of one."""
+    nano = tx.amount * NANO + (tx.nanostar_amount or 0)
+    if source.affiliate is not None:
+        nano += source.affiliate.amount * NANO + (source.affiliate.nanostar_amount or 0)
+    return round(nano / NANO)
+
+
+async def _stars_paid(bot: Bot, since: float) -> tuple[dict[str, tuple[int, str, int]], bool]:
     """The payments in the bot's list of Stars, by the payload of the invoice
-    each paid: (who paid, Telegram's id of the payment, how many Stars).
-    Telegram calls the list chronological and does not say which end comes
-    first, so it is read a page at a time from its start: to its end — or,
-    newest first, to a page that reaches back past `since` — STARS_PAGES
-    at most."""
+    each paid: (who paid, Telegram's id of the payment, how many Stars) —
+    and whether the list was read as far as it needed to be. Telegram calls
+    the list chronological and does not say which end comes first, so it is
+    read a page at a time from its start: to its end — or, newest first, to
+    a page that reaches back past `since` — STARS_PAGES at most; one longer
+    than that was not read whole."""
     found: dict[str, tuple[int, str, int]] = {}
     for page in range(STARS_PAGES):
         got = (await bot.get_star_transactions(offset=page * STARS_PAGE,
@@ -840,12 +884,12 @@ async def _stars_paid(bot: Bot, since: float) -> dict[str, tuple[int, str, int]]
         for tx in got:
             source = tx.source
             if isinstance(source, TransactionPartnerUser) and source.invoice_payload:
-                found[source.invoice_payload] = (source.user.id, tx.id, tx.amount)
+                found[source.invoice_payload] = (source.user.id, tx.id, _paid_stars(tx, source))
         if len(got) < STARS_PAGE or (got[0].date > got[-1].date
                                      and got[-1].date.timestamp() < since):
-            return found
+            return found, True
     log.warning("the bot's Stars: %s pages read, and the list goes on", STARS_PAGES)
-    return found
+    return found, False
 
 
 async def _look_for_stars(at: float) -> None:
@@ -855,8 +899,11 @@ async def _look_for_stars(at: float) -> None:
     every LATE_POLL while there are any: found, each is taken as its
     message would have been. One still not found GIVE_UP after it was made
     was never paid, and is closed `expired`; when the list could not be
-    read meanwhile, whether it was is not known: closed `failed`, and the
-    admins told."""
+    read meanwhile, or not whole, whether it was is not known: closed
+    `failed`, and the admins told. One whose Stars came — written down on
+    it — and whose plan was still not given, settling it failing each
+    time, is closed `failed` too, and the admins told to give the plan or
+    the Stars back."""
     waiting = [row for row in store.open_payments()
                if row["stars"] and row["detail"] == "checkout"]
     if not waiting or api is None:
@@ -864,8 +911,9 @@ async def _look_for_stars(at: float) -> None:
     if at - _stars_read["at"] >= LATE_POLL:
         _stars_read["at"] = at
         try:
-            found = await _stars_paid(api, min(row["at"] for row in waiting))
-            _stars_read["error"] = None
+            found, whole = await _stars_paid(api, min(row["at"] for row in waiting))
+            _stars_read["error"] = None if whole else (
+                f"over {STARS_PAGES * STARS_PAGE} payments, the rest not read")
         except Exception as exc:
             log.warning("the bot's Stars not read: %s", exc)
             _stars_read["error"], found = str(exc), {}
@@ -881,7 +929,11 @@ async def _look_for_stars(at: float) -> None:
         row = store.payment(row["id"])
         if row["status"] != "open" or at - row["at"] <= GIVE_UP:
             continue
-        if _stars_read["error"] is None:
+        if row["charge"]:
+            if store.payment_close(row["id"], "failed", "paid, not settled"):
+                await _owed.tell(texts.stars_stuck(row["id"], row["user_id"], row["stars"],
+                                                   row["charge"]))
+        elif _stars_read["error"] is None:
             store.payment_close(row["id"], "expired", "no payment")
             log.info("invoice #%s of %s: told yes, and never paid", row["id"], row["user_id"])
         elif store.payment_close(row["id"], "failed", f"unread: {_stars_read['error']}"):

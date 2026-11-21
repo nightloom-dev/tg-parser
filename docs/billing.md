@@ -188,8 +188,14 @@ banned — and for a group's plan, a group still theirs: everything
 No is said in Telegram's window, in the payer's language (`texts.STARS_GONE`,
 `STARS_NOT_YOURS`, `BANNED`). Yes is written down first: the row's `detail`
 becomes `checkout` (`store.payment_checkout`), and such an invoice is never
-closed unpaid until its payment is found. Then Telegram sends the payment,
-a message with `successful_payment` (`billing.on_paid`, then `take`):
+closed unpaid until its payment is found or two days have gone by — not by
+`/ban` nor `/forget` either, which leave it open for the payment to be found
+and given back. Yes is said once: a second window on the same invoice is
+told no, and the invoice is not shown again on a tap of its term, which
+makes a new one — a second yes could let through a second payment that
+nothing would look for if its message were lost. Then Telegram sends the
+payment, a message with `successful_payment` (`billing.on_paid`, then
+`take`):
 Telegram's id of it is written into `charge` before anything else
 (`store.payment_charge`), so a refund can always name it, and it is settled
 as a crypto one is (`store.pay`: the plan, the held cards released, «Оплата
@@ -208,7 +214,9 @@ refuses because what the yes saw changed since — the payer banned or
 erased, the group no longer theirs — closed `refunded`, its payer told in
 the same transaction (not one banned or who blocked the bot). The same
 payment found twice — its message, and the bot's list of Stars below — is
-settled once and given back never. When Telegram will not take Stars back,
+settled once and given back never: the two are taken one at a time
+(`billing._taking`), and a payment whose invoice was closed since it was
+written down was dealt with. When Telegram will not take Stars back,
 the invoice is closed `failed`, its payer told that the payment came and
 the plan did not (`texts.payment_trouble_notice`), and the admins told how
 to return them (`texts.stars_not_refunded`): `/refund <номер>`, or for a
@@ -223,11 +231,17 @@ yes is open, from the first pass after a start and every ten minutes
 (`LATE_POLL`) after, a page of a hundred at a time from the list's start —
 to its end, or, when the page runs newest first, to one that reaches back
 past the oldest such invoice; fifty pages at most. A payment found there is
-taken as its message would have been. One still not found two days after
-its invoice was made was never paid, and is closed `expired`, quietly —
-unless the list could not be read meanwhile: then whether it was is not
-known, and it is closed `failed` and told to the admins
-(`texts.stars_unsettled`), who see the bot's Stars in @BotFather.
+taken as its message would have been, for what the payer paid: the list
+says what the bot got, so an affiliate program's share is added back
+(`billing._paid_stars`). One still not found two days after its invoice was
+made was never paid, and is closed `expired`, quietly — unless the list
+could not be read meanwhile, or not whole (fifty pages that went on): then
+whether it was is not known, and it is closed `failed` and told to the
+admins (`texts.stars_unsettled`), who see the bot's Stars in @BotFather.
+One whose Stars came — `charge` written down — and whose plan still was
+not given two days on, each try to settle it failing, is closed `failed`
+and told to the admins too (`texts.stars_stuck`): the plan with `/plan`, or
+the Stars back with `/refund`.
 
 Recurring Stars (a subscription, which Telegram renews every 30 days by
 itself) are not used: a term is bought for itself, as in crypto, and
@@ -341,7 +355,9 @@ above its button. Paid for a group's plan, or money that bought nothing
 link — reaches them, and their own cards stay off as they asked.
 
 **A banned payer.** `/ban` closes the person's open invoices `expired`
-(`banned`, `store.payments_expire`), but the provider's page of one still
+(`banned`, `store.payments_expire`) — all but one in Stars Telegram was told
+yes to, whose payment is looked for and given back
+([above](#in-telegram-stars)) — but the provider's page of one still
 takes money for the rest of its hour, so it is read again for two days like
 any expired one. A payment of someone banned that comes all the same — on
 such an invoice, late, or on one opened before bans closed invoices — is
@@ -448,11 +464,11 @@ what the one before it held back, as a payment does. A plan given with an
 end is extended by a payment like any other; one given with no end has
 nothing on offer in `/tariff`.
 
-`/refund <номер>` gives back the Stars paid on an invoice — one paid, or
-closed `failed` with Stars on it — and marks it `refunded`: what a request
-to support, or Stars Telegram would not take back by themselves, comes to.
-The plan they bought is left as it is — what it was before cannot be told
-from what it is now — and `/plan` sets it if it should change. An invoice in
+`/refund <номер>` gives back the Stars paid on an invoice — any with Stars
+written down on it that are not back yet — and marks it `refunded`: what a
+request to support, or Stars Telegram would not take back by themselves,
+comes to. The plan they bought is left as it is — what it was before cannot
+be told from what it is now — and `/plan` sets it if it should change. An invoice in
 crypto is returned in Heleket's cabinet; `/invoice` shows an invoice in
 Stars with its payload and Telegram's id of the payment, and the `/refund`
 that returns it.
@@ -461,8 +477,9 @@ that returns it.
 erases a person on their request, keeps their payments for the accounts —
 plan, term, sum, invoice number, status and dates, under their id — and takes
 out the link to the provider's page, which can show the payer's wallet. An
-open invoice of theirs is closed `expired`: one paid after all is read again
-for two days like any expired one, finds no payer to extend — or, for a
+open invoice of theirs is closed `expired` — but one in Stars Telegram was
+told yes to, left for its payment to be found and given back: one paid after
+all is read again for two days like any expired one, finds no payer to extend — or, for a
 banned person, whose bare row stays, a payer refused as banned
 ([above](#a-banned-payer)) — and reaches the admins by its number as money
 that bought nothing. A Team group whose feed

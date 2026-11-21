@@ -742,7 +742,8 @@ def stars_invoice_text(plan: str, months: int, usd: int, stars: int, payment_id:
             f"1. Нажми «{stars_pay_button(stars)}» ниже - Telegram откроет окно оплаты.\n"
             "2. Не хватает звёзд - Telegram предложит докупить их там же.\n"
             "3. Тариф включится сразу после оплаты, и я напишу.\n\n"
-            + (f"Удобнее криптовалютой - «{CRYPTO_PAY}», {money(usd)}.\n\n" if crypto else "")
+            + (f"Удобнее криптовалютой? Нажми «{CRYPTO_PAY}» - {money(usd)}.\n\n"
+               if crypto else "")
             + "Что-то пошло не так - напиши в /support и назови номер счёта: поддержка "
             "Telegram с покупками в ботах не помогает.")
 
@@ -1775,7 +1776,7 @@ def invoice_html(row: sqlite3.Row, payer: users.User | None, group: users.User |
         lines.append(f"В Telegram Stars: payload <code>{html.escape(order_id)}</code>"
                      + (f" · платёж <code>{html.escape(row['charge'])}</code>" if row["charge"]
                         else " · не оплачен"))
-        if row["status"] == "paid" and row["charge"]:
+        if row["charge"] and row["status"] != "refunded":
             lines.append(f"Вернуть звёзды - /refund {row['id']}")
     else:
         lines.append(f"В кабинете Heleket: заказ <code>{html.escape(order_id)}</code>"
@@ -2084,6 +2085,16 @@ def stars_unsettled(payment_id: int, user_id: int, error: str) -> str:
             "согласие на оплату, но платёж так и не пришёл, а список платежей бота не "
             f"читается: {html.escape(error[:300])}\nСчёт закрыт. Если звёзды пришли (баланс "
             "бота - в @BotFather), выдай тариф через /plan.")
+
+
+def stars_stuck(payment_id: int, user_id: int, stars: int, charge: str) -> str:
+    """To the admins: Stars came on an invoice, and for two days the plan
+    could not be given for them - each try failed. Closed; the plan or the
+    Stars are theirs to give."""
+    return (f"⚠️ Счёт #{payment_id} пользователя {user_id} в Stars: {stars_sum(stars)} "
+            f"пришли (платёж <code>{html.escape(charge)}</code>), но тариф за два дня так и "
+            f"не включился - каждая попытка падала, причина в логах.\nСчёт закрыт. Выдай "
+            f"тариф через /plan или верни звёзды: /refund {payment_id}.")
 
 
 REFUND_USAGE = ("Так: /refund номер - вернуть звёзды, которыми оплачен счёт в Telegram "
