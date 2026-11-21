@@ -94,6 +94,9 @@ REMIND = users.DAY
 # Heleket's payment_status values, by what they mean here.
 PAID = frozenset({"paid", "paid_over"})
 UNPAID = frozenset({"fail", "cancel", "system_fail"})
+# Of those, a payment's error rather than nothing paid: money may have left
+# the payer all the same, so the payer and the admins hear of it (_ran_out).
+FAILED = frozenset({"fail", "system_fail"})
 # Money moved and no plan comes of it by itself: the admins sort it out.
 TROUBLE = frozenset({"wrong_amount", "refund_paid", "refund_fail", "locked"})
 # A test invoice's id: `stub-<payment id>`, settled by an admin's button.
@@ -314,16 +317,26 @@ async def _trouble(row: sqlite3.Row, status: str, late: bool = False) -> None:
             texts.payment_trouble(row["id"], row["user_id"], status, notice is not None))
 
 
-def _ran_out(row: sqlite3.Row, status: str) -> None:
+async def _ran_out(row: sqlite3.Row, status: str) -> None:
     """An invoice the provider says will not be paid: closed `expired`. One
     that ran out with nothing paid (`cancel`) is told to its payer, once, in
     the transaction that closes it — not when they moved on from it (opened
     another since, or paid one), and not to a payer who stopped the bot or
     blocked it, whom a stop or a block keeps out of it: logged, never the
-    admins'. A payment the network confirms after it ran out is still
-    settled (_check_late), and says so."""
+    admins'. One closed on a payment's error (FAILED) may follow money sent,
+    as `cancel` does not: its payer is told so with the number for support,
+    as money that bought nothing is (_trouble) — moved on or not, and not
+    one banned or who blocked the bot — and the admins are told its number.
+    A payment the network confirms after either is still settled
+    (_check_late), and says so."""
     notice = None
-    if status == "cancel" and not store.payment_moved_on(row["id"]):
+    failed = status in FAILED
+    if failed:
+        payer = store.user(row["user_id"])
+        if payer is not None and payer.reachable and not payer.banned:
+            with texts.use(payer.lang):
+                notice = message(texts.payment_failed_notice(row["id"]), "sup")
+    elif status == "cancel" and not store.payment_moved_on(row["id"]):
         payer = store.user(row["user_id"])
         if payer is not None and payer.takes_messages:
             with texts.use(payer.lang):
@@ -331,8 +344,14 @@ def _ran_out(row: sqlite3.Row, status: str) -> None:
         else:
             log.info("invoice #%s of %s ran out unpaid: not told, they take no messages",
                      row["id"], row["user_id"])
-    if store.payment_close(row["id"], "expired", status, notice=notice) and notice is not None:
+    if not store.payment_close(row["id"], "expired", status, notice=notice):
+        return
+    if notice is not None:
         poke()
+    if failed:
+        log.warning("invoice #%s of %s closed as %s", row["id"], row["user_id"], status)
+        await _owed.tell(texts.payment_failed(row["id"], row["user_id"], status,
+                                              notice is not None))
 
 
 async def check(at: float | None = None) -> None:
@@ -457,7 +476,7 @@ async def _check_payment(row: sqlite3.Row, at: float) -> str | None:
             # be refused again, every pass for ever.
             await _trouble(row, status)
     elif status in UNPAID:
-        _ran_out(row, status)
+        await _ran_out(row, status)
     elif status in TROUBLE or at - row["at"] > GIVE_UP:
         await _trouble(row, status)
     return None

@@ -668,6 +668,13 @@ def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
             f"write to /support and quote the invoice number - #{payment_id}.")
 
 
+def payment_failed_notice(payment_id: int) -> str:
+    return (f"⚠️ <b>The payment for invoice #{payment_id} didn't go through</b>: the payment "
+            "service reported an error.\n\nIf the money has already left you, write to /support "
+            f"and quote the invoice number - #{payment_id}: we'll sort it out. To pay again, "
+            "open a new invoice in /tariff.")
+
+
 def invoice_expired_notice(payment_id: int) -> str:
     return (f"⌛ Invoice #{payment_id} has run out - no payment came for it. You can pay with "
             "a new invoice in /tariff.\n\nIf you have already sent the payment and the network "

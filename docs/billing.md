@@ -164,7 +164,15 @@ extends the plan, releases the held cards and queues the message that says
 so; only an open invoice is paid, so a status read twice extends nothing
 twice. The admins are told of every payment, and whether its payer could be
 told: not one who blocked the bot. Not paid (`fail`, `cancel`,
-`system_fail`) — closed `expired`, the admins not told. One that ran out with
+`system_fail`) — closed `expired`. A payment's error (`fail`, `system_fail`)
+may follow money the payer sent, as nothing paid does not: its payer is told
+in the transaction that closes it and in their language
+(`texts.payment_failed_notice`, with a button to support) — its number, that
+the payment did not go through, to write to `/support` with the number if
+money left them, and that a new invoice is in `/tariff` — moved on or not,
+but not one banned or who blocked the bot; and the admins are told its
+number, whether the payer was, and that it settles by itself if Heleket
+marks it paid later (below). One that ran out with
 nothing paid (`cancel`) is told to its payer once, in the transaction that
 closes it and in their language (`texts.invoice_expired_notice`): its number,
 that a new invoice is in `/tariff`, and that a payment the network is still
@@ -209,8 +217,9 @@ id, and closed only when the provider still does not know it two days on.
 One payment or user that fails is logged and left for the next pass; the
 rest of the pass goes on.
 
-Each of the admins' alerts here — a payment, money that bought nothing, an
-invoice the provider would not make, reads that keep failing — is said once:
+Each of the admins' alerts here — a payment, a payment's error, money that
+bought nothing, an invoice the provider would not make, reads that keep
+failing — is said once:
 the pass that settles or closes an invoice never reads it again. So one that
 reached no admin (Telegram down, no admin who has opened the bot yet) is
 kept and said again by a later pass, before anything newer, until one got

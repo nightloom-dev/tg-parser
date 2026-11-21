@@ -1149,8 +1149,8 @@ def test_an_invoice_that_ran_out_unpaid_is_told_to_its_payer_once():
     number, that a new one is in /tariff - and that a payment the network
     is still confirming needs nothing, since it is settled when it comes
     (the late read), and says so. Not told: an invoice they moved on from -
-    another opened since, or one paid - one that failed rather than ran out,
-    and a payer who stopped the bot or blocked it."""
+    another opened since, or one paid - and a payer who stopped the bot or
+    blocked it. One that failed rather than ran out is told otherwise."""
     from src.tgparser.delivery import texts_en
 
     sent: list[dict] = []
@@ -1174,7 +1174,7 @@ def test_an_invoice_that_ran_out_unpaid_is_told_to_its_payer_once():
         store.set_flag(stopped, "stopped", True)
         store.set_flag(blocked, "reachable", False)
         ran_out = {who: invoice(who, "cancel") for who in (alone, english, stopped, blocked)}
-        invoice(failed, "fail")
+        error = invoice(failed, "fail")
         # Another term tapped while the first was open, or the same one again
         # with minutes left: a new invoice, and the first is no news.
         older, newer = invoice(moved, "cancel"), invoice(moved, "check", 3)
@@ -1190,7 +1190,8 @@ def test_an_invoice_that_ran_out_unpaid_is_told_to_its_payer_once():
         assert [b["text"] for row in body["markup"]["inline_keyboard"] for b in row] == \
             [texts.TARIFF], "and the button to the plans"
         assert _said(english) == [texts_en.invoice_expired_notice(ran_out[english])]
-        assert not _said(failed), "a payment error is not an invoice that ran out"
+        assert _said(failed) == [texts.payment_failed_notice(error)], \
+            "a payment error is not an invoice that ran out"
         assert store.payment(older)["status"] == "expired" and not _said(moved), \
             "a newer invoice is open: the older one is no news"
         assert store.payment(lapsed)["status"] == "expired" and \
@@ -1318,3 +1319,51 @@ def test_a_banned_payer_s_money_buys_nothing_and_is_the_admins_to_return():
         for who in (blocked, short):
             (alert,) = [a for a in alerts if f"#{ids[who]}" in a]
             assert "написано" not in alert, ("nobody can write to them", alert)
+
+
+def test_a_payment_error_is_told_to_its_payer_and_to_the_admins():
+    """Heleket's `fail` (a payment error) and `system_fail` (a system error)
+    may follow money the payer sent, unlike `cancel` - and both closed the
+    invoice in silence (R14-003). Its payer is told, in their language and
+    by its number, that the payment did not go through, to write to
+    /support with the number if money left them, and that a new invoice is
+    in /tariff; the admins are told by its number. It is read again as any
+    invoice closed unpaid, and settled if it turns paid."""
+    from src.tgparser.delivery import texts_en
+
+    alerts: list[str] = []
+    statuses: dict[str, str] = {}
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        return statuses[row["invoice"]]
+
+    ru, en = 8048, 8049
+    with nobody(ru, en), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_status", status), _admins(told), \
+            patched(billing, "poke", lambda: None), patched(billing, "_late_seen", {}):
+        ids = {}
+        for who, error in ((ru, "fail"), (en, "system_fail")):
+            set_up(who)
+            store.set_plan(who, "free")
+            ids[who] = store.payment_open(who, "plus", 1, 10)
+            store.payment_invoice(ids[who], f"inv-{who}", "https://pay.example")
+            statuses[f"inv-{who}"] = error
+        store.set_lang(en, "en")
+        now = store.now()
+
+        asyncio.run(billing.check(now))
+        for who, error in ((ru, "fail"), (en, "system_fail")):
+            assert store.payment(ids[who])["status"] == "expired"
+            (alert,) = [a for a in alerts if f"#{ids[who]}" in a]
+            assert f"«{error}»" in alert and "Heleket" in alert and "написано" in alert, alert
+        (said,) = _said(ru)
+        assert f"№{ids[ru]}" in said and "/support" in said and "/tariff" in said, said
+        assert "истёк" not in said, "an error is not an invoice that ran out"
+        assert _said(en) == [texts_en.payment_failed_notice(ids[en])]
+
+        statuses[f"inv-{ru}"] = "paid"
+        asyncio.run(billing.check(now + billing.LATE_POLL + 1))
+        assert store.payment(ids[ru])["status"] == "paid" and store.user(ru).plan == "plus"

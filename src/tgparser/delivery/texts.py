@@ -721,6 +721,16 @@ def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
             f"номер счёта - №{payment_id}.")
 
 
+def payment_failed_notice(payment_id: int) -> str:
+    """To whoever opened it: the provider closed an invoice on an error of
+    the payment (`fail`, `system_fail`), which may follow money sent. The
+    admins are told too (payment_failed), and the number is what support
+    finds it by."""
+    return (f"⚠️ <b>Оплата по счёту №{payment_id} не прошла</b>: платёжный сервис сообщил "
+            "об ошибке.\n\nЕсли деньги уже ушли, напиши в /support и назови номер счёта - "
+            f"№{payment_id}: разберёмся. Оплатить заново можно новым счётом в /tariff.")
+
+
 def invoice_expired_notice(payment_id: int) -> str:
     """To whoever opened it: an invoice ran out with nothing paid. A
     payment the network confirms after that is still settled, and says so:
@@ -1804,6 +1814,20 @@ def payment_trouble(payment_id: int, user_id: int, status: str, told: bool = Fal
             "тариф не продлён. Разберись в кабинете Heleket и, если надо, выдай тариф "
             "через /plan."
             + (" Пользователю написано, что тариф не включился и что писать в /support с "
+               "номером счёта." if told else ""))
+
+
+def payment_failed(payment_id: int, user_id: int, status: str, told: bool = False) -> str:
+    """To the admins: the provider closed an invoice on an error of the
+    payment, which may follow money sent - and whether the payer was told
+    so (payment_failed_notice). It is read again as any invoice closed
+    unpaid, and settles by itself if it turns paid."""
+    return (f"⚠️ Счёт #{payment_id} пользователя {user_id} закрыт: Heleket ответил "
+            f"«{html.escape(status)}» - ошибка платежа. Деньги могли уйти: проверь счёт в "
+            "кабинете Heleket. Двое суток он ещё перечитывается, и если Heleket отметит его "
+            "оплаченным, тариф включится сам; если нет, а деньги пришли - выдай тариф через "
+            "/plan или верни оплату."
+            + (" Пользователю написано, что оплата не прошла и что писать в /support с "
                "номером счёта." if told else ""))
 
 
