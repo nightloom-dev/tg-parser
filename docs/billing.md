@@ -294,7 +294,9 @@ NULL for a new one. When it is paid, `store.pay` extends the group's plan —
 never the owner's own, which a Team payment neither reads nor changes — or,
 for a new one, makes the group with a one-time token and writes its id back
 to the payment, so a status read twice still makes one group. The owner is
-told with a button to `t.me/<bot>?startgroup=<token>`; Telegram adds the bot
+told with a button to `t.me/<bot>?startgroup=<token>` — or, settled before
+the bot knows its own name (the first pass after a restart), with the same
+button to the group's menu, which draws the link when tapped; Telegram adds the bot
 to the group they pick and sends `/start <token>` there, which binds the
 chat (`store.group_bind`): the token is used up, the owner's first profile is
 copied as the group's, and the owner is told. As many groups as are paid
@@ -302,7 +304,14 @@ for, each on its own term. A group whose Team ends before the bot is added
 loses its link — it would bind a feed that sends nothing — and gets it back
 with a renewal. A link used in the chat of a group whose Team ended renews
 that group instead: the payment moves to it, the group just made is gone,
-and the chat keeps one group, with its profile and numbers. A group given
+and the chat keeps one group, with its profile and numbers — the payer is
+told its feed was kept as it was set up, whoever set it up, not made their
+first profile. A link used in
+the chat of a group still on Team binds nothing, and its term runs from the
+payment all the same: its payer is told in the DM that the link still works
+in another group, until when, and to write to support with the invoice's
+number (`texts.team_link_held`) — whether a group's term should start at its
+binding instead is the owner's question (R14-005). A group given
 Team with no end (`/plan`) has nothing on offer, and an old price button
 for it is refused.
 

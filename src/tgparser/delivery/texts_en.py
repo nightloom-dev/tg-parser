@@ -859,6 +859,26 @@ def group_bound_notice(group: users.User) -> str:
             f"feed up as your first profile; to change it - “{GROUP_OPEN}”.")
 
 
+def group_kept_notice(group: users.User) -> str:
+    """A link used in the chat of a group whose Team ended: that group
+    renewed, with the feed it had - whoever set it up."""
+    return (f"✅ The group {_title(group)} is connected again - cards will go there. I kept "
+            f"its feed as it was set up before; to change it - “{GROUP_OPEN}”.")
+
+
+def team_link_held(group: users.User, chat: str | None, payment_id: int | None) -> str:
+    """A Team link used in a chat whose feed runs already: nothing changed
+    there, the link still works in another group, and the term paid for
+    runs from the payment."""
+    where = f"the group “{html.escape(chat)}”" if chat else "a group"
+    invoice = f" with the invoice number #{payment_id}" if payment_id else ""
+    return (f"⚠️ The Team link was opened in {where}, but a feed already goes there - I left "
+            f"it as it was. The link still works: add me to another group with the "
+            f"“{GROUP_ADD}” button. The new group's term runs from the payment - until "
+            f"{_day(group.paid_until or 0)}. If you don't need a second feed, write to "
+            f"support (/support){invoice}.")
+
+
 def group_removed_notice(group: users.User) -> str:
     return (f"📵 I was removed from the group {_title(group)} - no cards go there. To get "
             "the feed back, add me to the group again; the Team term keeps running "

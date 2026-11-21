@@ -29,6 +29,7 @@ first.
 """
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -2524,6 +2525,7 @@ ADMIN_COMMANDS = (
     ("unban", "id | @username - вернуть доступ"),
     ("forget", "id | @username - стереть данные человека по его просьбе"),
     ("plan", "id | @username | -chat id [план [дней]] - тариф: free, plus, pro; группе - team"),
+    ("invoice", "номер - счёт по номеру: кто, за что, статус, заказ в Heleket"),
     ("broadcast", "текст - рассылка всем пользователям, сначала предпросмотр"),
 )
 
@@ -2652,8 +2654,10 @@ async def _invite_old_subscribers() -> None:
 
 @dp.message(Command("help"))
 async def cmd_help(m: Message) -> None:
-    """Deliberately not private-only: in a group this is the only справка there is."""
-    await _answer_rich(m, help_text(is_admin(m)))
+    """Deliberately not private-only: in a group this is the only справка there is.
+    The admins' part is shown in an admin's DM alone: an admin is often in a
+    customer's Team group, and what /help says there the whole group reads."""
+    await _answer_rich(m, help_text(is_admin(m) and m.chat.type == ChatType.PRIVATE))
 
 
 # Between two sources of one /add: about the pace of typing them by hand. A
@@ -3682,15 +3686,18 @@ async def _named(m: Message, command: CommandObject, name: str) -> users.User | 
 
 @dp.message(Command("user"))
 async def cmd_user(m: Message, command: CommandObject) -> None:
-    """One user: who, where they stand, their plan, since when and when last,
-    their settings, and the numbers /me shows them."""
+    """One user: who, where they stand, their plan and where it came from,
+    since when and when last, their last invoices, their settings, and the
+    numbers /me shows them."""
     if not await _admin_only(m):
         return
     if (user := await _named(m, command, "user")) is None:
         return
     spans, kept = account.own_numbers(user)
     text = texts.user_html(user, spans, kept, admin=user.id in ADMINS,
-                           places=account.places_apply(), groups=store.groups_of(user.id))
+                           places=account.places_apply(), groups=store.groups_of(user.id),
+                           source=store.plan_source(user.id),
+                           invoices=store.invoices(user.id, texts.USER_INVOICES))
     # Paged: five full profiles of a Pro user, their groups and their numbers
     # run past 4096 characters, and Telegram refuses the whole message — the
     # admin got nothing at all. Every line of it is whole HTML.
@@ -3749,11 +3756,28 @@ async def cmd_unban(m: Message, command: CommandObject) -> None:
     await m.answer(texts.unbanned(user))
 
 
-# Callback data of /forget's confirmation: `forget:<user id>:<1 to erase, 0
-# to cancel>` — what it does, on the button. Nothing is kept between the
-# command and the tap: the tap reads the store again, so one after a restart
-# erases what is there then, and one on an old copy erases nothing twice.
+# Callback data of /forget's confirmation: `forget:<user id>:1:<stamp>` to
+# erase, `forget:<user id>:0` to cancel — what it does, on the button, and on
+# «Стереть» a stamp of what the preview showed (_forget_stamp). Nothing is
+# kept between the command and the tap: the tap reads the store again and
+# erases only while what the preview showed still holds, so an old preview
+# never takes a plan paid for since, and one on an old copy erases nothing
+# twice.
 FORGET = "forget:"
+_FORGET_REF = re.compile(r"([0-9]{1,18}):([01])(?::([0-9a-f]{8}))?")
+
+
+def _forget_stamp(user_id: int, found: dict[str, int]) -> str:
+    """What a /forget preview showed that must still hold when its «Стереть»
+    is tapped, in 8 hex characters: whose record it is (when they came),
+    their plan and its end, their payments — all, paid and open — their
+    groups and the ban. The counts that move with every card — the numbers,
+    the marks, the cards and the queue — are left out: a card arriving
+    between the preview and the tap is no reason to ask again."""
+    user = store.user(user_id)
+    shown = [[user.joined, user.plan, user.paid_until] if user else None,
+             *(found[key] for key in ("user", "banned", "payments", "paid", "open", "groups"))]
+    return hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:8]
 
 
 def _unforgettable(user_id: int) -> str | None:
@@ -3797,10 +3821,11 @@ async def cmd_forget(m: Message, command: CommandObject) -> None:
         return
     markup = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text=texts.FORGET_BUTTON, style=ButtonStyle.DANGER,
-                             callback_data=f"{FORGET}{user_id}:1"),
+                             callback_data=f"{FORGET}{user_id}:1:{_forget_stamp(user_id, found)}"),
         InlineKeyboardButton(text=texts.FORGET_CANCEL, callback_data=f"{FORGET}{user_id}:0"),
     ]])
-    await m.answer(texts.forget_preview(user, user_id, found), reply_markup=markup)
+    await m.answer(texts.forget_preview(user, user_id, found, store.plan_source(user_id)),
+                   reply_markup=markup)
 
 
 @dp.callback_query(F.data.startswith(FORGET))
@@ -3812,7 +3837,7 @@ async def cb_forget(q: CallbackQuery) -> None:
     if q.from_user.id not in ADMINS:
         await _answer(q, texts.FORGET_ADMINS, alert=True)
         return
-    ref = _INTENT_REF.fullmatch(q.data.removeprefix(FORGET))
+    ref = _FORGET_REF.fullmatch(q.data.removeprefix(FORGET))
     if ref is None:
         await _answer(q, texts.STALE)
         return
@@ -3821,6 +3846,13 @@ async def cb_forget(q: CallbackQuery) -> None:
         said = texts.FORGET_CANCELLED
     elif (refusal := _unforgettable(user_id)) is not None:
         said = refusal
+    elif not any((found := store.footprint(user_id))[key] for key in store.ERASED):
+        said = texts.forget_nothing(user_id)
+    elif ref[3] != _forget_stamp(user_id, found):
+        # They came back, paid, or were banned since the preview was drawn —
+        # or it is a button of before the stamp: what the admin read is not
+        # what a tap would erase now.
+        said = texts.forget_stale(user_id)
     elif (done := store.forget(user_id)) is None:
         # The store refuses on its own too, whatever the caller checked.
         said = texts.forget_running(user_id, store.running_groups(user_id))
@@ -3894,6 +3926,26 @@ async def cmd_plan(m: Message, command: CommandObject) -> None:
         log.info("%s %s: plan %s -> %s until %s, by %s", "group" if user.group else "user",
                  user.group or user.id, user.plan, plan, until, m.from_user.id)
     await m.answer(texts.plan_set(after or user, changed))
+
+
+@dp.message(Command("invoice"))
+async def cmd_invoice(m: Message, command: CommandObject) -> None:
+    """`/invoice <номер>`: one invoice whole, by the number every notice
+    about money tells its payer to name to support — `#17` and `№17` as
+    they would write it — with what Heleket's cabinet finds it by."""
+    if not await _admin_only(m):
+        return
+    words = (command.args or "").split()
+    ref = words[0].lstrip("#№") if len(words) == 1 else ""
+    if not (ref.isascii() and ref.isdigit() and len(ref) <= 18):
+        await m.answer(texts.INVOICE_USAGE)
+        return
+    if (row := store.payment(int(ref))) is None:
+        await m.answer(texts.invoice_not_found(ref))
+        return
+    group = store.group(row["group_id"]) if row["group_id"] else None
+    await m.answer(texts.invoice_html(row, store.user(row["user_id"]), group,
+                                      billing._order_id(row)))
 
 
 # Callback data of the broadcast preview's buttons: `bc:<broadcast id>:<1 to

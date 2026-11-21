@@ -28,6 +28,7 @@ an admin's card carries - stay with the code that draws them in telegram.py.
 """
 
 import html
+import sqlite3
 import sys
 import types
 from collections.abc import Iterator
@@ -919,6 +920,25 @@ def group_bound_notice(group: users.User) -> str:
             f"я настроил как твой первый профиль; поменять - «{GROUP_OPEN}».")
 
 
+def group_kept_notice(group: users.User) -> str:
+    """A link used in the chat of a group whose Team ended: that group
+    renewed, with the feed it had - whoever set it up."""
+    return (f"✅ Группа {_title(group)} снова подключена - карточки пойдут туда. Ленту "
+            f"группы оставил такой, какой её настроили раньше; поменять - «{GROUP_OPEN}».")
+
+
+def team_link_held(group: users.User, chat: str | None, payment_id: int | None) -> str:
+    """A Team link used in a chat whose feed runs already: nothing changed
+    there, the link still works in another group, and the term paid for
+    runs from the payment."""
+    where = f"группе «{html.escape(chat)}»" if chat else "группе"
+    invoice = f" с номером счёта #{payment_id}" if payment_id else ""
+    return (f"⚠️ Ссылку Team открыли в {where}, но туда уже идёт лента - её я не менял. "
+            f"Ссылка по-прежнему работает: добавь меня в другую группу кнопкой «{GROUP_ADD}». "
+            f"Срок новой группы идёт с оплаты - до {_day(group.paid_until or 0)}. Если вторая "
+            f"лента не нужна, напиши в поддержку (/support){invoice}.")
+
+
 def group_removed_notice(group: users.User) -> str:
     return (f"📵 Меня убрали из группы {_title(group)} - карточки туда не идут. Вернуть - "
             "добавь меня в группу снова; срок Team при этом идёт.")
@@ -1572,15 +1592,105 @@ def reach_line(kept: dict[str, int]) -> str:
             f"отсеяли фильтры {filtered}")
 
 
+# The invoices /user lists, the newest first; /invoice shows any one whole.
+USER_INVOICES = 5
+# An invoice's status (store's `payments.status`), in /user and /invoice.
+_INVOICE_STATUS = {"open": "открыт", "paid": "оплачен", "expired": "истёк",
+                   "failed": "не засчитан"}
+INVOICE_USAGE = ("Так: /invoice номер - счёт по номеру, который называет плательщик "
+                 "(«счёт №17»): кто, за что, статус и как найти его в кабинете Heleket. "
+                 "Последние счета человека - в /user.")
+
+
+def _plan_from(source: tuple[str, int | None]) -> str:
+    """Where a person's plan came from (store.plan_source), for /user."""
+    kind, payment_id = source
+    return {"trial": "пробный", "given": "выдан через /plan",
+            "paid": f"оплачен, счёт #{payment_id}"}.get(kind, "")
+
+
+def _invoice_status(row: sqlite3.Row) -> str:
+    """«истёк (cancel)»: the status, and for one closed unpaid the
+    provider's last word on it."""
+    status = _INVOICE_STATUS.get(row["status"], html.escape(row["status"]))
+    detail = row["detail"] if row["status"] in ("expired", "failed") else None
+    return f"{status} ({html.escape(detail[:40])})" if detail else status
+
+
+def _invoice_what(row: sqlite3.Row, group: users.User | None) -> str:
+    """«Pro на 12 мес., $200», and for a group's plan the group: by its
+    name, or one not added yet - or one no longer the payer's, erased or
+    taken over by another's link."""
+    where = ""
+    if users.allows(row["plan"]).group:
+        where = (f", группа {_title(group)}" if group and group.name else
+                 ", новая группа" if group or row["group_id"] is None else
+                 ", группа, уже не его")
+    return f"{plan_name(row['plan'])} на {row['months']} мес., ${row['usd']}{where}"
+
+
+def invoices_lines(rows: list[sqlite3.Row], count: int,
+                   groups: list[users.User] = ()) -> list[str]:
+    """/user's invoices: a line each, the newest first - number, plan and
+    term, sum, status, when it was opened - and how many there are in all."""
+    if not rows:
+        return []
+    by_id = {g.group: g for g in groups}
+    more = f" (последние {len(rows)} из {count})" if count > len(rows) else ""
+    return ["", f"<b>Счета</b>{more}", *(
+        f"• #{r['id']} {_invoice_what(r, by_id.get(r['group_id']))} - {_invoice_status(r)}"
+        f" · {_when(r['at'], year=True)}" for r in rows),
+        "Счёт целиком - /invoice номер"]
+
+
+def invoice_html(row: sqlite3.Row, payer: users.User | None, group: users.User | None,
+                 order_id: str) -> str:
+    """/invoice: one invoice whole - who paid, for what, the status with the
+    provider's last word, when it was opened and closed, and what Heleket's
+    cabinet finds it by. Not the page it is paid on, which can show the
+    payer's wallet."""
+    payer_id = row["user_id"]
+    who_paid = (f"{who(payer)} · <code>{payer_id}</code> · /user_{payer_id}" if payer
+                else f"<code>{payer_id}</code> - записи о нём в боте нет: стёрт через /forget")
+    closed = {"paid": "оплачен", "open": ""}.get(row["status"], "закрыт")
+    lines = [
+        f"🧾 <b>Счёт #{row['id']}</b> - {_INVOICE_STATUS.get(row['status'], row['status'])}",
+        f"Плательщик: {who_paid}",
+        f"За что: {_invoice_what(row, group)}"
+        + (f" · <code>{group.id}</code>" if group and group.id else ""),
+        f"Открыт: {_when(row['at'], year=True)}"
+        + (f" · {closed}: {_when(row['done'], year=True)}" if closed and row["done"] else ""),
+    ]
+    if row["detail"]:
+        lines.append(f"Последний ответ: <code>{html.escape(row['detail'][:300])}</code>")
+    if str(row["invoice"] or "").startswith("stub-"):
+        lines.append("Тестовый счёт: без Heleket, оплачивается кнопкой админа.")
+    else:
+        lines.append(f"В кабинете Heleket: заказ <code>{html.escape(order_id)}</code>"
+                     + (f" · uuid <code>{html.escape(row['invoice'])}</code>" if row["invoice"]
+                        else " · uuid не записан, Heleket знает счёт по номеру заказа"))
+    return "\n".join(lines)
+
+
+def invoice_not_found(ref: str) -> str:
+    return f"Счёта #{html.escape(ref[:20])} нет. Номера счетов человека - в /user."
+
+
 def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
               kept: dict[str, int] | None = None, admin: bool = False,
-              places: bool = True, groups: list[users.User] = ()) -> str:
-    """/user: who they are, where they stand, their plan, since when and
-    when last, the groups they pay Team for (`groups`), their settings - the
-    places left out only where `places` are a choice, as their own /settings
-    has them - and their own numbers over `spans` and what their filters
-    kept from them (`kept`) - what /me shows them."""
+              places: bool = True, groups: list[users.User] = (),
+              source: tuple[str, int | None] = ("", None),
+              invoices: tuple[list[sqlite3.Row], int] = ((), 0)) -> str:
+    """/user: who they are, where they stand, their plan and where it came
+    from (`source`, store.plan_source), since when and when last, the groups
+    they pay Team for (`groups`), their last invoices and how many in all
+    (`invoices`), their settings - the places left out only where `places`
+    are a choice, as their own /settings has them - and their own numbers
+    over `spans` and what their filters kept from them (`kept`) - what /me
+    shows them."""
     marks = (["👑 админ"] if admin else []) + (["🗂 из старой ленты"] if user.legacy else [])
+    if came := _plan_from(source):
+        marks.insert(0, came)
     lines = [
         f"👤 <b>{who(user)}</b> · <code>{user.id}</code>",
         state(user),
@@ -1591,6 +1701,7 @@ def user_html(user: users.User, spans: list[tuple[int, dict[str, int]]],
             f"• {_title(g)} · <code>{g.id or '-'}</code> · <b>{html.escape(g.plan)}</b>"
             f"{_plan_term(g)} · {group_state(g, short=True)}" for g in groups]
           if groups else []),
+        *invoices_lines(*invoices, groups),
         "", "<b>Настройки</b>",
         *([user_summary(user, places)] if len(user.every_profile) == 1 else
           [f"{line}\n{summary(s, *_applies(user.view(pid) or user), places)}"
@@ -1683,23 +1794,31 @@ def forget_running(user_id: int, running: list[users.User]) -> str:
     ])
 
 
-def forget_preview(user: users.User | None, user_id: int, found: dict[str, int]) -> str:
+def forget_preview(user: users.User | None, user_id: int, found: dict[str, int],
+                   source: tuple[str, int | None] = ("", None)) -> str:
     """/forget's confirmation: whom, what goes and what stays
-    (store.footprint)."""
+    (store.footprint) - a plan running among what goes, until when and where
+    it came from (`source`, store.plan_source), since a paid one goes too."""
     head = f"{who(user)} · " if user else ""
     gone = []
     if found["user"]:
         gone.append("имя, @username, настройки и когда заходил; запись с id и баном останется, "
                     "иначе с /start он вернулся бы новым, с пробным Plus" if found["banned"]
                     else "запись пользователя: имя, @username, язык, план, когда пришёл и заходил")
+        if user and not found["banned"] and users.ends(user.plan):
+            came = _plan_from(source)
+            gone.append(f"тариф <b>{plan_name(user.plan)}</b>{_plan_term(user)}"
+                        + (f", {came}" if came else "") + " - уйдёт вместе с записью: если он "
+                        "вернётся, начнёт как новый пользователь")
     gone += [f"{label}: {found[key]}" + (f" - {about}" if about else "")
              for key, label, about in _FORGET_GOES if found[key]]
     if found["legacy"]:
         gone.append("его строка в списке подписчиков старой ленты")
     kept = []
     if found["payments"]:
-        kept.append(f"платежи: {found['payments']} - для учёта, только по id: план, срок, сумма, "
-                    "номер счёта, статус и даты"
+        kept.append(f"платежи: {found['payments']}"
+                    + (f", из них оплачено: {found['paid']}" if found["paid"] else "")
+                    + " - для учёта, только по id: план, срок, сумма, номер счёта, статус и даты"
                     + ("; ссылка на страницу оплаты сотрётся" if found["links"] else ""))
     if found["open"]:
         kept.append(f"открытый счёт: {found['open']} - закроется; если по нему всё же "
@@ -1712,6 +1831,14 @@ def forget_preview(user: users.User | None, user_id: int, found: dict[str, int])
         "Не трогаю посты, которые он сам писал в читаемых чатах: они уходят сами, со сроком "
         "заказов и журнала. Карточки в его чате удаляет только он.",
     ])
+
+
+def forget_stale(user_id: int) -> str:
+    """/forget's «Стереть» on a preview that no longer holds: the person
+    came back, paid, was banned or lost a group since it was drawn."""
+    return (f"Ничего не стёрто: с этого предпросмотра у <code>{user_id}</code> изменились "
+            "запись, тариф, платежи, группы или бан. Посмотри, что есть сейчас, - "
+            f"/forget {user_id}")
 
 
 def forget_done(user_id: int, done: dict[str, int]) -> str:
