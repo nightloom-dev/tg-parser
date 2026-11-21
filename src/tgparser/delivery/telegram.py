@@ -2555,6 +2555,7 @@ ADMIN_COMMANDS = (
     ("unban", "id | @username - вернуть доступ"),
     ("forget", "id | @username - стереть данные человека по его просьбе"),
     ("plan", "id | @username | -chat id [план [дней]] - тариф: free, plus, pro; группе - team"),
+    ("invoice", "номер - счёт по номеру: кто, за что, статус, заказ в Heleket"),
     ("broadcast", "текст - рассылка всем пользователям, сначала предпросмотр"),
 )
 
@@ -3715,15 +3716,18 @@ async def _named(m: Message, command: CommandObject, name: str) -> users.User | 
 
 @dp.message(Command("user"))
 async def cmd_user(m: Message, command: CommandObject) -> None:
-    """One user: who, where they stand, their plan, since when and when last,
-    their settings, and the numbers /me shows them."""
+    """One user: who, where they stand, their plan and where it came from,
+    since when and when last, their last invoices, their settings, and the
+    numbers /me shows them."""
     if not await _admin_only(m):
         return
     if (user := await _named(m, command, "user")) is None:
         return
     spans, kept = account.own_numbers(user)
     text = texts.user_html(user, spans, kept, admin=user.id in ADMINS,
-                           places=account.places_apply(), groups=store.groups_of(user.id))
+                           places=account.places_apply(), groups=store.groups_of(user.id),
+                           source=store.plan_source(user.id),
+                           invoices=store.invoices(user.id, texts.USER_INVOICES))
     # Paged: five full profiles of a Pro user, their groups and their numbers
     # run past 4096 characters, and Telegram refuses the whole message — the
     # admin got nothing at all. Every line of it is whole HTML.
@@ -3924,6 +3928,26 @@ async def cmd_plan(m: Message, command: CommandObject) -> None:
         log.info("%s %s: plan %s -> %s until %s, by %s", "group" if user.group else "user",
                  user.group or user.id, user.plan, plan, until, m.from_user.id)
     await m.answer(texts.plan_set(after or user, changed))
+
+
+@dp.message(Command("invoice"))
+async def cmd_invoice(m: Message, command: CommandObject) -> None:
+    """`/invoice <номер>`: one invoice whole, by the number every notice
+    about money tells its payer to name to support — `#17` and `№17` as
+    they would write it — with what Heleket's cabinet finds it by."""
+    if not await _admin_only(m):
+        return
+    words = (command.args or "").split()
+    ref = words[0].lstrip("#№") if len(words) == 1 else ""
+    if not (ref.isascii() and ref.isdigit() and len(ref) <= 18):
+        await m.answer(texts.INVOICE_USAGE)
+        return
+    if (row := store.payment(int(ref))) is None:
+        await m.answer(texts.invoice_not_found(ref))
+        return
+    group = store.group(row["group_id"]) if row["group_id"] else None
+    await m.answer(texts.invoice_html(row, store.user(row["user_id"]), group,
+                                      billing._order_id(row)))
 
 
 # Callback data of the broadcast preview's buttons: `bc:<broadcast id>:<1 to

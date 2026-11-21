@@ -93,7 +93,8 @@ CREATE TABLE IF NOT EXISTS users (
     invited   INTEGER,                     -- invited to set up, or came on their own
     paid_until INTEGER,                    -- when the plan ends; NULL: free, or no end
     reminded  INTEGER,                     -- the paid_until its last reminder was for
-    lang      TEXT NOT NULL DEFAULT 'ru'   -- the language the bot writes to them in
+    lang      TEXT NOT NULL DEFAULT 'ru',  -- the language the bot writes to them in
+    given     INTEGER                      -- the paid_until /plan last set (plan_source)
 );
 
 -- What each user wants sent, a row a profile (users.py): a section, a niche
@@ -530,6 +531,7 @@ def connect() -> sqlite3.Connection:
         ("users", "paid_until", "INTEGER"),
         ("users", "reminded", "INTEGER"),
         ("users", "lang", "TEXT NOT NULL DEFAULT 'ru'"),
+        ("users", "given", "INTEGER"),
         ("payments", "group_id", "INTEGER"),
     ):
         if column not in _columns(table):
@@ -1023,11 +1025,14 @@ def ban(user_id: int, on: bool = True) -> bool:
 def set_plan(user_id: int, plan: str, until: int | None = None) -> bool:
     """/plan: the plan, ending at `until` or never. True when either changed.
     Which plans there are is users.plans()'s, and what one allows
-    users.allows()'s; nothing here reads the name."""
+    users.allows()'s; nothing here reads the name. The end it set is kept
+    (`given`), so that /user can tell a plan given from one paid for since
+    (plan_source)."""
     with _db:
         cur = _db.execute(
-            "UPDATE users SET plan = ?, paid_until = ?, reminded = NULL WHERE user_id = ?"
-            " AND (plan IS NOT ? OR paid_until IS NOT ?)", (plan, until, user_id, plan, until))
+            "UPDATE users SET plan = ?, paid_until = ?, reminded = NULL, given = ?"
+            " WHERE user_id = ? AND (plan IS NOT ? OR paid_until IS NOT ?)",
+            (plan, until, until if users.ends(plan) else None, user_id, plan, until))
         if cur.rowcount:
             _release(user_id, plan, now())
     return cur.rowcount > 0
@@ -1309,6 +1314,41 @@ def payment_invoice(payment_id: int, invoice: str, url: str | None) -> None:
 
 def payment(payment_id: int) -> sqlite3.Row | None:
     return _db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
+
+
+def invoices(user_id: int, limit: int) -> tuple[list[sqlite3.Row], int]:
+    """A person's last `limit` invoices, the newest first, and how many they
+    opened in all: what /user lists for the admins, by the number every
+    notice about money tells the payer to name."""
+    rows = _db.execute("SELECT * FROM payments WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                       (user_id, limit)).fetchall()
+    (count,) = _db.execute("SELECT COUNT(*) FROM payments WHERE user_id = ?",
+                           (user_id,)).fetchone()
+    return rows, count
+
+
+def plan_source(user_id: int) -> tuple[str, int | None]:
+    """Where a person's plan came from, for /user: `given` by /plan — one
+    with no end, or ending when /plan said it would (`given`) — `paid`, with
+    the last invoice for their own plan paid since they came, or the
+    `trial`; "" for the default plan, which comes from nowhere. A payment
+    after /plan moves the end, and a /plan after a payment sets its own."""
+    row = _db.execute("SELECT plan, paid_until, given, joined FROM users WHERE user_id = ?",
+                      (user_id,)).fetchone()
+    if row is None or not users.ends(row["plan"]):
+        return "", None
+    if row["paid_until"] is None or row["paid_until"] == row["given"]:
+        return "given", None
+    # Since they came: a person erased and back is a new user, whose old
+    # payments are kept for the accounts and bought them nothing.
+    for paid in _db.execute(
+            "SELECT id, plan FROM payments WHERE user_id = ? AND status = 'paid' AND done >= ?"
+            " ORDER BY done DESC, id DESC", (user_id, row["joined"])):
+        if not users.allows(paid["plan"]).group:
+            return "paid", paid["id"]
+    # Nothing else gives a plan with an end: the trial gives TRIAL_PLAN, and
+    # any other came from a /plan of before `given` was kept.
+    return ("trial", None) if row["plan"] == users.TRIAL_PLAN else ("given", None)
 
 
 def open_payments() -> list[sqlite3.Row]:

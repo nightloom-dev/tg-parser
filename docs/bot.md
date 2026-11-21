@@ -28,10 +28,11 @@
 | `/list [telegram\|reddit\|hn\|boards\|mail]` | DM | admin | one message per platform — its icon on the heading (`💬` Telegram, `👽` Reddit, `🟧` Hacker News, `📋` job boards, `📬` forum mail) — with its feeds and ids, then how many users get cards; with a name, that platform alone. A list past 200 lines, a full one of 300 subreddits, comes in parts marked `1/2`, `2/2`, since a rich message takes 500 blocks and a line is two |
 | `/stats [days] [telegram\|reddit\|hn\|boards\|mail\|key\|дни\|когорты]` | DM | admin | the users and their cards — the setup funnel, the speed of the feed and the quiet feeds with them — the totals, then one report per platform; with a name, that platform alone; `когорты`, the users by the week they joined (see [stats.md](stats.md)) |
 | `/users [тихие\|топ]` | DM | admin | how many users there are, joined today and this week, got set up; how many were sent a card this week and how many came to the bot themselves; whose feed is on, and who is paused, stopped, unreachable or banned; what the ones whose feed is on chose and how they set their filters; the ten newest, each with the `/user_<id>` that opens them. `тихие`: whose feed has been on all week and sent nothing; `топ`: who pressed «Отписал» most this week, and who was sent most cards (see [The owner's view](#the-owners-view)) |
-| `/user <id\|@username>`, `/user_<id>` | DM | admin | one user: their state, plan, when they joined and were last active, the Team groups they pay for — each with its chat id, plan and state — their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings; past one message — a Pro user's five full profiles can be — in parts, a whole line each. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
+| `/user <id\|@username>`, `/user_<id>` | DM | admin | one user: their state, plan — and whether it is the trial, paid for (by which invoice) or given by `/plan` — when they joined and were last active, the Team groups they pay for — each with its chat id, plan and state — their last five invoices — number, plan and term, sum, status and when — their settings in words, and what `/me` shows them — their cards and «Отписал», and what their filters kept back — with how the week's posts stand against their settings; past one message — a Pro user's five full profiles can be — in parts, a whole line each. `/user_<id>` is the same command written as one word, so that a line of `/users` opens its user by a tap |
 | `/ban <id\|@username>`, `/unban …` | DM | admin | close the bot to a user — no cards, no broadcast, «Доступ к боту закрыт» to everything, with whom to write to if it is a mistake (the support team) — and drop whatever was queued for them / open it again; an admin cannot be banned, and is told why |
 | `/forget <id\|@username>` | DM | admin | erase one person's data on their request: first what goes and what stays, with «🗑 Стереть» and «Отмена»; then their record, settings, own numbers, «Отписал», the cards written down as theirs and what was owed to them, their «Беру», and a Team group of theirs that no longer runs. Their payments stay, without the link to the provider's page; a banned person keeps the id and the ban. Refused for an admin, and while they pay for a group whose feed runs (see [Personal data](#personal-data-and-a-request-to-erase-it)) |
 | `/plan <id\|@username\|chat id> [plan] [days]` | DM | admin | a user's plan and when it ends, shown or set — for `days`, or with no end; a group's by its chat id (negative), which takes a group's plan only; a plan that is not in `users.plans()` is refused with the list (see [billing.md](billing.md#the-admins)) |
+| `/invoice <number>` | DM | admin | one invoice, by the number every notice about money tells its payer to name to support (`17`, `#17` or `№17`): the payer with their `/user_<id>`, plan, term and sum — and the group, for Team — the status with the provider's last word, when it was opened and paid or closed, and the order id and uuid Heleket's cabinet finds it by; never the payment page's link (see [The owner's view](#the-owners-view)) |
 | `/broadcast <text>` | DM | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
 | 🚫 «Блок» on a card | anywhere | admin | on an admin's own card only: the author is a bot, nothing they post on that platform is read from now on, and every admin's card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
@@ -516,10 +517,20 @@ user, found by id or by username in any case (two who held one username in
 turn: the one active last): their name and id, state — and, for one who has
 not finished the setup, the last step they saw («Настройка не закончена:
 последний шаг — «ниши»», `users.reached`; no verdict, they may be on that
-screen now) — plan, admin or carried over from the old feed, when they
+screen now) — plan and where it came from, admin or carried over from the
+old feed, when they
 joined and were last active, the Team groups they pay for — each with its
 title, chat id, plan, end and state, the chat id being what `/plan` takes for
-a group — their settings as their own summary shows
+a group — their last five invoices («Счета», `store.invoices`): number, plan
+and term, sum — and the group, for Team — status, with the provider's word
+on one closed unpaid, and when it was opened, and how many there are in all
+when there are more. Where the plan came from (`store.plan_source`) is
+«пробный», «оплачен, счёт #N» — the last invoice for their own plan paid
+since they came — or «выдан через /plan»: `/plan` keeps the end it set
+(`users.given`), and a plan whose end is still that one, or that has none,
+was given; a payment moves the end, and a `/plan` after it sets its own. A
+plan given before `given` was kept reads as given, or as the trial if it is
+Plus. Then their settings as their own summary shows
 them, and the numbers `/me` shows them — cards and «Отписал» for today, the
 last 7 and 30 days and in all, the week by section, niche and place. Under
 them, how the last 7 days' posts stand against their settings as they are
@@ -528,6 +539,18 @@ would have reached them, how many are
 not their section or niche, how many their filters turned away — with the
 filters' own lines, as `/me` has them. It is the first thing to look at
 when someone says nothing comes. A user with no feed yet has no numbers.
+
+**`/invoice <number>`** — one invoice whole, by the number the invoice
+screen, «Счёт истёк», «тариф сам не включился» and `/paysupport` tell the
+payer to name to support (`17`, `#17` and `№17` alike): the payer, with the
+`/user_<id>` that opens them, or their id alone once erased; plan, term and
+sum, and for Team the group and its chat id; the status, the provider's last
+word on it, when it was opened and when paid or closed; and what Heleket's
+cabinet finds it by — the order id (`tgparser-<number>-<unix time>`) and the
+uuid, or that the uuid was never written down and the order id is what the
+provider knows it by. Never the link to the payment page, which can show the
+payer's wallet. It is how "I paid, №17, nothing happened" is answered
+without a shell on the server.
 
 **`/ban` and `/unban`** call `store.ban`. A ban also drops whatever was
 queued for them at once (`delivery:skipped`), so the queue `/status` shows is
