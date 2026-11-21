@@ -145,8 +145,13 @@ dollars, lives an hour, counts as paid up to 1% under its sum
 (`accuracy_payment_percent`: a wallet that sends the network fee short still
 bought the plan) and leads back to the bot from the provider's page
 (`url_return`, `url_success`). `HELEKET_MERCHANT` and `HELEKET_KEY` are the
-two settings; how its answers are read is from its public docs and has not
-been run against it yet.
+two settings. How its answers are read is from its public docs: the
+self-check feeds the docs' own `/payment/info` answers — each status, an
+invoice it does not know, its server error, and a page that is not JSON —
+through the real call and `billing.check`, with only the HTTP session faked
+(`tests/test_billing.py`), but none has been read from Heleket itself yet.
+One real invoice of the smallest sum, paid end to end, is what would confirm
+them.
 
 **Settling.** The bot polls Telegram and has no public address, so there is
 no webhook: every 30 seconds `billing.check` reads every open invoice back.
