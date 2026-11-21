@@ -90,7 +90,7 @@ other 4xx goes to the supervisor. Every failed attempt is counted in
 To see what the source would read before switching it on — or after, to check
 the title patterns against a new month — dump the real threads, read-only, and
 replay them through the pipeline. The replay needs the provider key from
-`.env`, and is safe with it sourced: `replay.py` always writes into `replay.db`
+`.env`, and is safe with it sourced: `replay.py` always writes into `replay-scratch.db`
 (or `REPLAY_DB`) with `DRY_RUN` on, whatever `.env` says.
 
 ```bash

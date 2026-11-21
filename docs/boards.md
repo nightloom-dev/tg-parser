@@ -149,7 +149,7 @@ To see what the boards would hand over before switching them on — or after,
 to check a board still reads — read them, read-only, and replay the posts
 through the pipeline. Neither needs the database; the replay needs the provider
 key from `.env`, and is safe with it sourced: `replay.py` always writes into
-`replay.db` (or `REPLAY_DB`) with `DRY_RUN` on. A probe is a read like any
+`replay-scratch.db` (or `REPLAY_DB`) with `DRY_RUN` on. A probe is a read like any
 other, and Remotive's four a day include it: `-b` reads one board.
 
 ```bash

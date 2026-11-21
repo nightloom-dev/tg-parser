@@ -70,7 +70,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `sources/mail/linkedin.py` | LinkedIn job alerts in the same mailbox: signature check, letter → a post per role ([docs/mail.md](docs/mail.md#linkedin-job-alerts-by-mail)) |
 | `__main__.py` | validation, wiring, one supervised task per source |
 | `scripts/login.py` | mint `TG_SESSION`, once, on your own machine |
-| `scripts/replay.py` | `dump` a Telegram chat's messages to a capture; `run` a capture through the real pipeline — always into `replay.db` (or `REPLAY_DB`) with `DRY_RUN` on, so the production `.env` is safe to source |
+| `scripts/replay.py` | `dump` a Telegram chat's messages to a capture; `run` a capture through the real pipeline — always into `replay-scratch.db` (or `REPLAY_DB`) with `DRY_RUN` on, so the production `.env` is safe to source |
 | `scripts/deploy.sh`, `deploy/tgparser.service.in` | the deploy on the VPS and the systemd unit it renders — see [deployment](docs/operations.md#deployment) (repo root) |
 | `scripts/backup.py`, `deploy/tgparser-backup.*.in` | the daily checked copy of the database, made while the bot runs, its timer, and the restore — see [backups](docs/operations.md#backups) (repo root) |
 | `scripts/mailprobe.py` | dump real forum and LinkedIn letters, read-only, to check the filter; `-o` writes them as `replay.py` input, `--save` as `.eml` |

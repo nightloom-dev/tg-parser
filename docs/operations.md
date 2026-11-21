@@ -76,7 +76,10 @@ checkout), as `scripts/dump_all.py` does while the unit runs; both take a
 second session as `TG_DUMP_SESSION`.
 
 Those three paths are rendered rather than written into the repo because each
-one fails quietly when it is wrong. A `WorkingDirectory` pointing at a checkout
+one fails quietly when it is wrong. sed writes them into the units, so a
+checkout, `uv` or `HOME` whose path holds `|`, `&`, `\` or a line break is
+refused before the pull, as is a `SERVICE=` with anything but letters,
+digits and `_.@:-`, which names files installed under `/etc/systemd/system`. A `WorkingDirectory` pointing at a checkout
 that is not there resolves the default relative `DB_PATH` beside a database that
 does not exist, so the bot starts clean and simply never finds anything; a
 missing `EnvironmentFile`, or an `ExecStart` naming a `uv` that was installed
@@ -97,6 +100,11 @@ stays stopped. With `SKIP_PULL=1`, or nothing new pulled, there is no earlier
 commit to go back to, and the deploy only fails. The next push to `main`
 deploys again from the commit it went back to. To go back by hand to a commit
 of your choice: `git reset --keep <sha> && SKIP_PULL=1 ./scripts/deploy.sh`.
+The self-check holds the deploy to all of this, the watch, the rollback, the
+frozen install and the unit's backoff below: it runs `deploy.sh` in a
+throwaway checkout one commit behind its remote, against stand-ins of `uv`,
+`sudo`, `systemctl` and `sleep` that touch nothing, through a good commit and
+each way of failing, and reads the units it renders (`tests/test_ops.py`).
 
 The deploy is the one step that installs packages, from the lock as committed
 (`uv sync --frozen`); the self-check and the unit run on that install as it
@@ -269,7 +277,10 @@ before a migration, say — `sudo systemctl start tgparser-backup`;
 **How.** `scripts/backup.py` copies the database with SQLite's backup API, on
 a read-only connection: what is committed, the `-wal` included, and nothing of
 a write in progress, while the bot runs and writes, and never a write to the
-bot's database. The copy is written beside its final name, checked with
+bot's database. The copy is written beside its final name, as a new file of
+its own: anything already at that name, a link included, fails the run and is
+left as it is, and nothing is given to the checkout's owner through a link.
+It is checked with
 `PRAGMA integrity_check`, and only if that says `ok` named after the bot and
 the UTC date and time, `<SERVICE>-<…>Z.db` (`tgparser-20261121T011700Z.db`),
 synced to the disk, one file without a `-wal`, readable by its owner alone:
@@ -306,7 +317,13 @@ leaves the box. Its failure fails the run, and the copy stays here; its words
 are never repeated in what the script says, since they may carry a key, and
 what it prints goes to the journal. It runs as the bot does, with `HOME` the
 deploying user's — rclone reads its configuration from there; ssh, its keys
-from the home of the user it runs as. For example:
+from the home of the user it runs as. Of the environment, though the unit
+loads the whole `.env`, it sees only `PATH`, `HOME`, `LANG`, `SERVICE`,
+`BACKUP_FILE` and the names that begin with `BACKUP_`, `RCLONE_` or `AWS_`:
+none of the bot's keys, which an uploader's debug output or crash report
+could carry off. A key the command needs goes into `.env` under such a name
+(`RCLONE_CONFIG_<REMOTE>_…`, `AWS_ACCESS_KEY_ID`), or into the tool's own
+configuration in `HOME`. For example:
 
 ```bash
 BACKUP_COMMAND='rclone copy "$1" offsite:tgparser-backups'   # an rclone remote: S3, B2, …
@@ -325,11 +342,15 @@ in the database's place, start it.
 sudo systemctl stop tgparser                 # every write stops with it
 cd /path/to/tg-parser                        # or the folder of DB_PATH, if it is absolute
 ls ~/tgparser-backups                        # the newest copy is last
-mkdir ~/tgparser-replaced
-mv tgparser.db* ~/tgparser-replaced/         # the database, and its -wal, -shm and .lock
+aside=~/tgparser-replaced-$(date +%F-%H%M%S) # this restore's own folder
+mkdir "$aside" && mv tgparser.db* "$aside"/  # the database, and its -wal, -shm and .lock
 cp ~/tgparser-backups/tgparser-20261121T011700Z.db tgparser.db
 sudo systemctl start tgparser
 ```
+
+The database replaced goes into a folder of this restore's own, named for
+when it was made: a second restore never writes over the first one's, which
+may be the only record of what was paid between that copy and that restore.
 
 Only `systemctl` takes `sudo`: the copies and the checkout are the deploying
 user's, and the copy put back is theirs, which a bot run as root reads and a
@@ -347,9 +368,13 @@ back first (`rclone copy offsite:tgparser-backups/<name> ~/tgparser-backups/`).
 The start runs the migrations on the copy as on any database. What happened since the copy is
 gone: users who came, settings changed, the cards sent — and payments. An
 invoice paid since is not in `payments` and is settled by nobody: find it in
-Heleket's cabinet and give the plan with `/plan`. Posts read since may come
-again as cards. The self-check restores a copy this way and starts the store
-on it (`tests/test_ops.py`).
+Heleket's cabinet and give the plan with `/plan`. The invoice numbers made
+since the copy are issued again, so a payer who writes about «№57» may mean
+a №57 that `/user` now shows as somebody else's: find a lost payment in
+Heleket by its order id, `tgparser-<number>-<unix time it was opened>`, not
+by the number alone; the `payments` of the database set aside still has the
+row as it was. Posts read since may come again as cards. The self-check
+restores a copy this way and starts the store on it (`tests/test_ops.py`).
 
 ## The journal
 
@@ -482,7 +507,9 @@ uv run python test_pipeline.py test_hn.py   # one module
 token, an in-memory database, no provider keys) before anything imports the
 project, and drops every other setting `.env.example` names, so a shell that
 sourced the production `.env` neither changes what the checks see nor has the
-walk open a real Heleket invoice. Then it collects every `test_*` from the
+walk open a real Heleket invoice; a check runs that preamble, and
+`scripts/screens.py`'s copy of it, with such a shell's settings set
+(`tests/test_ops.py`). Then it collects every `test_*` from the
 `tests/test_<area>.py` modules and runs them sorted by name across all of them
 — the order they always ran in, since they share one database and some read what an earlier one left.
 Shared fakes and fixtures live in `tests/helpers.py`. Two checks with the same

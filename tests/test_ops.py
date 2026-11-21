@@ -5,6 +5,7 @@ deploy pulls into.
 Run through test_pipeline.py at the repo root.
 """
 
+import ast
 import asyncio
 import collections.abc
 import contextlib
@@ -498,6 +499,40 @@ def test_a_backup_that_fails_says_so_and_keeps_the_copies_it_had():
         assert [name for name in os.listdir(second) if COPY.fullmatch(name)], "kept here"
 
 
+def test_the_backup_command_sees_none_of_the_bot_s_keys():
+    """The backup unit loads the bot's whole .env, and BACKUP_COMMAND, a
+    third-party uploader run as root, got all of it: the bot token,
+    TG_SESSION, the mail and payment keys, which its debug output, crash
+    report or a plugin could carry off (R13-005). It sees where programs and
+    their configuration are, the copy, the bot's SERVICE, and the names meant
+    for it, BACKUP_*, RCLONE_* and AWS_*: nothing else of the environment."""
+    keys = {"BOT_TOKEN": "123456:bot-key-5f1c", "TG_SESSION": "session-key-5f1c",
+            "MAIL_PASS": "mail-key-5f1c", "HELEKET_KEY": "heleket-key-5f1c",
+            "LLM_API_KEY": "llm-key-5f1c", "HEARTBEAT_URL": "https://hc-ping.example/key-5f1c"}
+    meant = {"BACKUP_REMOTE": "offsite:tgparser", "RCLONE_CONFIG_OFFSITE_TYPE": "s3",
+             "AWS_PROFILE": "backups"}
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        db, seen = str(tmp / "tgparser.db"), tmp / "seen"
+        _database(db)
+        with _environ(**keys, **meant, LANG="C.UTF-8"):
+            code, said = _backup(DB_PATH=db, BACKUP_DIR=str(tmp / "kept"), HOME=str(tmp),
+                                 SERVICE="tgparser",
+                                 BACKUP_COMMAND=f'env > {shlex.quote(str(seen))}')
+        assert code == 0, said
+        [made] = (tmp / "kept").iterdir()
+        text = seen.read_text()
+        env = dict(line.split("=", 1) for line in text.splitlines()
+                   if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", line))
+    assert not [value for value in keys.values() if value in text], text
+    assert {name: env.get(name) for name in meant} == meant, env
+    assert (env.get("BACKUP_FILE"), env.get("HOME"), env.get("SERVICE"), env.get("LANG")) == \
+        (str(made), str(tmp), "tgparser", "C.UTF-8"), env
+    # What sh sets for itself aside.
+    others = {name for name in env if not name.startswith(("BACKUP_", "RCLONE_", "AWS_"))}
+    assert others <= {"PATH", "HOME", "LANG", "SERVICE", "PWD", "OLDPWD", "SHLVL", "_"}, others
+
+
 def test_two_bots_on_one_box_keep_their_own_copies():
     """A second bot beside the first, from a checkout of its own deployed
     with SERVICE=<other>, gets a backup timer of its own that fires in the
@@ -546,36 +581,117 @@ def test_a_backup_made_as_root_is_the_deploying_user_s():
     fetch or put back a copy without sudo (I2-004). Made as root, the folders
     it makes and each copy are the checkout's owner's, the deploying user's;
     a folder that was there already keeps its owner. Run as anyone else,
-    they are that user's, as they always were."""
+    they are that user's, as they always were.
+
+    The check plays root, with a checkout of somebody else's, whoever runs
+    it: neither CI nor the deploy runs the gate as root, and a check that
+    bit only as root guarded nothing (R15-005)."""
+    deployer = (4_100_001, 4_100_002)
+
+    class Theirs(type(pathlib.Path())):
+        """The checkout, as the deploying user's."""
+
+        def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+            real = super().stat(follow_symlinks=follow_symlinks)
+            return os.stat_result((*real[:4], *deployer, *real[6:10]))
+
+    given: dict[pathlib.Path, tuple[int, int]] = {}
+
+    def chown(path, uid: int, gid: int, *, dir_fd=None, follow_symlinks: bool = True) -> None:
+        # Under the name the copy has until it checks out.
+        path = pathlib.Path(path)
+        given[path.with_name(path.name.removesuffix(".partial"))] = (uid, gid)
+
     with tempfile.TemporaryDirectory() as tmp:
-        checkout, home = pathlib.Path(tmp, "checkout"), pathlib.Path(tmp, "home")
+        tmp = pathlib.Path(tmp).resolve()
+        checkout, home = Theirs(tmp, "checkout"), tmp / "home"
         checkout.mkdir()
         home.mkdir()
-        db = os.path.join(tmp, "tgparser.db")
+        db = str(tmp / "tgparser.db")
         _database(db)
-        if os.geteuid() == 0:
-            # A deploying user who is not root: the checkout and the home
-            # are theirs.
-            for path in (checkout, home):
-                os.chown(path, 4_100_001, 4_100_001)
-        deployer = checkout.stat().st_uid
 
-        code, said = _backup(checkout=checkout, DB_PATH=db, HOME=str(home))
+        with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+            code, said = _backup(checkout=checkout, DB_PATH=db, HOME=str(home))
         assert code == 0, said
         folder = home / "tgparser-backups"
         [made] = folder.iterdir()
+        assert given == dict.fromkeys((folder, made), deployer), given
         for path, mode in ((folder, 0o700), (made, 0o600)):
-            assert (path.stat().st_uid, path.stat().st_mode & 0o777) == (deployer, mode), path
+            assert path.stat().st_mode & 0o777 == mode, path
 
         # Every folder it makes on the way, and none it did not make.
-        there = pathlib.Path(tmp, "there")
+        given.clear()
+        there = tmp / "there"
         there.mkdir()
-        before = there.stat().st_uid
-        code, said = _backup(checkout=checkout, DB_PATH=db, BACKUP_DIR=str(there / "a" / "b"))
+        with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+            code, said = _backup(checkout=checkout, DB_PATH=db,
+                                 BACKUP_DIR=str(there / "a" / "b"))
         assert code == 0, said
-        assert there.stat().st_uid == before
-        for path in (there / "a", there / "a" / "b", *(there / "a" / "b").iterdir()):
-            assert path.stat().st_uid == deployer, path
+        [made] = (there / "a" / "b").iterdir()
+        assert given == dict.fromkeys((there / "a", there / "a" / "b", made), deployer), given
+
+        # Run as anyone else, nothing is handed over.
+        given.clear()
+        with patched(os, "geteuid", lambda: 4_100_003), patched(os, "chown", chown):
+            code, said = _backup(checkout=checkout, DB_PATH=db, BACKUP_DIR=str(tmp / "mine"))
+        assert code == 0 and not given, (said, given)
+
+
+def test_a_backup_follows_no_link_planted_at_its_copy_s_name():
+    """A copy is written under a name known in advance, the timer's second
+    with `.partial` after it, and whoever can write in BACKUP_DIR could put
+    a link there: the backup, as root, opened what it pointed at with SQLite,
+    creating it if it was not there, set it 0600 and gave it to the
+    checkout's owner (R13-003). The copy is made only as a new file of its
+    own and nothing is handed over through a link: the run fails saying
+    why, and what the link points at is as it was, or still not there."""
+    at = datetime(2026, 11, 21, 1, 17, 0, tzinfo=UTC)
+    through: list[str] = []
+
+    def chown(path, uid: int, gid: int, *, dir_fd=None, follow_symlinks: bool = True) -> None:
+        if follow_symlinks and os.path.islink(path):
+            through.append(str(path))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        db = str(tmp / "tgparser.db")
+        _database(db)
+        kept = tmp / "backups"
+        kept.mkdir()
+        roots, nothing = tmp / "root-s", tmp / "nothing"
+        roots.write_text("root's\n")
+        roots.chmod(0o644)
+        for target in (roots, nothing):
+            planted = kept / "tgparser-20261121T011700Z.db.partial"
+            planted.unlink(missing_ok=True)
+            planted.symlink_to(target)
+            with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+                code, said = _backup(now=at, DB_PATH=db, BACKUP_DIR=str(kept))
+            assert code == 1 and planted.name in said, (target.name, said)
+            assert not through, f"handed over through the link: {through}"
+            assert not [name for name in os.listdir(kept) if COPY.fullmatch(name)], said
+        assert (roots.read_text(), roots.stat().st_mode & 0o777) == ("root's\n", 0o644)
+        assert not nothing.exists(), "the link made the file it pointed at"
+
+        # A day later the link, pointing nowhere, is a stale partial like
+        # any other: removed itself, and the day's copy made.
+        old = at.timestamp() - 86400
+        os.utime(planted, (old, old), follow_symlinks=False)
+        later = datetime(2026, 11, 22, 1, 17, 0, tzinfo=UTC)
+        with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+            code, said = _backup(now=later, DB_PATH=db, BACKUP_DIR=str(kept))
+        assert code == 0 and not planted.is_symlink() and not through, said
+        assert os.listdir(kept) == ["tgparser-20261122T011700Z.db"], os.listdir(kept)
+
+        # A link swapped in after the file was made is given over itself.
+        spec = importlib.util.spec_from_file_location("backup_script", ROOT / "scripts" / "backup.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        swapped = kept / "swapped"
+        swapped.symlink_to(roots)
+        with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+            script._hand_over(swapped)
+        assert not through, f"handed over through the link: {through}"
 
 
 def test_the_deploy_renders_every_unit_it_installs():
@@ -596,6 +712,313 @@ def test_the_deploy_renders_every_unit_it_installs():
         assert template.name.removesuffix(".in") in deploy, f"{template.name} is installed by nobody"
         for script in re.findall(r"^ExecStart=.* (scripts/\S+\.py)$", text, re.M):
             assert (ROOT / script).is_file(), script
+
+
+# --- the deploy --------------------------------------------------------------
+
+# What scripts/deploy.sh drives on the VPS, stood in for first on its PATH:
+# each writes what it was asked, and the commit the checkout was on, into
+# $FAKE/calls, and none of them touches the machine. systemctl keeps one
+# service in $FAKE/state: its process, its restarts, whether it runs. Time
+# passes only in sleep, and by then a process started on a commit listed in
+# $FAKE/crash_on has died and been started again by systemd on a new pid
+# (Restart=always), the way a bad .env kills the bot seconds after its start.
+_DEPLOY_STUBS = {
+    "uv": """
+echo "uv $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+case "$1" in
+    sync) ! grep -qx "$(git rev-parse HEAD)" "$FAKE/sync_fails_on" ;;
+    run) ! grep -qx "$(git rev-parse HEAD)" "$FAKE/check_fails_on" ;;
+esac
+""",
+    "sudo": """
+echo "sudo $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+exec "$@"
+""",
+    "install": """
+echo "install $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+mkdir -p "$FAKE/etc"
+cp "${@: -2:1}" "$FAKE/etc/$(basename "${@: -1}")"
+""",
+    "journalctl": """
+echo "journalctl $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+echo "(the journal)"
+""",
+    "sleep": """
+echo "sleep $* @$(git rev-parse HEAD)" >> "$FAKE/calls"
+touch "$FAKE/state/later"
+""",
+    "systemctl": """
+head="$(git rev-parse HEAD)"
+echo "systemctl $* @$head" >> "$FAKE/calls"
+cd "$FAKE/state"
+pid=$(cat pid) restarts=$(cat restarts)
+if [ -e crashing ] && [ -e later ]; then pid=$((pid + 1)) restarts=$((restarts + 1)); fi
+case "$1" in
+    show) case "$3" in MainPID) echo "$pid" ;; NRestarts) echo "$restarts" ;; esac ;;
+    is-active) [ "$(cat active)" = 1 ] ;;
+    restart)
+        # A start by hand: a new process, and NRestarts back to nought.
+        echo $((pid + 10)) > pid
+        echo 0 > restarts
+        echo 1 > active
+        rm -f later crashing
+        if grep -qx "$head" "$FAKE/crash_on"; then touch crashing; fi ;;
+esac
+""",
+}
+
+
+def _deploy(crash_on: str = "", sync_fails_on: str = "", check_fails_on: str = "",
+            running: bool = True, service: str = "tgparser-deploy-check",
+            folder: str = "checkout", home: str = "home") -> types.SimpleNamespace | None:
+    """scripts/deploy.sh run in a throwaway checkout of commit A whose remote
+    is one commit ahead, B, against the stand-ins above, as the deploy key
+    runs it: nobody at the terminal. The commits named by letter crash within
+    the watch, fail `uv sync`, or fail the self-check; the bot runs on A
+    before it, or was stopped. `folder` and `home` name the checkout's folder
+    and HOME. None where there is no bash or no git to run it with.
+
+    What it said and did: its exit code, the commit it left the checkout on
+    ("A" or "B"), the commit of each restart and each `uv sync` in turn, every
+    call to a stand-in, what is uncommitted in the checkout, and the units it
+    installed, by name."""
+    if not (shutil.which("bash") and shutil.which("git")):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        stubs, fake = pathlib.Path(tmp, "bin"), pathlib.Path(tmp, "fake")
+        seed, remote = pathlib.Path(tmp, "seed"), pathlib.Path(tmp, "remote.git")
+        checkout = pathlib.Path(tmp, folder)
+        for path in (stubs, fake / "state", seed / "scripts", seed / "deploy",
+                     pathlib.Path(tmp, home)):
+            path.mkdir(parents=True)
+        for name, body in _DEPLOY_STUBS.items():
+            (stubs / name).write_text("#!/usr/bin/env bash\n" + body)
+            (stubs / name).chmod(0o755)
+        # A temporary folder mounted noexec, as on some hardened boxes, runs
+        # no stand-in: that is this box, not the deploy, and must not block it.
+        probe = pathlib.Path(tmp, "probe")
+        probe.write_text("#!/usr/bin/env bash\n")
+        probe.chmod(0o755)
+        try:
+            subprocess.run([str(probe)], timeout=30, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        # Nothing of this process's environment but PATH: no GIT_DIR, no
+        # global git config, and a SERVICE no real unit has, should a stand-in
+        # ever be missed.
+        env = {"PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+               "HOME": str(pathlib.Path(tmp, home)), "FAKE": str(fake), "LANG": "C",
+               "SERVICE": service, "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "check", "GIT_AUTHOR_EMAIL": "check@example.invalid",
+               "GIT_COMMITTER_NAME": "check", "GIT_COMMITTER_EMAIL": "check@example.invalid"}
+
+        def git(*args: str, cwd: pathlib.Path = seed) -> str:
+            return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True,
+                                  text=True, timeout=60, check=True).stdout.strip()
+
+        shutil.copy(ROOT / "scripts" / "deploy.sh", seed / "scripts")
+        for template in (ROOT / "deploy").glob("*.in"):
+            shutil.copy(template, seed / "deploy")
+        (seed / ".gitignore").write_text(".env\n")
+        (seed / "version").write_text("A\n")
+        # main named by symbolic-ref rather than `init -b`, which a git
+        # older than 2.28 on the box would refuse.
+        git("init", "-q")
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        git("add", "-A")
+        git("commit", "-qm", "A")
+        git("init", "-q", "--bare", str(remote))
+        git("symbolic-ref", "HEAD", "refs/heads/main", cwd=remote)
+        git("push", "-q", str(remote), "main")
+        git("clone", "-q", str(remote), str(checkout))
+        (checkout / ".env").write_text("BOT_TOKEN=x\n")
+        (seed / "version").write_text("B\n")
+        git("commit", "-qam", "B")
+        git("push", "-q", str(remote), "main")
+        sha = {"A": git("rev-parse", "HEAD", cwd=checkout), "B": git("rev-parse", "HEAD")}
+        letter = {full: name for name, full in sha.items()}
+
+        for name, letters in (("crash_on", crash_on), ("sync_fails_on", sync_fails_on),
+                              ("check_fails_on", check_fails_on)):
+            (fake / name).write_text("".join(f"{sha[one]}\n" for one in letters))
+        (fake / "calls").touch()
+        for name, value in (("pid", 100), ("restarts", 0), ("active", int(running))):
+            (fake / "state" / name).write_text(f"{value}\n")
+
+        done = subprocess.run(["bash", "scripts/deploy.sh"], cwd=checkout, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=120, check=False)
+        calls = [line.rsplit(" @", 1) for line in (fake / "calls").read_text().splitlines()]
+        return types.SimpleNamespace(
+            code=done.returncode, said=done.stdout + done.stderr,
+            on=letter.get(git("rev-parse", "HEAD", cwd=checkout), "?"),
+            restarts=[letter[at] for call, at in calls if call.startswith("systemctl restart ")],
+            syncs=[letter[at] for call, at in calls if call.startswith("uv sync")],
+            calls=[call for call, _ in calls],
+            dirty=git("status", "--porcelain", cwd=checkout),
+            units={unit.name: unit.read_text() for unit in (fake / "etc").glob("*")},
+            root=os.path.realpath(checkout))
+
+
+def test_a_deploy_starts_only_what_it_installed_and_tested_and_watches_it_stay_up():
+    """The deploy enforces the gate, and its own rules had no check: each of
+    them could be undone with the self-check green, and found only by a bad
+    deploy to production (R15-001). Run against stand-ins of uv and systemd,
+    a deploy of a good commit installs it from the lock as committed, runs
+    the self-check on exactly that install, restarts the bot onto it once,
+    and then waits out a whole restart cycle before it says the bot is up:
+    a bot that dies of a bad .env seconds after the start (R08-003) is
+    caught by the check below. The unit it installs runs that install as it
+    is and backs off a crash loop (R08-008, R08-010); CI runs the same."""
+    run = _deploy()
+    if run is None:
+        return  # no bash or git here to run the deploy with
+    assert run.code == 0 and run.on == "B" and not run.dirty, run.said
+    assert run.restarts == ["B"] and run.syncs == ["B"], run.calls
+
+    # From the lock as committed, and the check and the bot on that install
+    # as it is: a plain `uv run` re-resolves a lock that disagrees with
+    # pyproject.toml, from PyPI, at every start of the service.
+    synced = [call.split() for call in run.calls if call.startswith("uv sync")]
+    ran = [call.split() for call in run.calls if call.startswith("uv run")]
+    assert synced and all("--frozen" in call for call in synced), synced
+    assert ran and all({"--frozen", "--no-sync"} <= set(call) for call in ran), ran
+
+    # In this order: installed, tested, restarted, watched, and only then the
+    # backup's timer, for a script the commit it may go back to may not have.
+    def first(prefix: str) -> int:
+        return next(i for i, call in enumerate(run.calls) if call.startswith(prefix))
+    order = ["uv sync", "uv run", "systemctl restart", "sleep",
+             "systemctl enable --now --quiet tgparser-deploy-check-backup.timer"]
+    assert sorted(order, key=first) == order, run.calls
+    # The watch outlasts a restart cycle: a bot that dies after its imports is
+    # restarted RestartSec later, and only a wait longer than that sees it.
+    template = (ROOT / "deploy" / "tgparser.service.in").read_text()
+    cycle = int(re.search(r"^RestartSec=(\d+)$", template, re.M)[1])
+    [watched] = [call.split() for call in run.calls if call.startswith("sleep")]
+    assert float(watched[1]) > cycle, f"the watch waits {watched[1]} s, a restart takes {cycle}"
+
+    unit = run.units["tgparser-deploy-check.service"]
+    for line in (f"WorkingDirectory={run.root}", f"EnvironmentFile={run.root}/.env",
+                 "Restart=always"):
+        assert re.search(rf"^{re.escape(line)}$", unit, re.M), (line, unit)
+    assert re.search(r"^ExecStart=/\S+/uv run --frozen --no-sync python -m src\.tgparser$",
+                     unit, re.M), unit
+    # A start that keeps failing waits longer each time, and is never the
+    # last: thousands of logins a day otherwise.
+    assert re.search(r"^RestartSteps=[1-9]\d*$", unit, re.M), unit
+    assert re.search(r"^RestartMaxDelaySec=[1-9]\d*$", unit, re.M), unit
+    backup = run.units["tgparser-deploy-check-backup.service"]
+    assert re.search(r"^ExecStart=/\S+/uv run --frozen --no-sync python scripts/backup\.py$",
+                     backup, re.M), backup
+    assert "tgparser-deploy-check-backup.timer" in run.units
+    for name, text in run.units.items():
+        assert not re.search(r"^[^#].*@[A-Z]+@", text, re.M), f"{name} has a placeholder left"
+
+    workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text()
+    assert re.search(r"^\s*run: uv run --frozen --no-sync python test_pipeline\.py$",
+                     workflow, re.M), "CI checks what it installed, as the deploy does"
+
+
+def test_a_deploy_that_fails_puts_the_bot_back_on_the_commit_it_found():
+    """A deploy that failed after the pull left the rejected commit on disk,
+    under a venv uv sync had replaced, for the next restart of any kind to
+    start (R08-005). Whatever fails — uv sync, the self-check, or a bot that
+    did not stay up — the checkout, its venv and the bot go back to the
+    commit the deploy found, and it exits non-zero. A bot somebody stopped
+    stays stopped; one that crashes on the old commit too is said to."""
+    # What fails; the commit of each restart; how many of them the watch
+    # caught dying; and whether the bot was seen back up on A.
+    for case, settings, restarts, died, back in (
+            ("uv sync fails", {"sync_fails_on": "B"}, ["A"], 0, True),
+            ("the self-check fails", {"check_fails_on": "B"}, ["A"], 0, True),
+            ("the bot dies within the watch", {"crash_on": "B"}, ["B", "A"], 1, True),
+            ("it dies on both commits", {"crash_on": "AB"}, ["B", "A"], 2, False),
+            ("the self-check fails, the bot stopped", {"check_fails_on": "B", "running": False},
+             [], 0, False)):
+        run = _deploy(**settings)
+        if run is None:
+            return  # no bash or git here to run the deploy with
+        assert run.code != 0 and run.on == "A" and not run.dirty, (case, run.on, run.said)
+        assert run.syncs == ["B", "A"], f"{case}: the venv is synced to A again: {run.calls}"
+        assert run.restarts == restarts, (case, run.calls)
+        assert run.said.count("did not stay up") == died, (case, run.said)
+        assert ("back up on" in run.said) == back, (case, run.said)
+        assert "rolling back to" in run.said, (case, run.said)
+
+
+def test_the_deploy_refuses_a_path_or_service_it_cannot_write_into_a_unit():
+    """The checkout's path, uv's and HOME go into the units through sed's
+    s|…|…|, and SERVICE names the files installed as root under
+    /etc/systemd/system (R13-004). A `|` failed sed after the self-check,
+    leaving the new commit on disk with no rollback; an `&` rendered a unit
+    whose WorkingDirectory held the placeholder, which crash-looped; a
+    SERVICE with a slash installed a unit elsewhere. Each is refused before
+    the pull, with nothing run and nothing changed."""
+    for case, settings in (("& in the checkout's path", {"folder": "a&b"}),
+                           ("| in HOME", {"home": "x|y"}),
+                           ("\\ in the checkout's path", {"folder": "a\\b"}),
+                           ("a line break in HOME", {"home": "x\ny"}),
+                           ("a SERVICE with a slash", {"service": "../tgparser"}),
+                           ("a SERVICE with a space", {"service": "tg parser"})):
+        run = _deploy(**settings)
+        if run is None:
+            return  # no bash or git here to run the deploy with
+        assert run.code != 0 and run.on == "A", (case, run.on, run.said)
+        assert not run.calls and not run.units, (case, run.calls)
+        assert not run.dirty and "unit" in run.said, (case, run.said)
+
+
+# --- the self-check's own settings -------------------------------------------
+
+
+def _preamble(script: pathlib.Path) -> types.CodeType:
+    """The statements of `script` up to its os.environ.update(...): what it
+    does to the environment before it imports anything of the project."""
+    tree = ast.parse(script.read_text(), str(script))
+    for at, statement in enumerate(tree.body):
+        if (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+                and ast.unparse(statement.value.func) == "os.environ.update"):
+            return compile(ast.Module(body=tree.body[:at + 1], type_ignores=[]), str(script),
+                           "exec")
+    raise AssertionError(f"{script.name} sets no settings of its own")
+
+
+def test_the_self_check_and_the_screens_drop_what_a_sourced_env_carries():
+    """A deploy by hand runs from a shell that may have sourced the
+    production .env: Heleket's keys had the UX walk open a real invoice, and
+    DRY_RUN or SOURCES failed good commits (R08-016). test_pipeline.py and
+    scripts/screens.py drop every setting .env.example names, any provider
+    or model chain, and the dump's second session, before they set their own.
+    The check of it read the shell the gate runs in, so in CI and any clean
+    shell it could not fail, and the screens' copy had none (R15-006): here
+    each file's own preamble runs with a sourced .env's settings set, and
+    none of them is left."""
+    sourced = {"HELEKET_MERCHANT": "merchant-5f1c", "HELEKET_KEY": "heleket-key-5f1c",
+               "DRY_RUN": "0", "SOURCES": "telegram,mail,reddit", "MAIL_PASS": "mail-key-5f1c",
+               "WEB3CAREER_TOKEN": "web3-key-5f1c", "MODEL_CHEAP": "gpt-5f1c",
+               "BOT_TOKEN": "654321:production-5f1c", "DB_PATH": "/srv/tgparser.db",
+               "TG_SESSION": "session-5f1c", "TG_DUMP_SESSION": "dump-session-5f1c",
+               # Named nowhere in .env.example: a chain, a provider's key,
+               # endpoint and timeout of the operator's own.
+               "MODEL_NIGHT": "acme:big-5f1c", "ACME_API_KEY": "acme-key-5f1c",
+               "ACME_BASE_URL": "https://acme.example/v1", "ACME_TIMEOUT": "5"}
+    saved = dict(os.environ)
+    for script in (ROOT / "test_pipeline.py", ROOT / "scripts" / "screens.py"):
+        code = _preamble(script)
+        try:
+            os.environ.update(sourced)
+            exec(code, {"__file__": str(script), "__name__": "preamble"})
+            left = sorted(name for name, value in sourced.items() if os.environ.get(name) == value)
+        finally:
+            for name in set(os.environ) - set(saved):
+                del os.environ[name]
+            for name, value in saved.items():
+                if os.environ.get(name) != value:
+                    os.environ[name] = value
+        assert not left, f"{script.name} runs on the shell's {left}"
+        assert os.environ.get("DB_PATH") == ":memory:", "the runner's own settings are back"
 
 
 # --- the checkout ------------------------------------------------------------
