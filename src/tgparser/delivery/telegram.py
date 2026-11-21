@@ -1789,7 +1789,7 @@ async def _alert_to(user_id: int, text: str) -> bool | None:
         # None: the admin blocked the bot (_send_strict says so).
         return await _send_strict(user_id, 0, text) is not None
     except TelegramBadRequest as exc:
-        if "chat not found" in str(exc).lower():
+        if outbox.no_chat(exc):
             raise  # out of reach, which alert says
         log.warning("alert to %s refused as written, sent as plain text: %s", user_id, exc)
     plain = html.escape(_flat(_LINK.sub(r"\2 (\1)", text)))

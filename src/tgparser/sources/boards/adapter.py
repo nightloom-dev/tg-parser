@@ -447,15 +447,10 @@ class BoardsSource:
             hint = (f"Обычно это проходит само. Если нет - проверь, открывается ли"
                     f" {html.escape(board.site)}, и при необходимости убери"
                     f" <code>{html.escape(board.key)}</code> из BOARDS.")
-        try:
-            told = await notify.alert(f"{head}\n{html.escape(str(exc)[:300])}\n\n{hint}")
-        except Exception:
-            log.exception("could not alert about board %s", board.key)
-            told = False
-        if not told:
-            # The error is already in the log; an alert that reached no admin
-            # must not cost the other boards their reads, and is tried again
-            # with the next failed read.
+        # notify.alert never raises, so the other boards keep their reads
+        # whatever comes of it; the error is in the log already, and so is an
+        # alert that reached no admin, which the next failed read tries again.
+        if not await notify.alert(f"{head}\n{html.escape(str(exc)[:300])}\n\n{hint}"):
             boards_store.unflag(board.key, "told")
 
     async def _tell_lost(self, board: Board, lost: list[Post], gap: bool) -> None:
@@ -497,17 +492,13 @@ class BoardsSource:
         days = (now - since) // 86400
         log.warning("%s has shown nothing new for %d days — if it stopped, drop it from BOARDS",
                     board.key, days)
-        try:
-            told = await notify.alert(
-                f"⚠️ <b>{html.escape(board.label)}: {days} дн. ни одной новой вакансии</b>\n"
-                "Возможно, ленту перестали обновлять или она отдаёт не то."
-                + (f"\nПоследняя ошибка: {html.escape(self._failed[board.key][:300])}"
-                   if board.key in self._failed else "")
-                + f"\n\nЕсли не оживёт, убери <code>{html.escape(board.key)}</code> из BOARDS."
-            )
-        except Exception:
-            log.exception("could not alert about the quiet board %s", board.key)
-            told = False
+        told = await notify.alert(
+            f"⚠️ <b>{html.escape(board.label)}: {days} дн. ни одной новой вакансии</b>\n"
+            "Возможно, ленту перестали обновлять или она отдаёт не то."
+            + (f"\nПоследняя ошибка: {html.escape(self._failed[board.key][:300])}"
+               if board.key in self._failed else "")
+            + f"\n\nЕсли не оживёт, убери <code>{html.escape(board.key)}</code> из BOARDS."
+        )
         if not told:
             # Reached no admin: said again with the next read.
             boards_store.unflag(board.key, "alerted")
