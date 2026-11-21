@@ -661,6 +661,8 @@ def paid_notice(user: users.User) -> str:
 def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
     why = {"wrong_amount": f"Less than ${usd} arrived: most likely the exchange took its "
                            "withdrawal fee out of the sum.\n\n",
+           "refund_fail": "The payment service tried to return the payment, and the refund "
+                          "failed.\n\n",
            "paid": "", "paid_over": ""}.get(
         status, "The payment service held the payment or returned it.\n\n")
     return (f"⚠️ <b>A payment for invoice #{payment_id} arrived, but the plan didn't turn on "
@@ -1317,7 +1319,9 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + support(team)
         + "<h4>Plans</h4>"
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
-               + (f", ${users.PRICES[(p, 1)]} a month" if (p, 1) in users.PRICES else "")
+               + (f", ${users.PRICES[(p, 1)]} a month"
+                  + (" per group" if users.allows(p).group else "")
+                  if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
         + f"<p>The first {users.TRIAL_DAYS} days are a free {plan_name(users.TRIAL_PLAN)} "
         f"trial, then {plan_name(users.DEFAULT_PLAN)}. To change the plan - /tariff.</p>"

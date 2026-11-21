@@ -709,11 +709,12 @@ def paid_notice(user: users.User) -> str:
 
 def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
     """To whoever paid: money came on their invoice and no plan of it -
-    short of the sum (`wrong_amount`), held or returned by the provider, or
-    paid and not settled. The admins are told too (payment_trouble), and the
-    number is what support finds it by."""
+    short of the sum (`wrong_amount`), held or returned by the provider, a
+    refund of it that failed, or paid and not settled. The admins are told too
+    (payment_trouble), and the number is what support finds it by."""
     why = {"wrong_amount": f"Пришло меньше ${usd}: скорее всего, биржа вычла из суммы свою "
                            "комиссию за вывод.\n\n",
+           "refund_fail": "Платёжный сервис пытался вернуть платёж, и возврат не прошёл.\n\n",
            "paid": "", "paid_over": ""}.get(
         status, "Платёжный сервис задержал платёж или вернул его.\n\n")
     return (f"⚠️ <b>Оплата по счёту №{payment_id} пришла, но тариф сам не включился.</b>\n\n"
@@ -1680,7 +1681,8 @@ def forget_preview(user: users.User | None, user_id: int, found: dict[str, int])
     gone = []
     if found["user"]:
         gone.append("имя, @username, настройки и когда заходил; запись с id и баном останется, "
-                    "иначе с /start он вернулся бы новым, с пробным Plus" if found["banned"]
+                    f"иначе с /start он вернулся бы новым, с пробным {plan_name(users.TRIAL_PLAN)}"
+                    if found["banned"]
                     else "запись пользователя: имя, @username, язык, план, когда пришёл и заходил")
     gone += [f"{label}: {found[key]}" + (f" - {about}" if about else "")
              for key, label, about in _FORGET_GOES if found[key]]
@@ -1966,7 +1968,9 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + support(team)
         + "<h4>Тарифы</h4>"
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
-               + (f", ${users.PRICES[(p, 1)]} в месяц" if (p, 1) in users.PRICES else "")
+               + (f", ${users.PRICES[(p, 1)]} в месяц"
+                  + (" за группу" if users.allows(p).group else "")
+                  if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
         + f"<p>Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, "
         f"бесплатно, потом - {plan_name(users.DEFAULT_PLAN)}. Сменить тариф - /tariff.</p>"

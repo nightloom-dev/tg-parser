@@ -190,7 +190,8 @@ invoice still open after two days — closed `failed`, and the admins told its
 number: sorting it out is theirs, with `/plan`. When money moved, whoever
 paid is told too, in the same transaction and in their language: that the
 payment came and the plan did not — less than the sum, most likely an
-exchange's fee taken out of it, or held or returned by the provider — that
+exchange's fee taken out of it, held or returned by the provider, or a
+refund of it that failed — that
 the team knows, and to write to `/support` with the invoice's number
 (`texts.payment_trouble_notice`, with a button to support); the admins'
 alert says they were told. An invoice merely never settled is the admins'
