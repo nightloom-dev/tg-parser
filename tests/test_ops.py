@@ -468,7 +468,10 @@ def test_a_backup_that_fails_says_so_and_keeps_the_copies_it_had():
                 f"nothing made, nothing removed: {os.listdir(kept)}"
         assert not os.path.exists(missing), "and no empty database is made where it was not"
 
-        inside = ROOT / "backups"
+        # A name of the check's own: this runs as the deploy gate, in the
+        # production checkout, where a `backups/` somebody made by hand once
+        # failed every deploy with what read like a bad .env (I2-003).
+        inside = ROOT / f"backups-check-{os.getpid()}-{time.monotonic_ns()}"
         code, said = _backup(DB_PATH=good, BACKUP_DIR=str(inside))
         assert code == 1 and "checkout" in said and not inside.exists(), said
 
