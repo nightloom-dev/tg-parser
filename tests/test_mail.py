@@ -254,7 +254,8 @@ def test_mail_turned_away_topics_are_told_once_an_admin_can_be_told():
     def cycle():
         asyncio.run(mail._cycle(collecting([])))
 
-    with patched(notify, "alert", alert), \
+    # No wait before the next try: notify.AGAIN's pace is test_bot's to check.
+    with patched(notify, "alert", alert), patched(notify, "AGAIN", (0,)), \
             patched(mail, "_fetch_new", lambda known, last_uid: (known, last_uid, [])):
         assert handle("63001") == "unsigned" and len(alerts) == 1, "tried at once"
         cycle()

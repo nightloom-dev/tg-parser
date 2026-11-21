@@ -302,7 +302,7 @@ def test_a_loss_told_to_nobody_is_told_once_an_admin_can_be_told():
         assert len(tried) == 4, f"and once each, once they got there: {tried}"
 
     with card_readers(reader), patched(bot, "alert", alert), \
-            patched(bot, "ALERT_AGAIN", 0.01):
+            patched(bot, "ALERT_AGAIN", (0.01,)):
         try:
             store.outbox_add([reader], batch=f"order:{lost}", order_id=lost)
             flush(telegram, lost=bot._lost)
@@ -318,8 +318,10 @@ def test_a_loss_told_to_nobody_is_told_once_an_admin_can_be_told():
 
 def test_cards_with_nowhere_to_go_are_told_until_an_admin_got_it():
     """Once a day, the admins hear that cards reach nobody because nobody is
-    set up. One that reached no admin is said again with the next card that
-    goes nowhere, rather than taken as told for the rest of the day."""
+    set up. One that reached no admin is kept and tried again on its own every
+    ALERT_AGAIN, not by every next card that goes nowhere: with Telegram down
+    each card waited out the network for every admin, and with an admin who
+    never opened the bot each cost a refused request (I1-003)."""
     order_id, payload = _order("никому не дойдёт")
     tried, up = [], [False]
 
@@ -327,20 +329,26 @@ def test_cards_with_nowhere_to_go_are_told_until_an_admin_got_it():
         tried.append(text)
         return up[0]
 
-    def deliver():
-        asyncio.run(bot.deliver(order_id, payload, ["l"]))
+    async def go() -> None:
+        await bot.deliver(order_id, payload, ["l"])
+        await bot.deliver(order_id, payload, ["l"])
+        assert len(tried) == 1, f"the next card asks Telegram nothing: {tried}"
+        up[0] = True
+        for _ in range(500):
+            if len(tried) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        await bot.deliver(order_id, payload, ["l"])
+        await asyncio.sleep(0.05)
+        assert len(tried) == 2 and all("/start" in text for text in tried), \
+            f"tried again on its own until it got there, and once a day then: {tried}"
 
     with patched(bot, "alert", alert), patched(bot, "_unsent_told", None), \
+            patched(bot, "_owed", []), patched(bot, "_owed_retry", None), \
+            patched(bot, "ALERT_AGAIN", (0.01,)), \
             patched(cfg, "dry_run", False), patched(store, "active_users", list), \
             patched(store, "active_groups", list):
-        deliver()
-        deliver()
-        assert len(tried) == 2 and all("/start" in text for text in tried), \
-            f"it reached nobody: said again with the next card: {tried}"
-        up[0] = True
-        deliver()
-        deliver()
-        assert len(tried) == 3, f"and once a day, once it got there: {tried}"
+        asyncio.run(go())
 
 
 def test_retry_after_holds_every_send():
@@ -737,6 +745,67 @@ def test_a_card_telegram_took_is_not_sent_again_while_the_database_refuses_write
             assert len(told) == 1 and "запись" in told[0], f"the admins are told once: {told}"
         finally:
             _clean(*readers)
+
+
+def test_a_broadcast_whose_last_message_was_held_aside_is_reported_once_written_down():
+    """A broadcast's last message, taken by Telegram while the database
+    refused to write it down, is written down later by the sender alone. That
+    row settled nothing, so the report went only when another row of any
+    batch did: with the outbox otherwise empty, whoever sent the broadcast
+    heard nothing until the next card (I1-007)."""
+    reader = 720_240
+    clock = FakeClock()
+    db = store.conn()
+    reports: list[tuple[int, str]] = []
+
+    async def telegram(chat_id, text, markup):
+        if chat_id == reader:
+            # Telegram took it; from now on the disk is full.
+            db.execute("PRAGMA query_only=1")
+        return 1
+
+    async def report(chat_id, thread_id, text, markup=None):
+        reports.append((chat_id, text))
+        return object()
+
+    async def alert(text):
+        return True
+
+    async def go(sender: outbox.Sender) -> None:
+        task = asyncio.create_task(sender.run())
+        try:
+            for _ in range(10_000):
+                await asyncio.sleep(0)
+                if sender.unwritten:
+                    break
+            assert sender.unwritten, "held aside"
+            db.execute("PRAGMA query_only=0")  # the disk freed
+            for _ in range(10_000):
+                await asyncio.sleep(0)
+                if not sender.unwritten:
+                    break
+            for _ in range(1_000):
+                await asyncio.sleep(0)
+        finally:
+            db.execute("PRAGMA query_only=0")
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with card_readers(reader), patched(bot, "alert", alert), patched(bot, "_post", telegram), \
+            patched(bot, "_send", report), patched(bot, "_report_wait", 0.0):
+        sent = store.broadcast_draft(7, "Новость, ушедшая на полный диск")
+        try:
+            assert store.broadcast_send(sent, [reader]) == 1
+            asyncio.run(go(bot.make_sender(clock=clock)))
+            assert not db.execute("SELECT 1 FROM outbox WHERE chat_id = ?", (reader,)
+                                  ).fetchone(), "written down once the disk freed"
+            assert store.broadcast(sent)["state"] == "done" and \
+                [chat for chat, _ in reports] == [7], \
+                f"reported to whoever sent it, with nothing else to send: {reports}"
+        finally:
+            _clean(reader)
+            db.execute("DELETE FROM broadcasts WHERE id = ?", (sent,))
+            db.commit()
 
 
 def test_a_repost_reaches_nobody_twice():

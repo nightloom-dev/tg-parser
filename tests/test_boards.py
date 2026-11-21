@@ -760,7 +760,8 @@ def test_boards_keep_an_alert_until_it_arrives():
                          (int(time.time()) - boards.MAX_AGE - 2 * 3600,))
     client.answers = [answer(listing("ol1", age=300),
                              listing("ol_late", age=boards.MAX_AGE + 3600))]
-    with patched(notify, "alert", down):
+    # No wait before the next try: notify.AGAIN's pace is test_bot's to check.
+    with patched(notify, "alert", down), patched(notify, "AGAIN", (0,)):
         poll(source, client, lost)
     client.answers = [answer(listing("ol1", age=300))]
     with alerts() as sent:

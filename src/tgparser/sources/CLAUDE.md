@@ -31,7 +31,7 @@ One package per platform. What a source owes the core, field by field, is in
   A source that reads past what it can reach after a long stop counts and
   alerts what it skipped, as Reddit and HN do, and keeps the alert until an
   admin got it: `notify.alert` says whether one did, and `notify.Owed` keeps
-  what reached nobody for the next read.
+  what reached nobody for a later read, at its own pace (`notify.AGAIN`).
 
 ## Rules
 

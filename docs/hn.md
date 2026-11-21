@@ -64,8 +64,9 @@ month as orders. A reader stopped longer than that — `/off`, or down — reads
 back to `HN_MAX_AGE` too, and the stretch before it is counted (`gap`, shown
 in `/status`), logged and alerted, once: nobody is to take it for a quiet
 week. This alert and the missing thread's are each counted once, when they
-happen; one that reaches no admin — Telegram down — is kept and sent with the
-next poll, before anything newer. It is kept in memory: a restart forgets it,
+happen; one that reaches no admin — Telegram down — is kept and sent with a
+later poll, before anything newer, less often the longer no admin can be
+reached ([bot.md](bot.md)). It is kept in memory: a restart forgets it,
 and the log has it whole. Only top-level comments become posts; replies and anything HN
 took down (`[flagged]`, `[dead]`, `[deleted]`) are skipped. A search answers
 with 1000 hits at most and will not page past them, so a bigger answer is read

@@ -233,6 +233,161 @@ def test_an_alert_says_whether_an_admin_got_it():
         bot.log.removeHandler(keep)
 
 
+def test_an_alert_telegram_refuses_as_written_holds_nothing_up():
+    """A text Telegram will never take as written — over 4096 characters, as
+    the mail's list of DKIM signers on a busy day, or HTML it cannot parse —
+    failed on every try and stayed owed at the head of the list, so no later
+    alert of that source, or of the outbox, ever went (I1-008). It goes at
+    once as escaped plain text, in pages, links kept; one Telegram takes in
+    no form is logged whole and dropped. What stays owed is only what an
+    admin may yet get: an admin who cannot be reached now."""
+    import types as _types
+
+    from aiogram.exceptions import TelegramBadRequest
+
+    got: list[str] = []
+    state = {"reachable": True, "plain": True}
+
+    async def telegram(chat_id, text, **kw):
+        if not state["reachable"]:
+            raise TelegramBadRequest(method=None, message="Bad Request: chat not found")
+        if len(text) > 4096:
+            raise TelegramBadRequest(method=None, message="Bad Request: message is too long")
+        if text.count("<b>") != text.count("</b>") or not state["plain"]:
+            raise TelegramBadRequest(method=None, message="Bad Request: can't parse entities")
+        got.append(text)
+        return object()
+
+    signers = "⚠️ <b>Почта: темы форума x.example не приняты</b>\n" + "\n".join(
+        f"• signer{i}.example.com: {i}" for i in range(200))
+    broken = '⚠️ <b>Доска A & B: <a href="https://example.org/job/1?a=1&amp;b=2">вакансия</a>'
+
+    lines: list[str] = []
+    keep = logging.Handler()
+    keep.emit = lambda record: lines.append(record.getMessage())
+    saved = bot.bot, notify.alert
+    bot.bot, notify.alert = _types.SimpleNamespace(send_message=telegram), bot.alert
+    bot.log.addHandler(keep)
+    try:
+        owed = notify.Owed()
+        assert asyncio.run(owed.tell(signers)), "the long one went, as it could"
+        assert len(got) == 2 and all(len(page) <= 4096 for page in got) and \
+            "signer0." in got[0] and "signer199." in got[1] and "<b>" not in got[0], got
+        got.clear()
+        assert asyncio.run(owed.tell(broken)) and asyncio.run(owed.tell("✅ следующее")), \
+            "nothing is held behind a text Telegram cannot parse"
+        assert got == ["⚠️ Доска A &amp; B: вакансия (https://example.org/job/1?a=1&amp;b=2)",
+                       "✅ следующее"], got
+
+        with patched(bot, "_owed", []), patched(bot, "_owed_retry", None):
+            got.clear()
+            asyncio.run(bot._tell(signers))
+            asyncio.run(bot._tell("🚨 и это"))
+            assert not bot._owed and len(got) == 3 and got[-1] == "🚨 и это", \
+                "nor behind one of the outbox's"
+
+        with patched(notify, "AGAIN", (0,)):
+            state["reachable"] = False
+            assert not asyncio.run(owed.tell("🚨 потом")), "an admin out of reach keeps it owed"
+            state["reachable"] = True
+            assert asyncio.run(owed.tell()) and got[-1] == "🚨 потом", "and it goes once one is not"
+
+        state["plain"] = False
+        lines.clear()
+        assert asyncio.run(owed.tell("🚨 никак")), "one taken in no form is dropped, not owed"
+        assert any("🚨 никак" in line for line in lines), "and logged whole"
+    finally:
+        bot.bot, notify.alert = saved
+        bot.log.removeHandler(keep)
+
+
+def test_alerts_nobody_can_get_are_tried_less_often_and_logged_whole_once():
+    """An admin who never opened the bot, or blocked it, can be out of reach
+    for days. Each source's owed alerts were tried again at every poll and the
+    outbox's every minute, each try an ERROR line with the alert whole, and a
+    traceback for a chat Telegram knows nothing of (I2-010). Now a try that
+    reaches nobody waits the next of notify.AGAIN before another, the last for
+    as long as it lasts; a new alert is still tried at once; and only the
+    first try logs an alert whole — the next say so in one line, with why."""
+    import types as _types
+
+    from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+
+    tried, up = [], [False]
+
+    async def alert(text):
+        tried.append(text)
+        return up[0]
+
+    t = [1000.0]
+    with patched(notify, "alert", alert), \
+            patched(notify, "time", _types.SimpleNamespace(monotonic=lambda: t[0])):
+        owed = notify.Owed()
+        assert not asyncio.run(owed.tell("🚨 a")) and tried == ["🚨 a"]
+        t[0] += notify.AGAIN[0] - 1
+        assert not asyncio.run(owed.tell()) and len(tried) == 1, "not before its wait"
+        assert not asyncio.run(owed.tell("🚨 b")) and tried == ["🚨 a", "🚨 a"], \
+            "a new one is tried at once, after what is owed"
+        for wait in (*notify.AGAIN[1:], notify.AGAIN[-1], notify.AGAIN[-1]):
+            t[0] += wait - 1
+            before = len(tried)
+            assert not asyncio.run(owed.tell()) and len(tried) == before, \
+                f"each wait longer, up to the last: not before {wait}s"
+            t[0] += 1
+            assert not asyncio.run(owed.tell()) and len(tried) == before + 1, \
+                f"and at {wait}s"
+        up[0] = True
+        t[0] += notify.AGAIN[-1]
+        assert asyncio.run(owed.tell()) and tried[-2:] == ["🚨 a", "🚨 b"]
+        up[0] = False
+        assert not asyncio.run(owed.tell("🚨 c"))
+        t[0] += notify.AGAIN[0]
+        before = len(tried)
+        asyncio.run(owed.tell())
+        assert len(tried) == before + 1, "the waits start over once one got through"
+
+    async def outbox_alerts() -> None:
+        up[0] = False
+        tried.clear()
+        await bot._tell("🚨 из очереди")
+        await asyncio.sleep(0.15)
+        assert len(tried) == 2, f"the outbox's: tried after the first wait, then the next: {tried}"
+        up[0] = True
+        await asyncio.sleep(0.7)
+        assert len(tried) == 3 and not bot._owed, tried
+
+    with patched(bot, "alert", alert), patched(bot, "_owed", []), \
+            patched(bot, "_owed_retry", None), patched(bot, "ALERT_AGAIN", (0.01, 0.5)):
+        asyncio.run(outbox_alerts())
+
+    async def nowhere(*a, **kw):
+        raise TelegramBadRequest(method=None, message="Bad Request: chat not found")
+
+    async def down(*a, **kw):
+        raise TelegramNetworkError(method=None, message="Request timeout error")
+
+    records: list[logging.LogRecord] = []
+    keep = logging.Handler()
+    keep.emit = records.append
+    saved = bot.bot
+    bot.log.addHandler(keep)
+    try:
+        for send, why in ((nowhere, "chat not found"), (down, "Request timeout error")):
+            bot.bot = _types.SimpleNamespace(send_message=send)
+            text = f"🚨 <b>Reddit: часть постов потеряна ({send.__name__})</b>\nr/lostsub: с 01.11"
+            records.clear()
+            assert not asyncio.run(bot.alert(text))
+            assert not asyncio.run(bot.alert(text))
+            assert all(r.exc_info is None for r in records), f"{send.__name__}: no traceback"
+            first, again = (r.getMessage() for r in records)
+            assert text in first and why in first, (send.__name__, first)
+            assert "\n" not in again and "Reddit: часть постов потеряна" in again and why in again \
+                and "r/lostsub" not in again, (send.__name__, again)
+    finally:
+        bot.bot = saved
+        bot.log.removeHandler(keep)
+
+
 def test_help_names_every_command_and_works_in_a_group():
     text = bot.help_text(admin=True)
     for name, _ in bot.PUBLIC_COMMANDS + bot.ADMIN_COMMANDS:

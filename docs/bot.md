@@ -54,8 +54,10 @@ menu until they do, which is the same reason alerts cannot reach them either.
 Cards go to the DMs of the users who get cards (below) and whose settings the
 post matches, and into the groups on Team whose settings it matches
 ([Team](#team-a-feed-into-a-group)). With nobody set up a card is stored
-and counted and reaches no one, and the admins are told so once a day —
-again with the next such card when that alert reached no admin.
+and counted and reaches no one, and the admins are told so once a day; an
+alert of it that reached no admin is kept and tried again on its own, as the
+outbox's are ([below](#users-setup-settings-and-who-gets-cards)), not by the
+next card, which would wait out a Telegram that is down for every admin.
 
 ## Users: setup, settings and who gets cards
 
@@ -360,8 +362,8 @@ transaction, and `delivery/outbox.py` sends them:
   order is what says so (`store.outbox_lost`), so a restart does not tell it
   twice. This alert and «База не принимает запись» are each told once and
   never again, so one that reached no admin would be the loss told to
-  nobody: it is kept, oldest first, and tried again every minute
-  (`telegram.ALERT_AGAIN`) until an admin got it — in memory, as the
+  nobody: it is kept, oldest first, and tried again until an admin got
+  it, at the sources' pace (`notify.AGAIN`, below) — in memory, as the
   sources keep theirs, so a restart forgets it and the log has it whole.
   `/last` shows it on the order. A broadcast's losses are in its
   report, not alerted. A group's chat answers for itself
@@ -380,10 +382,23 @@ says whether at least one admin got it (`alert`, the core's `notify.alert`)
 and never raises; one that reached nobody — Telegram down, every admin's chat
 refusing it — is logged whole, and a source that owes the admins a loss keeps
 it until one did: Reddit's `reddit_lost` rows, the boards', HN's and the
-mailbox's `notify.Owed`, sent again with the next read; the mailbox's own
+mailbox's `notify.Owed`, sent again with a later read; the mailbox's own
 health alerts are tried again with every cycle ([mail.md](mail.md)); and the
-outbox's, a card given up on or the database refusing writes, every minute
-(above).
+outbox's, a card given up on or the database refusing writes, on their own
+(above). What `notify.Owed` and the outbox keep is tried again less often
+the longer no admin can be reached — an admin who never opened the bot, or
+blocked it, can be out of reach for days: after 1, 2, 5, 10 and 30 minutes,
+then every hour (`notify.AGAIN`), from the start again once one got through;
+a new alert is tried at once all the same. Each try that reaches nobody is
+one line in the log, with why for each admin and no traceback, and the alert
+whole only the first time. Only what an admin may yet get is kept: a text
+Telegram refuses as written — over 4096 characters, as the mailbox's list of
+DKIM signers of a busy day, or HTML it cannot parse — would be refused on
+every try and hold every alert kept behind it, so it goes at once as escaped
+plain text, in as many messages as it takes, with its links written out; one
+Telegram takes in no form is logged whole and dropped. A chat Telegram
+refuses or knows nothing of («chat not found») is an admin out of reach, not
+a text refused: what reached nobody that way is kept.
 
 `/last` marks, under each card's tags, where it went: «📤 получили N · в
 очереди M · ⚠️ не доставлено K» — a Team group counted as one reader — or
@@ -557,10 +572,13 @@ Telegram's pace; a reader who stopped, was banned or blocked the bot since is
 skipped when their turn comes. The outbox counts each row in its broadcast as
 it leaves — sent, skipped, given up on — and when the last has left, the
 admin who sent it gets the report: «Доставлено N из M», what was not
-delivered and what was skipped. The broadcast is marked done only once the
-report went (`store.broadcast_reported`): one the network or Telegram
-failed is tried again a minute later (`REPORT_AGAIN`), or at the next start,
-and a failing report never stops the outbox. `/status` shows a broadcast
+delivered and what was skipped. A message Telegram took while the database
+refused to write it down leaves when the sender writes it down at last, and
+the last one of a broadcast reports it then, with nothing else to send. The
+broadcast is marked done only once the report went
+(`store.broadcast_reported`): one the network or Telegram failed is tried
+again a minute later (`REPORT_AGAIN`), or at the next start, and a failing
+report never stops the outbox. `/status` shows a broadcast
 going out. Under `DRY_RUN` nothing is queued and the text is logged.
 
 ### Personal data and a request to erase it
