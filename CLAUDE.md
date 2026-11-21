@@ -27,6 +27,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `delivery/billing.py`, the plans in `core/users.py`, the profiles | [billing.md](docs/billing.md), [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) |
 | `delivery/outbox.py` | [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) (the outbox), [stats.md](docs/stats.md) |
 | `delivery/groups.py`, the `groups` and `takes` tables | [bot.md](docs/bot.md#team-a-feed-into-a-group), [billing.md](docs/billing.md#team-a-groups-plan) |
+| `delivery/heartbeat.py` | [operations.md](docs/operations.md#watched-from-outside) |
 | `sources/telegram/`, `scripts/login.py` | [sources.md](docs/sources.md#reading-modes-telegram) |
 | `sources/reddit/` | [reddit.md](docs/reddit.md) |
 | `sources/hn/`, `scripts/hnprobe.py` | [hn.md](docs/hn.md) |
@@ -34,6 +35,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `sources/mail/`, `scripts/mailprobe.py` | [mail.md](docs/mail.md) |
 | `scripts/llmprobe.py` | [llm.md](docs/llm.md) |
 | `scripts/deploy.sh`, `deploy/`, `.github/workflows/` | [operations.md](docs/operations.md#deployment) |
+| `scripts/backup.py`, `deploy/tgparser-backup.*` | [operations.md](docs/operations.md#backups) |
 | `scripts/eval.py`, `evals/` | [operations.md](docs/operations.md#testing-the-gates) |
 | `scripts/replay.py`, `scripts/capture.py`, `scripts/dump_all.py` | [the journal](docs/operations.md#the-journal), and the doc of the source replayed |
 | `test_pipeline.py`, `tests/` | [operations.md](docs/operations.md#tests) |

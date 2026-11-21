@@ -1,0 +1,20 @@
+# Template, rendered and installed by scripts/deploy.sh beside the bot's unit,
+# like it: a checked copy of the database (scripts/backup.py), whenever
+# tgparser-backup.timer says, or now: sudo systemctl start tgparser-backup.
+# See docs/operations.md, Backups.
+[Unit]
+Description=tg-parser database backup
+
+[Service]
+Type=oneshot
+# As the bot is run: the same checkout, the same .env (DB_PATH and BACKUP_*),
+# and the same user, the one that can open the database's -wal and -shm.
+WorkingDirectory=@WORKDIR@
+EnvironmentFile=@WORKDIR@/.env
+ExecStart=@UV@ run --frozen --no-sync python scripts/backup.py
+# uv wants a home for its cache, and ~ in BACKUP_DIR is this one.
+Environment=HOME=@HOME@
+# Behind the bot for the CPU and the disk: the copy can wait, the cards not.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

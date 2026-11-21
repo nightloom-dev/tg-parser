@@ -1,0 +1,13 @@
+# Template, rendered and installed by scripts/deploy.sh: when
+# tgparser-backup.service copies the database. See docs/operations.md, Backups.
+[Unit]
+Description=tg-parser database backup, daily
+
+[Timer]
+# Daily, in the bot's quietest hour: 04:17 in Moscow, where its users are.
+OnCalendar=*-*-* 01:17:00 UTC
+# A day the box was down at that time is copied as soon as it is up again.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

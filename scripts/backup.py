@@ -1,0 +1,183 @@
+"""A copy of the bot's database, made while the bot runs on it, checked, and
+kept beside the last few: what a lost disk, a migration gone wrong or a
+`git clean` in the checkout is restored from (docs/operations.md, Backups).
+
+The unit scripts/deploy.sh installs beside the bot's runs it daily
+(deploy/tgparser-backup.timer); by hand, from the checkout, with its .env:
+
+    set -a && . ./.env && set +a
+    uv run --frozen --no-sync python scripts/backup.py
+
+It reads:
+
+  DB_PATH         the database, as the bot reads it: tgparser.db in the
+                  checkout, unless the path is absolute
+  BACKUP_DIR      where the copies go, outside the checkout:
+                  ~/tgparser-backups by default
+  BACKUP_KEEP     how many copies are kept, the newest: 14 by default
+  BACKUP_COMMAND  run after each copy, through sh, with the copy's path as $1
+                  (and in BACKUP_FILE): the step that takes it off the box.
+                  Empty: none
+
+A copy is one file, `tgparser-<UTC date and time>.db` —
+tgparser-20261121T011700Z.db — made with SQLite's backup API from a read-only
+connection: what is committed, the -wal included, and nothing of a write in
+progress, without stopping the bot or ever writing to its database. It is
+checked with `PRAGMA integrity_check` before it takes its name, and only then
+are the copies beyond BACKUP_KEEP removed. It exits non-zero, saying why,
+when the copy cannot be made, does not check out, or BACKUP_COMMAND fails:
+the unit is then `failed` in `systemctl --failed`.
+"""
+
+import os
+import pathlib
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+
+# The checkout this script is in, which the unit runs out of: where a
+# relative DB_PATH is, as for the bot, and where no copy may go.
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+# A copy's name, which sorts as the copies were made.
+COPY = re.compile(r"tgparser-\d{8}T\d{6}Z\.db")
+STAMP = "tgparser-%Y%m%dT%H%M%SZ.db"
+# A copy being written, until it checks out.
+PARTIAL = ".partial"
+# Seconds BACKUP_COMMAND may take: an upload that hangs must not hold the next
+# day's copy back.
+COMMAND_TIMEOUT = 3600
+
+
+class Failed(Exception):
+    """No backup was made, or it did not leave the box: why."""
+
+
+def copy(db: pathlib.Path, into: pathlib.Path, now: datetime) -> pathlib.Path:
+    """A checked copy of `db` in `into`, named for `now`: its path."""
+    # A read-only connection to a file that is not there would fail anyway;
+    # a writable one would make an empty database where the bot's should be.
+    if not db.is_file():
+        raise Failed(f"no database at {db}: DB_PATH is wrong, or the bot never started there")
+    into.mkdir(mode=0o700, parents=True, exist_ok=True)
+    final = into / now.strftime(STAMP)
+    if final.exists():
+        raise Failed(f"{final} is there already: one copy a second")
+    partial = final.with_name(final.name + PARTIAL)
+    try:
+        # Read-only: the bot's database is never written to, not even by the
+        # checkpoint a last connection would make on closing.
+        source = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            target = sqlite3.connect(partial)
+            try:
+                os.chmod(partial, 0o600)
+                # One step: a consistent snapshot of what is committed, while
+                # the bot goes on writing beside it (WAL lets it).
+                source.backup(target)
+                # One file to keep and move about: no -wal of its own.
+                target.execute("PRAGMA journal_mode=DELETE")
+                tables = target.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0]
+                try:
+                    verdict = [row[0] for row in target.execute("PRAGMA integrity_check")]
+                except sqlite3.DatabaseError as exc:
+                    # Damage bad enough stops the check itself.
+                    verdict = [str(exc)]
+            finally:
+                target.close()
+        finally:
+            source.close()
+        if not tables:
+            raise Failed(f"{db} is empty: no database of the bot's")
+        if verdict != ["ok"]:
+            raise Failed(f"the copy of {db} does not check out: {'; '.join(verdict[:5])}")
+        _sync(partial)
+        os.replace(partial, final)
+        _sync(into)
+    except sqlite3.Error as exc:
+        raise Failed(f"{db} could not be copied: {exc}") from exc
+    finally:
+        partial.unlink(missing_ok=True)
+    return final
+
+
+def _sync(path: pathlib.Path) -> None:
+    """On the disk, not only in the page cache: a copy is for the day the box
+    goes down."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def prune(into: pathlib.Path, keep: int) -> list[pathlib.Path]:
+    """The copies beyond the newest `keep` removed, and what a copy killed
+    half-way left an hour ago: what was removed. Nothing else in the folder
+    is touched."""
+    copies = sorted(p for p in into.iterdir() if COPY.fullmatch(p.name))
+    stale = [p for p in into.iterdir() if p.name.endswith(PARTIAL)
+             and COPY.fullmatch(p.name.removesuffix(PARTIAL))
+             and p.stat().st_mtime < time.time() - 3600]
+    gone = copies[:-keep] + stale
+    for path in gone:
+        path.unlink(missing_ok=True)
+    return gone
+
+
+def offsite(command: str, path: pathlib.Path) -> None:
+    """BACKUP_COMMAND, with the copy's path as $1 and in BACKUP_FILE. Its
+    words are never repeated: they may carry a key."""
+    try:
+        done = subprocess.run(["sh", "-c", command, "backup", str(path)],
+                              env={**os.environ, "BACKUP_FILE": str(path)},
+                              timeout=COMMAND_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise Failed(f"BACKUP_COMMAND took over {COMMAND_TIMEOUT}s and was stopped:"
+                     f" the copy is at {path}, and not off the box") from None
+    if done.returncode:
+        raise Failed(f"BACKUP_COMMAND exited {done.returncode}: the copy is at {path},"
+                     " and not off the box")
+
+
+def settings() -> tuple[pathlib.Path, pathlib.Path, int, str]:
+    """DB_PATH, BACKUP_DIR, BACKUP_KEEP and BACKUP_COMMAND, checked."""
+    db = pathlib.Path(os.environ.get("DB_PATH") or "tgparser.db")
+    if not db.is_absolute():
+        db = ROOT / db
+    into = pathlib.Path(os.environ.get("BACKUP_DIR") or "~/tgparser-backups").expanduser()
+    into = into.resolve() if into.is_absolute() else (ROOT / into).resolve()
+    # The database lives in the checkout, and a `git clean -fdx` there, or a
+    # checkout deleted to be made again, would take the copies with it.
+    if into == ROOT or ROOT in into.parents:
+        raise Failed(f"BACKUP_DIR {into} is in the checkout, where whatever takes the"
+                     " database takes the copies too: put it outside")
+    keep = os.environ.get("BACKUP_KEEP") or "14"
+    if not keep.isdigit() or int(keep) < 1:
+        raise Failed(f"BACKUP_KEEP is how many copies are kept, 1 or more; got {keep!r}")
+    return db, into, int(keep), os.environ.get("BACKUP_COMMAND", "").strip()
+
+
+def main() -> int:
+    # The copies hold every user and payment: their owner's alone.
+    os.umask(0o077)
+    try:
+        db, into, keep, command = settings()
+        made = copy(db, into, datetime.now(UTC))
+        gone = prune(into, keep)
+        print(f"backed up {db} to {made}: {made.stat().st_size} bytes, integrity ok;"
+              f" {len(gone)} older removed, the newest {keep} kept")
+        if command:
+            offsite(command, made)
+            print("BACKUP_COMMAND done")
+    except (Failed, OSError) as exc:
+        # OSError: a folder that cannot be made, a disk that is full.
+        print(f"backup failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

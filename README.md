@@ -60,6 +60,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `core/logs.py` | the log line rules and the ring buffer `/logs` reads |
 | `delivery/telegram.py` | the bot: commands, rendering, delivery, recap, the owner's view and the broadcast |
 | `delivery/groups.py` | a Team group's chat: binding it by its link, the bot removed or muted there, a group made a supergroup, `/settings` in a group |
+| `delivery/heartbeat.py` | the pulse a monitor outside the box alerts on when it stops: `HEARTBEAT_URL`, requested while the bot is well — see [watched from outside](docs/operations.md#watched-from-outside) |
 | `sources/*/store.py` | each platform's own tables — chat list, subreddits, cursors, ledgers — on the core's connection |
 | `sources/telegram/` | MTProto reader: live events + history polling |
 | `sources/reddit/` | subreddits, read out of the Arctic Shift archive; `arctic.py` is its client |
@@ -71,6 +72,7 @@ both know about the core, the core knows about neither. Paths below are under
 | `scripts/login.py` | mint `TG_SESSION`, once, on your own machine |
 | `scripts/replay.py` | `dump` a Telegram chat's messages to a capture; `run` a capture through the real pipeline — always into `replay.db` (or `REPLAY_DB`) with `DRY_RUN` on, so the production `.env` is safe to source |
 | `scripts/deploy.sh`, `deploy/tgparser.service.in` | the deploy on the VPS and the systemd unit it renders — see [deployment](docs/operations.md#deployment) (repo root) |
+| `scripts/backup.py`, `deploy/tgparser-backup.*.in` | the daily checked copy of the database, made while the bot runs, its timer, and the restore — see [backups](docs/operations.md#backups) (repo root) |
 | `scripts/mailprobe.py` | dump real forum and LinkedIn letters, read-only, to check the filter; `-o` writes them as `replay.py` input, `--save` as `.eml` |
 | `scripts/hnprobe.py` | dump real HN threads, read-only, as `replay.py` input |
 | `scripts/boardprobe.py` | read the real job boards, read-only, as `replay.py` input |
@@ -135,7 +137,7 @@ the one for the part you touch rather than all of them; paths are under
 | [stats.md](docs/stats.md) | the `stats` counters per feed, per platform and per model, the shapes of `/stats`, the daily recap, how long counters and orders are kept | a counter, `/stats` or the recap |
 | [pipeline.md](docs/pipeline.md) | the three niches and the two sections; stage 2's strict gate: the reject reasons, `evidence`, tiers A, B and V, title-only vacancies; what is read out of every post — niches, the pay in dollars, country and currency; who gets a post; the three dedup passes | `core/pipeline.py`, `core/dedup.py`, `core/match.py`, the stage prompts in `core/llm.py` |
 | [llm.md](docs/llm.md) | providers and `MODEL_*` chains, going around a failing model, the reserve and what it costs; what happens when every model is down | the calls in `core/llm.py`, the providers in `core/config.py`, `scripts/llmprobe.py` |
-| [operations.md](docs/operations.md) | `DRY_RUN`, the model settings and the upgrade note; deploying, by hand and on every push to `main`; the journal; `scripts/eval.py`; the self-check | `scripts/deploy.sh`, `deploy/`, `.github/`, the journal, `scripts/eval.py`, `scripts/dump_all.py`, the tests |
+| [operations.md](docs/operations.md) | `DRY_RUN`, the model settings and the upgrade note; deploying, by hand and on every push to `main`; the heartbeat a monitor outside the box listens for; backups and the restore; the journal; `scripts/eval.py`; the self-check | `scripts/deploy.sh`, `deploy/`, `.github/`, `delivery/heartbeat.py`, `scripts/backup.py`, the journal, `scripts/eval.py`, `scripts/dump_all.py`, the tests |
 
 ## Design history
 

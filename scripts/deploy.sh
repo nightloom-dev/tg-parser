@@ -4,7 +4,8 @@
 #
 #     ./scripts/deploy.sh
 #
-# It also installs the unit on a first run, so there is nothing to copy by hand.
+# It also installs the unit on a first run, and the timer of the daily backup
+# beside it, so there is nothing to copy by hand.
 # Idempotent — re-running it with nothing new just restarts the service.
 # SKIP_PULL=1 redeploys the working tree as it stands, without fetching.
 # A deploy that fails after the pull puts the checkout back on the commit it
@@ -46,14 +47,38 @@ fi
 # lives in the repo and this is the one place that installs it.
 RENDERED="$(mktemp)"
 trap 'rm -f "$RENDERED"' EXIT
+# A template of deploy/ rendered against this checkout, into $RENDERED.
+render() {
+    sed -e "s|@WORKDIR@|$ROOT|g" -e "s|@UV@|$UV|g" -e "s|@HOME@|$HOME|g" "$1" > "$RENDERED"
+}
 install_unit() {
-    sed -e "s|@WORKDIR@|$ROOT|g" -e "s|@UV@|$UV|g" -e "s|@HOME@|$HOME|g" \
-        deploy/tgparser.service.in > "$RENDERED"
+    render deploy/tgparser.service.in
     if ! cmp -s "$RENDERED" "$UNIT"; then
         sudo install -m 644 "$RENDERED" "$UNIT"
         sudo systemctl daemon-reload
         echo "unit reinstalled for $ROOT"
     fi
+}
+
+# The daily copy of the database (scripts/backup.py): a oneshot service and
+# the timer that starts it, rendered and installed the same way, and the timer
+# enabled. Only once the bot is up on the new commit, so a deploy that rolls
+# back never leaves a timer behind for a script the commit it went back to
+# may not have.
+install_backup() {
+    local unit changed=""
+    for unit in tgparser-backup.service tgparser-backup.timer; do
+        render "deploy/$unit.in"
+        if ! cmp -s "$RENDERED" "/etc/systemd/system/$SERVICE-${unit#tgparser-}"; then
+            sudo install -m 644 "$RENDERED" "/etc/systemd/system/$SERVICE-${unit#tgparser-}"
+            changed=1
+        fi
+    done
+    if [ -n "$changed" ]; then
+        sudo systemctl daemon-reload
+        echo "backup timer reinstalled for $ROOT"
+    fi
+    sudo systemctl enable --now --quiet "$SERVICE-backup.timer"
 }
 
 # A bad .env or a missing key kills the process seconds after start, and
@@ -132,4 +157,5 @@ if ! stays_up; then
     roll_back restart
     exit 1
 fi
+install_backup
 echo "$SERVICE up on $(git rev-parse --short HEAD)"

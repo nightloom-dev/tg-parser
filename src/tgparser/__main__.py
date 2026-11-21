@@ -20,7 +20,7 @@ except ImportError:  # Windows: no second start is caught there
 
 from .core import config, logs, notify, pipeline, registry, store
 from .core.config import cfg
-from .delivery import billing
+from .delivery import billing, heartbeat
 from .delivery import telegram as delivery
 
 log = logging.getLogger(__name__)
@@ -222,6 +222,9 @@ async def main() -> None:
         # Retention belongs to the core: it used to ride on the Telegram sweep,
         # which left a deployment reading anything else pruning nothing.
         store.prune_loop(),
+        # The pulse a monitor outside the box listens for, and alerts on when
+        # it stops: only with HEARTBEAT_URL set, and only while the bot is well.
+        *([heartbeat.loop()] if cfg.heartbeat_url else []),
         # One supervised task each: a source that crashes is restarted on its
         # own, and the others never notice.
         *(registry.supervise(source, pipeline.sink) for source in sources),
