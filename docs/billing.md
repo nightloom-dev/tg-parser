@@ -219,6 +219,9 @@ number, as one never settled is: whether it was paid is for the admins to
 see in Heleket's cabinet. A payment whose invoice id never got
 written down — a restart between asking and writing — is read by its order
 id, and closed only when the provider still does not know it two days on.
+Its payer's tap was never answered with its page, so that it ran out or
+failed is not told to them: they never saw it, and nobody could have paid
+on it. Paid all the same, it is settled and told as any other.
 One payment or user that fails is logged and left for the next pass; the
 rest of the pass goes on.
 

@@ -1531,3 +1531,35 @@ def test_the_late_reads_go_longest_unread_first_and_a_failed_one_to_the_back():
         asyncio.run(billing.check(now + billing.POLL))
         assert calls == [failing[0], paid], ("the failed ones went to the back", calls)
         assert store.payment(paid)["status"] == "paid" and store.user(payer).plan == "plus"
+
+
+def test_an_invoice_its_payer_never_saw_is_not_told_to_them():
+    """A restart between Heleket making an invoice and the bot writing it
+    down leaves a row read by its order id whose page the payer never got:
+    the tap was never answered. It ran out an hour on, and the payer was
+    told «Счёт №7 истёк» of an invoice they never saw (R14-008). Closed all
+    the same, and not told - nor an error on it, which nobody could have
+    paid."""
+    alerts: list[str] = []
+    statuses: dict[int, str] = {}
+
+    async def told(text: str) -> None:
+        alerts.append(text)
+
+    async def status(row) -> str:
+        return statuses[row["id"]]
+
+    people = (8055, 8056)
+    with nobody(*people), _reads_only(*people), patched(cfg, "heleket_merchant", "m"), \
+            patched(cfg, "heleket_key", "k"), patched(billing, "_status", status), \
+            _admins(told), patched(billing, "poke", lambda: None), \
+            patched(billing, "_late_seen", {}):
+        ids = []
+        for who, answer in zip(people, ("cancel", "fail"), strict=True):
+            set_up(who)
+            store.set_plan(who, "free")
+            ids.append(store.payment_open(who, "plus", 1, 10))
+            statuses[ids[-1]] = answer
+        asyncio.run(billing.check())
+        assert [store.payment(at)["status"] for at in ids] == ["expired", "expired"]
+        assert not _said(people[0]) and not _said(people[1]), [_said(who) for who in people]

@@ -327,11 +327,17 @@ async def _ran_out(row: sqlite3.Row, status: str) -> None:
     as `cancel` does not: its payer is told so with the number for support,
     as money that bought nothing is (_trouble) — moved on or not, and not
     one banned or who blocked the bot — and the admins are told its number.
-    A payment the network confirms after either is still settled
-    (_check_late), and says so."""
+    Neither is told to a payer who never saw the invoice: one whose id never
+    got written down, a restart between the provider making it and the bot
+    writing it, left the tap that asked for it unanswered, and nobody had
+    its page to pay on. A payment the network confirms after either is
+    still settled (_check_late), and says so."""
     notice = None
     failed = status in FAILED
-    if failed:
+    if not row["invoice"]:
+        log.info("invoice #%s of %s closed as %s: not told, its page was never shown",
+                 row["id"], row["user_id"], status)
+    elif failed:
         payer = store.user(row["user_id"])
         if payer is not None and payer.reachable and not payer.banned:
             with texts.use(payer.lang):
