@@ -22,6 +22,8 @@ It reads:
   BACKUP_KEEP     how many copies are kept, the newest: 14 by default
   BACKUP_COMMAND  run after each copy, through sh, with the copy's path as $1
                   (and in BACKUP_FILE): the step that takes it off the box.
+                  It sees PATH, HOME, LANG, SERVICE and the names beginning
+                  with BACKUP_, RCLONE_ or AWS_, none of the bot's keys.
                   Empty: none
 
 A copy is one file, `<SERVICE>-<UTC date and time>.db` —
@@ -55,6 +57,13 @@ PARTIAL = ".partial"
 # Seconds BACKUP_COMMAND may take: an upload that hangs must not hold the next
 # day's copy back.
 COMMAND_TIMEOUT = 3600
+# All BACKUP_COMMAND sees of the environment: where programs and their
+# configuration are, the bot's SERVICE, and the names meant for it. The unit
+# loads the bot's whole .env, and an uploader run as root with the bot token,
+# TG_SESSION and the mail and payment keys, which it needs none of, could
+# carry them off in its debug output, a crash report or a plugin.
+COMMAND_ENV = ("PATH", "HOME", "LANG", "SERVICE")
+COMMAND_PREFIXES = ("BACKUP_", "RCLONE_", "AWS_")
 
 
 class Failed(Exception):
@@ -172,11 +181,14 @@ def prune(into: pathlib.Path, keep: int, service: str) -> list[pathlib.Path]:
 
 
 def offsite(command: str, path: pathlib.Path) -> None:
-    """BACKUP_COMMAND, with the copy's path as $1 and in BACKUP_FILE. Its
-    words are never repeated: they may carry a key."""
+    """BACKUP_COMMAND, with the copy's path as $1 and in BACKUP_FILE, and
+    none of the bot's settings but its own. Its words are never repeated:
+    they may carry a key."""
+    env = {name: value for name, value in os.environ.items()
+           if name in COMMAND_ENV or name.startswith(COMMAND_PREFIXES)}
     try:
         done = subprocess.run(["sh", "-c", command, "backup", str(path)],
-                              env={**os.environ, "BACKUP_FILE": str(path)},
+                              env={**env, "BACKUP_FILE": str(path)},
                               timeout=COMMAND_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         raise Failed(f"BACKUP_COMMAND took over {COMMAND_TIMEOUT}s and was stopped:"

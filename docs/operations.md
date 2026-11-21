@@ -317,7 +317,13 @@ leaves the box. Its failure fails the run, and the copy stays here; its words
 are never repeated in what the script says, since they may carry a key, and
 what it prints goes to the journal. It runs as the bot does, with `HOME` the
 deploying user's — rclone reads its configuration from there; ssh, its keys
-from the home of the user it runs as. For example:
+from the home of the user it runs as. Of the environment, though the unit
+loads the whole `.env`, it sees only `PATH`, `HOME`, `LANG`, `SERVICE`,
+`BACKUP_FILE` and the names that begin with `BACKUP_`, `RCLONE_` or `AWS_`:
+none of the bot's keys, which an uploader's debug output or crash report
+could carry off. A key the command needs goes into `.env` under such a name
+(`RCLONE_CONFIG_<REMOTE>_…`, `AWS_ACCESS_KEY_ID`), or into the tool's own
+configuration in `HOME`. For example:
 
 ```bash
 BACKUP_COMMAND='rclone copy "$1" offsite:tgparser-backups'   # an rclone remote: S3, B2, …

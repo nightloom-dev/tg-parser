@@ -498,6 +498,40 @@ def test_a_backup_that_fails_says_so_and_keeps_the_copies_it_had():
         assert [name for name in os.listdir(second) if COPY.fullmatch(name)], "kept here"
 
 
+def test_the_backup_command_sees_none_of_the_bot_s_keys():
+    """The backup unit loads the bot's whole .env, and BACKUP_COMMAND, a
+    third-party uploader run as root, got all of it: the bot token,
+    TG_SESSION, the mail and payment keys, which its debug output, crash
+    report or a plugin could carry off (R13-005). It sees where programs and
+    their configuration are, the copy, the bot's SERVICE, and the names meant
+    for it, BACKUP_*, RCLONE_* and AWS_*: nothing else of the environment."""
+    keys = {"BOT_TOKEN": "123456:bot-key-5f1c", "TG_SESSION": "session-key-5f1c",
+            "MAIL_PASS": "mail-key-5f1c", "HELEKET_KEY": "heleket-key-5f1c",
+            "LLM_API_KEY": "llm-key-5f1c", "HEARTBEAT_URL": "https://hc-ping.example/key-5f1c"}
+    meant = {"BACKUP_REMOTE": "offsite:tgparser", "RCLONE_CONFIG_OFFSITE_TYPE": "s3",
+             "AWS_PROFILE": "backups"}
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        db, seen = str(tmp / "tgparser.db"), tmp / "seen"
+        _database(db)
+        with _environ(**keys, **meant, LANG="C.UTF-8"):
+            code, said = _backup(DB_PATH=db, BACKUP_DIR=str(tmp / "kept"), HOME=str(tmp),
+                                 SERVICE="tgparser",
+                                 BACKUP_COMMAND=f'env > {shlex.quote(str(seen))}')
+        assert code == 0, said
+        [made] = (tmp / "kept").iterdir()
+        text = seen.read_text()
+        env = dict(line.split("=", 1) for line in text.splitlines()
+                   if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", line))
+    assert not [value for value in keys.values() if value in text], text
+    assert {name: env.get(name) for name in meant} == meant, env
+    assert (env.get("BACKUP_FILE"), env.get("HOME"), env.get("SERVICE"), env.get("LANG")) == \
+        (str(made), str(tmp), "tgparser", "C.UTF-8"), env
+    # What sh sets for itself aside.
+    others = {name for name in env if not name.startswith(("BACKUP_", "RCLONE_", "AWS_"))}
+    assert others <= {"PATH", "HOME", "LANG", "SERVICE", "PWD", "OLDPWD", "SHLVL", "_"}, others
+
+
 def test_two_bots_on_one_box_keep_their_own_copies():
     """A second bot beside the first, from a checkout of its own deployed
     with SERVICE=<other>, gets a backup timer of its own that fires in the
