@@ -269,6 +269,7 @@ class TelegramSource:
                 me.username or me.id, len(rows), live, len(rows) - live,
                 POLL_INTERVAL, SWEEP_INTERVAL,
             )
+            await self._grown_before()
             # A TaskGroup rather than gather: when one of the three fails the
             # other two are cancelled with it, so the supervisor restarts a
             # clean slate instead of leaving a poll loop running against a dead
@@ -528,6 +529,78 @@ class TelegramSource:
         tg_store.move_source(source["tg_id"], new_id, getattr(entity, "access_hash", None))
         log.info("%s (%s) became a supergroup: read as %s from now on",
                  source["title"], source["tg_id"], new_id)
+
+    async def _grown_before(self) -> None:
+        """Basic groups that became supergroups where _migrated never saw it.
+
+        The reader before it read a group's migration notice as an empty
+        message and moved the cursor past it, so a group that grew up then
+        stayed on the list under its old id, read clean and empty for ever.
+        So each start asks Telegram, in one request for every basic group
+        listed, which of them moved. One whose notice is behind its cursor
+        moves to its supergroup, read from the newest message there: what
+        was said since the migration, months of it perhaps, read as new would
+        be as many stale cards, so the admins are told what was not read. One
+        whose notice is still ahead is left to the read that meets it, which
+        reads all of it. A few requests, none with no basic group listed, and
+        a flood wait leaves it all for the next start: the account's ban risk
+        is not worth hurrying this.
+        """
+        groups = {utils.resolve_id(row["tg_id"])[0]: row for row in tg_store.list_sources()
+                  if utils.resolve_id(row["tg_id"])[1] is types.PeerChat}
+        if not groups:
+            return
+        lines = []
+        try:
+            answer = await self.client(functions.messages.GetChatsRequest(id=list(groups)))
+            for chat in answer.chats:
+                row, to = groups.get(getattr(chat, "id", None)), getattr(chat, "migrated_to", None)
+                if row is None or not isinstance(to, types.InputChannel):
+                    continue
+                notice = await self.client.get_messages(types.InputPeerChat(chat.id), limit=1)
+                if notice and notice[0].id > row["cursor"]:
+                    continue
+                new_id = utils.get_peer_id(types.PeerChannel(to.channel_id))
+                if any(other["tg_id"] == new_id for other in tg_store.list_sources()):
+                    # Read there already: the old row is only dropped.
+                    tg_store.move_source(row["tg_id"], new_id, to.access_hash)
+                    log.info("%s (%s) became %s, which is on the list already",
+                             row["title"], row["tg_id"], new_id)
+                    continue
+                await asyncio.sleep(BACKLOG_PAUSE)
+                newest = await self.client.get_messages(
+                    types.InputPeerChannel(to.channel_id, to.access_hash), limit=1)
+                newest_id = newest[0].id if newest else 0
+                tg_store.move_source(row["tg_id"], new_id, to.access_hash, cursor=newest_id)
+                # Its first message is the migration's own notice.
+                unread = max(newest_id - 1, 0)
+                log.warning("%s (%s) became supergroup %s before it was followed: read from"
+                            " its message %s on, about %d before it not read",
+                            row["title"], row["tg_id"], new_id, newest_id, unread)
+                lines.append(f"«{html.escape(row['title'])}»: теперь <code>{new_id}</code>,"
+                             f" не прочитано сообщений: около {unread}")
+                await asyncio.sleep(BACKLOG_PAUSE)
+        except FloodWaitError as exc:
+            # Not waited out, and not shown as one in /status: it is this
+            # request's, and the reads go on meanwhile.
+            store.bump_platform(NAME, "err:FloodWaitError")
+            log.warning("flood wait %ss asking which basic groups became supergroups:"
+                        " asked again at the next start", exc.seconds)
+        except (UnauthorizedError, AuthKeyError, FrozenMethodInvalidError) as exc:
+            raise _account_down(exc) from exc
+        except RPCError as exc:
+            log.warning("could not ask which basic groups became supergroups (%s): asked again"
+                        " at the next start", type(exc).__name__)
+        if lines:
+            await self._owed.tell(
+                ("⚠️ <b>Группа стала супергруппой незамеченной</b>\n" if len(lines) == 1
+                 else f"⚠️ <b>Группы стали супергруппами незамеченными: {len(lines)}</b>\n")
+                + "\n".join(lines)
+                + "\n\nС перехода оттуда ничего не читалось: прежняя версия бота его не"
+                " замечала. Теперь читается под новым id с последнего сообщения, а"
+                " написанное там до него не прочитано, чтобы не прислать старое как новое."
+                " Загляни туда, если там могли быть заказы."
+            )
 
     async def _tell(self) -> None:
         """One alert for the chats that crossed CHAT_ALERT_AFTER since the

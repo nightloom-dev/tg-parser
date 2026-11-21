@@ -154,6 +154,20 @@ not on the list. The old history ends in a migration notice that names the
 supergroup, hash and all, so the row moves there and is read from the
 supergroup's first message.
 
+The reader before that read the notice as an empty message and moved the
+cursor past it, so a group that grew up then is never met that way: it stayed
+on the list under its old id, read clean and empty for ever. So every start
+asks Telegram, in one request for all the basic groups listed (none listed,
+no request), which of them became supergroups. One whose notice is behind its
+cursor moves to its supergroup read from the newest message there, not the
+first: what was said since the migration, months of it perhaps, read as new
+would be as many stale cards. The admins are told which moved and about how
+many messages went unread, kept until one gets it. One whose notice is still
+ahead is left to the read that meets it. A request or two more per group
+that moves, a second apart; a flood wait or an error leaves it all for the
+next start rather than hurrying an account that a burst of requests can get
+banned.
+
 ## Why Telegram sources store an access_hash
 
 Telegram addresses a channel by `(id, access_hash)`, and Telethon can only turn

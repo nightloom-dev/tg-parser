@@ -169,15 +169,16 @@ def mark_alerted(tg_ids: list[int]) -> None:
     db.commit()
 
 
-def move_source(old_id: int, new_id: int, access_hash: int | None) -> None:
+def move_source(old_id: int, new_id: int, access_hash: int | None, cursor: int = 0) -> None:
     """A basic group that became a supergroup goes on under the supergroup's
-    id, read from its start: its message ids begin again at one. When the
-    supergroup was on the list already, the old row is only dropped."""
+    id, read from its start — its message ids begin again at one — or from
+    `cursor`. When the supergroup was on the list already, the old row is
+    only dropped."""
     db = store.conn()
     db.execute(
-        "UPDATE OR IGNORE sources SET tg_id=?, access_hash=?, cursor=0, fails=0,"
+        "UPDATE OR IGNORE sources SET tg_id=?, access_hash=?, cursor=?, fails=0,"
         " error=NULL, failing_since=NULL, alerted=0 WHERE tg_id=?",
-        (new_id, access_hash, old_id),
+        (new_id, access_hash, cursor, old_id),
     )
     db.execute("DELETE FROM sources WHERE tg_id=?", (old_id,))
     db.commit()

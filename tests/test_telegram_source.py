@@ -851,3 +851,140 @@ def test_a_group_that_became_a_supergroup_is_followed_to_its_new_id():
     finally:
         tg_store.remove_source(old)
         tg_store.remove_source(new)
+
+
+def test_a_group_that_became_a_supergroup_before_the_upgrade_is_moved_at_the_start():
+    """The migration is followed when a read meets the old group's last word,
+    the notice. The code before it read the notice as an empty message and
+    moved the cursor past it, so a group that grew into a supergroup before
+    the upgrade stayed on the list under its old id, read clean and empty for
+    ever (I2-006). The reader asks Telegram at its start, one request for all
+    the basic groups listed: one whose notice is behind its cursor moves to
+    the supergroup there, read from its newest message — months of it read
+    as new would be months of stale cards — and the admins are told what was
+    not read. One whose notice is still ahead is left to the read that meets
+    it, and a flood wait leaves them all for the next start."""
+    from telethon.errors import FloodWaitError
+    from telethon.tl import functions
+    from telethon.tl import types as tl
+
+    passed, ahead, plain = -4339003401, -4339003402, -4339003403
+    channel, new = 4339003500, -1004339003500
+    tg_store.add_source(passed, "Выросла давно", None, "live")
+    tg_store.set_cursor(passed, 12)
+    tg_store.add_source(ahead, "Выросла только что", None, "poll")
+    tg_store.set_cursor(ahead, 10)
+    tg_store.add_source(plain, "Обычная группа", None, "poll")
+    tg_store.set_cursor(plain, 5)
+    everything = tg_store.list_sources
+    notice = {-passed: 12, -ahead: 12}
+    moved_to = {-passed: tl.InputChannel(channel, 7171), -ahead: tl.InputChannel(channel + 1, 7272)}
+
+    class Client:
+        asked: list = []
+        flood = False
+
+        def __init__(self):
+            self.connected = False
+
+        async def connect(self):
+            self.connected = True
+
+        def is_connected(self):
+            return self.connected
+
+        async def get_me(self):
+            return types.SimpleNamespace(username="reader", id=1)
+
+        async def run_until_disconnected(self):
+            while self.connected:
+                await asyncio.sleep(0)
+
+        async def disconnect(self):
+            self.connected = False
+
+        async def __call__(self, request):
+            assert isinstance(request, functions.messages.GetChatsRequest), request
+            Client.asked.append(sorted(request.id))
+            if Client.flood:
+                raise FloodWaitError(request=None, capture=3600)
+            return types.SimpleNamespace(chats=[
+                types.SimpleNamespace(id=chat_id, migrated_to=moved_to.get(chat_id))
+                for chat_id in request.id])
+
+        async def get_messages(self, peer, limit):
+            if isinstance(peer, tl.InputPeerChannel):
+                assert peer.access_hash == 7171, "the supergroup is read with its own hash"
+                return [types.SimpleNamespace(id=341)]
+            return [types.SimpleNamespace(
+                id=notice[peer.chat_id],
+                action=tl.MessageActionChatMigrateTo(channel_id=moved_to[peer.chat_id].channel_id))]
+
+        def iter_messages(self, peer, min_id, reverse, limit):
+            async def gen():
+                return
+                yield
+            return gen()
+
+    alerts: list[str] = []
+
+    async def alert(text):
+        alerts.append(text)
+        return True
+
+    got: list = []
+
+    async def sink(post):
+        got.append(post)
+        return True
+
+    def started(flood: bool) -> None:
+        Client.flood, Client.asked = flood, []
+        source = reader.TelegramSource()
+        client = source._client = Client()
+
+        async def go():
+            task = asyncio.create_task(source.run(sink))
+            for _ in range(2000):
+                if task.done() or (client.connected and Client.asked
+                                   and (flood or alerts)):
+                    break
+                await asyncio.sleep(0)
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+        with patched(reader, "asyncio", _NoWaiting()):
+            asyncio.run(go())
+
+    ours = (passed, ahead, plain, new)
+    saved = dict(registry.health)
+    try:
+        with patched(tg_store, "list_sources",
+                     lambda: [s for s in everything() if s["tg_id"] in ours]), \
+                patched(notify, "alert", alert):
+            started(flood=True)
+            assert Client.asked == [sorted([-passed, -ahead, -plain])], Client.asked
+            assert passed in _rows(passed), "a flood wait leaves it for the next start"
+
+            started(flood=False)
+            assert Client.asked == [sorted([-passed, -ahead, -plain])], "one request for all"
+            rows = _rows(*ours)
+            assert passed not in rows and new in rows, "moved to the supergroup"
+            assert rows[new]["cursor"] == 341 and rows[new]["access_hash"] == 7171
+            assert rows[new]["mode"] == "live" and rows[new]["title"] == "Выросла давно"
+            assert rows[ahead]["cursor"] == 10, "the read that meets its notice moves it"
+            assert rows[plain]["cursor"] == 5
+            assert got == [], "nothing of the supergroup's past is read as new"
+            assert len(alerts) == 1 and "Выросла давно" in alerts[0] and str(new) in alerts[0]
+            assert "340" in alerts[0], f"what was not read: {alerts[0]}"
+            assert "—" not in alerts[0]
+
+            started(flood=False)
+            assert Client.asked == [sorted([-ahead, -plain])], "and asked no more about it"
+            assert len(alerts) == 1
+    finally:
+        registry.health.clear()
+        registry.health.update(saved)
+        for tg_id in ours:
+            tg_store.remove_source(tg_id)
