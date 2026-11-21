@@ -158,8 +158,8 @@ def stage_2_outcome(payload: dict | None) -> tuple[str, str | None]:
     if payload is None:
         return "not_order", None
     # Any reason, not only one of llm.REJECT_REASONS: llm.parse names one it
-    # does not know by the model's word for it, and an order is only an answer
-    # that gives none.
+    # does not know llm.UNKNOWN_REASON, and an order is only an answer that
+    # gives none.
     reason = payload.get("reject")
     if reason:
         return "rejected", str(reason)

@@ -28,6 +28,7 @@ from tests.helpers import (
     post,
     provider,
 )
+from tests.test_llm_chain import CHAIN, FREE, chain_of
 
 # The two shapes that used to slip through: an ad with no code in it at all, and
 # a roundup where one entry happens to name a dev-adjacent role.
@@ -161,7 +162,7 @@ def test_a_reason_outweighs_is_order_false():
         assert parsed(is_order=False, reject=None, section="vacancy") is None, \
             "a section is no reason: a job seeker's CV is about a job too"
         assert pipeline.stage_2_outcome(parsed(is_order=False, reject="Spam")) == \
-            ("rejected", "spam"), "a reason it does not know is a reason, by its own name"
+            ("rejected", "unknown"), "a reason it does not know is a reason all the same"
         assert parsed(is_order=False, reject=None, evidence="process automation") is None, \
             "a quote is no reason: a question names the technology it asks about too"
     finally:
@@ -202,12 +203,11 @@ def test_a_reason_spelled_another_way_is_never_an_order():
                     ["self_promo", "ad"], [None, "", "self_promo"]):
         assert outcome(reject=spelled) == ("rejected", "self_promo"), spelled
     assert outcome(reject="Not-Dev") == ("rejected", "not_niche"), "an old name, spelled anyhow"
-    assert outcome(reject="spam") == ("rejected", "spam"), "a reason it does not know, by its name"
-    assert outcome(reject="self_promo (portfolio post)") == \
-        ("rejected", "self_promo_portfolio_post")
+    assert outcome(reject="spam") == ("rejected", "unknown"), "a reason it does not know"
+    assert outcome(reject="self_promo (portfolio post)") == ("rejected", "self_promo")
     for odd in (True, 1, {"reason": "self_promo"}, [{"reason": "ad"}], "!!!"):
         assert outcome(reject=odd) == ("rejected", "unknown"), odd
-    assert outcome(reject="spam", is_order=False) == ("rejected", "spam"), \
+    assert outcome(reject="spam", is_order=False) == ("rejected", "unknown"), \
         "a reason it does not know outweighs is_order false as a known one does"
     for nothing in ("", "null", "None", [], False):
         assert outcome(reject=nothing) == ("order", None), f"{nothing!r} is no reason"
@@ -251,9 +251,122 @@ def test_a_reason_spelled_another_way_is_never_an_order():
     assert (row["outcome"], row["reason"]) == ("rejected", "self_promo"), row
     assert row["stage2"]["answer"]["reject"] == "self_promo"
     assert row["stage2"]["raw"]["reject"] == "Self-Promo", row["stage2"]
-    assert journalled(chat, "r001-spam")["reason"] == "spam"
+    row = journalled(chat, "r001-spam")
+    assert row["reason"] == "unknown" and row["stage2"]["raw"]["reject"] == "spam", row
     today = store.day()
-    assert store.stats_between(today, today)[chat].get("rej:spam") == 1
+    assert store.stats_between(today, today)[chat].get("rej:unknown") == 1
+
+
+def test_stage_2_reads_a_verdict_in_the_shapes_it_always_took():
+    """Reading a reason in any spelling must not turn away what a model means
+    as no reason, nor take the verdict from an answer the code used to read:
+    is_order written 1 or "yes" is true, and a reason written "n/a", "-" or 0
+    is none. Read as no verdict, every post such a model answered was set
+    aside, cost a paid call, and three of them set the model aside as down;
+    read as a reason, a clean order was turned away."""
+    text = "Нужен лендинг на Tilda для кофейни, бюджет 300$"
+    base = {"is_order": True, "section": "order", "reject": None,
+            "evidence": "лендинг на Tilda", "niches": {"dev": ["cms"]},
+            "title": "Лендинг на Tilda", "description": "Лендинг для кофейни."}
+    calls = []
+
+    def outcome(**over) -> tuple[str, str | None] | str:
+        answer = dict(base, **over)
+        calls.clear()
+
+        async def create(**kw):
+            calls.append(1)
+            return answered(json.dumps(answer, ensure_ascii=False))
+
+        with provider(create):
+            try:
+                payload = asyncio.run(llm.parse((), text))
+            except Exception as exc:
+                return f"no verdict: {type(exc).__name__}"
+        return pipeline.stage_2_outcome(payload)
+
+    for yes in (1, 1.0, "1", "True", "yes", "Yes", "да"):
+        assert outcome(is_order=yes) == ("order", None), yes
+        assert calls == [1], (yes, "one call, as for true")
+    for no in (0, 0.0, "0", "False", "no", "нет"):
+        assert outcome(is_order=no) == ("not_order", None), no
+    for neither in (2, -1, "maybe", None, [True]):
+        assert outcome(is_order=neither).startswith("no verdict"), neither
+
+    for nothing in ("n/a", "N/A", "na", "-", "—", "no", "No", "нет", "none", "None",
+                    "null", "none of the above", "", " ", 0, False, None, [], ["n/a"]):
+        assert outcome(reject=nothing) == ("order", None), f"{nothing!r} is no reason"
+    for odd in (True, 1, {"reason": "ad"}):
+        assert outcome(reject=odd) == ("rejected", "unknown"), odd
+    assert outcome(reject="spam")[0] == "rejected", "a word it does not know still turns it away"
+    assert outcome(reject="no_pay") == ("rejected", "no_pay"), "no_pay is no 'no'"
+
+    # A free model that writes 1 for true, in front of a paid one: it answers
+    # every post itself, and nobody is set aside.
+    links = []
+
+    async def create(link, **kw):
+        links.append(link)
+        return answered(json.dumps(dict(base, is_order=1 if link == FREE else True)))
+
+    saved = cfg.model_smart
+    cfg.model_smart = CHAIN
+    try:
+        with chain_of(create) as alerts:
+            async def go():
+                return [await llm.parse((), f"{text} #{i}") for i in range(4)]
+
+            verdicts = asyncio.run(go())
+            assert [pipeline.stage_2_outcome(v) for v in verdicts] == [("order", None)] * 4
+            assert links == [FREE] * 4, links
+            assert paused() == [] and not alerts, (paused(), alerts)
+    finally:
+        cfg.model_smart = saved
+
+
+def test_a_reason_written_as_a_sentence_is_no_counter_of_its_own():
+    """A reason a model explains is counted under the reason it starts with,
+    and any other word under the one name for a reason the code does not
+    know: a counter per wording would fill /stats with sentences and hide
+    which reason it was. The words stay in the journal, as written."""
+    text = "Делаю сайты на Tilda под ключ, пишите в лс!"
+    base = {"is_order": True, "section": "order", "evidence": "сайты на Tilda",
+            "niches": {"dev": ["cms"]}, "title": "Сайт на Tilda", "description": "Сайты."}
+    chat = reader.source_key(-1006)
+    said = {
+        "self_promo because the author advertises a portfolio": "self_promo",
+        "Self-Promo: a designer's portfolio": "self_promo",
+        "ad for a course": "ad",
+        "no_pay - a free test task": "no_pay",
+        "Not-Dev, it is a marketing job": "not_niche",
+        "this is an advertisement of a design course": "unknown",
+        "advertisement": "unknown",
+        "spam": "unknown",
+        "adult content": "unknown",
+    }
+
+    async def create(**kw):
+        user = kw["messages"][1]["content"]
+        reject = next(words for i, words in enumerate(said) if f"#{i}." in user)
+        return answered(json.dumps(dict(base, reject=reject), ensure_ascii=False))
+
+    saved = pipeline._publish
+    pipeline._publish = lambda *a: (_ for _ in ()).throw(AssertionError("sent"))
+    try:
+        with provider(create):
+            for i in range(len(said)):
+                asyncio.run(pipeline._handle(post(chat, f"i1005-{i}", f"#{i}. {text}", "l")))
+    finally:
+        pipeline._publish = saved
+    for i, (words, reason) in enumerate(said.items()):
+        row = journalled(chat, f"i1005-{i}")
+        assert (row["outcome"], row["reason"]) == ("rejected", reason), (words, row["reason"])
+        assert row["stage2"]["raw"]["reject"] == words, "the model's words, in the journal"
+    today = store.day()
+    counted = {k: n for k, n in store.stats_between(today, today)[chat].items()
+               if k.startswith("rej:")}
+    assert counted == {"rej:self_promo": 2, "rej:ad": 1, "rej:no_pay": 1, "rej:not_niche": 1,
+                       "rej:unknown": 4}, counted
 
 
 def test_junk_is_never_delivered():

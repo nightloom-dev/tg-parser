@@ -44,13 +44,18 @@ shows, it returns:
 
   A reason is read whatever its spelling: case, spaces, hyphens and
   punctuation, and the first of a list ("Self-Promo", `["self_promo"]` are
-  `self_promo`). A reason that is none of these is still a reason, never an
-  order: a model that writes "spam" or a reason with a sentence after it has
-  turned the post away, and it is counted under its own word (`rej:spam`, cut
-  to 40 characters) or as `rej:unknown` when the value is no word at all — a
-  number, `true`, an object. Only null, false, an empty string or list, or
-  "null"/"none" written out are no reason. It used to be read as no reason,
-  and a self-promotion that quoted its own work went out as a clean order.
+  `self_promo`), and a reason with a sentence after it is the reason it
+  starts with ("self_promo because the author…" is `self_promo`). A reason
+  that is none of these is still a reason, never an order: a model that
+  writes "spam", "advertisement", a number, `true` or an object has turned
+  the post away, and it is counted as `rej:unknown`. Not under the model's
+  own words: a counter per wording would fill `/stats` with sentences, and
+  the words are in the journal's `raw`. What a model writes for "nothing" is
+  no reason: null, false, 0, an empty string or list, a dash, and the words
+  "null", "none", "N/A", "no", «нет», "none of the above" and the like
+  (`llm._NOTHING`); read as a reason, they turned clean orders away. An
+  unknown reason used to be read as no reason, and a self-promotion that
+  quoted its own work went out as a clean order.
   The journal keeps stage 2's answer twice: as read (`answer`) and as the
   model wrote it (`raw`).
 
@@ -71,6 +76,12 @@ of work as much as an order: written beside `"section": "order" | "vacancy"`,
 `is_order` read to nemotron-3.5-super as "an order, not a vacancy", and it
 answered `false` for a third of the vacancies in `evals/hard_cases.jsonl`,
 which dropped them, though the paragraph after the keys said otherwise.
+`is_order` is read as a model writes it: true and false, 1 and 0, and
+"true", "yes", «да», "false", "no", «нет» in any case. Anything else is no
+verdict, and the next model is asked (see
+[llm.md](llm.md#models-and-providers)); a model that wrote 1 for true and
+was not read had every post it answered cost a paid call, and was set aside
+as down after three.
 
 Chatter, news, a question or a CV is nobody offering work. A business owner
 asking whom to hire, or which agency or freelancer to pick, to build or fix
