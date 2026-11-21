@@ -546,36 +546,60 @@ def test_a_backup_made_as_root_is_the_deploying_user_s():
     fetch or put back a copy without sudo (I2-004). Made as root, the folders
     it makes and each copy are the checkout's owner's, the deploying user's;
     a folder that was there already keeps its owner. Run as anyone else,
-    they are that user's, as they always were."""
+    they are that user's, as they always were.
+
+    The check plays root, with a checkout of somebody else's, whoever runs
+    it: neither CI nor the deploy runs the gate as root, and a check that
+    bit only as root guarded nothing (R15-005)."""
+    deployer = (4_100_001, 4_100_002)
+
+    class Theirs(type(pathlib.Path())):
+        """The checkout, as the deploying user's."""
+
+        def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+            real = super().stat(follow_symlinks=follow_symlinks)
+            return os.stat_result((*real[:4], *deployer, *real[6:10]))
+
+    given: dict[pathlib.Path, tuple[int, int]] = {}
+
+    def chown(path, uid: int, gid: int, *, dir_fd=None, follow_symlinks: bool = True) -> None:
+        # Under the name the copy has until it checks out.
+        path = pathlib.Path(path)
+        given[path.with_name(path.name.removesuffix(".partial"))] = (uid, gid)
+
     with tempfile.TemporaryDirectory() as tmp:
-        checkout, home = pathlib.Path(tmp, "checkout"), pathlib.Path(tmp, "home")
+        tmp = pathlib.Path(tmp).resolve()
+        checkout, home = Theirs(tmp, "checkout"), tmp / "home"
         checkout.mkdir()
         home.mkdir()
-        db = os.path.join(tmp, "tgparser.db")
+        db = str(tmp / "tgparser.db")
         _database(db)
-        if os.geteuid() == 0:
-            # A deploying user who is not root: the checkout and the home
-            # are theirs.
-            for path in (checkout, home):
-                os.chown(path, 4_100_001, 4_100_001)
-        deployer = checkout.stat().st_uid
 
-        code, said = _backup(checkout=checkout, DB_PATH=db, HOME=str(home))
+        with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+            code, said = _backup(checkout=checkout, DB_PATH=db, HOME=str(home))
         assert code == 0, said
         folder = home / "tgparser-backups"
         [made] = folder.iterdir()
+        assert given == dict.fromkeys((folder, made), deployer), given
         for path, mode in ((folder, 0o700), (made, 0o600)):
-            assert (path.stat().st_uid, path.stat().st_mode & 0o777) == (deployer, mode), path
+            assert path.stat().st_mode & 0o777 == mode, path
 
         # Every folder it makes on the way, and none it did not make.
-        there = pathlib.Path(tmp, "there")
+        given.clear()
+        there = tmp / "there"
         there.mkdir()
-        before = there.stat().st_uid
-        code, said = _backup(checkout=checkout, DB_PATH=db, BACKUP_DIR=str(there / "a" / "b"))
+        with patched(os, "geteuid", lambda: 0), patched(os, "chown", chown):
+            code, said = _backup(checkout=checkout, DB_PATH=db,
+                                 BACKUP_DIR=str(there / "a" / "b"))
         assert code == 0, said
-        assert there.stat().st_uid == before
-        for path in (there / "a", there / "a" / "b", *(there / "a" / "b").iterdir()):
-            assert path.stat().st_uid == deployer, path
+        [made] = (there / "a" / "b").iterdir()
+        assert given == dict.fromkeys((there / "a", there / "a" / "b", made), deployer), given
+
+        # Run as anyone else, nothing is handed over.
+        given.clear()
+        with patched(os, "geteuid", lambda: 4_100_003), patched(os, "chown", chown):
+            code, said = _backup(checkout=checkout, DB_PATH=db, BACKUP_DIR=str(tmp / "mine"))
+        assert code == 0 and not given, (said, given)
 
 
 def test_the_deploy_renders_every_unit_it_installs():
