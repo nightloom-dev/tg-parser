@@ -302,7 +302,7 @@ def test_a_loss_told_to_nobody_is_told_once_an_admin_can_be_told():
         assert len(tried) == 4, f"and once each, once they got there: {tried}"
 
     with card_readers(reader), patched(bot, "alert", alert), \
-            patched(bot, "ALERT_AGAIN", 0.01):
+            patched(bot, "ALERT_AGAIN", (0.01,)):
         try:
             store.outbox_add([reader], batch=f"order:{lost}", order_id=lost)
             flush(telegram, lost=bot._lost)
@@ -345,7 +345,7 @@ def test_cards_with_nowhere_to_go_are_told_until_an_admin_got_it():
 
     with patched(bot, "alert", alert), patched(bot, "_unsent_told", None), \
             patched(bot, "_owed", []), patched(bot, "_owed_retry", None), \
-            patched(bot, "ALERT_AGAIN", 0.01), \
+            patched(bot, "ALERT_AGAIN", (0.01,)), \
             patched(cfg, "dry_run", False), patched(store, "active_users", list), \
             patched(store, "active_groups", list):
         asyncio.run(go())

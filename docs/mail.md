@@ -59,8 +59,9 @@ the admins the tally since the last such alert: how many, signed by what or
 not at all, the section of the last one, and the `MAIL_FORUM_DKIM` entry to add.
 Once a day per forum, never per letter. The day is marked before the alert
 goes, so a letter read again does not send it twice; an alert that reaches no
-admin (Telegram down) is kept and sent again with every cycle until one gets
-it (`notify.Owed`). Kept in memory, as the other sources keep theirs: a
+admin (Telegram down) is kept and sent again with a later cycle until one
+gets it, less often the longer none can be reached (`notify.Owed`,
+[bot.md](bot.md)). Kept in memory, as the other sources keep theirs: a
 restart forgets it, and the bot has logged it whole. The alert names domains but never
 offers one as the fix: a forger signs with a domain of their own just as
 well, so a domain is added only after it is checked against a letter that is

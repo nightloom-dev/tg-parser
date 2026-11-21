@@ -605,7 +605,8 @@ def test_hn_keeps_an_alert_until_it_arrives():
         asyncio.run(source._poll(api, pipeline.sink))
         source._asked[sid] -= hn.MAX_AGE
         before = store.platform_stats(today, today).get(hn.NAME, {})
-        with patched(notify, "alert", down):
+        # No wait before the next try: notify.AGAIN's pace is test_bot's to check.
+        with patched(notify, "alert", down), patched(notify, "AGAIN", (0,)):
             asyncio.run(source._poll(api, pipeline.sink))
             found, source._stories = source._stories, {"freelancer": []}
             asyncio.run(source._check_missing(hn_at(2031, 10, 6)))

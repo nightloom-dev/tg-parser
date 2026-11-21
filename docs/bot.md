@@ -360,8 +360,8 @@ transaction, and `delivery/outbox.py` sends them:
   order is what says so (`store.outbox_lost`), so a restart does not tell it
   twice. This alert and «База не принимает запись» are each told once and
   never again, so one that reached no admin would be the loss told to
-  nobody: it is kept, oldest first, and tried again every minute
-  (`telegram.ALERT_AGAIN`) until an admin got it — in memory, as the
+  nobody: it is kept, oldest first, and tried again until an admin got
+  it, at the sources' pace (`notify.AGAIN`, below) — in memory, as the
   sources keep theirs, so a restart forgets it and the log has it whole.
   `/last` shows it on the order. A broadcast's losses are in its
   report, not alerted. A group's chat answers for itself
@@ -380,17 +380,23 @@ says whether at least one admin got it (`alert`, the core's `notify.alert`)
 and never raises; one that reached nobody — Telegram down, every admin's chat
 refusing it — is logged whole, and a source that owes the admins a loss keeps
 it until one did: Reddit's `reddit_lost` rows, the boards', HN's and the
-mailbox's `notify.Owed`, sent again with the next read; the mailbox's own
+mailbox's `notify.Owed`, sent again with a later read; the mailbox's own
 health alerts are tried again with every cycle ([mail.md](mail.md)); and the
-outbox's, a card given up on or the database refusing writes, every minute
-(above). Only what an admin may yet get is kept: a text Telegram refuses as
-written — over 4096 characters, as the mailbox's list of DKIM signers of a
-busy day, or HTML it cannot parse — would be refused on every try and hold
-every alert kept behind it, so it goes at once as escaped plain text, in as
-many messages as it takes, with its links written out; one Telegram takes in
-no form is logged whole and dropped. A chat Telegram refuses or knows
-nothing of («chat not found») is an admin out of reach, not a text refused:
-what reached nobody that way is kept.
+outbox's, a card given up on or the database refusing writes, on their own
+(above). What `notify.Owed` and the outbox keep is tried again less often
+the longer no admin can be reached — an admin who never opened the bot, or
+blocked it, can be out of reach for days: after 1, 2, 5, 10 and 30 minutes,
+then every hour (`notify.AGAIN`), from the start again once one got through;
+a new alert is tried at once all the same. Each try that reaches nobody is
+one line in the log, with why for each admin and no traceback, and the alert
+whole only the first time. Only what an admin may yet get is kept: a text
+Telegram refuses as written — over 4096 characters, as the mailbox's list of
+DKIM signers of a busy day, or HTML it cannot parse — would be refused on
+every try and hold every alert kept behind it, so it goes at once as escaped
+plain text, in as many messages as it takes, with its links written out; one
+Telegram takes in no form is logged whole and dropped. A chat Telegram
+refuses or knows nothing of («chat not found») is an admin out of reach, not
+a text refused: what reached nobody that way is kept.
 
 `/last` marks, under each card's tags, where it went: «📤 получили N · в
 очереди M · ⚠️ не доставлено K» — a Team group counted as one reader — or

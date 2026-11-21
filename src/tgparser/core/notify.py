@@ -11,6 +11,7 @@ implementation is not worth a protocol.
 """
 
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import NoReturn
 
@@ -54,25 +55,40 @@ async def _no_more(order_id: int, source: str) -> None:
 reposted: Callable[[int, str], Awaitable[None]] = _no_more
 
 
+# Seconds an alert that reached no admin waits before it is tried again: each
+# try in a row that reaches nobody waits the next of these, the last for as
+# long as it lasts. An admin who never opened the bot, or blocked it, can be
+# out of reach for days, and a try at every poll is a log line at every poll
+# with nobody to read it. The bot keeps the alerts it owes at the same pace.
+AGAIN = (60, 120, 300, 600, 1800, 3600)
+
+
 class Owed:
     """The alerts a source has yet to get through to the admins, oldest first.
 
     `tell(text)` sends a new one after whatever is still owed, `tell()` only
     what is owed. One that reaches no admin — Telegram down, every admin's
-    chat refusing it — stays owed for the next call, before anything newer:
-    a loss told to nobody is a loss nobody hears of. Kept in memory, on the
-    source object `registry.supervise` keeps across restarts of the source;
-    a restart of the process forgets them, and the bot has logged each one
-    whole that reached nobody.
+    chat refusing it — stays owed, before anything newer: a loss told to
+    nobody is a loss nobody hears of. `tell()` tries it again once the wait
+    after the last try that reached nobody has passed (AGAIN), and only says
+    it is owed until then; a new one is tried at once all the same, behind
+    it. Kept in memory, on the source object `registry.supervise` keeps
+    across restarts of the source; a restart of the process forgets them,
+    and the bot has logged each one whole that reached nobody.
     """
 
     def __init__(self) -> None:
         self._texts: list[str] = []
+        # Tries in a row that reached nobody, and when the next may be made.
+        self._missed = 0
+        self._next = 0.0
 
     async def tell(self, text: str | None = None) -> bool:
         """Whether nothing is owed any more."""
         if text is not None:
             self._texts.append(text)
+        elif self._texts and time.monotonic() < self._next:
+            return False
         while self._texts:
             # Taken off before the send and put back if it fails: two readers
             # of one source telling at once must not both send the same one.
@@ -84,5 +100,8 @@ class Owed:
                 told = False
             if not told:
                 self._texts.insert(0, first)
+                self._next = time.monotonic() + AGAIN[min(self._missed, len(AGAIN) - 1)]
+                self._missed += 1
                 return False
+        self._missed = 0
         return True

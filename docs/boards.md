@@ -76,7 +76,8 @@ it is dated before a clean read that did not show it: the board listed it late
 under the date it went up elsewhere. Otherwise it is `too_old`: it went up
 while the board could not be read and was too old once it could, a loss,
 counted (`lost`) and alerted with its link. An alert that reaches no admin —
-Telegram down — is kept and sent with the next read of any board, in memory:
+Telegram down — is kept and sent with a later read of any board, less often
+the longer no admin can be reached ([bot.md](bot.md)), in memory:
 a restart forgets it, and the log has it whole. Remotive shows a listing a day
 after it went up, dated then (`Board.lag`), so `BOARDS_MAX_AGE` has to cover a
 day and six hours, which the bot checks at start.

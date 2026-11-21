@@ -74,7 +74,7 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, facts, llm, logs, match, niches, registry, store, users
+from ..core import config, facts, llm, logs, match, niches, notify, registry, store, users
 from ..core.config import cfg
 from . import account, billing, groups, outbox, texts
 
@@ -1723,25 +1723,56 @@ async def alert(text: str) -> bool:
     kept, would hold every alert owed behind it for good. It goes at once as
     escaped plain text instead (_alert_to); one Telegram takes in no form is
     logged whole and dropped, as got.
+
+    A try that reached nobody is one line in the log, with why for each
+    admin, and the alert whole only the first time: a caller that keeps it
+    tries again, and an admin who never opened the bot can be out of reach
+    for days.
     """
     if cfg.dry_run:
         log.info("[dry-run] alert: %s", text)
         return True
     told = refused = False
+    missed: list[str] = []
     for user_id in ADMINS:
         try:
             got = await _alert_to(user_id, text)
+        except TelegramAPIError as exc:
+            # Out of reach for now — Telegram down, a chat it knows nothing
+            # of — and said with the rest, below, without a traceback.
+            missed.append(f"{user_id}: {type(exc).__name__}: {exc}")
+            continue
         except Exception:
             log.exception("alert to %s failed", user_id)
+            missed.append(f"{user_id}: failed")
             continue
+        if got is False:
+            missed.append(f"{user_id}: blocked the bot")
         told, refused = told or got is True, refused or got is None
-    if told:
+    if told or refused:
+        _unheard.pop(text, None)
+        if not told:
+            log.error("Telegram takes this alert in no form, dropped: %s", text)
         return True
-    if refused:
-        log.error("Telegram takes this alert in no form, dropped: %s", text)
-        return True
-    log.error("an alert reached no admin: %s", text)
+    why = "; ".join(missed) or "ADMIN_IDS is empty"
+    if text in _unheard:
+        _unheard[text] += 1
+        log.warning("an alert still reached no admin, try %d (whole in the log at the"
+                    " first): %s | %s", _unheard[text], text.split("\n", 1)[0][:200], why)
+        return False
+    log.error("an alert reached no admin (%s): %s", why, text)
+    _unheard[text] = 1
+    if len(_unheard) > UNHEARD:
+        del _unheard[next(iter(_unheard))]
     return False
+
+
+# The alerts that reached no admin and are logged whole already, with the
+# tries each took: kept by a caller, an alert is tried again, and its text
+# once in the log is enough. The oldest are forgotten past UNHEARD, which
+# only logs one of them whole once more.
+UNHEARD = 100
+_unheard: dict[str, int] = {}
 
 
 # A link in an alert, kept as its words and its address in the plain text an
@@ -1753,14 +1784,14 @@ async def _alert_to(user_id: int, text: str) -> bool | None:
     """`text` to one admin: whether they got it, or None when Telegram takes
     it in no form. Refused as written, it goes again as escaped plain text,
     in as many messages as it takes. An admin Telegram knows no chat of —
-    one who never opened the bot — is only out of reach for now."""
+    one who never opened the bot — is only out of reach for now: raised,
+    as Telegram or the network failing are."""
     try:
         # None: the admin blocked the bot (_send_strict says so).
         return await _send_strict(user_id, 0, text) is not None
     except TelegramBadRequest as exc:
         if "chat not found" in str(exc).lower():
-            log.warning("alert to %s: %s", user_id, exc)
-            return False
+            raise  # out of reach, which alert says
         log.warning("alert to %s refused as written, sent as plain text: %s", user_id, exc)
     plain = html.escape(_flat(_LINK.sub(r"\2 (\1)", text)))
     try:
@@ -2000,12 +2031,13 @@ def _lag(row: sqlite3.Row, payload: dict) -> list[str]:
 
 # The outbox's alerts that reached no admin, oldest first. Each is told once
 # and never again — a card given up on, the database refusing writes — so one
-# that reached nobody is the loss told to nobody: kept and tried again every
-# ALERT_AGAIN seconds until an admin got it. So is the day's «Карточкам
-# некуда идти», which the next card would otherwise have to say again. In
-# memory, as the sources keep theirs (notify.Owed): a restart forgets them,
-# and alert() logged each whole.
-ALERT_AGAIN = 60.0
+# that reached nobody is the loss told to nobody: kept and tried again until
+# an admin got it, after a minute and then less and less often, an hour
+# apart at the last (ALERT_AGAIN, the sources' pace). So is the day's
+# «Карточкам некуда идти», which the next card would otherwise have to say
+# again. In memory, as the sources keep theirs (notify.Owed): a restart
+# forgets them, and alert() logged each whole.
+ALERT_AGAIN = notify.AGAIN
 _owed: list[str] = []
 _owed_retry: asyncio.Task | None = None
 
@@ -2028,9 +2060,13 @@ async def _tell(text: str | None = None) -> None:
 
 
 async def _tell_later() -> None:
-    # Not left to the next loss to bring along: there may never be one.
+    # Not left to the next loss to bring along: there may never be one. A
+    # new one told meanwhile is tried at once (_tell), and leaves this pace
+    # as it is.
+    missed = 0
     while _owed:
-        await asyncio.sleep(ALERT_AGAIN)
+        await asyncio.sleep(ALERT_AGAIN[min(missed, len(ALERT_AGAIN) - 1)])
+        missed += 1
         await _tell()
 
 
