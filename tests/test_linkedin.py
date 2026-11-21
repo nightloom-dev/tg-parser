@@ -370,6 +370,9 @@ def test_linkedin_unsigned_letter_is_not_an_order():
         # Gmail's own verdict is the top one; a pass further down came with the letter.
         li_letter(authentication_results="mx.google.com; dkim=fail header.i=@linkedin.com"),
         li_letter(authentication_results="mx.google.com; dkim=pass header.d=linkedin.com.evil.example"),
+        # A domain under linkedin.com is LinkedIn's; one that only ends in its
+        # letters is anybody's to register and sign with (R15-002).
+        li_letter(authentication_results="mx.google.com; dkim=pass header.i=@evillinkedin.com"),
         li_letter(authentication_results="evil.example; dkim=pass header.i=@linkedin.com"),
         li_letter(authentication_results=None),
     )
@@ -436,6 +439,13 @@ def test_linkedin_signature_is_gmails_verdict_not_the_senders_words():
                    '"x; dkim=pass header.d=linkedin.com y"@evil.example',
                    '"a); dkim=pass header.i=@linkedin.com; x=(b"@evil.example'):
         assert not signed(gmail(theirs, sender)), sender
+    # A header that cannot be read whole is not read in part: a quote that
+    # does not close, a ")" outside any comment, a signer that is not a plain
+    # host name (R15-002).
+    for broken in ('dkim=pass header.i=@linkedin.com header.s="s1',
+                   "dkim=pass header.i=@linkedin.com header.s=s1)",
+                   'dkim=pass header.d="evil.example".linkedin.com'):
+        assert not signed(gmail(broken, "s-1@bounce.linkedin.com")), broken
     assert signed(gmail("dkim=pass header.i=@linkedin.com header.s=d2048-201806 header.b=AbC",
                         "s-1@bounce.linkedin.com")), \
         "Gmail's own header, folded as it arrives, still reads as signed"

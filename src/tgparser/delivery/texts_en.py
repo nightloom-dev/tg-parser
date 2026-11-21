@@ -601,9 +601,17 @@ def terms_screen(plan: str) -> str:
     return "\n".join([
         f"<b>{TARIFF}: {plan_name(plan)}</b>", "",
         f"{gives[:1].upper()}{gives[1:]}.", "",
-        "Pick a term. Payment is in crypto. The term is added to the one you have, and "
-        "when you move from Plus to Pro I convert the days left by price.",
+        f"Pick a term. {term_days()} Payment is in crypto. The term is added to the one you "
+        "have, and when you move from Plus to Pro I convert the days left by price.",
     ])
+
+
+def term_days() -> str:
+    """What a term named in months is: counted in days (users.TERMS). Said
+    where a term is picked, before it is paid."""
+    month, year = users.TERMS[1], users.TERMS[12]
+    return (f"A month is {month} {_plural(month, 'day', 'days')}, 12 months are "
+            f"{year} {_plural(year, 'day', 'days')}.")
 
 
 def _term(months: int) -> str:
@@ -661,6 +669,8 @@ def paid_notice(user: users.User) -> str:
 def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
     why = {"wrong_amount": f"Less than ${usd} arrived: most likely the exchange took its "
                            "withdrawal fee out of the sum.\n\n",
+           "refund_fail": "The payment service tried to return the payment, and the refund "
+                          "failed.\n\n",
            "paid": "", "paid_over": ""}.get(
         status, "The payment service held the payment or returned it.\n\n")
     return (f"⚠️ <b>A payment for invoice #{payment_id} arrived, but the plan didn't turn on "
@@ -755,7 +765,7 @@ def team_screen(has_groups: bool) -> str:
         "and the others see who.",
         "One person pays - the group's owner; the price is per group. Your own plan "
         "stays as it is.", "",
-        f"<b>Price:</b> {prices}", "",
+        f"<b>Price:</b> {prices}", term_days(), "",
         "1. Pay with a button below.",
         f"2. Tap “{GROUP_ADD}” and pick a group - the link works once.",
         "3. I'll set the group's feed up as your first profile right away. You and the "
@@ -838,8 +848,8 @@ def group_plans_screen(group: users.User, offered: bool = True) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Price:</b> {prices}", "",
-        "Payment is in crypto. The term is added to the one the group has; your own plan "
-        "stays as it is.",
+        f"{term_days()} Payment is in crypto. The term is added to the one the group has; "
+        "your own plan stays as it is.",
     ])
 
 
@@ -1344,7 +1354,9 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + support(team)
         + "<h4>Plans</h4>"
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
-               + (f", ${users.PRICES[(p, 1)]} a month" if (p, 1) in users.PRICES else "")
+               + (f", ${users.PRICES[(p, 1)]} a month"
+                  + (" per group" if users.allows(p).group else "")
+                  if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
         + f"<p>The first {users.TRIAL_DAYS} days are a free {plan_name(users.TRIAL_PLAN)} "
         f"trial, then {plan_name(users.DEFAULT_PLAN)}. To change the plan - /tariff.</p>"

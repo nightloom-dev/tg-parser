@@ -504,6 +504,44 @@ def test_an_empty_first_sample_advises_what_any_plan_can_do():
     assert "Add niches" not in en and "loosen the filters" in en and "/settings" in en, en
 
 
+def test_the_newer_texts_draw_what_they_name_from_the_code():
+    """R16-008: /forget's preview names the trial plan from users.TRIAL_PLAN,
+    as every other text does; /help says a group's plan is priced per group,
+    as /tariff does; and a refund that failed is not told to the payer as a
+    payment the provider held or returned."""
+    from collections import defaultdict
+
+    with patched(users, "TRIAL_PLAN", "pro"):
+        preview = texts.forget_preview(None, 42, defaultdict(int, user=1, banned=1))
+    assert f"с пробным {texts.plan_name('pro')}" in preview, preview
+
+    per_group = [p for p in users.PLANS if users.allows(p).group and (p, 1) in users.PRICES]
+    assert per_group, "a group's plan with a price"
+    for t, words in ((texts, "в месяц за группу"), (texts_en, "a month per group")):
+        said = t.help_html([], ["x"])
+        assert said.count(words) == len(per_group), said
+        for p in per_group:
+            assert f"${users.PRICES[(p, 1)]} {words}" in said, (p, said)
+
+    for t, words in ((texts, "возврат не прошёл"), (texts_en, "the refund failed")):
+        failed = t.payment_trouble_notice(7, 10, "refund_fail")
+        assert words in failed and failed != t.payment_trouble_notice(7, 10, "locked"), failed
+
+
+def test_a_term_named_in_months_says_how_many_days_it_is():
+    """R14-009: a term is named in months and counted in days (users.TERMS),
+    so «1 месяц» bought on 1 March ends on 31 March. Every screen a term is
+    picked on says it before anything is paid, in both languages."""
+    group = users.User(id=-100_495_001, name="Студия", plan="team")
+    for t, month, year in ((texts, f"Месяц - {users.TERMS[1]} дней",
+                            f"12 месяцев - {users.TERMS[12]} дней"),
+                           (texts_en, f"A month is {users.TERMS[1]} days",
+                            f"12 months are {users.TERMS[12]} days")):
+        for screen in (*(t.terms_screen(p) for p, _ in users.PRICES if not users.allows(p).group),
+                       t.team_screen(False), t.team_screen(True), t.group_plans_screen(group)):
+            assert month in screen and year in screen, screen
+
+
 def test_pause_and_stop_on_a_plan_with_an_end_say_its_days_still_run():
     """A paid plan's days are not frozen by /pause or /stop, and a payer who
     stops the feed is not told when it ends either: the answer says until

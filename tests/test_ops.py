@@ -350,6 +350,23 @@ def test_the_heartbeat_runs_only_when_asked_and_never_ends_the_bot():
                 raise AssertionError(f"{setting}={value!r} starts the bot")
 
 
+def test_the_heartbeat_is_withheld_when_the_bot_cannot_even_be_checked():
+    """A database that cannot be read fails the check itself, before it can
+    say what is wrong: that is not a bot that is well, and the monitor is not
+    asked, or it stays green over a bot that sends nothing (R15-007)."""
+    monitor = _Monitor()
+
+    def unreadable(*_):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with patched(cfg, "heartbeat_url", MONITOR), patched(registry, "health", {}), \
+            patched(store, "outbox_due", unreadable), _heartbeat_log() as lines:
+        heart = heartbeat.Heartbeat()
+        assert not asyncio.run(heart.beat(monitor)) and monitor.asked == [], \
+            "withheld, the monitor not asked"
+    assert any("withheld" in line and "OperationalError" in line for line in lines), lines
+
+
 # --- the backup --------------------------------------------------------------
 
 # A copy's name: the UTC date and time it was made, which sorts as it was made.

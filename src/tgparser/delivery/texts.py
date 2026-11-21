@@ -643,9 +643,18 @@ def terms_screen(plan: str) -> str:
     return "\n".join([
         f"<b>{TARIFF} {plan_name(plan)}</b>", "",
         f"{gives[:1].upper()}{gives[1:]}.", "",
-        "Выбери срок. Оплата - криптовалютой. Срок прибавится к текущему, а при переходе "
-        "с Plus на Pro оставшиеся дни пересчитаю по цене.",
+        f"Выбери срок. {term_days()} Оплата - криптовалютой. Срок прибавится к текущему, "
+        "а при переходе с Plus на Pro оставшиеся дни пересчитаю по цене.",
     ])
+
+
+def term_days() -> str:
+    """What a term named in months is: counted in days (users.TERMS), so «1
+    месяц» bought on 1 March ends on 31 March. Said where a term is picked,
+    before it is paid."""
+    month, year = users.TERMS[1], users.TERMS[12]
+    return (f"Месяц - {month} {plural(month, 'день', 'дня', 'дней')}, 12 месяцев - "
+            f"{year} {plural(year, 'день', 'дня', 'дней')}.")
 
 
 def _term(months: int) -> str:
@@ -710,11 +719,12 @@ def paid_notice(user: users.User) -> str:
 
 def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
     """To whoever paid: money came on their invoice and no plan of it -
-    short of the sum (`wrong_amount`), held or returned by the provider, or
-    paid and not settled. The admins are told too (payment_trouble), and the
-    number is what support finds it by."""
+    short of the sum (`wrong_amount`), held or returned by the provider, a
+    refund of it that failed, or paid and not settled. The admins are told too
+    (payment_trouble), and the number is what support finds it by."""
     why = {"wrong_amount": f"Пришло меньше ${usd}: скорее всего, биржа вычла из суммы свою "
                            "комиссию за вывод.\n\n",
+           "refund_fail": "Платёжный сервис пытался вернуть платёж, и возврат не прошёл.\n\n",
            "paid": "", "paid_over": ""}.get(
         status, "Платёжный сервис задержал платёж или вернул его.\n\n")
     return (f"⚠️ <b>Оплата по счёту №{payment_id} пришла, но тариф сам не включился.</b>\n\n"
@@ -817,7 +827,7 @@ def team_screen(has_groups: bool) -> str:
         "остальные видят, кто.",
         "Платит один человек - владелец группы, цена за группу. Твой личный тариф "
         "от этого не меняется.", "",
-        f"<b>Цена:</b> {prices}", "",
+        f"<b>Цена:</b> {prices}", term_days(), "",
         "1. Оплати кнопкой ниже.",
         f"2. Нажми «{GROUP_ADD}» и выбери группу - ссылка одноразовая.",
         "3. Ленту группы сразу настрою как твой первый профиль. Поменять её можешь ты "
@@ -900,7 +910,8 @@ def group_plans_screen(group: users.User, offered: bool = True) -> str:
     prices = " · ".join(buy_button(p, m) for p, m in terms)
     return "\n".join([
         *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Цена:</b> {prices}", "",
-        "Оплата - криптовалютой. Срок прибавится к текущему; личный тариф не меняется.",
+        f"{term_days()} Оплата - криптовалютой. Срок прибавится к текущему; личный тариф "
+        "не меняется.",
     ])
 
 
@@ -1803,7 +1814,8 @@ def forget_preview(user: users.User | None, user_id: int, found: dict[str, int],
     gone = []
     if found["user"]:
         gone.append("имя, @username, настройки и когда заходил; запись с id и баном останется, "
-                    "иначе с /start он вернулся бы новым, с пробным Plus" if found["banned"]
+                    f"иначе с /start он вернулся бы новым, с пробным {plan_name(users.TRIAL_PLAN)}"
+                    if found["banned"]
                     else "запись пользователя: имя, @username, язык, план, когда пришёл и заходил")
         if user and not found["banned"] and users.ends(user.plan):
             came = _plan_from(source)
@@ -2132,7 +2144,9 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + support(team)
         + "<h4>Тарифы</h4>"
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
-               + (f", ${users.PRICES[(p, 1)]} в месяц" if (p, 1) in users.PRICES else "")
+               + (f", ${users.PRICES[(p, 1)]} в месяц"
+                  + (" за группу" if users.allows(p).group else "")
+                  if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
         + f"<p>Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, "
         f"бесплатно, потом - {plan_name(users.DEFAULT_PLAN)}. Сменить тариф - /tariff.</p>"

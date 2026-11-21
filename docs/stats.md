@@ -15,7 +15,7 @@ platforms sit in one report and each chat still keeps its own row:
 | `maybe` | became a new tier-B card: doubtful, stored and sent to nobody, drawn by `/last` |
 | `vacancies` | became a new tier-V card: a vacancy, the section of staff jobs |
 | `hidden` | older days only: of `orders`, `maybe` and `vacancies`, the ones an older version's filter stored and sent nowhere. Nothing counts it now, and the days before still show it |
-| `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The strict gate](pipeline.md#the-strict-gate)) |
+| `empty` | stage 2 filled in no title, stack or description, so the card was made of the post's own text; also counted as the card or duplicate it became (see [The two gates](pipeline.md#the-two-gates)) |
 | `no_niche` | a guard that should read zero: a new card stored with no niche of the catalog, which reaches nobody; also counted as the card it became, and logged as an error. Stage 2 takes no answer without a niche and asks the next model instead (see [What is read out of a post](pipeline.md#what-is-read-out-of-a-post)) |
 | `replies` | older days only: the cards an older version drafted a first message to the client for. Nothing counts it now, and the days before still show it |
 | `pitched` | a user pressed «Отписал» on it: one per mark, so two users who wrote to the same client are two — filed on the day the order arrived, not the day of the tap, and taken back if the mark is |

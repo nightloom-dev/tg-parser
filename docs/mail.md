@@ -254,13 +254,13 @@ card, since the title alone says there is paid work. What stage 2 wrote as
 its description from three lines is the title again or a guess, so the
 listing's own lines replace it. The card does not quote them — the title, the
 company and the place are on it already — and says the rest is behind the
-link, a vacancy's:
+link, a vacancy's and an order's alike (`texts.TITLE_ONLY`):
 
-> 📭 _Это только заголовок вакансии — описание по кнопке «🔗 Открыть пост»_
+> 📭 _Это только заголовок - описание по кнопке ниже_
 
-and an order's «Это только заголовок заказа». Its source line is «📬 LinkedIn»
-and no more: the alert's title is the owner's saved search, whose place can
-contradict the card's.
+in English "Only the title came through - open the post for the full
+description". Its source line is «🟦 LinkedIn» and no more: the alert's title
+is the owner's saved search, whose place can contradict the card's.
 
 Stage 2 still reads the niche, the country and the company out of the title,
 the company and the place, as it does for any post.

@@ -808,6 +808,278 @@ def test_a_broadcast_whose_last_message_was_held_aside_is_reported_once_written_
             db.commit()
 
 
+def test_a_burst_of_refused_writes_is_told_once_and_waited_out_as_one():
+    """The disk fills with a dozen cards in the air: each comes back taken by
+    Telegram, to a write the database refuses. The admins are told once, not
+    once a card (up to twice SEND_RATE alerts in a burst), and the burst is
+    one refusal: the write is tried again after the first of WRITE_AGAIN, then
+    the next, not after the last (R15-004)."""
+    readers = list(range(720_250, 720_262))
+    order_id, payload = _order("залп отказов")
+    clock = LatencyClock()
+    db = store.conn()
+    took: Counter[int] = Counter()
+    refused_at: list[float] = []
+    written_at: dict[int, float] = {}
+    told: list[str] = []
+    timers: list[asyncio.Future] = []
+
+    async def disk_freed() -> None:
+        await clock.sleep(2)
+        db.execute("PRAGMA query_only=0")
+
+    async def telegram(chat_id, text, markup):
+        if chat_id not in readers:
+            return 1  # owed by a check before this one
+        await clock.sleep(0.5)  # in the air for half a second, the rest sent meanwhile
+        took[chat_id] += 1
+        if not refused_at:
+            # Telegram took the first; from now on, for two seconds, the
+            # database takes no writes, as on a full disk.
+            refused_at.append(clock.now())
+            db.execute("PRAGMA query_only=1")
+            timers.append(asyncio.ensure_future(disk_freed()))
+        return 1
+
+    async def stuck(why: str) -> None:
+        told.append(why)
+
+    async def settled(row) -> None:
+        if row["chat_id"] in readers:
+            written_at[row["chat_id"]] = clock.now()
+
+    async def go() -> None:
+        sender = outbox.Sender(bot._send_row, rate=25, clock=clock, stuck=stuck, settled=settled)
+        task = asyncio.create_task(sender.run(until_empty=True))
+        with patched(bot, "_post", telegram):
+            await clock.drive(task)
+        await task
+
+    with card_readers(*readers):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            asyncio.run(go())
+            assert took == Counter(dict.fromkeys(readers, 1)), f"every reader has it once: {took}"
+            assert store.reach(order_id) == {"sent": len(readers), "queued": 0, "lost": 0}
+            assert len(told) == 1, f"the admins are told once, not once a card: {len(told)}"
+            assert len(written_at) == len(readers), "every card is written down"
+            waited = max(written_at.values()) - refused_at[0]
+            assert waited < outbox.WRITE_AGAIN[0] + outbox.WRITE_AGAIN[1] + 0.5, \
+                f"written down {waited:.1f}s after the disk filled: the burst stepped the wait on"
+        finally:
+            db.execute("PRAGMA query_only=0")
+            _clean(*readers)
+
+
+def test_a_stop_while_the_database_refuses_writes_writes_down_what_telegram_took():
+    """A deploy right after the disk was freed: the bot is stopped while the
+    sender still waits out a refused write, the database taking writes again.
+    What Telegram took is written down on the way out, so the next start
+    sends it to nobody again: the one way left for a card to go twice
+    (R15-004)."""
+    readers = [720_270, 720_271]
+    order_id, payload = _order("стоп на полном диске")
+    db = store.conn()
+    took: Counter[int] = Counter()
+
+    async def telegram(chat_id, text, markup):
+        if chat_id in readers:
+            took[chat_id] += 1
+            if took.total() == 1:
+                # Telegram took the first; from now on the disk is full.
+                db.execute("PRAGMA query_only=1")
+        return 1
+
+    async def stuck(why: str) -> None:
+        pass
+
+    async def go() -> None:
+        sender = outbox.Sender(bot._send_row, rate=25, clock=FakeClock(), stuck=stuck)
+        task = asyncio.create_task(sender.run())
+        try:
+            for _ in range(10_000):
+                await asyncio.sleep(0)
+                if sender.unwritten:
+                    break
+            assert sender.unwritten, "held aside"
+        finally:
+            # The disk freed and the bot stopped, before the sender tried
+            # the write again itself.
+            db.execute("PRAGMA query_only=0")
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with card_readers(*readers), patched(bot, "_post", telegram):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            asyncio.run(go())
+            assert store.reach(order_id) == {"sent": 1, "queued": 1, "lost": 0}, \
+                "what Telegram took is written down on the way out, the rest still owed"
+            flush(telegram)  # the next start
+            assert took == Counter(dict.fromkeys(readers, 1)), f"every reader has it once: {took}"
+        finally:
+            db.execute("PRAGMA query_only=0")
+            _clean(*readers)
+
+
+def test_a_write_refused_on_a_failed_card_holds_sending_and_the_wait_starts_over():
+    """Telegram fails a card, and the database refuses to write down that it
+    is to be tried again: nothing is sent while the first of WRITE_AGAIN
+    runs, as for a card Telegram took, or the next card is sent to a database
+    that cannot write it down either. Once a write goes the wait starts over,
+    so a refusal later on waits the first of WRITE_AGAIN again, not the next
+    (R15-004)."""
+    readers = list(range(720_280, 720_286))
+    order_id, payload = _order("сбой на полном диске")
+    clock = LatencyClock()
+    db = store.conn()
+    calls: list[float] = []
+    took: Counter[int] = Counter()
+    timers: list[asyncio.Future] = []
+
+    async def disk_freed() -> None:
+        await clock.sleep(0.5)
+        db.execute("PRAGMA query_only=0")
+
+    async def telegram(chat_id, text, markup):
+        if chat_id not in readers:
+            return 1  # owed by a check before this one
+        calls.append(clock.now())
+        if len(calls) in (1, 4):
+            # Telegram fails this one, and for half a second the database
+            # takes no writes: the try again cannot be written down.
+            db.execute("PRAGMA query_only=1")
+            timers.append(asyncio.ensure_future(disk_freed()))
+            raise TelegramServerError(METHOD, "Bad Gateway")
+        took[chat_id] += 1
+        return len(calls)
+
+    async def go() -> None:
+        sender = outbox.Sender(bot._send_row, rate=25, clock=clock)
+        task = asyncio.create_task(sender.run(until_empty=True))
+        with patched(bot, "_post", telegram):
+            await clock.drive(task)
+        await task
+
+    with card_readers(*readers):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            asyncio.run(go())
+            assert took == Counter(dict.fromkeys(readers, 1)), f"every reader has it once: {took}"
+            assert store.reach(order_id) == {"sent": len(readers), "queued": 0, "lost": 0}
+            assert calls[1] - calls[0] >= outbox.WRITE_AGAIN[0], \
+                "nothing is sent while the refused write is waited out"
+            assert outbox.WRITE_AGAIN[0] <= calls[4] - calls[3] < outbox.WRITE_AGAIN[1], \
+                f"the wait starts over once a write goes: {calls[4] - calls[3]:.1f}s"
+        finally:
+            db.execute("PRAGMA query_only=0")
+            _clean(*readers)
+
+
+def test_a_group_s_flood_wait_holds_that_group_alone():
+    """A busy group reaches Telegram's limit for its own chat and is told to
+    wait: that chat waits, and every DM's messages go on meanwhile. Only a
+    wait on a person's chat is taken for the bot's as a whole (R15-004)."""
+    group, people = -100_726_300, list(range(726_301, 726_306))
+    clock = FakeClock()
+    sent: dict[int, list[float]] = defaultdict(list)
+    waits: list[float] = []
+
+    async def telegram(row) -> None:
+        if row["chat_id"] == group and not waits:
+            waits.append(clock.now())
+            raise TelegramRetryAfter(METHOD, "Too Many Requests: retry after 30", 30)
+        sent[row["chat_id"]].append(clock.now())
+
+    for n in range(3):
+        store.outbox_add([group, *people], batch=f"flood:{n}", body={"text": "x"})
+    try:
+        asyncio.run(outbox.Sender(telegram, rate=25, clock=clock).run(until_empty=True))
+    finally:
+        _clean(group, *people)
+    assert len(sent[group]) == 3 and sent[group][0] >= waits[0] + 30, \
+        "the group's chat waits as long as Telegram said"
+    assert all(len(sent[p]) == 3 for p in people) and \
+        max(at for p in people for at in sent[p]) < waits[0] + 30, \
+        "and every DM's messages went meanwhile"
+
+
+def test_a_telegram_that_hangs_holds_no_more_than_twice_the_rate_in_the_air():
+    """Telegram stops answering in time: the sender does not open requests
+    without bound while the old ones hang. At most twice SEND_RATE are in the
+    air at once, and the rest wait for them to come back (R15-004)."""
+    readers = list(range(726_400, 726_480))
+    clock = LatencyClock()
+    air = most = 0
+
+    async def telegram(row) -> None:
+        nonlocal air, most
+        air += 1
+        most = max(most, air)
+        try:
+            await clock.sleep(10)  # every answer ten seconds late
+        finally:
+            air -= 1
+
+    async def run(sender: outbox.Sender) -> None:
+        task = asyncio.create_task(sender.run(until_empty=True))
+        await clock.drive(task)
+        await task
+
+    store.outbox_add(readers, batch="hang", body={"text": "x"})
+    try:
+        asyncio.run(run(outbox.Sender(telegram, rate=25, clock=clock)))
+    finally:
+        _clean(*readers)
+    assert most == 2 * 25, f"{most} requests in the air at once, where 50 may be"
+
+
+def test_a_second_sigterm_does_not_cut_the_cards_in_the_air_short():
+    """uv passes on to the bot the SIGTERM systemd sends it, so a stop comes
+    twice. The first cancels every job once and the second changes nothing:
+    taken for another cancel, it cut the outbox's grace short, and the card
+    in the air, which Telegram had, was sent again by the next start
+    (R15-004)."""
+    reader = 720_290
+    order_id, payload = _order("два сигнала")
+    took: list[int] = []
+
+    async def go() -> None:
+        in_air, both = asyncio.Event(), asyncio.Event()
+
+        async def telegram(chat_id, text, markup):
+            if chat_id != reader:
+                return 1  # owed by a check before this one
+            took.append(chat_id)
+            in_air.set()
+            # Telegram answers once both signals were sent, and the second
+            # has had the time to be handled.
+            await both.wait()
+            await asyncio.sleep(0.05)
+            return 1
+
+        with patched(bot, "_post", telegram):
+            stopped = asyncio.ensure_future(
+                entry.until_stopped(outbox.Sender(bot._send_row, rate=25).run()))
+            await in_air.wait()
+            os.kill(os.getpid(), signal.SIGTERM)  # systemd's
+            await asyncio.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)  # and uv's copy of it
+            both.set()
+            await stopped
+
+    with card_readers(reader):
+        try:
+            asyncio.run(bot.deliver(order_id, payload, ["l"]))
+            asyncio.run(go())
+            assert took == [reader]
+            assert store.reach(order_id) == {"sent": 1, "queued": 0, "lost": 0}, \
+                "the card in the air landed and is written down: the next start sends it to nobody"
+            assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+        finally:
+            _clean(reader)
+
+
 def test_a_repost_reaches_nobody_twice():
     """The same order posted again, an hour later and elsewhere: folded into
     the first, and its card, already out, is sent to nobody again."""

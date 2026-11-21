@@ -113,6 +113,9 @@ a user whose plan has no end. A plan's button opens its own screen
 terms of a plan no longer on offer — a button drawn before a payment or
 `/plan` — land back on the plans, and say so. Team's terms are on its own
 screen the same way («👥 Team для группы»), and a group's on the group's plan.
+A term is named in months and counted in days (`users.TERMS`), so each of
+these screens says so before the tap (`texts.term_days`): «1 месяц» is 30
+days and 12 months are 365, in both languages.
 
 The tap opens an invoice (`billing.open_invoice`): a `payments` row first,
 then the provider is asked for an invoice whose order id is
@@ -199,7 +202,8 @@ invoice still open after two days — closed `failed`, and the admins told its
 number: sorting it out is theirs, with `/plan`. When money moved, whoever
 paid is told too, in the same transaction and in their language: that the
 payment came and the plan did not — less than the sum, most likely an
-exchange's fee taken out of it, or held or returned by the provider — that
+exchange's fee taken out of it, held or returned by the provider, or a
+refund of it that failed — that
 the team knows, and to write to `/support` with the invoice's number
 (`texts.payment_trouble_notice`, with a button to support); the admins'
 alert says they were told. Not one who blocked the bot, who would never get

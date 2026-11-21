@@ -388,6 +388,14 @@ ONE_ORDER = [
      _said(TG_B, "Нужен логотип кофейне, до 40 000 ₽, исходники в векторе", "@kate", "401",
            title="Логотип для кофейни", budget="до 40 000 ₽",
            description="Разработать логотип для кофейни, исходники сдать в векторе.")),
+    # Reposted without the budget: a sum only one of the two names tells
+    # nothing apart (R15-007).
+    (_said(TG_A, "Логотип для барбершопа, бюджет 300$, исходники в векторе, пишите",
+           "@kate", "401", title="Логотип для барбершопа", budget="300$", currency="USD",
+           description="Разработать логотип для барбершопа. Сдать исходники в векторе."),
+     _said(TG_B, "Ещё ищу дизайнера: логотип для барбершопа, исходники в векторе", "@kate",
+           "401", title="Логотип для барбершопа",
+           description="Разработать логотип для барбершопа. Сдать исходники в векторе.")),
     # The same words on Reddit and on the n8n forum: two platforms' ids are
     # not one person's or two, they cannot be compared at all.
     (_said("reddit:n8n", "Need an n8n flow from Typeform to Notion, $200", "u/kate_dev",
