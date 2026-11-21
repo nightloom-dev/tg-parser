@@ -753,14 +753,60 @@ def test_mail_fetches_at_most_a_megabyte_of_a_letter():
         _, _, letters = mail._fetch_new(mail._validity, 29)
         assert [uid for uid, _ in letters] == [30, 31]
         assert len(letters[0][1]) <= megabyte, "no more of a letter than that is held"
-        assert mail._cut == [30]
-        mail._cut.clear()  # that read was this check's own, not a cycle's
+        assert mail._cut == {30}
         asyncio.run(mail._cycle(collecting(sent)))
     assert [p.external_id for p in sent] == ["99101", "99102"], "the cut letter is still read"
     assert "\n\nWe need an n8n developer for a HubSpot sync." in sent[0].text
     assert store.platform_stats(today, today)["mail"]["too_big"] == before + 1
     assert any("больше 1 МБ" in line for line in mail.MailSource().vitals()), "/status says so"
     assert mail_store.state("last_uid") == "31"
+
+
+def test_mail_cut_letter_is_counted_once_however_often_it_is_read():
+    """A cycle that fails after the cut letter was fetched — the next letter's
+    fetch refused, or the queue down for the one after it — reads the batch
+    again a minute later, the cut letter with it. It was counted `too_big`
+    by every one of those reads (I2-009): a letter is cut once."""
+    megabyte = 1024 * 1024
+    big = letter("We need an n8n developer.\n\n" + "attachment " * (2 * megabyte // 11),
+                 x_discourse_topic_id="99201")
+    sent, today = [], store.day()
+    before = store.platform_stats(today, today).get("mail", {}).get("too_big", 0)
+    store._db.execute("DELETE FROM mail_state")
+    mail_store.set_state("uidvalidity", str(mail._validity))
+    mail_store.set_state("last_uid", "39")
+    store._db.commit()
+    conn = FakeIMAP({40: big, 41: letter(x_discourse_topic_id="99202"),
+                     42: letter(x_discourse_topic_id="99203")}, fails={41})
+    queue_down = True
+
+    async def sink(post):
+        if queue_down and post.external_id == "99203":
+            raise sqlite3.OperationalError("database is locked")
+        sent.append(post)
+        return True
+
+    saved = dict(mail._retries)
+    try:
+        with patched(mail, "_conn", conn):
+            # The fetch after the cut letter's is refused: the cycle fails.
+            with contextlib.suppress(mail.imaplib.IMAP4.error):
+                asyncio.run(mail._cycle(sink))
+            assert mail_store.state("last_uid") == "39"
+            # Fetched whole this time, and the queue fails on the letter after.
+            conn.fails = set()
+            with contextlib.suppress(sqlite3.OperationalError):
+                asyncio.run(mail._cycle(sink))
+            assert mail_store.state("last_uid") == "41"
+            queue_down = False
+            asyncio.run(mail._cycle(sink))
+    finally:
+        mail._retries.clear()
+        mail._retries.update(saved)
+    assert mail_store.state("last_uid") == "42"
+    assert [p.external_id for p in sent] == ["99201", "99202", "99203"]
+    assert store.platform_stats(today, today)["mail"]["too_big"] == before + 1, \
+        "one cut letter, read three times"
 
 
 def test_mail_cursor_never_passes_a_letter_it_could_not_read():

@@ -700,7 +700,7 @@ def _fetch(conn: imaplib.IMAP4_SSL, uid: int) -> bytes | None:
             meta = b" ".join(p[0] if isinstance(p, tuple) else p for p in dat if p)
             if (size := _SIZE.search(meta)) and int(size[1]) > len(raw):
                 log.warning("uid %s is %s bytes, only the first %d read", uid, size[1], len(raw))
-                _cut.append(uid)
+                _cut.add(uid)
             return raw
     # OK, and nothing in it: the letter is gone from the folder, which is what
     # it looks like when someone clears the inbox from their phone mid-cycle.
@@ -723,6 +723,7 @@ def _read_new(known_validity: int, last_uid: int) -> tuple[int, int, list[tuple[
         newest = _newest_uid(conn)
         # The uids are about to mean something else, and so are the counts.
         _retries.clear()
+        _cut.clear()
         log.info("mailbox baseline set at uid %s (uidvalidity %s)", newest, _validity)
         return _validity, newest, []
 
@@ -752,9 +753,11 @@ def _read_new(known_validity: int, last_uid: int) -> tuple[int, int, list[tuple[
 # permanent is not something a list of exception classes can be trusted to
 # know — so the count is simply bounded.
 _retries: dict[int, int] = {}
-# Letters the last fetch cut at LETTER_MAX, for the cycle to count: the fetch
-# runs in a thread, and the database is the loop's.
-_cut: list[int] = []
+# Letters a fetch cut at LETTER_MAX, for the cycle to count: the fetch runs in
+# a thread, and the database is the loop's. Counted when the cursor moves past
+# one, which it does once: a cycle that fails after the fetch reads the letter
+# again, and counting each read counted one letter once a failed cycle.
+_cut: set[int] = set()
 
 
 def _attempts_left(counter: dict, key, limit: int) -> bool:
@@ -1000,10 +1003,6 @@ async def _cycle(sink: Sink) -> None:
     known = int(mail_store.state("uidvalidity") or 0)
     last_uid = _cursor()
     validity, baseline, letters = await asyncio.to_thread(_fetch_new, known, last_uid)
-    # Counted per read, as letters are: what the fetch left out of a letter.
-    while _cut:
-        _cut.pop()
-        store.bump_platform(NAME, "too_big")
     # The cursor first, and only then the validity that vouches for it: these
     # are two commits, and a crash in between must not leave a new validity
     # standing behind a cursor from the old numbering — that combination reads
@@ -1022,6 +1021,10 @@ async def _cycle(sink: Sink) -> None:
         # orders quietly; examine() already absorbs the unparsable ones.
         verdicts[await _handle(raw, uid, sink)] += 1
         mail_store.set_state("last_uid", str(uid))
+        if uid in _cut:
+            # What the fetch left out of it, once the letter is behind us.
+            _cut.discard(uid)
+            store.bump_platform(NAME, "too_big")
     if letters:
         log.info("%d letter(s): %s", len(letters),
                  ", ".join(f"{n} {name}" for name, n in verdicts.most_common()))

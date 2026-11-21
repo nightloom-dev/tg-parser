@@ -156,7 +156,9 @@ restart. Only the first megabyte of a letter is fetched (`LETTER_MAX`, a
 partial `BODY.PEEK[]<0.n>`, which is still a peek): a forum letter or an alert
 is tens of KB, and its headers and text come first, so a longer letter is cut
 and still read. The size asked for beside it says when one was cut: counted
-as `too_big` and shown in `/status`.
+as `too_big` and shown in `/status`. Counted when the cursor moves past it,
+which it does once: a batch read again after a failed cycle used to count
+it again with every read.
 
 Before trusting the filter against a real inbox, dump one:
 
