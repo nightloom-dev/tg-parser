@@ -1,5 +1,6 @@
 """Operations: the start as the unit runs it, the heartbeat a monitor outside
-the box listens for, and the daily backup of the database.
+the box listens for, the daily backup of the database, and the checkout the
+deploy pulls into.
 
 Run through test_pipeline.py at the repo root.
 """
@@ -7,6 +8,7 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import collections.abc
 import contextlib
+import fnmatch
 import importlib.util
 import io
 import logging
@@ -16,6 +18,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import time
 import types
@@ -37,6 +40,7 @@ from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.mail import adapter as mail
 from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import other_database, patched
+from tests.test_eval import _eval_module
 from tests.test_outbox import _environ
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -592,3 +596,29 @@ def test_the_deploy_renders_every_unit_it_installs():
         assert template.name.removesuffix(".in") in deploy, f"{template.name} is installed by nobody"
         for script in re.findall(r"^ExecStart=.* (scripts/\S+\.py)$", text, re.M):
             assert (ROOT / script).is_file(), script
+
+
+# --- the checkout ------------------------------------------------------------
+
+
+def test_a_replay_leaves_the_checkout_as_the_deploy_pulled_it():
+    """scripts/replay.py writes its scratch database into the folder it is run
+    from, the checkout, and by default that was replay.db, a file git tracks
+    (a replay's leftovers, committed in September and ignored since, but
+    tracked all the same). A replay on the box, which the docs call safe
+    there, left the checkout modified, and the deploy's pull and its
+    rollback refuse to overwrite a modified tracked file (I2-005). By
+    default it writes a file git ignores, -wal and all, and tracks not."""
+    with _environ(REPLAY_DB=None), _eval_module("replay"):
+        scratch = os.environ["DB_PATH"]
+    ignored = [line for line in (ROOT / ".gitignore").read_text().splitlines()
+               if line and not line.startswith(("#", "!"))]
+    for name in (scratch, f"{scratch}-wal", f"{scratch}-shm"):
+        assert any(fnmatch.fnmatch(name, pattern) for pattern in ignored), name
+    try:
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--", scratch],
+                                capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return  # no git to ask: a checkout that is not one, or no git on PATH
+    if listed.returncode == 0:
+        assert not listed.stdout.strip(), f"{scratch} is tracked: a replay modifies the checkout"

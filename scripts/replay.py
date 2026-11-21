@@ -14,7 +14,8 @@ scripts/boardprobe.py -o for the job boards, and scripts/mailprobe.py -o for
 the forum boards in the mailbox.
 
 It is safe to run with the production .env sourced for the provider key: the
-run always goes into replay.db (or REPLAY_DB) with DRY_RUN on, whatever .env says.
+run always goes into replay-scratch.db (or REPLAY_DB) with DRY_RUN on, whatever
+.env says.
 
 The capture is not, on the bot's own TG_SESSION while the bot is connected:
 two clients on one session can get it revoked (AUTH_KEY_DUPLICATED), and the
@@ -50,7 +51,10 @@ os.environ["DRY_RUN"] = "1"
 # The bot's own database, as the sourced .env names it: a bot running on it
 # holds a lock beside it, and its TG_SESSION is not for a capture meanwhile.
 LIVE_DB = os.environ.get("DB_PATH") or "tgparser.db"
-os.environ["DB_PATH"] = os.environ.get("REPLAY_DB") or "replay.db"
+# A name git ignores. replay.db, the name it had, is a file the repo tracks,
+# and a replay on the box left the checkout modified, which the deploy's pull
+# and its rollback then refuse to overwrite.
+os.environ["DB_PATH"] = os.environ.get("REPLAY_DB") or "replay-scratch.db"
 # A capture's own session, minted with scripts/login.py, as dump_all.py takes
 # it: the bot stays up on its own.
 DUMP_SESSION = os.environ.get("TG_DUMP_SESSION", "")
