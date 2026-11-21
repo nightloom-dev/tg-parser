@@ -73,7 +73,8 @@ says in [pipeline.md](../../../docs/pipeline.md) (tiers, vacancies).
   blocked the bot is marked unreachable and counted, never alerted.
 - **A settings button carries what it offers too** (`u:<w|e|g<group>>:<verb>:<args>`),
   under 64 bytes, and nothing about a walk lives in memory: every screen is
-  drawn from the store, so a tap after a restart works. Every tap is answered.
+  drawn from the store, so a tap after a restart works. Every tap is answered,
+  but one `account.pace` holds from a person tapping faster than anybody could.
   A new handler for buttons goes before `_leftovers`, the catch-all router.
 - **A plan is never checked by name**: `users.allows(user.plan)` says what it
   allows.

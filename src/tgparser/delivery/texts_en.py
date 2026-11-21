@@ -635,6 +635,8 @@ def pay_button(usd: int) -> str:
 
 TEST_PAY = "✅ Paid (test)"
 INVOICE_FAILED = "Couldn't make the invoice - try again in a couple of minutes."
+INVOICES_OPEN = ("Several invoices are open already - pay one of them or wait "
+                 "until they run out: each lasts an hour.")
 INVOICE_GONE = "This invoice is gone."
 NO_OFFER = "This plan can't be bought right now."
 
@@ -938,6 +940,7 @@ DM_ONLY = "This works in a private chat - write /start to me there. /help - what
 OLD_TEXT_LINK = ("This link no longer works: I don't send the post's text separately any "
                  f"more. Open the post with the “{POST_BUTTON}” button on the card.")
 BANNED = "Your access to this bot has been blocked."
+TOO_FAST = "Too many messages and taps in a row. Give me half a minute, and I'll answer again."
 
 
 def banned_notice(team: list[str]) -> str:

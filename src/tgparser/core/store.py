@@ -218,6 +218,11 @@ CREATE TABLE IF NOT EXISTS user_days (
     n       INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, day, kind)
 ) WITHOUT ROWID;
+-- The owner's numbers (/stats, the recap, /users) read everyone's rows over a
+-- few days. The key starts with the user, so without this every such read
+-- walked the whole table, which only grows; with `n` in it they never touch
+-- the table at all. Built once, on the first start that has it.
+CREATE INDEX IF NOT EXISTS user_days_day ON user_days (day, kind, user_id, n);
 
 -- Where each card went: a chat that has it is never sent it again, and a
 -- tap redraws the copy it was made on.
@@ -803,20 +808,45 @@ def _user(row: sqlite3.Row, profiles: list[tuple[int, users.Settings]] | None = 
     )
 
 
-def _profiles(user_ids: list[int]) -> dict[int, list[tuple[int, users.Settings]]]:
+# The readers' profiles as active_users last parsed them, by profile id: (the
+# text they were read from, the settings). Every order's fan-out reads every
+# reader, and parsing each profile afresh was two thirds of it — a third of a
+# second a post at 10k users, on the loop that sends the cards. A profile
+# whose text is what it was is not parsed again; one saved since is, and one
+# no longer read is forgotten. The settings are the same objects from one
+# read to the next, so what active_users returns is read, never changed in
+# place: whatever changes a user's settings reads them with user().
+_parsed: dict[int, tuple[str, users.Settings]] = {}
+
+
+def _profiles(user_ids: list[int], reuse: bool = False
+              ) -> dict[int, list[tuple[int, users.Settings]]]:
     """{user id: [(profile id, settings), ...]} for these users, the oldest
-    profile first — one query for any number of them."""
+    profile first — one query for any number of them. With `reuse`, the
+    readers' own (_parsed)."""
+    global _parsed
     out: dict[int, list[tuple[int, users.Settings]]] = {}
+    parsed: dict[int, tuple[str, users.Settings]] = {}
     for r in _db.execute(
             "SELECT id, user_id, settings FROM profiles WHERE user_id IN"
             " (SELECT value FROM json_each(?)) ORDER BY id", (json.dumps(user_ids),)):
-        out.setdefault(r["user_id"], []).append((r["id"], users.Settings.from_json(r["settings"])))
+        text = r["settings"]
+        if reuse and (last := _parsed.get(r["id"])) and last[0] == text:
+            settings = last[1]
+        else:
+            settings = users.Settings.from_json(text)
+        if reuse:
+            parsed[r["id"]] = (text, settings)
+        out.setdefault(r["user_id"], []).append((r["id"], settings))
+    if reuse:
+        _parsed = parsed
     return out
 
 
-def _users(rows: list[sqlite3.Row]) -> list[users.User]:
-    """Users of many rows, their profiles read at once."""
-    found = _profiles([r["user_id"] for r in rows])
+def _users(rows: list[sqlite3.Row], reuse: bool = False) -> list[users.User]:
+    """Users of many rows, their profiles read at once (with `reuse`, as
+    _profiles)."""
+    found = _profiles([r["user_id"] for r in rows], reuse)
     return [_user(r, found.get(r["user_id"], [])) for r in rows]
 
 
@@ -1263,6 +1293,14 @@ def payment_waiting(user_id: int, plan: str, months: int, since: int,
         (user_id, plan, months, group_id, since)).fetchone()
 
 
+def payments_open(user_id: int, since: int) -> int:
+    """How many of the user's invoices made after `since` are still open:
+    those they could still pay, for billing.OPEN_MOST."""
+    return _db.execute(
+        "SELECT COUNT(*) FROM payments WHERE status = 'open' AND user_id = ? AND at > ?",
+        (user_id, since)).fetchone()[0]
+
+
 def payment_invoice(payment_id: int, invoice: str, url: str | None) -> None:
     with _db:
         _db.execute("UPDATE payments SET invoice = ?, url = ? WHERE id = ?",
@@ -1521,10 +1559,12 @@ def audience() -> list[int]:
 
 def active_users() -> list[users.User]:
     """Everyone anything is sent to: set up, and not paused, stopped, banned
-    or unreachable — before what each one wants is matched."""
+    or unreachable — before what each one wants is matched. Their settings
+    are shared from one call to the next (_parsed): read them, never change
+    them in place."""
     return _users(_db.execute(
         "SELECT * FROM users WHERE set_up = 1 AND reachable = 1 AND paused = 0"
-        " AND stopped = 0 AND banned = 0 ORDER BY user_id").fetchall())
+        " AND stopped = 0 AND banned = 0 ORDER BY user_id").fetchall(), reuse=True)
 
 
 def count_users() -> int:

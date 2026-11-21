@@ -366,6 +366,42 @@ def test_an_invoice_shown_again_says_when_it_runs_out():
             phone.text()
 
 
+def test_one_user_holds_a_few_open_invoices_at_most():
+    """Every open invoice is read back from the provider every POLL seconds,
+    one after another: one user tapping every term of every plan held about
+    nine open an hour, and a few accounts doing it held a real payment's
+    settling up behind theirs (R12-010). Past billing.OPEN_MOST invoices
+    still payable, a new one is refused with why — the same plan and term
+    still shows its own invoice again — and once they run out, one opens."""
+    made: list[int] = []
+
+    async def create(row) -> tuple[str, str]:
+        made.append(row["id"])
+        return f"uuid-{row['id']}", "https://pay.example/inv"
+
+    terms = [("plus", 1), ("plus", 3), ("plus", 12), ("pro", 1), ("pro", 3)]
+    with nobody(8027), patched(cfg, "heleket_merchant", "m"), patched(cfg, "heleket_key", "k"), \
+            patched(billing, "_create", create):
+        set_up(8027)
+        store.set_plan(8027, "free")
+        phone = Phone(8027)
+        for plan, months in terms:
+            phone.press(f"{account.BUY}{plan}:{months}")
+        assert len(_open(8027)) == billing.OPEN_MOST == 3, [r["plan"] for r in _open(8027)]
+        assert phone.toasts[-1] == texts.INVOICES_OPEN and phone.alerts[-1], "and told why"
+        assert phone.press(f"{account.BUY}plus:3") == "" and "Plus на 3 месяца" in phone.text(), \
+            "a term already open is shown again"
+        assert len(made) == 3
+
+        # An hour on, those can no longer be paid: a new one opens.
+        store.conn().execute("UPDATE payments SET at = at - ? WHERE user_id = ?",
+                             (billing.LIFETIME, 8027))
+        store.conn().commit()
+        assert phone.press(f"{account.BUY}pro:3") == "" and "Pro на 3 месяца" in phone.text(), \
+            (phone.toasts[-1], phone.text())
+        assert len(made) == 4
+
+
 def test_support_tells_the_bot_s_own_invoice_from_a_scammer_s():
     """The bot sells plans, so /support must not say it is free and never
     asks for payment: it says payment is only the invoice /tariff makes, and

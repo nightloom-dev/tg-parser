@@ -18,13 +18,15 @@ import re
 import sqlite3
 import tempfile
 import time
+from datetime import UTC, datetime
 
 from aiogram.exceptions import TelegramForbiddenError
+from aiogram.types import CallbackQuery, Message, Update
 
 from src.tgparser.core import facts, match, registry, store, users
 from src.tgparser.core import niches as catalog
 from src.tgparser.core.config import cfg
-from src.tgparser.delivery import account, texts
+from src.tgparser.delivery import account, texts, texts_en
 from src.tgparser.delivery import telegram as bot
 from tests.helpers import (
     MATCHED,
@@ -731,6 +733,66 @@ def test_a_banned_user_gets_a_short_refusal_and_nothing_else():
             forget_users(admin)
 
 
+def test_one_person_writing_faster_than_anybody_could_is_held_a_while():
+    """Every command and tap was answered at once, and the answers share
+    Telegram's ~30 messages a second with everyone's cards, on the one loop:
+    one account in a loop held up the feed for all (R12-009). Past
+    account.PACE_BURST at once, a person's DM is told so once, in their
+    language, and then not handled at all — not a tap answered, not a banned
+    user's refusal — for account.PACE_REST seconds; then it is answered
+    again. An admin is never held, and a group's chat is not this."""
+    flood, english = 6131, 6132
+    clock = [1000.0]
+
+    def press_unanswered(phone: Phone, data: str) -> None:
+        toasts = len(phone.toasts)
+        phone._feed(Update(update_id=1, callback_query=CallbackQuery(
+            id="1", from_user=phone.who, chat_instance="ci", data=data,
+            message=Message(message_id=phone.last, date=datetime.now(UTC), chat=phone.chat))))
+        assert len(phone.toasts) == toasts, "held: not even the spinner is answered"
+
+    assert account.PACE_REST == 30, "half a minute, as texts.TOO_FAST says"
+    with nobody(flood, english), patched(account.pace, "clock", lambda: clock[0]):
+        set_up(flood)
+        phone = Phone(flood)
+        for n in range(account.PACE_BURST):
+            assert phone.send("/pause" if n % 2 else "/resume")[0] != texts.TOO_FAST, n
+        assert phone.send("/pause") == [texts.TOO_FAST], "told once"
+        paused = store.user(flood).paused
+        assert phone.send("/pause") == phone.send("/resume") == phone.send("/help") == []
+        press_unanswered(phone, "pitch:1:1")
+        assert store.user(flood).paused == paused, "and nothing they sent was done"
+        store.ban(flood)
+        assert phone.send("/start") == [], "held before the gate: no refusal either"
+        store.ban(flood, False)
+
+        clock[0] += account.PACE_REST
+        assert phone.send("/resume") == [texts.RESUMED], "half a minute on, answered again"
+        clock[0] += account.PACE_BURST / account.PACE_RATE
+        for _ in range(account.PACE_BURST):
+            assert phone.press("u:e:go:menu") != texts.TOO_FAST, "the whole burst back"
+        assert phone.press("u:e:go:menu") == texts.TOO_FAST, "a tap is told the same"
+
+        # A stranger whose Telegram is in English is told in English.
+        stranger = Phone(english, lang="en")
+        answers = [stranger.send("/help") for _ in range(account.PACE_BURST + 2)]
+        assert answers[-2:] == [[texts_en.TOO_FAST], []], answers[-2:]
+
+        # A group's chat is not held, and an admin never is.
+        group = Phone(flood, chat_type="supergroup")
+        assert all(group.send("/help") for _ in range(account.PACE_BURST + 2))
+        admin = Phone(7)
+        assert all(admin.send("/help") != [texts.TOO_FAST]
+                   for _ in range(account.PACE_BURST + 2))
+        assert 7 not in account.pace.seen
+
+        # Nobody busy for a minute is remembered.
+        clock[0] += 3600
+        Phone(english).send("/help")
+        assert flood not in account.pace.seen and english in account.pace.seen
+    account.pace.seen.clear()
+
+
 # --- the old feed's subscribers ----------------------------------------------
 
 def test_support_names_the_team_with_a_button_for_each_and_leads_back():
@@ -1015,6 +1077,48 @@ def test_the_places_screen_takes_only_what_this_host_reads():
             spans, kept = account.own_numbers(user)
             assert "📡" not in texts.user_html(user, spans, kept, places=account.places_apply())
             assert not bot._spread([user])[2]["places"]
+
+
+def test_every_order_does_not_parse_every_reader_s_settings_again():
+    """Every order's fan-out reads every reader who gets cards
+    (store.active_users), and parsing each profile's settings afresh was two
+    thirds of it: a third of a second a post at 10k users, on the loop that
+    sends the cards (R11-002). A profile whose settings are as they were is
+    not parsed again; one saved since, added or deleted is read as it is."""
+    first, second = 6166, 6167
+    parsed: list[str] = []
+    parse = vars(users.Settings)["from_json"]
+
+    def counted(cls, text):
+        parsed.append(text)
+        return parse.__func__(cls, text)
+
+    with nobody(first, second), patched(users.Settings, "from_json", classmethod(counted)):
+        set_up(first)
+        set_up(second, dataclasses.replace(everything(), min_budget_usd=300))
+        mine = [u for u in store.active_users() if u.id in (first, second)]
+        assert [u.settings.min_budget_usd for u in mine] == [0, 300]
+        parsed.clear()
+        again = {u.id: u for u in store.active_users()}
+        assert not parsed, f"{len(parsed)} profile(s) parsed again"
+        assert again[second].settings.min_budget_usd == 300
+
+        store.save_settings(second, dataclasses.replace(everything(), min_budget_usd=900))
+        extra = store.add_profile(first, dataclasses.replace(everything(), sections=["vacancy"]),
+                                  5)
+        again = {u.id: u for u in store.active_users()}
+        assert len(parsed) == 2, parsed
+        assert again[second].settings.min_budget_usd == 900, "saved since: read as it is"
+        assert [s.sections for _, s in again[first].profiles] == [
+            ["order", "vacancy"], ["vacancy"]]
+        assert store.drop_profile(first, extra)
+        again = {u.id: u for u in store.active_users()}
+        assert [s.sections for _, s in again[first].profiles] == [["order", "vacancy"]]
+        assert extra not in store._parsed, "a profile gone is forgotten"
+        assert store.user(second).settings is not again[second].settings, \
+            "a user read on their own is theirs to change"
+    # patched() put back the method it read; the class gets its own back.
+    users.Settings.from_json = parse
 
 
 def test_a_user_who_blocked_the_bot_is_marked_unreachable_and_counted():
@@ -1554,3 +1658,45 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         account.own_numbers(store.user(reader))
     assert abs(asked[0] - (store.now() - texts.KEPT_DAYS * 86400)) < 5
     assert texts.KEPT_DAYS * 86400 <= store.CLAIM_KEEP, "no further back than orders are kept"
+
+
+def test_me_asked_again_and_again_counts_the_week_once():
+    """What the filters kept is a week of orders held against the user's
+    filters, on the loop that sends everyone's cards: one user repeating /me,
+    or tapping «Мои цифры», ran it every time (R11-001). Asked again within
+    account.KEPT_FRESH, the count is the one just made — the cards are read
+    afresh each time — and anything that changes it asks anew: the user's
+    settings or plan, the places read, the time running out."""
+    reader = 6192
+    rows = [{"id": n, "payload": json.dumps(dict(MATCHED, budget_usd=b, currency="USD"))}
+            for n, b in enumerate((100, 500, 900))]
+    asked = []
+
+    def orders_since(at):
+        asked.append(at)
+        return rows
+
+    with nobody(reader), patched(store, "orders_since", orders_since):
+        set_up(reader, dataclasses.replace(everything(), min_budget_usd=300,
+                                           show_no_budget=False))
+        account._kept.clear()
+        phone = Phone(reader)
+        first = phone.send("/me")[0]
+        assert "бюджет ниже $300 - 1" in first, first
+        for _ in range(5):
+            assert phone.send("/me") == [first]
+        phone.tap(texts.SETTINGS)
+        phone.tap(texts.STATS)
+        assert len(asked) == 1, asked
+
+        store.save_settings(reader, dataclasses.replace(everything(), min_budget_usd=600,
+                                                        show_no_budget=False))
+        assert "бюджет ниже $600 - 2" in phone.send("/me")[0], "settings changed: asked anew"
+        store.set_plan(reader, "free")
+        phone.send("/me")
+        with patched(account, "places", lambda: ["telegram"]):
+            phone.send("/me")
+        assert len(asked) == 4, asked
+        with patched(account, "KEPT_FRESH", 0):
+            phone.send("/me")
+        assert len(asked) == 5, "a minute on, counted again"

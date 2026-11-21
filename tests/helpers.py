@@ -6,6 +6,7 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import functools
 import heapq
 import itertools
 import json
@@ -477,6 +478,11 @@ def args(text: str):
 # The language of every Phone's Telegram unless it says its own: none, as
 # Telegram tells of most. The walk through every screen in English sets it.
 TELEGRAM_IN: str | None = None
+
+# A person takes a second or more over each message and tap; the checks send
+# them as fast as the machine goes, which account.pace would hold. Its clock
+# here is a person's: a second an update. A check about the pace sets its own.
+bot.account.pace.clock = functools.partial(next, itertools.count(1.0))
 
 
 class Phone:

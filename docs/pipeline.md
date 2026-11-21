@@ -268,7 +268,12 @@ its author — is never on a user's.
 Every post is held against every user's settings once its card is stored, by
 plain filtering on what was read out of it — no model is asked, so a post
 costs the same whether ten users get it or a thousand. `core/match.py` is the
-whole of it, and `telegram._readers` the one place that calls it. A user
+whole of it, and `telegram._readers` the one place that calls it. The readers
+are read afresh for every post (`store.active_users`), but a profile whose
+settings are as they were is not parsed again (`store._parsed`): that was two
+thirds of a post's fan-out, a third of a second at 10k users on the loop
+that sends the cards; what it returns is therefore read and never changed in
+place. A user
 gets the card when they get cards at all — set up, and not paused, stopped,
 banned or unreachable — and all of these hold for one of the profiles their
 plan matches them on (the oldest first, as many as it allows;

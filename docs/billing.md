@@ -119,7 +119,13 @@ then the provider is asked for an invoice whose order id is
 `tgparser-<row id>-<row time>`, so neither a retry nor a database started
 afresh asks for one twice; a second tap on the same plan and term within the
 invoice's hour (up to five minutes before its end) shows the same invoice
-again. The screen shows what it is for — its number (the row's id, what
+again. A user holds three invoices they can still pay at most
+(`billing.OPEN_MOST`, open and made within the hour, a group's included):
+a tap on another term past them opens nothing and is answered «Уже открыто
+несколько счетов…» in a window (`texts.INVOICES_OPEN`), since every open
+invoice is a call to the provider every 30 seconds, one after another, and
+one account tapping every term would hold a real payment's settling up
+behind its own. The screen shows what it is for — its number (the row's id, what
 `/support` and the admins' alerts find it by), the plan, the term and the
 sum — until when it can be paid («до 14:35 МСК», the row's time plus the
 hour, in `RECAP_TZ`: shown again, it may have minutes left, and the row is

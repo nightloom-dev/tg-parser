@@ -131,7 +131,12 @@ The place is where the post came from, as a user would say it
 forum's letters («Форумы») — counted since it was added, so older days have
 the cards and no places.
 `store.user_numbers` reads one user's, and `store.all_user_numbers`
-everyone's together, for the product block below.
+everyone's together, for the product block below. Since the table is never
+pruned and its key starts with the user, everything that reads everyone's
+numbers over some days (the product block, the recap, `/users`) goes through
+the index `user_days_day` (day, kind, user_id, n), so its cost follows the days
+asked for, not every day the bot has run; `test_the_owners_numbers_read_user_days_by_the_day`
+holds each of those reads to it with `EXPLAIN QUERY PLAN`.
 
 **`/me`** (`account.own_numbers`, `texts.me_html`) shows a user theirs — and
 `/user` the same to an admin:
@@ -163,7 +168,12 @@ everyone's together, for the product block below.
   when asked, off the orders still kept, and nowhere written down: a row per
   user per post would be the one cost in the product that grows with users
   times posts. So it reaches as far back as the orders do and no further, and
-  says nothing when nothing was kept back.
+  says nothing when nothing was kept back. Counting it holds the whole week
+  of orders against the user's filters on the bot's one loop, so a count is
+  reused for `account.KEPT_FRESH` (60 s) when the same user asks again — a
+  `/me` sent over and over, or «📊 Статистика» tapped — unless their
+  profiles, their plan or the places read changed meanwhile; the cards
+  above it are read afresh every time.
 
 It is a screen of the settings (`u:e:go:me`): «⚙️ Настройки» under it opens
 the menu in place, and the menu's «📊 Статистика» brings it back.
