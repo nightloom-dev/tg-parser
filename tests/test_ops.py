@@ -795,6 +795,15 @@ def _deploy(crash_on: str = "", sync_fails_on: str = "", check_fails_on: str = "
         for name, body in _DEPLOY_STUBS.items():
             (stubs / name).write_text("#!/usr/bin/env bash\n" + body)
             (stubs / name).chmod(0o755)
+        # A temporary folder mounted noexec, as on some hardened boxes, runs
+        # no stand-in: that is this box, not the deploy, and must not block it.
+        probe = pathlib.Path(tmp, "probe")
+        probe.write_text("#!/usr/bin/env bash\n")
+        probe.chmod(0o755)
+        try:
+            subprocess.run([str(probe)], timeout=30, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
         # Nothing of this process's environment but PATH: no GIT_DIR, no
         # global git config, and a SERVICE no real unit has, should a stand-in
         # ever be missed.
@@ -813,10 +822,14 @@ def _deploy(crash_on: str = "", sync_fails_on: str = "", check_fails_on: str = "
             shutil.copy(template, seed / "deploy")
         (seed / ".gitignore").write_text(".env\n")
         (seed / "version").write_text("A\n")
-        git("init", "-q", "-b", "main")
+        # main named by symbolic-ref rather than `init -b`, which a git
+        # older than 2.28 on the box would refuse.
+        git("init", "-q")
+        git("symbolic-ref", "HEAD", "refs/heads/main")
         git("add", "-A")
         git("commit", "-qm", "A")
-        git("init", "-q", "--bare", "-b", "main", str(remote))
+        git("init", "-q", "--bare", str(remote))
+        git("symbolic-ref", "HEAD", "refs/heads/main", cwd=remote)
         git("push", "-q", str(remote), "main")
         git("clone", "-q", str(remote), str(checkout))
         (checkout / ".env").write_text("BOT_TOKEN=x\n")
