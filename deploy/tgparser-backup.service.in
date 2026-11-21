@@ -14,6 +14,10 @@ EnvironmentFile=@WORKDIR@/.env
 ExecStart=@UV@ run --frozen --no-sync python scripts/backup.py
 # uv wants a home for its cache, and ~ in BACKUP_DIR is this one.
 Environment=HOME=@HOME@
+# Whose copies these are: the bot's unit, as deploy.sh was given it (SERVICE=).
+# It names the copies and their default folder, so a second bot deployed
+# beside this one keeps its own, and never prunes or restores this one's.
+Environment=SERVICE=@SERVICE@
 # Behind the bot for the CPU and the disk: the copy can wait, the cards not.
 Nice=10
 IOSchedulingClass=best-effort

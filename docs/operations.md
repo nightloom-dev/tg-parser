@@ -57,7 +57,8 @@ the unit (`tgparser` by default); it is no way to a second bot, whose unit would
 read this checkout's `.env` and database. `SKIP_PULL=1` redeploys the working
 tree as it stands without fetching. Once the bot is up on the new commit, the
 deploy renders, installs and enables the daily backup's timer the same way
-(`deploy/tgparser-backup.*.in`, [Backups](#backups)); `SERVICE=` names it too.
+(`deploy/tgparser-backup.*.in`, [Backups](#backups)); `SERVICE=` names it too,
+and its copies.
 
 **One bot per database.** Two processes on one database would both send every
 card and both read every post, and two Telegram clients on one `TG_SESSION`
@@ -269,22 +270,31 @@ before a migration, say — `sudo systemctl start tgparser-backup`;
 a read-only connection: what is committed, the `-wal` included, and nothing of
 a write in progress, while the bot runs and writes, and never a write to the
 bot's database. The copy is written beside its final name, checked with
-`PRAGMA integrity_check`, and only if that says `ok` named
-`tgparser-<UTC date and time>Z.db` (`tgparser-20261121T011700Z.db`), synced
-to the disk, one file without a `-wal`, readable by its owner alone. Then the
-copies beyond the newest `BACKUP_KEEP` (14) are removed; nothing else in the
-folder is touched, and a run that failed removes nothing. It fails, saying
-why, when the database is not where `DB_PATH` says or is empty, when the copy
-does not check out, the disk is full, or `BACKUP_COMMAND` fails: the unit is
-then `failed`, in `systemctl --failed` and the journal. The unit runs as the
-bot does — the same checkout, `.env` and user, which can open the database's
-`-wal` — under a lower CPU and disk priority.
+`PRAGMA integrity_check`, and only if that says `ok` named after the bot and
+the UTC date and time, `<SERVICE>-<…>Z.db` (`tgparser-20261121T011700Z.db`),
+synced to the disk, one file without a `-wal`, readable by its owner alone.
+Then this bot's copies beyond the newest `BACKUP_KEEP` (14) are removed;
+nothing else in the folder is touched, and a run that failed removes nothing.
+It fails, saying why, when the database is not where `DB_PATH` says or is
+empty, when the copy does not check out, the disk is full, or
+`BACKUP_COMMAND` fails: the unit is then `failed`, in `systemctl --failed`
+and the journal. The unit runs as the bot does — the same checkout, `.env`
+and user, which can open the database's `-wal` — under a lower CPU and disk
+priority.
 
-**Where.** `BACKUP_DIR`, by default `~/tgparser-backups` of the deploying
-user (the units' `HOME`). A folder in the checkout is refused: whatever takes
-the database there — a `git clean -fdx`, a checkout deleted and cloned again —
-would take the copies with it. Fourteen copies take fourteen times the
-database (`du -sh ~/tgparser-backups`).
+**Where.** `BACKUP_DIR`, by default `~/<SERVICE>-backups` of the deploying
+user (the units' `HOME`): `~/tgparser-backups`. A folder in the checkout is
+refused: whatever takes the database there — a `git clean -fdx`, a checkout
+deleted and cloned again — would take the copies with it. Fourteen copies
+take fourteen times the database (`du -sh ~/tgparser-backups`).
+
+**Two bots on one box.** A second bot, from a checkout of its own deployed
+with `SERVICE=<other>`, gets `<other>-backup.timer` and copies named
+`<other>-<…>Z.db` in `~/<other>-backups`: the unit passes `SERVICE` on to the
+script (run by hand, give it the same). Each bot names, keeps and prunes its
+own copies only, in one `BACKUP_DIR` as in two, so two timers that fire in
+the same second do not collide, and neither's restore can pick the other's
+database.
 
 **Off the box.** A disk that dies takes the copies beside it, so the step that
 takes them away is a setting: `BACKUP_COMMAND`, run after each copy through
@@ -317,11 +327,12 @@ sudo cp ~/tgparser-backups/tgparser-20261121T011700Z.db tgparser.db
 sudo systemctl start tgparser
 ```
 
-The `-wal` and `-shm` go with the database they belong to: a `-wal` left
-beside the copy would be played into it at the start, and break it. A copy
-that is only off the box is fetched back first (`rclone copy
-offsite:tgparser-backups/<name> ~/tgparser-backups/`). The start runs the
-migrations on the copy as on any database. What happened since the copy is
+For a bot deployed with `SERVICE=<other>`, read `<other>` for `tgparser` in
+the unit, the folder and the copy's name. The `-wal` and `-shm` go with the
+database they belong to: a `-wal` left beside the copy would be played into
+it at the start, and break it. A copy that is only off the box is fetched
+back first (`rclone copy offsite:tgparser-backups/<name> ~/tgparser-backups/`).
+The start runs the migrations on the copy as on any database. What happened since the copy is
 gone: users who came, settings changed, the cards sent — and payments. An
 invoice paid since is not in `payments` and is settled by nobody: find it in
 Heleket's cabinet and give the plan with `/plan`. Posts read since may come
