@@ -261,7 +261,9 @@ itself) are not used: a term is bought for itself, as in crypto, and
 
 ### In crypto
 
-**The provider** is Heleket, a crypto gateway: `POST /v1/payment` makes an
+**The provider** is Heleket, a crypto gateway, at `api.heleket.hk` (its
+alternate host: `api.heleket.com` stopped resolving in November 2026):
+`POST /v1/payment` makes an
 invoice and `POST /v1/payment/info` reads it, each signed
 `md5(base64(body) + key)` with the merchant id in a header; the body goes out
 as PHP's `json_encode` writes it, every slash escaped, so the signature holds
