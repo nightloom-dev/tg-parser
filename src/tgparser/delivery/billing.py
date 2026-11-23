@@ -75,7 +75,9 @@ log = logging.getLogger(__name__)
 
 router = Router(name="billing")
 
-API = "https://api.heleket.com/v1"
+# The provider's own alternate host: api.heleket.com stopped resolving in
+# November 2026, and Heleket asked merchants to point integrations here.
+API = "https://api.heleket.hk/v1"
 # Seconds an invoice can be paid in: Heleket takes 300 to 43200.
 LIFETIME = 3600
 # Percent an invoice may be underpaid by and still be paid: a wallet that sends
