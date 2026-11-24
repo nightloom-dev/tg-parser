@@ -55,7 +55,7 @@ def test_a_budget_reads_as_dollars_a_filter_can_compare():
     assert read("за рубежом 4000")[:2] == (None, None), "«рубеж» is no ruble"
     assert read("40к") == (None, None, "project"), "no currency, nothing to compare"
     assert read("40к", "rur")[:2] == (440, "RUB"), "then the model's currency, its old code too"
-    assert read("5000", "VND")[:2] == (None, "VND"), "a currency with no rate is still a fact"
+    assert read("5000", "MXN")[:2] == (None, "MXN"), "a currency with no rate is still a fact"
     assert read("$500", "RUB")[1] == "USD", "the budget's own mark beats the model's code"
 
 
@@ -293,3 +293,12 @@ def test_a_post_is_never_let_through_without_a_niche():
         asyncio.run(pipeline._handle(post(source, "2", "Нужен копирайтер на 10 статей, 5 000 ₽",
                                           "https://t.me/c/77/2")))
     assert store.stats_between(today, today)[source].get("rej:not_niche") == 1
+
+
+def test_a_dollar_or_pound_sign_another_currency_writes_is_that_currency():
+    """«R$» is Brazil's and «E£» Egypt's, not the dollar or the pound their
+    signs end in: the countries a user leaves out (users.MARKETS) go by them."""
+    assert facts.currency_of("R$ 5 000") == "BRL"
+    assert facts.currency_of("E£3000") == "EGP"
+    assert facts.currency_of("$500") == "USD" and facts.currency_of("£40/hr") == "GBP"
+    assert facts.currency_of("US$ 900") == "USD"

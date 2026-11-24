@@ -100,6 +100,17 @@ MARKETS: tuple[Market, ...] = (
     Market("BY", "BYN", "Беларусь", "🇧🇾", "Br"),
     Market("UA", "UAH", "Украина", "🇺🇦", "₴"),
     Market("KZ", "KZT", "Казахстан", "🇰🇿", "₸"),
+    Market("UZ", "UZS", "Узбекистан", "🇺🇿", "UZS"),
+    Market("IN", "INR", "Индия", "🇮🇳", "₹"),
+    Market("PK", "PKR", "Пакистан", "🇵🇰", "Rs"),
+    Market("BD", "BDT", "Бангладеш", "🇧🇩", "৳"),
+    Market("NG", "NGN", "Нигерия", "🇳🇬", "₦"),
+    Market("PH", "PHP", "Филиппины", "🇵🇭", "₱"),
+    Market("ID", "IDR", "Индонезия", "🇮🇩", "Rp"),
+    Market("VN", "VND", "Вьетнам", "🇻🇳", "₫"),
+    Market("EG", "EGP", "Египет", "🇪🇬", "E£"),
+    Market("TR", "TRY", "Турция", "🇹🇷", "₺"),
+    Market("BR", "BRL", "Бразилия", "🇧🇷", "R$"),
 )
 _MARKET = {m.country: m for m in MARKETS}
 
@@ -312,11 +323,11 @@ PLANS: dict[str, Allows] = {
 # many days.
 TRIAL_PLAN, TRIAL_DAYS = "plus", 5
 # Pro for every person until PROMO_UNTIL, for the launch article (the owner,
-# 2026-11-21): 2026-11-25 16:00 Moscow time, 13:00 UTC. A person whose own
+# 2026-11-21; to 26.11 on 2026-11-24): 2026-11-26 16:00 Moscow time, 13:00 UTC. A person whose own
 # plan allows less has Pro's allowances meanwhile (`User.allows`); the plan
 # they hold, its end and what /tariff sells stay as they are, and a group's
 # plan is its own. Past it, nothing is left of it.
-PROMO_PLAN, PROMO_UNTIL = "pro", 1795611600
+PROMO_PLAN, PROMO_UNTIL = "pro", 1795698000
 # (plan, months): US dollars. A month is 30 days, a year 365.
 PRICES: dict[tuple[str, int], int] = {
     ("plus", 1): 10, ("plus", 3): 25, ("plus", 12): 100,
