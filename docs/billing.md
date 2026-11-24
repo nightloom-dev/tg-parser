@@ -55,8 +55,8 @@ gave, free all the same). Past «Готово» the plan line, the day-before
 reminder and the end notice name Plus as any Plus: there is no trial flag
 to tell them apart.
 
-**Pro for everyone, until 2026-11-25 16:00 Moscow time** (13:00 UTC), for
-the launch article (the owner, 2026-11-21): until `users.PROMO_UNTIL` a
+**Pro for everyone, until 2026-11-26 16:00 Moscow time** (13:00 UTC), for
+the launch article (the owner, 2026-11-21; a day longer on 2026-11-24): until `users.PROMO_UNTIL` a
 person whose own plan allows less than Pro has Pro's allowances
 (`User.allows`, `User.promoted`) — five profiles, every card at once, no
 limit a day. Nothing is written: the plan they hold, its end, its reminder,
@@ -64,7 +64,13 @@ what each plan is sold as in `/tariff` and a group's plan stay as they are,
 and past the date nothing is left of it. A tap on «Тарифы» meanwhile says so
 in a toast (`texts.PROMO`); a typed `/tariff`, which has no tap to answer,
 sends the same line under the plans and deletes it `account.TOAST_SECONDS`
-later. The
+later. Wherever the plan is said (`texts.plan_line`: `/tariff`, `/settings`,
+a payment's notice) a person on it reads «💳 Сейчас Pro до 26.11, 16:00 МСК,
+потом тариф Plus до …», and «Готово» names Pro before the trial it starts
+(`texts.PROMO_ENDS`, by hand as `PROMO` is). On 2026-11-24 the owner also put
+every user but the team's on Pro until the same hour, by a one-off write to
+the database (a copy of it from before kept beside it), so those go to Free at
+that end, with the usual reminder a day before. The
 self-check runs with it off (`test_pipeline.py`), and one check turns it on.
 
 ## Profiles
