@@ -86,7 +86,7 @@ section, one niche and the filters each ([billing.md](billing.md#profiles)).
 | `min_salary_usd` | 0 (any), 500, 1000, 2000, 3000, 5000 a month — `users.SALARIES` | `budget_usd`, vacancies only: a salary is stored as a month of it |
 | `show_no_salary` | whether a vacancy with no dollar salary is wanted | `budget_usd` is `null` |
 | `exclude_formats` | `remote`, `office`, `hybrid` — the formats left out, never all three | `work_format`, vacancies only |
-| `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT) | `country`, `currency` |
+| `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT, Uzbekistan and UZS, India and INR, Pakistan and PKR, Bangladesh and BDT, Nigeria and NGN, the Philippines and PHP, Indonesia and IDR, Vietnam and VND, Egypt and EGP, Turkey and TRY, Brazil and BRL; each currency has a rate in `facts.RATES`) | `country`, `currency` |
 | `exclude_places` | keys of `texts.PLACES` — `telegram`, `reddit`, `hn`, `boards`, `linkedin`, `mail` (the forums) — the places left out, never every one this host reads | every place the post came from, its own and its reposts', as the bot names them (`telegram._places_of`): its platform, and LinkedIn apart from the forums' mail |
 
 A choice is offered from one list in `core/users.py` — the budgets, the
