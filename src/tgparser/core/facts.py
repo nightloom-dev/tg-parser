@@ -45,7 +45,8 @@ RATES: dict[str, float] = {
     "KGS": 0.0115, "TJS": 0.092, "AZN": 0.59, "GEL": 0.37, "AMD": 0.0026,
     "MDL": 0.056, "PLN": 0.25, "CZK": 0.043, "TRY": 0.029, "AED": 0.27,
     "ILS": 0.27, "INR": 0.012, "CNY": 0.14, "SEK": 0.095, "NOK": 0.093,
-    "BRL": 0.18,
+    "BRL": 0.18, "PKR": 0.0036, "BDT": 0.0082, "NGN": 0.00065, "PHP": 0.017,
+    "IDR": 0.000061, "VND": 0.000038, "EGP": 0.020,
 }
 # How many of a rate's units a month holds. A rate is read as a month of it:
 # "300$/month" is $300, "$40/hour" is $6 400, a salary of "$120k/year" is
@@ -55,8 +56,11 @@ PER_MONTH = {"project": 1.0, "hour": 160.0, "day": 21.0, "week": 4.33, "month": 
              "year": 1 / 12}
 
 # Currency as a model or a post writes it, each pattern before any it
-# contains: Belarusian rubles before rubles, "US$" before "$".
+# contains: Belarusian rubles before rubles, "R$" and "US$" before "$", "E£"
+# before "£".
 _CURRENCY_MARKS: tuple[tuple[str, str], ...] = (
+    ("BRL", r"\br\$|\bbrl\b"),
+    ("EGP", r"\be£|\begp\b"),
     ("BYN", r"\bbyn\b|\bbyr\b|бел\.?\s*р(?:уб|\.)|белорусск\w* рубл"),
     ("USD", r"us\$|\busdt?\b|\$|доллар\w*|\bбакс\w*|\bdollars?\b"),
     ("EUR", r"€|\beur\b|\beuros?\b|евро\b"),

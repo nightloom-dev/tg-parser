@@ -293,7 +293,11 @@ def done_text(user: users.User) -> str:
     «Готово» is drawn once, as the setup is first finished (store.finish_setup),
     and nothing can be paid before it (the plans need a feed): a plan with an
     end date is then the trial it started, or days /plan gave, free all the
-    same."""
+    same. While Pro is everyone's (users.PROMO_UNTIL), Pro is said to come first."""
+    if users.ends(user.plan) and user.paid_until is not None and user.promoted:
+        return (f"{DONE_TEXT}\n\n🎁 До {PROMO_ENDS} у тебя <b>{plan_name(users.PROMO_PLAN)}</b>, "
+                f"дальше пробный <b>{plan_name(user.plan)}</b> до {_day(user.paid_until)} - "
+                f"всё бесплатно. Платить ничего не нужно. {_after_trial(user.plan)}, /tariff.")
     if users.ends(user.plan) and user.paid_until is not None:
         return (f"{DONE_TEXT}\n\n🎁 Пробный <b>{plan_name(user.plan)}</b> до "
                 f"{_day(user.paid_until)} - бесплатно. Платить ничего не нужно. "
@@ -621,13 +625,23 @@ def _after_trial(plan: str) -> str:
 
 
 def plan_line(user: users.User) -> str:
-    """Where the user stands: the plan and until when."""
+    """Where the user stands: the plan and until when - and, while Pro is
+    everyone's (users.PROMO_UNTIL), that they are on Pro until then."""
+    if user.promoted:
+        held = _held(user)
+        return (f"💳 Сейчас <b>{plan_name(users.PROMO_PLAN)}</b> до {PROMO_ENDS}, "
+                f"потом {held[0].lower()}{held[1:]}")
+    return f"💳 {_held(user)}"
+
+
+def _held(user: users.User) -> str:
+    """The plan the user holds and until when: «Тариф <b>Plus</b> до 29.11.2026»."""
     name = f"<b>{plan_name(user.plan)}</b>"
     if not users.ends(user.plan):
-        return f"💳 Тариф {name}: {plan_gives(user.plan)}"
+        return f"Тариф {name}: {plan_gives(user.plan)}"
     if user.paid_until is None:
-        return f"💳 Тариф {name}, без срока"
-    return f"💳 Тариф {name} до {_day(user.paid_until)}"
+        return f"Тариф {name}, без срока"
+    return f"Тариф {name} до {_day(user.paid_until)}"
 
 
 def plans_screen(user: users.User, offers: bool) -> str:
@@ -798,7 +812,9 @@ INVOICES_OPEN = ("Уже открыто несколько счетов - опл
 INVOICE_GONE = "Этого счёта уже нет."
 NO_OFFER = "Этот тариф сейчас не купить."
 # The plans opened while Pro is free for everyone (users.PROMO_UNTIL).
-PROMO = "🎁 Сейчас Pro бесплатно у всех - ты и так на Pro до 25.11, 16:00 МСК"
+# When it ends (users.PROMO_UNTIL), as the lines that say it name it.
+PROMO_ENDS = "26.11, 16:00 МСК"
+PROMO = f"🎁 Сейчас Pro бесплатно у всех - ты и так на Pro до {PROMO_ENDS}"
 
 
 def pay_soon(team: list[str]) -> str:

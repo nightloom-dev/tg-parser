@@ -100,6 +100,17 @@ MARKET_NAMES: dict[str, str] = {
     "BY": "Belarus",
     "UA": "Ukraine",
     "KZ": "Kazakhstan",
+    "UZ": "Uzbekistan",
+    "IN": "India",
+    "PK": "Pakistan",
+    "BD": "Bangladesh",
+    "NG": "Nigeria",
+    "PH": "Philippines",
+    "ID": "Indonesia",
+    "VN": "Vietnam",
+    "EG": "Egypt",
+    "TR": "Turkey",
+    "BR": "Brazil",
 }
 
 
@@ -278,7 +289,13 @@ DONE_TEXT = (
 
 def done_text(user: users.User) -> str:
     """“Done”: the feed is on, and the plan it is on - the trial, the first
-    time, called one, with that nothing is owed and what comes after."""
+    time, called one, with that nothing is owed and what comes after - and,
+    while Pro is everyone's (users.PROMO_UNTIL), that Pro comes first."""
+    if users.ends(user.plan) and user.paid_until is not None and user.promoted:
+        return (f"{DONE_TEXT}\n\n🎁 <b>{plan_name(users.PROMO_PLAN)}</b> until {PROMO_ENDS}, "
+                f"then a free <b>{plan_name(user.plan)}</b> trial until "
+                f"{_day(user.paid_until)}. You don't need to pay anything. "
+                f"{_after_trial(user.plan)} - /tariff.")
     if users.ends(user.plan) and user.paid_until is not None:
         return (f"{DONE_TEXT}\n\n🎁 Free <b>{plan_name(user.plan)}</b> trial until "
                 f"{_day(user.paid_until)}. You don't need to pay anything. "
@@ -565,13 +582,22 @@ def _after_trial(plan: str) -> str:
 
 
 def plan_line(user: users.User) -> str:
-    """Where the user stands: the plan and until when."""
+    """Where the user stands: the plan and until when - and, while Pro is
+    everyone's (users.PROMO_UNTIL), that they are on Pro until then."""
+    if user.promoted:
+        return (f"💳 <b>{plan_name(users.PROMO_PLAN)}</b> until {PROMO_ENDS}, "
+                f"then the {_held(user)}")
+    return f"💳 {_held(user)}"
+
+
+def _held(user: users.User) -> str:
+    """The plan the user holds and until when: “<b>Plus</b> plan until 29 Nov 2026”."""
     name = f"<b>{plan_name(user.plan)}</b>"
     if not users.ends(user.plan):
-        return f"💳 {name} plan: {plan_gives(user.plan)}"
+        return f"{name} plan: {plan_gives(user.plan)}"
     if user.paid_until is None:
-        return f"💳 {name} plan, with no end date"
-    return f"💳 {name} plan until {_day(user.paid_until)}"
+        return f"{name} plan, with no end date"
+    return f"{name} plan until {_day(user.paid_until)}"
 
 
 def plans_screen(user: users.User, offers: bool) -> str:
@@ -710,7 +736,9 @@ INVOICES_OPEN = ("Several invoices are open already - pay one of them or wait "
 INVOICE_GONE = "This invoice is gone."
 NO_OFFER = "This plan can't be bought right now."
 # The plans opened while Pro is free for everyone (users.PROMO_UNTIL).
-PROMO = "🎁 Pro is free for everyone right now - you're already on Pro until Nov 25, 16:00 Moscow time"
+# When it ends (users.PROMO_UNTIL), as the lines that say it name it.
+PROMO_ENDS = "Nov 26, 16:00 Moscow time"
+PROMO = f"🎁 Pro is free for everyone right now - you're already on Pro until {PROMO_ENDS}"
 
 
 def pay_soon(team: list[str]) -> str:
