@@ -9,6 +9,7 @@
 | `/tariff` | DM | anyone | the plan and until when, what each plan gives and costs, and a button per plan, which opens its terms — a button each, with the sum, to pay; «👥 Team для группы» under them, a group's feed (see [billing.md](billing.md)) |
 | `/start <token>` | group | anyone | sent by Telegram when the bot is added by a Team payment's link: binds the group to that payment and says so; with no token or one used up, how a feed is connected — or, in a group bound already, that it is (see [Team](#team-a-feed-into-a-group)) |
 | `/settings` | group | anyone | who sets the group's feed up — its owner and its admins — with a button to its settings in the DM; in a group with no feed, how one is connected |
+| `/here` | group | its owner, its admins | in a group with topics, the feed goes to the topic it is sent in — sent in General, back to General; in a group with none, that there are none |
 | `/me` | DM | anyone | their own numbers: the cards that came and their own «Отписал» («📨 Отклики») today, in the last 7 and 30 days and in all, a line a range; the last week by section, niche and where they came from; what their own filters kept from them this week; and before any of it that the feed is paused or stopped, if it is, with the button that turns it on; «⚙️ Настройки» under it (see [stats.md](stats.md)) |
 | `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already. On a plan with an end date the answer adds that the plan runs on until that day, its days not frozen (`texts.plan_runs`) |
 | `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place. On a plan with an end date the answer says until when it runs, as `/pause`'s does: a stopped user is not sent the reminder the day before it ends |
@@ -43,7 +44,7 @@ The list is published to Telegram's own command menu at startup
 (`set_my_commands`), in three scopes: everyone in a DM sees the users'
 commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
 `/pause` and `/resume`, `/support`, `/paysupport` and `/help` last), a group sees
-`/settings` and `/help` (`texts.GROUP_COMMANDS`), and each id in `ADMIN_IDS` gets the users' commands and theirs in
+`/settings`, `/here` and `/help` (`texts.GROUP_COMMANDS`), and each id in `ADMIN_IDS` gets the users' commands and theirs in
 their own chat — so the admin commands are never advertised to a group,
 and `/help` adds the admins' part only in an admin's DM.
 Nor do they work in one: an admin is often in a customer's Team group, for
@@ -878,6 +879,17 @@ down no longer can; to anyone else a group's button is answered «Этой гр�
 network, a timeout — the tap is answered that it could not be checked and
 changes nothing, rather than refused as not theirs. `/settings` in the group says who sets
 it up, with a button that opens its menu in the DM (`/start g<group id>`).
+
+**A group with topics** (a forum) sends its feed to one topic: `/here` sent
+there by its owner or an admin (`groups.cmd_here`) keeps it in `groups.thread`
+and the topic's name in `thread_name`, as the topic's first message gives it;
+`/here` in General sends the feed back there. Whether the chat has topics is
+what Telegram last showed (`groups.forum`): with each `/start`, `/settings`,
+`/here`, a change of the bot's place there and a topic made. Only then does
+the group's menu have «🧵 Ветка: …», a screen that says where the cards go and
+how to change it. A topic deleted, or topics turned off, and the next card
+goes to General and the topic is forgotten (`telegram._post_to`).
+
 A group has no pause, no `/me` and no «Мои группы» of its own; a group whose
 bot is not added yet has its menu and its plan, and nothing to change.
 

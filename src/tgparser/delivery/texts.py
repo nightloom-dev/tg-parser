@@ -1121,6 +1121,32 @@ GROUP_GONE = ("Этой группы у тебя уже нет: её ленту 
 GROUP_NOT_ADDED = f"Сначала добавь бота в группу - кнопка «{GROUP_ADD}»"
 GROUP_PAY_OWNER = "Платит за группу её владелец"
 GROUP_CHECK_FAILED = "Не получилось спросить Telegram, админ ли ты в группе. Попробуй ещё раз"
+HERE_NO_TOPICS = "В этой группе нет веток - лента идёт в общий чат."
+HERE_NOT_YOURS = "Ветку для ленты выбирает владелец группы или её админ."
+
+
+def _topic(group: users.User) -> str:
+    """The topic a group's feed goes to, as the screens name it."""
+    if not group.thread:
+        return "основная (General)"
+    return f"«{group.thread_name}»" if group.thread_name else "выбранная через /here"
+
+
+def topic_button(group: users.User) -> str:
+    return f"🧵 Ветка: {_topic(group)}"
+
+
+def topic_screen(group: users.User) -> str:
+    return ("🧵 <b>Ветка для ленты</b>\n\n"
+            f"Сейчас карточки идут сюда: {html.escape(_topic(group))}.\n\n"
+            "Сменить: напиши /here в нужной ветке группы - лента пойдёт туда. /here в "
+            "основной ветке вернёт её туда. Это может владелец группы или её админ.")
+
+
+def here_set(thread: bool) -> str:
+    """/here done: the feed goes to this topic, or to General."""
+    return ("✅ Теперь лента группы идёт сюда, в эту ветку." if thread
+            else "✅ Теперь лента группы идёт в основную ветку.")
 
 
 def group_who(group: users.User, owner: users.User | None) -> str:
@@ -2305,7 +2331,8 @@ COMMANDS = (
 # Telegram cuts a description in its menu about here.
 COMMAND_CHARS = 40
 # The commands a group sees in its menu.
-GROUP_COMMANDS = (("settings", "кто настраивает ленту группы"), ("help", "что я умею"))
+GROUP_COMMANDS = (("settings", "кто настраивает ленту группы"),
+                  ("here", "лента группы - в эту ветку"), ("help", "что я умею"))
 
 
 # --- support -------------------------------------------------------------------

@@ -12,7 +12,8 @@ removed, or no longer allowed to write — the feed stops, the owner is told
 in their DM and it is counted — and back. A group made a supergroup gets a
 new chat id, which moves everywhere the old one was kept (store.group_migrate).
 /settings in a group says who sets its feed up, and links to it in the DM;
-the screens themselves are account.py's.
+the screens themselves are account.py's. In a group with topics, /here sent
+in one by its owner or an admin sends the feed there.
 """
 
 import asyncio
@@ -47,6 +48,11 @@ _greetings: set[asyncio.Task] = set()
 
 # Who the bot is to a group it is in, by what Telegram says it is there.
 _IN = (ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.MEMBER)
+
+
+def _forum(chat) -> None:
+    """Whether the chat has topics, as this update shows it."""
+    store.group_forum(chat.id, bool(getattr(chat, "is_forum", False)))
 
 
 def _bound(group: users.User) -> dict:
@@ -104,6 +110,7 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
     — or, to a chat whose group's Team ended, that group renewed by it
     (store.group_bind). Without one, or with one used up, the group is told
     how, or that its feed is connected already, or ended."""
+    _forum(m.chat)
     token = (command.args or "").strip()
     known = store.group_at(m.chat.id)
     if known is not None and (known.allows.group or not token):
@@ -150,6 +157,7 @@ def _held(token: str, title: str | None) -> None:
 async def cmd_settings(m: Message) -> None:
     """Who sets this group's feed up — its owner and its admins — and the
     button to its settings in the DM."""
+    _forum(m.chat)
     group = store.group_at(m.chat.id)
     if group is None:
         await m.answer(texts.GROUP_HOW)
@@ -160,6 +168,32 @@ async def cmd_settings(m: Message) -> None:
             text=texts.GROUP_SETTINGS,
             url=f"https://t.me/{account.bot_name}?start=g{group.group}")]])
     await m.answer(texts.group_who(group, store.user(group.owner)), reply_markup=markup)
+    _wrote(group)
+
+
+@router.message(Command("here"))
+async def cmd_here(m: Message) -> None:
+    """The topic this is sent in becomes the one the group's feed goes to —
+    sent in General, back to General. Its owner's or an admin's to say."""
+    _forum(m.chat)
+    group = store.group_at(m.chat.id)
+    if group is None:
+        await m.answer(texts.GROUP_HOW)
+        return
+    if not getattr(m.chat, "is_forum", False):
+        await m.answer(texts.HERE_NO_TOPICS)
+        return
+    allowed = await account.may_edit(m.bot, group, m.from_user.id) if m.from_user else False
+    if not allowed:
+        await m.answer(texts.GROUP_CHECK_FAILED if allowed is None else texts.HERE_NOT_YOURS)
+        return
+    thread = m.message_thread_id if m.is_topic_message else None
+    # A message in a topic answers its first one, the topic's creation, unless
+    # it answers another: then the name is not known.
+    created = getattr(m.reply_to_message, "forum_topic_created", None)
+    store.group_thread(m.chat.id, thread, created.name if created else None)
+    log.info("group %s: its feed goes to topic %s, by %s", group.group, thread, m.from_user.id)
+    await m.answer(texts.here_set(bool(thread)))
     _wrote(group)
 
 
@@ -184,6 +218,7 @@ async def on_member(event: ChatMemberUpdated) -> None:
                             or bool(getattr(new, "can_send_messages", False)))
     if store.group_at(chat) is not None:
         flags(chat, present, can_post)
+        _forum(event.chat)
         return
     was = event.old_chat_member.status
     if present and can_post and was in (ChatMemberStatus.LEFT, ChatMemberStatus.KICKED):
@@ -210,6 +245,12 @@ async def on_migrate_to(m: Message) -> None:
 @router.message(F.migrate_from_chat_id)
 async def on_migrate_from(m: Message) -> None:
     moved(m.migrate_from_chat_id, m.chat.id)
+
+
+@router.message(F.forum_topic_created)
+async def on_topic(m: Message) -> None:
+    """A topic made: the chat has topics."""
+    store.group_forum(m.chat.id, True)
 
 
 @router.message(F.new_chat_title)

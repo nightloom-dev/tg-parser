@@ -29,6 +29,7 @@ first.
 """
 
 import asyncio
+import dataclasses
 import hashlib
 import html
 import json
@@ -1905,12 +1906,13 @@ def _poke() -> None:
         sender.poke()
 
 
-async def _post(chat_id: int, text: str, markup: InlineKeyboardMarkup | None) -> int:
-    """One message of the outbox's to one chat: its id, or Telegram's error,
-    raised for the outbox to judge — unlike _send, which waits out a flood
-    limit in place and swallows a refusal."""
+async def _post(chat_id: int, text: str, markup: InlineKeyboardMarkup | None,
+                thread: int = 0) -> int:
+    """One message of the outbox's to one chat — into a topic, if `thread`:
+    its id, or Telegram's error, raised for the outbox to judge — unlike
+    _send, which waits out a flood limit in place and swallows a refusal."""
     msg = await bot.send_message(chat_id, text, link_preview_options=NO_PREVIEW,
-                                 reply_markup=markup)
+                                 reply_markup=markup, message_thread_id=thread or None)
     return msg.message_id
 
 
@@ -1925,6 +1927,8 @@ async def _post_to(reader: users.User, text: str, markup: InlineKeyboardMarkup |
     if not reader.group:
         return chat_id, await _post(chat_id, text, markup)
     try:
+        if reader.thread:
+            return chat_id, await _post(chat_id, text, markup, reader.thread)
         return chat_id, await _post(chat_id, text, markup)
     except TelegramMigrateToChat as exc:
         new = exc.migrate_to_chat_id
@@ -1940,6 +1944,13 @@ async def _post_to(reader: users.User, text: str, markup: InlineKeyboardMarkup |
         raise outbox.Skip("the bot is no longer in the group") from None
     except TelegramBadRequest as exc:
         why = str(exc).lower()
+        if reader.thread and "thread not found" in why:
+            # The feed's topic was deleted, or the chat has no topics now:
+            # General from here on.
+            store.group_thread(chat_id, None, None)
+            log.info("group %s: its topic %s is gone, the feed goes to General",
+                     reader.group, reader.thread)
+            return await _post_to(dataclasses.replace(reader, thread=0), text, markup)
         if "chat not found" in why:
             groups.flags(chat_id, False, False)
         elif any(word in why for word in _MUTED):

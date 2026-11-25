@@ -1042,6 +1042,32 @@ GROUP_NOT_ADDED = f"Add the bot to the group first - the “{GROUP_ADD}” butto
 GROUP_PAY_OWNER = "The group is paid for by its owner"
 # One sentence, as TAKE_ON.
 GROUP_CHECK_FAILED = "Couldn't ask Telegram whether you are an admin of the group - try again"
+HERE_NO_TOPICS = "This group has no topics - the feed goes to the main chat."
+HERE_NOT_YOURS = "The group's owner or an admin picks the feed's topic."
+
+
+def _topic(group: users.User) -> str:
+    """The topic a group's feed goes to, as the screens name it."""
+    if not group.thread:
+        return "General"
+    return f"“{group.thread_name}”" if group.thread_name else "the one picked with /here"
+
+
+def topic_button(group: users.User) -> str:
+    return f"🧵 Topic: {_topic(group)}"
+
+
+def topic_screen(group: users.User) -> str:
+    return ("🧵 <b>Topic for the feed</b>\n\n"
+            f"Cards go here now: {html.escape(_topic(group))}.\n\n"
+            "To change it, send /here in the topic you want - the feed goes there. /here in "
+            "General moves it back. The group's owner or an admin can do it.")
+
+
+def here_set(thread: bool) -> str:
+    """/here done: the feed goes to this topic, or to General."""
+    return ("✅ The group's feed goes here, to this topic, now." if thread
+            else "✅ The group's feed goes to General now.")
 
 
 def group_who(group: users.User, owner: users.User | None) -> str:
@@ -1382,7 +1408,8 @@ COMMANDS = (
     ("help", "what I can do"),
 )
 # The commands a group sees in its menu.
-GROUP_COMMANDS = (("settings", "who sets up the group's feed"), ("help", "what I can do"))
+GROUP_COMMANDS = (("settings", "who sets up the group's feed"),
+                  ("here", "send the group's feed to this topic"), ("help", "what I can do"))
 
 
 # --- support -------------------------------------------------------------------

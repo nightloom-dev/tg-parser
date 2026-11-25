@@ -467,6 +467,11 @@ class User:
     owner: int = 0
     present: bool = True
     can_post: bool = True
+    # A group's chat with topics, the topic its feed goes to (0: General) and
+    # that topic's name as /here saw it.
+    forum: bool = False
+    thread: int = 0
+    thread_name: str | None = None
 
     @property
     def gets_cards(self) -> bool:

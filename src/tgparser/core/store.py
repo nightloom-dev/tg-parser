@@ -125,7 +125,10 @@ CREATE TABLE IF NOT EXISTS groups (
     at         INTEGER NOT NULL,                -- first paid for
     bound      INTEGER,                         -- when the link was used
     present    INTEGER NOT NULL DEFAULT 1,      -- 0: the bot was removed from the group
-    can_post   INTEGER NOT NULL DEFAULT 1       -- 0: it may not write there
+    can_post   INTEGER NOT NULL DEFAULT 1,      -- 0: it may not write there
+    forum      INTEGER NOT NULL DEFAULT 0,      -- 1: the chat has topics, as last seen
+    thread     INTEGER,                         -- the topic the feed goes to; NULL: General
+    thread_name TEXT                            -- that topic's name, as /here saw it
 );
 CREATE INDEX IF NOT EXISTS groups_owner ON groups (owner);
 
@@ -539,6 +542,9 @@ def connect() -> sqlite3.Connection:
         ("payments", "group_id", "INTEGER"),
         ("payments", "stars", "INTEGER"),
         ("payments", "charge", "TEXT"),
+        ("groups", "forum", "INTEGER NOT NULL DEFAULT 0"),
+        ("groups", "thread", "INTEGER"),
+        ("groups", "thread_name", "TEXT"),
     ):
         if column not in _columns(table):
             _db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
@@ -1060,7 +1066,8 @@ def _group(row: sqlite3.Row, profiles: list[tuple[int, users.Settings]] | None =
         settings=settings, profile=first, profiles=profiles, set_up=chat is not None,
         reachable=bool(row["present"] and row["can_post"]), plan=row["plan"],
         paid_until=row["paid_until"], group=row["id"], owner=row["owner"],
-        present=bool(row["present"]), can_post=bool(row["can_post"]), lang=lang(row["owner"]))
+        present=bool(row["present"]), can_post=bool(row["can_post"]), lang=lang(row["owner"]),
+        forum=bool(row["forum"]), thread=row["thread"] or 0, thread_name=row["thread_name"])
 
 
 def _groups(rows: list[sqlite3.Row]) -> list[users.User]:
@@ -1170,6 +1177,24 @@ def group_bind(token: str, chat_id: int, title: str | None,
         _owe(row["owner"], "group", notice(found))
         _count(GLOBAL, "group:bound")
     return found
+
+
+def group_forum(chat_id: int, forum: bool) -> None:
+    """Whether a group's chat has topics, as Telegram last showed it: once it
+    has none, the topic its feed went to is forgotten."""
+    with _db:
+        _db.execute("UPDATE groups SET forum = ? WHERE chat_id = ? AND forum != ?",
+                    (int(forum), chat_id, int(forum)))
+        if not forum:
+            _db.execute("UPDATE groups SET thread = NULL, thread_name = NULL"
+                        " WHERE chat_id = ? AND thread IS NOT NULL", (chat_id,))
+
+
+def group_thread(chat_id: int, thread: int | None, name: str | None) -> None:
+    """The topic a group's feed goes to (/here): None for General."""
+    with _db:
+        _db.execute("UPDATE groups SET thread = ?, thread_name = ? WHERE chat_id = ?",
+                    (thread or None, name if thread else None, chat_id))
 
 
 def group_title(chat_id: int, title: str | None) -> None:
