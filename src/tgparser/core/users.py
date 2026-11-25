@@ -47,7 +47,7 @@ country is a line here and nothing else.
 
 What a plan allows is decided by `allows` and nowhere else, and what it costs
 by `PRICES`: `free` — one profile, three cards a day, each two hours late;
-`plus` — one profile, every card as it comes; `pro` — five profiles; `team` —
+`plus` — three profiles, every card as it comes; `pro` — five profiles; `team` —
 Pro's five, for a Telegram group rather than a person (`Allows.group`). A new
 user gets `plus` for TRIAL_DAYS when they finish the setup; a paid plan runs
 until `paid_until`, and is `free` again after it (delivery/billing.py).
@@ -315,7 +315,7 @@ DEFAULT_PLAN = "free"
 DEFAULT_LANG = "ru"
 PLANS: dict[str, Allows] = {
     "free": Allows(profiles=1, delay=2 * 3600, daily=3),
-    "plus": Allows(profiles=1),
+    "plus": Allows(profiles=3),
     "pro": Allows(profiles=5),
     "team": Allows(profiles=5, group=True),
 }
@@ -347,6 +347,18 @@ def plans() -> tuple[str, ...]:
     """The plans there are, by name: what /plan may set. Which of them allows
     what is `allows`'s alone."""
     return tuple(PLANS)
+
+
+def more_profiles(n: int) -> list[tuple[int, str]]:
+    """The person's plans that match more than `n` profiles, as (how many,
+    the cheapest plan with that many), fewest first: where a user out of
+    profiles is pointed. A group's plan is no person's to buy."""
+    more: dict[int, str] = {}
+    for plan in PLANS:
+        a = PLANS[plan]
+        if not a.group and a.profiles > n:
+            more.setdefault(a.profiles, plan)
+    return sorted(more.items())
 
 
 def allows(plan: str | None) -> Allows:

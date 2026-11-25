@@ -284,9 +284,9 @@ def test_a_user_of_several_profiles_is_matched_on_any_and_told_the_closest_reaso
         "the profile that came closest says why: its budget, not the other's niche"
     assert not match.wants(user, _post())
     assert match.wants(user, _post(budget_usd=2000)), "one profile that fits is enough"
-    plus = users.User(id=2, set_up=True, plan="plus", profiles=[(1, design), (2, _settings())])
-    assert not match.wants(plus, _post()), "a profile past the plan's number is not matched"
-    assert match.why_not_user(plus, _post()) == "niche"
+    free = users.User(id=2, set_up=True, plan="free", profiles=[(1, design), (2, _settings())])
+    assert not match.wants(free, _post()), "a profile past the plan's number is not matched"
+    assert match.why_not_user(free, _post()) == "niche"
 
 
 def test_a_profile_that_keeps_none_of_the_places_read_is_held_to_none():

@@ -367,8 +367,10 @@ def _settings(w: _Walk, a: Phone) -> None:
         w.tap(a, texts.PARTS[key], f"Часть: {texts.PARTS[key]}")
         toast = a.tap(texts.PART_DONE)
     w.screen(a, "Меню после частей", f"«{texts.PART_DONE}»", toast)
-    # A second profile: past what the trial's plan allows, then on Pro.
-    w.tap(a, texts.NEW_PROFILE, "Новый профиль на Plus: тарифы")
+    # A second profile: past what Free allows, then on Pro. The trial's Plus
+    # has room for three, so the walk drops to Free for this one screen.
+    store.set_plan(ANNA, "free", None)
+    w.tap(a, texts.NEW_PROFILE, "Новый профиль на Free: тарифы")
     w.tap(a, texts.plan_button("pro"), "Тариф Pro: срок")
     with patched(cfg, "stars_per_usd", 0):
         # Neither Stars nor Heleket: a user is told payment comes soon.

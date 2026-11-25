@@ -226,7 +226,8 @@ TITLES = {
 def sections_body() -> str:
     lines = [f"{icon} <b>{name}</b> - {about}." for icon, name, about in SECTIONS.values()]
     return "\n".join(lines) + ("\n\nВыбери одно. Нужны и заказы, и вакансии - второй раздел "
-                               f"можно добавить в /settings, на тарифе {plan_name('pro')}.")
+                               "можно добавить в /settings, на тарифе "
+                               f"{plan_name(users.more_profiles(1)[0][1])}.")
 
 
 NICHES_BODY = "Одна ниша на профиль. Направления внутри неё уточним дальше."
@@ -549,11 +550,12 @@ def profiles_lines(user: users.User) -> list[str]:
 def more_profiles(user: users.User) -> str:
     """«➕» past what the plan allows: what it allows, and where more is."""
     n = user.allows.profiles
-    most = max(a.profiles for a in users.PLANS.values())
-    if n >= most:
+    more = users.more_profiles(n)
+    if not more:
         return f"Больше {n} {plural(n, 'профиля', 'профилей', 'профилей')} не бывает"
+    where = ", ".join(f"до {m} - на {plan_name(p)}" for m, p in more)
     return (f"На тарифе {plan_name(user.plan)} - {n} {plural(n, 'профиль', 'профиля', 'профилей')}"
-            f". До {most} - на Pro.")
+            f". {where[:1].upper()}{where[1:]}.")
 
 
 def delete_ask(s: users.Settings) -> str:
