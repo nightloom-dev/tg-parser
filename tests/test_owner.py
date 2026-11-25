@@ -157,7 +157,7 @@ def test_users_counts_every_user_of_a_fixture():
         "💰 Бюджет: любой 2",
         "💵 Зарплата: любая 1",
     ], lines
-    assert lines[-1] == "Ещё: /users тихие · /users топ" and "/user_…" in lines[-2]
+    assert lines[-1] == "Ещё: /users все · /users тихие · /users топ" and "/user_…" in lines[-2]
     latest = lines.index("<b>Последние 7</b>")
     assert [line.split(" · ")[1] for line in lines[latest + 1:latest + 8]] == [
         f"/user_{i}" for i in (9105, 9101, 9102, 9106, 9103, 9104, 9107)
@@ -177,6 +177,20 @@ def test_users_counts_every_user_of_a_fixture():
         typed, tapped = Phone(ADMIN).send("/user 9102"), Phone(ADMIN).send("/user_9102")
         assert typed == tapped and "Борис @boris" in tapped[0]
         assert Phone(9102).send("/user_9101") != tapped, "and is an admin's, like /user"
+
+        # /users все: every user, newest first, a line each as /users writes its newest.
+        (every,) = Phone(ADMIN).send("/users все")
+        rows = [line for line in every.split("\n") if line.startswith("• ")]
+        assert every.startswith(f"👥 <b>Все пользователи - {len(rows)}</b>"), every
+        assert [r.split(" · ")[1] for r in rows if r.split(" · ")[1].startswith("/user_910")] == [
+            f"/user_{i}" for i in (9105, 9101, 9102, 9106, 9103, 9104, 9107)]
+        # Past one message, every line still comes, over as many as it takes.
+        many = [users.User(id=10_000 + i, name="Очень длинное имя пользователя " * 2,
+                           joined=store.now()) for i in range(200)]
+        with patched(store, "latest_users", lambda limit: many):
+            pages = Phone(ADMIN).send("/users все")
+        assert len(pages) > 1 and all(len(p) <= 4096 for p in pages)
+        assert sum(p.count("\n• ") + p.startswith("• ") for p in pages) == 200
 
 
 # The fixture's users as they are now, whatever the period.

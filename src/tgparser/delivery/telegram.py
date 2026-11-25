@@ -2531,7 +2531,7 @@ ADMIN_COMMANDS = (
     ("block", "ключ | id | @юзернейм … - заблокировать автора без карточки, можно списком"),
     ("blocked", "заблокированные авторы"),
     ("unblock", "ключ | имя - разблокировать автора"),
-    ("users", "[тихие | топ] - пользователи: сколько, новые, активные, кто что выбрал"),
+    ("users", "[тихие | топ | все] - пользователи: сколько, новые, активные, кто что выбрал"),
     ("user", "id | @username - настройки, план и карточки пользователя"),
     ("ban", "id | @username - закрыть пользователю доступ к боту"),
     ("unban", "id | @username - вернуть доступ"),
@@ -3656,6 +3656,7 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
 # What /users takes after it, by the list it gives.
 USERS_QUIET = {"тихие", "тихих", "quiet"}
 USERS_TOP = {"топ", "top"}
+USERS_ALL = {"все", "всех", "all"}
 
 
 @dp.message(Command("users"))
@@ -3663,7 +3664,8 @@ async def cmd_users(m: Message, command: CommandObject | None = None) -> None:
     """How many users there are, came and used the bot this week, in which
     state; what the ones who get cards chose and how they set their filters;
     the newest of them. `/users тихие`: whose feed has been on and empty all
-    week. `/users топ`: who wrote to the most clients this week."""
+    week. `/users топ`: who wrote to the most clients this week. `/users все`:
+    every user, newest first, a line each, over as many messages as it takes."""
     if not await _admin_only(m):
         return
     today, week = store.day(), store.day(1 - texts.WEEK)
@@ -3673,6 +3675,10 @@ async def cmd_users(m: Message, command: CommandObject | None = None) -> None:
         return
     if what in USERS_TOP:
         await m.answer(texts.top_html(store.top_users(week, today, texts.TOP_USERS)))
+        return
+    if what in USERS_ALL:
+        for page in _pages(texts.all_users_html(store.latest_users(-1)).split("\n")):
+            await m.answer(page)
         return
     if what:
         await m.answer(texts.USERS_USAGE)
