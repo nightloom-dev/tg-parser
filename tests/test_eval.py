@@ -98,7 +98,7 @@ def _cyrillic(text: str) -> bool:
     return any("а" <= ch.lower() <= "я" or ch in "ёЁ" for ch in text)
 
 
-def test_the_eval_set_reads_three_niches_in_both_sections():
+def test_the_eval_set_reads_every_niche_in_both_sections():
     """Every niche has an order and a vacancy in the set, design and video
     each in Russian and in English, and the work no feed carries — SMM,
     copywriting, a designer's or an editor's self-promo, a course, unpaid work —

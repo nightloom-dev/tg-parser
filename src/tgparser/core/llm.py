@@ -64,7 +64,7 @@ def client(provider: str = config.DEFAULT_PROVIDER) -> AsyncOpenAI:
 
 CLASSIFY_PROMPT = """\
 You screen messages from freelance chats and job boards for a feed of paid work \
-in three niches: software development, design and video. Decide which ones are \
+in four niches: software development, design, video and Web3. Decide which ones are \
 someone LOOKING TO HIRE in one of them, for an order (a project, a task, a \
 contract) or for a job on their own staff (a vacancy).
 
@@ -80,9 +80,14 @@ media visuals, presentations, marketplace product cards and infographics, \
 illustration.
 - Video: editing, short vertical video (Reels, Shorts, TikTok), motion design, \
 3D and animation.
-Everything else is no, however well paid: SMM, targeting and ads, SEO, \
-copywriting, marketing, marketplace and Avito managers, support, moderation, \
-sales, mass-mailing, account farming, cold calls, manual data entry.
+- Web3: any role at a crypto, blockchain or web3 project or company: smart \
+contracts and blockchain engineering, marketing and growth, community and \
+moderation, business development and sales, research and analytics, product, \
+operations and support.
+Everything else is no, however well paid, unless it is for a crypto, blockchain \
+or web3 project: SMM, targeting and ads, SEO, copywriting, marketing, \
+marketplace and Avito managers, support, moderation, sales, mass-mailing, \
+account farming, cold calls, manual data entry.
 
 Say yes for: freelance orders and project work, "ищу разработчика", "нужен \
 дизайнер", "нужен монтажёр", project briefs, RFPs, vacancies on staff in these \
@@ -96,18 +101,18 @@ listing of only a title, a company and a place is judged by the title alone.
 Say no, even when unsure, for: freelancers, designers, video editors or studios \
 advertising themselves, portfolio and price-list posts, job-seeker CVs, course \
 and channel ads, digests of several openings, chatter, memes, and any role \
-outside the three niches. Also no for posts that promise money with no stated \
+outside the four niches. Also no for posts that promise money with no stated \
 task ("лёгкий заработок", "подробности в личке").
 
-Within the three niches, recall matters more than precision: when a message \
+Within the four niches, recall matters more than precision: when a message \
 might be an order or a vacancy in one of them, say yes. That leniency never \
 extends to the categories above.
 
 Return JSON only: {"ids": [<id of every message that qualifies>]}"""
 
 PARSE_PROMPT = """\
-Read the CANDIDATE message for a feed of paid work in three niches — software \
-development, design and video — read by freelancers and by people looking for a \
+Read the CANDIDATE message for a feed of paid work in four niches — software \
+development, design, video and Web3 — read by freelancers and by people looking for a \
 staff job. The PRECEDING messages are context from the same chat and may hold \
 parts of the same post. POSTED IN, when present, names the board or thread the \
 message was posted in: it is the setting, not part of the message, and never a \
@@ -133,13 +138,17 @@ When unsure whether it is a staff job or an order, it is an order.
 THE NICHES, each by its key, with its sub-niches by theirs:
 {NICHES}
 Development also takes QA, game dev, embedded and other engineering, with no \
-sub-niche of their own.
+sub-niche of their own. Web3 takes any role at a crypto, blockchain or web3 \
+project or company, marketing, community, moderation, support and sales \
+included. Web3 development is in both: Development's "web3" and Web3's \
+"contracts".
 
 DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
-  "not_niche"  — the work is in none of the three niches: SMM, targeting and \
+  "not_niche"  — the work is in none of the four niches: SMM, targeting and \
 ads, copywriting, SEO, marketing, WhatsApp or Telegram mass-mailing, cold calls, \
 account farming, marketplace/Avito management, manual data entry, moderation, \
-support, sales. Building an automation or an integration FOR any of these is \
+support, sales — unless it is for a crypto, blockchain or web3 project, which is \
+Web3. Building an automation or an integration FOR any of these is \
 development and does not take this reason; neither is designing their visuals \
 or editing their videos.
   "ad"         — advertising: a course, school or channel promo (a design or \

@@ -15,8 +15,8 @@ every month; the boards are a list in the code; the mailbox reads whatever the
 account is subscribed to. They share everything downstream of the read:
 one normalised post, one classifier, one strict gate, one dedup ledger, one feed.
 
-The feed is for freelancers and job seekers in three niches — development,
-design and video — and has two sections, orders and vacancies. Stage 1 is
+The feed is for freelancers and job seekers in four niches — development,
+design, video and Web3 — and has two sections, orders and vacancies. Stage 1 is
 tuned for recall and lets through almost anything that might be an order or a
 vacancy in those niches. Stage 2 is the strict gate: a clean order and a
 vacancy each make a card for the users — a vacancy's card says so; a
@@ -145,7 +145,7 @@ the one for the part you touch rather than all of them; paths are under
 | [bot.md](docs/bot.md) | every command and card button, the command menu, the users and their settings, the outbox, the owner's view (`/users`, `/user`, `/ban`, `/forget`, `/plan`, `/broadcast`), the personal data kept and a request to erase it, `/status`, `/llm`, `/logs` and the log line rules, `/mail`, `/last`, «Отписал» and «Блок»; Team groups — binding, who sets them up, the bot removed or moved — and «Беру» | `delivery/telegram.py`, `delivery/outbox.py`, `delivery/groups.py`, `core/notify.py`, `core/logs.py` |
 | [billing.md](docs/billing.md) | the plans and what each allows, the trial, profiles and how a user is matched on them, the default plan's delay and daily cap, `/tariff`, paying in Telegram Stars and through Heleket, and the stub without either, settling by polling, a plan's end and its reminder, `/plan` with days; Team, a group's plan, and the `groups` table | `core/users.py`'s plans, `delivery/billing.py`, the profile screens in `delivery/account.py`, `telegram._queue` |
 | [stats.md](docs/stats.md) | the `stats` counters per feed, per platform and per model, the shapes of `/stats`, the daily recap, how long counters and orders are kept | a counter, `/stats` or the recap |
-| [pipeline.md](docs/pipeline.md) | the three niches and the two sections; stage 2's strict gate: the reject reasons, `evidence`, tiers A, B and V, title-only vacancies; what is read out of every post — niches, the pay in dollars, country and currency; who gets a post; the three dedup passes | `core/pipeline.py`, `core/dedup.py`, `core/match.py`, the stage prompts in `core/llm.py` |
+| [pipeline.md](docs/pipeline.md) | the four niches and the two sections; stage 2's strict gate: the reject reasons, `evidence`, tiers A, B and V, title-only vacancies; what is read out of every post — niches, the pay in dollars, country and currency; who gets a post; the three dedup passes | `core/pipeline.py`, `core/dedup.py`, `core/match.py`, the stage prompts in `core/llm.py` |
 | [llm.md](docs/llm.md) | providers and `MODEL_*` chains, going around a failing model, the reserve and what it costs; what happens when every model is down | the calls in `core/llm.py`, the providers in `core/config.py`, `scripts/llmprobe.py` |
 | [operations.md](docs/operations.md) | `DRY_RUN`, the model settings and the upgrade note; deploying, by hand and on every push to `main`; the heartbeat a monitor outside the box listens for; backups and the restore; the journal; `scripts/eval.py`; the self-check | `scripts/deploy.sh`, `deploy/`, `.github/`, `delivery/heartbeat.py`, `scripts/backup.py`, the journal, `scripts/eval.py`, `scripts/dump_all.py`, the tests |
 

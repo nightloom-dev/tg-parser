@@ -92,6 +92,13 @@ NICHE_NAMES: dict[str, str] = {
     "shorts": "Short vertical videos",
     "motion": "Motion design",
     "animation": "3D and animation",
+    "crypto": "Web3",
+    "contracts": "Smart contracts and blockchain",
+    "growth": "Marketing and growth",
+    "community": "Community and moderation",
+    "bizdev": "BD and sales",
+    "research": "Research and analytics",
+    "operations": "Product, ops and other",
 }
 
 # A country's name, by Market.country.

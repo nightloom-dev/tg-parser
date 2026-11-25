@@ -4,8 +4,9 @@ Five job boards, read off what each one publishes for anyone to take — an RSS
 feed, a public JSON API, an API behind a free key — and nothing else of the
 site. Every listing goes into the same queue as a Telegram message or a
 subreddit post and meets the same two gates: most are staff vacancies, some
-are contracts, and the marketing, sales and community roles among them are no
-niche and stop at the gates like anywhere else.
+are contracts. The marketing, sales and community roles among them pass as
+Web3, a niche of its own whose sub-niches are roles ([pipeline.md](pipeline.md)),
+and reach only the users who chose it.
 
 | Key | Board | Read from | Its terms, as kept here | Read every |
 |---|---|---|---|---|
