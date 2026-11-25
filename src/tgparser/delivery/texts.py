@@ -1554,7 +1554,8 @@ TOP_USERS = 10
 # How many quiet users /users тихие names before it says how many more.
 QUIET_USERS = 30
 USERS_USAGE = ("Так: /users - все пользователи; /users тихие - у кого лента включена, "
-               "а карточек нет; /users топ - отклики и карточки за неделю.")
+               "а карточек нет; /users топ - отклики и карточки за неделю; /users все - "
+               "список всех.")
 # The days /users calls "this week", today included, as /me's first range.
 WEEK = ME_DAYS[0]
 
@@ -1668,8 +1669,16 @@ def users_html(counts: dict[str, int], today: dict[str, int],
     lines += [f"• {who(u)} · {user_link(u)} · {_when(u.joined)} · {state(u)}" for u in latest]
     if latest:
         lines += ["", "Подробно о ком-то - нажми /user_… в строке, или /user @username",
-                  "Ещё: /users тихие · /users топ"]
+                  "Ещё: /users все · /users тихие · /users топ"]
     return "\n".join(lines)
+
+
+def all_users_html(people: list[users.User]) -> str:
+    """/users все: every user, newest first, as /users lists its newest."""
+    if not people:
+        return "<b>Пока никого</b>"
+    return "\n".join([f"👥 <b>Все пользователи - {len(people)}</b>", ""] + [
+        f"• {who(u)} · {user_link(u)} · {_when(u.joined)} · {state(u)}" for u in people])
 
 
 def groups_line(g: dict[str, int], span: str) -> str:
