@@ -264,6 +264,13 @@ def _paid(reader: users.User) -> dict:
         return message(texts.paid_notice(reader), "menu", switch=reader)
 
 
+def given(group: users.User) -> dict:
+    """A Team group an admin gave with /plan: the message to its owner, with
+    the link that adds the bot to it."""
+    with texts.use(group.lang):
+        return message(texts.team_given_notice(group), "menu", group)
+
+
 def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:
     """An invoice as its screen: what it is for, and the button that pays
     it — the provider's page, or for a test invoice the button that settles

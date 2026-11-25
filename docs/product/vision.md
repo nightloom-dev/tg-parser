@@ -142,7 +142,7 @@ One place in the product decides what a plan allows. How it works is in
 [billing.md](../billing.md); AI features come later.
 
 **Team** (decided with the owner on 2026-11-20) is Pro for a Telegram group:
-up to five profiles, every card at once and with no limit, sent into the
+up to five profiles (seven since 2026-11-25), every card at once and with no limit, sent into the
 group, at $49 a month per group, paid by the group's owner. A group's card
 has «Беру»: the first to tap it takes the order, everyone in the group sees
 who, and only they can let it go. Bought in `/tariff`, bound to the group by

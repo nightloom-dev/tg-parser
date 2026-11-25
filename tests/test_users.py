@@ -1359,8 +1359,8 @@ def test_one_place_decides_what_a_plan_allows():
     free, plus, pro = users.allows("free"), users.allows("plus"), users.allows("pro")
     team = users.allows("team")
     assert set(users.PLANS) == {"free", "plus", "pro", "team"} and users.DEFAULT_PLAN == "free"
-    assert (team.profiles, team.delay, team.daily, team.group) == (5, 0, None, True), \
-        "Team: Pro's five profiles, at once and unlimited, into a group"
+    assert (team.profiles, team.delay, team.daily, team.group) == (7, 0, None, True), \
+        "Team: seven profiles, at once and unlimited, into a group"
     assert not (free.group or plus.group or pro.group), "only Team goes to a group"
     assert (free.profiles, free.delay, free.daily) == (1, 2 * 3600, 3), \
         "Free: one profile, three cards a day, two hours late"

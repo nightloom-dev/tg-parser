@@ -1096,9 +1096,14 @@ def test_plan_sets_only_a_plan_there_is():
         assert admin.send("/plan 9301 plus 30 days") == [texts.PLAN_DAYS]
         admin.send("/plan 9301 free 30")
         assert store.user(target).plan == "free" and store.user(target).paid_until is None
-        # A group's plan is a group's: given by its chat id, never to a person.
-        assert admin.send("/plan 9301 team 30") == [texts.plan_wrong_kind(store.user(target))]
-        assert store.user(target).plan == "free"
+        # A group's plan is a group's: for a person it makes a new group of
+        # theirs, and their own plan stays as it is.
+        (answer,) = admin.send("/plan 9301 team 30")
+        assert answer.startswith("Новая группа Team") and store.user(target).plan == "free"
+        (given,) = store.groups_of(target)
+        assert given.plan == "team" and abs(given.paid_until - store.now() - 30 * users.DAY) < 60
+        with store.conn() as db:  # the fixture's numbers count no group of this one
+            db.execute("DELETE FROM groups WHERE id = ?", (given.group,))
         # Another plan, once it exists in users.PLANS, is a line there and
         # nothing else.
         with patched(users, "PLANS", dict(users.PLANS, agency=users.Allows())):

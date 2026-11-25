@@ -3913,11 +3913,19 @@ async def cmd_plan(m: Message, command: CommandObject) -> None:
     if days and not (days.isdigit() and 1 <= int(days) <= 3650) or len(words) > 3:
         await m.answer(texts.PLAN_DAYS)
         return
-    if users.ends(plan) and users.allows(plan).group != bool(user.group):
-        await m.answer(texts.plan_wrong_kind(user))
-        return
     # The default plan has no end; any other ends in `days`, or never.
     until = store.now() + int(days) * users.DAY if days and users.ends(plan) else None
+    if users.ends(plan) and users.allows(plan).group != bool(user.group):
+        if user.group:
+            await m.answer(texts.plan_wrong_kind(user))
+            return
+        # A group's plan for a person: a new group of theirs, sent its link
+        # to add the bot, as a paid Team would be.
+        group = store.give_group(user.id, plan, until, billing.given)
+        log.info("group %s: plan %s until %s given to user %s, by %s",
+                 group.group, plan, until, user.id, m.from_user.id)
+        await m.answer(texts.group_given(group, user))
+        return
     if user.group:
         changed = store.set_group_plan(user.group, plan, until)
         after = store.group(user.group)

@@ -16,7 +16,7 @@ default plan's limits).
 | `free` | 1 | at most 3 a day, each 2 hours late | $0 |
 | `plus` | up to 3 | every one, at once | $10 a month, $25 for 3, $100 for 12 |
 | `pro` | up to 5 | every one, at once | $20 a month, $50 for 3, $200 for 12 |
-| `team` | up to 5 | every one, at once, into a Telegram group | $49 a month, $129 for 3, $490 for 12, per group |
+| `team` | up to 7 | every one, at once, into a Telegram group | $49 a month, $129 for 3, $490 for 12, per group |
 
 In Telegram Stars a price is its dollars times `STARS_PER_USD`, whole
 (`users.stars`): at the default 50, Plus's month is 500 ⭐ and Team's year
@@ -401,7 +401,7 @@ plan's at the same ratio.
 
 ## Team: a group's plan
 
-Team is Pro for a Telegram group: up to five profiles, every card at once and
+Team is for a Telegram group: up to seven profiles, every card at once and
 with no limit, sent into the group instead of a DM, with «🙋 Беру» on each
 card ([bot.md](bot.md#team-a-feed-into-a-group)). One person pays — the
 group's owner — and the price is per group. There is no trial.
@@ -479,7 +479,12 @@ it is can press it. A test invoice nobody pressed is closed after two days.
 sets it: with days, it ends then; without, never — the team's own plan. A
 group's is `/plan <chat id> [plan] [days]` — the chat id is negative, and in
 `/user` of its owner. A group's plan goes to a group and a person's to a
-person; the default plan to either, which stops a group's feed.
+person; the default plan to either, which stops a group's feed. A group's plan
+given to a person — `/plan @username team [days]` — is a new group of theirs
+on it (`store.give_group`), made as a paid one is, with the token of the link
+that adds the bot: the link goes to them in a DM (`texts.team_given_notice`)
+and their own plan is left as it is. It is how the team gets a group's feed
+without paying for it.
 Setting the default plan clears any end. A plan with no delay sends at once
 what the one before it held back, as a payment does. A plan given with an
 end is extended by a payment like any other; one given with no end has
