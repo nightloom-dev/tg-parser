@@ -1525,7 +1525,7 @@ def test_users_see_their_commands_and_admins_theirs_too():
     with patched(bot, "bot", _types.SimpleNamespace(set_my_commands=set_my_commands)):
         asyncio.run(bot._publish_commands())
     assert published["BotCommandScopeAllPrivateChats"] == names
-    assert published["BotCommandScopeAllGroupChats"] == ["settings", "help"]
+    assert published["BotCommandScopeAllGroupChats"] == ["settings", "here", "help"]
     assert published["BotCommandScopeChat7"] == names + [n for n, _ in bot.ADMIN_COMMANDS]
 
 

@@ -96,7 +96,7 @@ WIZARD, EDIT = "w", "e"
 # answered yet is refused, going back never is. "sub" is every sub-niche screen.
 _RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "sal": 5, "fmt": 6, "mkt": 7,
          "src": 7, "sum": 8, "menu": 8, "me": 8, "prof": 8, "new": 8, "del": 8, "plan": 8,
-         "groups": 8, "addgroup": 8, "done": 9, "sup": 0}
+         "groups": 8, "addgroup": 8, "topic": 8, "done": 9, "sup": 0}
 # The filters' screens, in the menu's order: each is there only for the
 # sections it is about, and on a plan that has the filters. Never a step of
 # the setup: opened from its summary or from /settings, always as a part.
@@ -436,7 +436,7 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
     buttons."""
     s, tag, edit = user.settings, _tag(user, mode), _edit(user)
     rows: list[list[InlineKeyboardButton]] = []
-    if user.group and screen in ("menu", "plan"):
+    if user.group and screen in ("menu", "plan", "topic"):
         return _group_screen(user, screen)
     if screen == "hi":
         return texts.greeting(), InlineKeyboardMarkup(inline_keyboard=[
@@ -627,6 +627,9 @@ def _group_screen(group: users.User, screen: str) -> tuple[str, InlineKeyboardMa
     one, and the way to add the bot, renew Team, go back to «Мои группы» —
     or its plan, with a button a term to renew it."""
     edit = _edit(group)
+    if screen == "topic":
+        return texts.topic_screen(group), InlineKeyboardMarkup(
+            inline_keyboard=[[_button(texts.TO_MENU, edit, "go", "menu")]])
     if screen == "plan":
         offered = bool(group_offered(group))
         rows = _team_buttons(group.group) if offered else []
@@ -651,6 +654,8 @@ def _group_screen(group: users.User, screen: str) -> tuple[str, InlineKeyboardMa
             rows += _profile_rows(group)
             text += "\n\n" + "\n".join(texts.profiles_lines(group))
         rows.append([_button(texts.NEW_PROFILE, edit, "go", "new")])
+        if group.forum:
+            rows.append([_button(texts.topic_button(group), edit, "go", "topic")])
     rows += [[_button(texts.GROUP_RENEW, edit, "go", "plan")],
              [_button(texts.TO_GROUPS, EDIT, "go", "groups")]]
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
@@ -727,7 +732,9 @@ def go(user: users.User, mode: str, target: str) -> tuple[str, str, str]:
     answered yet lands on that question. «Готово» on the summary is where
     setup finishes."""
     s, said = user.settings, ""
-    if user.set_up and target in _WIZARD_ONLY or user.group and target in _PERSON_ONLY:
+    if user.set_up and target in _WIZARD_ONLY or user.group and target in _PERSON_ONLY \
+            or target == "topic" and not user.forum:
+        # The feed's topic is a screen of a group with topics alone.
         target = "menu"
     if not user.set_up and (target in _SET_UP_ONLY or target.startswith(("new.", "plan."))):
         # Their settings, numbers, profiles and plan, before there is a feed:

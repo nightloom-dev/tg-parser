@@ -27,6 +27,7 @@ from aiogram.types import (
     ChatMemberOwner,
     ChatMemberRestricted,
     ChatMemberUpdated,
+    ForumTopicCreated,
     Message,
     Update,
     User,
@@ -456,6 +457,61 @@ def test_a_group_the_bot_was_removed_from_gets_nothing_and_its_owner_is_told():
 
         flush(closed)
         assert not store.group(group.group).can_post and store.reach(order_id)["lost"] == 0
+
+
+def test_a_group_with_topics_sends_its_feed_to_the_topic_here_was_sent_in():
+    owner_id, chat = 8790, -100_879_000
+    with _team(owner_id, chats=(chat,)):
+        set_up(owner_id)
+        group = _bound(owner_id, chat)
+        owner, member = Phone(owner_id), _in_group(owner_id, "Анна", chat)
+
+        # No topics: no button for one, and /here says there is none.
+        owner.press(f"u:g{group.group}:go:menu")
+        assert not any("🧵" in label for label in owner.labels())
+        assert member.send("/here") == [texts.HERE_NO_TOPICS]
+
+        # A topic made: the chat has topics, and /here in one sends the feed there.
+        member.chat = Chat(id=chat, type="supergroup", title=TITLE, is_forum=True)
+        start = Message(message_id=40, date=datetime.now(UTC), chat=member.chat,
+                        forum_topic_created=ForumTopicCreated(name="Заказы", icon_color=0))
+        member._feed(Update(update_id=1, message=start))
+        assert store.group(group.group).forum
+        before = len(member.sent)
+        member._feed(Update(update_id=1, message=Message(
+            message_id=41, date=datetime.now(UTC), chat=member.chat, from_user=member.who,
+            text="/here", message_thread_id=40, is_topic_message=True, reply_to_message=start)))
+        assert member.sent[before:] == [texts.here_set(True)]
+        group = store.group(group.group)
+        assert (group.thread, group.thread_name) == (40, "Заказы")
+        owner.press(f"u:g{group.group}:go:menu")
+        assert "🧵 Ветка: «Заказы»" in owner.labels()
+        owner.press(f"u:g{group.group}:go:topic")
+        assert "«Заказы»" in owner.text() and "/here" in owner.text()
+
+        # A card goes into it; once the topic is deleted, into General.
+        sent: list[tuple[int, int]] = []
+        gone: list[int] = []
+
+        async def post(chat_id, text, markup, thread=0):
+            if thread in gone:
+                raise TelegramBadRequest(method=METHOD, message="Bad Request: message thread not found")
+            if chat_id == chat:
+                sent.append((chat_id, thread))
+            return 100 + len(sent)
+
+        _deliver("в ветку")
+        flush(post)
+        gone.append(40)
+        _deliver("в удалённую ветку")
+        flush(post)
+        assert sent == [(chat, 40), (chat, 0)], sent
+        assert store.group(group.group).thread == 0
+
+        # Someone who is neither the owner nor an admin may not move it.
+        stranger = _in_group(8791, "Борис", chat)
+        stranger.chat = member.chat
+        assert stranger.send("/here") == [texts.HERE_NOT_YOURS]
 
 
 def test_a_group_made_a_supergroup_moves_everything_to_its_new_id():
