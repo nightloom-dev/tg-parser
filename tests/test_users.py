@@ -516,9 +516,11 @@ def test_the_copy_says_what_it_means_in_both_languages():
     assert "Pick one" in texts_en.sections_body() and "profile" not in texts_en.sections_body()
     assert texts_en.sections_body().endswith("on the Plus plan.")
     free, plus = (users.User(id=1, plan=p) for p in ("free", "plus"))
-    assert texts.more_profiles(free).endswith("1 профиль. До 3 - на Plus, до 5 - на Pro.") \
-        and texts.more_profiles(plus).endswith("3 профиля. До 5 - на Pro."), texts.more_profiles(free)
-    assert texts_en.more_profiles(free).endswith("1 profile. Up to 3 on Plus, up to 5 on Pro.")
+    assert texts.more_profiles(free).endswith("1 профиль. До 2 - на Plus, до 5 - на Pro.") \
+        and texts.more_profiles(plus).endswith("2 профиля. До 5 - на Pro."), texts.more_profiles(free)
+    assert texts_en.more_profiles(free).endswith("1 profile. Up to 2 on Plus, up to 5 on Pro.")
+    assert [texts.plan_gives(p).split(",")[0] for p in ("free", "plus", "pro", "team")] == \
+        ["1 профиль", "до 2 профилей", "до 5 профилей", "до 7 профилей"]
     for text in (texts_en.STOPPED, texts_en.ALREADY_STOPPED, texts_en.STOPPED_NEW,
                  texts_en.ALREADY_STOPPED_NEW, texts_en.NOT_SET_UP):
         assert "sending nothing" not in text and "send /" in text, text
@@ -1364,9 +1366,9 @@ def test_one_place_decides_what_a_plan_allows():
     assert not (free.group or plus.group or pro.group), "only Team goes to a group"
     assert (free.profiles, free.delay, free.daily) == (1, 2 * 3600, 3), \
         "Free: one profile, three cards a day, two hours late"
-    assert (plus.profiles, plus.delay, plus.daily) == (3, 0, None)
-    assert users.more_profiles(1) == [(3, "plus"), (5, "pro")], "Team is a group's"
-    assert users.more_profiles(3) == [(5, "pro")] and users.more_profiles(5) == []
+    assert (plus.profiles, plus.delay, plus.daily) == (2, 0, None)
+    assert users.more_profiles(1) == [(2, "plus"), (5, "pro")], "Team is a group's"
+    assert users.more_profiles(2) == [(5, "pro")] and users.more_profiles(5) == []
     assert (pro.profiles, pro.delay, pro.daily) == (5, 0, None)
     assert free.filters and plus.filters and pro.filters, "every plan has the filters"
     assert users.allows("gold") == free and users.allows(None) == free, \

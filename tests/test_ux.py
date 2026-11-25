@@ -368,7 +368,7 @@ def _settings(w: _Walk, a: Phone) -> None:
         toast = a.tap(texts.PART_DONE)
     w.screen(a, "Меню после частей", f"«{texts.PART_DONE}»", toast)
     # A second profile: past what Free allows, then on Pro. The trial's Plus
-    # has room for three, so the walk drops to Free for this one screen.
+    # has room for two, so the walk drops to Free for this one screen.
     store.set_plan(ANNA, "free", None)
     w.tap(a, texts.NEW_PROFILE, "Новый профиль на Free: тарифы")
     w.tap(a, texts.plan_button("pro"), "Тариф Pro: срок")

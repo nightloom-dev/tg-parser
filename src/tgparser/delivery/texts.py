@@ -613,8 +613,10 @@ def plan_gives(plan: str) -> str:
 def _profiles(plan: str) -> str:
     """How many profiles a plan has: «1 профиль», «до 5 профилей»."""
     n = users.allows(plan).profiles
-    profiles = f"{n} {plural(n, 'профиль', 'профиля', 'профилей')}"
-    return f"до {profiles}" if n > 1 else profiles
+    if n == 1:
+        return "1 профиль"
+    # «до» takes the genitive: «до 2 профилей», «до 21 профиля».
+    return f"до {n} {plural(n, 'профиля', 'профилей', 'профилей')}"
 
 
 def _after_trial(plan: str) -> str:
