@@ -1359,7 +1359,7 @@ def test_one_place_decides_what_a_plan_allows():
     assert not (free.group or plus.group or pro.group), "only Team goes to a group"
     assert (free.profiles, free.delay, free.daily) == (1, 2 * 3600, 3), \
         "Free: one profile, three cards a day, two hours late"
-    assert (plus.profiles, plus.delay, plus.daily) == (1, 0, None)
+    assert (plus.profiles, plus.delay, plus.daily) == (3, 0, None)
     assert (pro.profiles, pro.delay, pro.daily) == (5, 0, None)
     assert free.filters and plus.filters and pro.filters, "every plan has the filters"
     assert users.allows("gold") == free and users.allows(None) == free, \

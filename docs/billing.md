@@ -14,7 +14,7 @@ default plan's limits).
 | Plan | Profiles | Cards | Price |
 |---|---|---|---|
 | `free` | 1 | at most 3 a day, each 2 hours late | $0 |
-| `plus` | 1 | every one, at once | $10 a month, $25 for 3, $100 for 12 |
+| `plus` | up to 3 | every one, at once | $10 a month, $25 for 3, $100 for 12 |
 | `pro` | up to 5 | every one, at once | $20 a month, $50 for 3, $200 for 12 |
 | `team` | up to 5 | every one, at once, into a Telegram group | $49 a month, $129 for 3, $490 for 12, per group |
 

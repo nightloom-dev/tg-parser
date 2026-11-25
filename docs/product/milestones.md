@@ -288,7 +288,7 @@ The owner set them on 2026-11-20; how it works is in
 [billing.md](../billing.md), and what was decided along the way in
 [decisions.md](decisions.md#plans-and-paying-for-them).
 
-- Free (one profile, three cards a day, two hours late), Plus (one profile,
+- Free (one profile, three cards a day, two hours late), Plus (one profile, three since 2026-11-25,
   everything at once, $10 / $25 / $100 for 1 / 3 / 12 months) and Pro (up to
   five profiles, $20 / $50 / $200). A new user gets Plus for five days from
   the first «Готово».
