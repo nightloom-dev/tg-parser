@@ -1,15 +1,21 @@
 # The pipeline: the strict gate and dedup
 
-The feed is for freelancers and for people after a staff job in three niches —
-development, design and video, with the sub-niches of `core/niches.py` — and
-has two sections, orders and vacancies. Copywriting, SMM, targeting, SEO and
-marketing are not niches: posts about them are turned away for everyone.
+The feed is for freelancers and for people after a staff job in four niches —
+development, design, video and Web3, with the sub-niches of `core/niches.py` —
+and has two sections, orders and vacancies. Copywriting, SMM, targeting, SEO and
+marketing are not niches: posts about them are turned away for everyone —
+unless they are for a crypto, blockchain or web3 project or company, where
+Web3 takes any role. Web3's sub-niches are roles (smart contracts and
+blockchain, marketing and growth, community and moderation, BD and sales,
+research and analytics, product, operations and the rest), since its listings
+come mostly from the crypto job boards ([boards.md](boards.md)); web3
+development is filed under both Development's `web3` and Web3's `contracts`.
 
 ## The two gates
 
 Stage 1 reads bare messages in batches on the cheap model and is tuned for
 recall: yes to anything that might be an order or a vacancy in one of the
-three niches, no to self-promotion and CVs, ads, digests, chatter, bait and
+four niches, no to self-promotion and CVs, ads, digests, chatter, bait and
 every role outside them. Stage 2 sees one message with its context on the
 expensive model, so it is where the criteria belong. Besides what the card
 shows, it returns:
@@ -26,7 +32,7 @@ shows, it returns:
 
   | Reason | What it catches |
   |---|---|
-  | `not_niche` | work in none of the three niches: SMM, ads, copywriting, SEO, marketing, mass-mailing, marketplace managers, support, sales — but building an automation *for* any of those (n8n, Make, Zapier) is development, and making their visuals or editing their videos is design or video |
+  | `not_niche` | work in none of the four niches: SMM, ads, copywriting, SEO, marketing, mass-mailing, marketplace managers, support, sales — unless for a crypto, blockchain or web3 project, which is Web3; and building an automation *for* any of those (n8n, Make, Zapier) is development, and making their visuals or editing their videos is design or video |
   | `ad` | course, school or channel promos (a design or video course too), service offers, affiliate posts, and mass recruiting for AI-training, data-annotation or "remote tasks" platforms, whatever role it names. Not a job board's post of one opening — its employer, its role, the pay or a link to apply — however it ends ("Register for free at … for more remote opportunities"): the opening is judged, not the board's line |
   | `self_promo` | a freelancer, designer, video editor or studio advertising themselves or their portfolio, or a CV |
   | `digest` | several unrelated openings from different employers or clients in one post — not one order. One company hiring for several roles is not a digest |
@@ -192,7 +198,7 @@ It used to be set aside and asked again every six hours for the week the
 queue keeps a post — about ninety billed calls, at temperature 0 to the same
 answer — and end as nothing. A try that got no answer at all among them (a
 refusal, no JSON) is still no verdict, and the post is set aside as before.
-Work outside the three niches is turned away as `not_niche`, never let
+Work outside the four niches is turned away as `not_niche`, never let
 through with none. The `no_niche` counter (no `rej:` in front) is a guard
 that should read zero: an order stored with no niche anyway is logged as an
 error and reaches nobody.

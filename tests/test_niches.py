@@ -12,8 +12,8 @@ def test_the_catalog_is_the_visions_table():
     """Three niches and their sub-niches, as docs/product/vision.md lists them.
     A key is stored with every order and every user's settings: ASCII, and
     unique across the whole catalog, so a sub-niche alone says its niche."""
-    assert [n.key for n in niches.CATALOG] == ["dev", "design", "video"]
-    assert [len(n.subs) for n in niches.CATALOG] == [11, 6, 4]
+    assert [n.key for n in niches.CATALOG] == ["dev", "design", "video", "crypto"]
+    assert [len(n.subs) for n in niches.CATALOG] == [11, 6, 4, 6]
     keys = [n.key for n in niches.CATALOG] + [s.key for n in niches.CATALOG for s in n.subs]
     assert len(keys) == len(set(keys)), "a key twice"
     assert all(re.fullmatch(r"[a-z][a-z0-9_]*", k) for k in keys), keys

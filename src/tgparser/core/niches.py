@@ -12,7 +12,13 @@ included, so a sub-niche named without its niche still says which one it is.
 A niche is added by appending a `Niche` to `CATALOG` (and the chats that carry
 it, which the owner adds with /add). Nothing else has to know: the prompt, the
 validation and the bot read it from here. Copywriting, SMM, targeting, SEO and
-marketing are not niches; stage 2 rejects them as `not_niche`.
+marketing are not niches; stage 2 rejects them as `not_niche` — except for a
+crypto, blockchain or web3 project, where Web3 takes any role.
+
+Web3's sub-niches are roles, not technologies: its listings come mostly from
+the crypto job boards, where a developer is one role of many, and a user picks
+the roles they are after. Web3 development is filed under both Development
+(`web3`) and Web3 (`contracts`), so neither niche's readers lose it.
 """
 
 from collections.abc import Callable
@@ -69,6 +75,19 @@ CATALOG: tuple[Niche, ...] = (
         Sub("shorts", "Короткие вертикальные видео", "Reels, Shorts, TikTok"),
         Sub("motion", "Моушн-дизайн", "animated graphics, explainer animation"),
         Sub("animation", "3D и анимация", "3D modelling and rendering, 2D and 3D animation"),
+    )),
+    Niche("crypto", "Web3", "any role at a crypto, blockchain or web3 project or company", "🪙", (
+        Sub("contracts", "Смарт-контракты и блокчейн",
+            "smart contracts, Solidity, Rust, dApps, protocols, blockchain and node engineering"),
+        Sub("growth", "Маркетинг и рост",
+            "marketing, growth, content, KOLs and social media for a crypto project"),
+        Sub("community", "Комьюнити и модерация",
+            "community management, moderation, ambassadors, Discord and Telegram communities"),
+        Sub("bizdev", "BD и продажи", "business development, partnerships, sales, exchange listings"),
+        Sub("research", "Аналитика и ресёрч",
+            "research, tokenomics, on-chain and market analytics, trading"),
+        Sub("operations", "Продукт, операции и другое",
+            "product, operations, support, HR, legal and any other role at a web3 company"),
     )),
 )
 
