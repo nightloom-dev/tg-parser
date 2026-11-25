@@ -519,6 +519,8 @@ def test_the_copy_says_what_it_means_in_both_languages():
     assert texts.more_profiles(free).endswith("1 профиль. До 2 - на Plus, до 5 - на Pro.") \
         and texts.more_profiles(plus).endswith("2 профиля. До 5 - на Pro."), texts.more_profiles(free)
     assert texts_en.more_profiles(free).endswith("1 profile. Up to 2 on Plus, up to 5 on Pro.")
+    assert [texts.plan_gives(p).split(",")[0] for p in ("free", "plus", "pro", "team")] == \
+        ["1 профиль", "до 2 профилей", "до 5 профилей", "до 7 профилей"]
     for text in (texts_en.STOPPED, texts_en.ALREADY_STOPPED, texts_en.STOPPED_NEW,
                  texts_en.ALREADY_STOPPED_NEW, texts_en.NOT_SET_UP):
         assert "sending nothing" not in text and "send /" in text, text
