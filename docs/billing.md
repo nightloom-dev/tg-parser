@@ -31,9 +31,10 @@ Every plan has every filter. What a plan allows is `users.PLANS` — an
 through `users.allows(plan)` and nowhere else;
 a plan nobody knows is `free`'s. The prices are `users.PRICES`, keyed by
 (plan, months), and a term's days `users.TERMS` (30, 90, 365). A new plan is
-a line in each and a name in `texts.PLAN_NAMES`; a few lines of `texts.py`
-name Plus and Pro by name (where more profiles are, what an upgrade
-recounts) and are read again then. The self-check
+a line in each and a name in `texts.PLAN_NAMES`; where more profiles are —
+the hint past a plan's last profile, the note under the sections — is
+`users.more_profiles`, in both languages; a few lines of `texts.py` still name
+Plus and Pro by name (what an upgrade recounts) and are read again then. The self-check
 holds every module but `users.py` to never comparing a plan's name;
 `users.ends(plan)` says whether a plan runs out — all but the default one.
 

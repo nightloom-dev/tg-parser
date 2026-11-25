@@ -244,7 +244,7 @@ TITLES = {
 def sections_body() -> str:
     lines = [f"{icon} <b>{name}</b> - {about}." for icon, name, about in SECTIONS.values()]
     return "\n".join(lines) + ("\n\nPick one. Need both gigs and jobs? You can add the other "
-                               f"one in /settings, on the {plan_name('pro')} plan.")
+                               f"one in /settings, on the {plan_name(users.more_profiles(1)[0][1])} plan.")
 
 
 NICHES_BODY = "One niche per profile. You'll pick the areas inside it next."
@@ -525,11 +525,12 @@ def profiles_lines(user: users.User) -> list[str]:
 def more_profiles(user: users.User) -> str:
     """“➕” past what the plan allows: what it allows, and where more is."""
     n = user.allows.profiles
-    most = max(a.profiles for a in users.PLANS.values())
-    if n >= most:
+    more = users.more_profiles(n)
+    if not more:
         return f"You can't have more than {n} {_plural(n, 'profile', 'profiles')}"
+    where = ", ".join(f"up to {m} on {plan_name(p)}" for m, p in more)
     return (f"The {plan_name(user.plan)} plan has {n} {_plural(n, 'profile', 'profiles')}"
-            f". Up to {most} - on Pro.")
+            f". {where[:1].upper()}{where[1:]}.")
 
 
 def delete_ask(s: users.Settings) -> str:

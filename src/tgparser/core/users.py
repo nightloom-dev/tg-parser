@@ -349,6 +349,18 @@ def plans() -> tuple[str, ...]:
     return tuple(PLANS)
 
 
+def more_profiles(n: int) -> list[tuple[int, str]]:
+    """The person's plans that match more than `n` profiles, as (how many,
+    the cheapest plan with that many), fewest first: where a user out of
+    profiles is pointed. A group's plan is no person's to buy."""
+    more: dict[int, str] = {}
+    for plan in PLANS:
+        a = PLANS[plan]
+        if not a.group and a.profiles > n:
+            more.setdefault(a.profiles, plan)
+    return sorted(more.items())
+
+
 def allows(plan: str | None) -> Allows:
     """The one place that decides what a plan allows. A plan nobody knows —
     one an older or a newer version wrote — gets the default plan's, so a
