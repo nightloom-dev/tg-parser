@@ -560,8 +560,17 @@ def test_a_group_s_plan_is_set_by_its_chat_id_and_one_with_no_end_sells_nothing(
         group = _bound(owner_id, chat)
         assert admin.send("/plan -100878999 team") == [texts.group_not_found("-100878999")]
         assert admin.send(f"/plan {chat} pro 30") == [texts.plan_wrong_kind(group)]
-        assert admin.send(f"/plan {owner_id} team 30") == [
-            texts.plan_wrong_kind(store.user(owner_id))]
+        # Team for a person is a new group of theirs, sent its link to add the bot.
+        before = len(store.groups_of(owner_id))
+        (said,) = admin.send(f"/plan {owner_id} team")
+        given = store.groups_of(owner_id)
+        assert len(given) == before + 1, given
+        new = next(g for g in given if g.group != group.group)
+        assert new.plan == "team" and new.paid_until is None and not new.set_up, new
+        assert said == texts.group_given(new, store.user(owner_id)) and "без срока" in said
+        (row,) = [r for r in _owed(owner_id) if "Тебе выдан Team" in r["body"]]
+        assert f"startgroup={store.group_token(new.group)}" in row["body"] or \
+            texts.GROUP_ADD in row["body"], row["body"]
         admin.send(f"/plan {chat} team")
         group = store.group(group.group)
         assert group.plan == "team" and group.paid_until is None and group.gets_cards

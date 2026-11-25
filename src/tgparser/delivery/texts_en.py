@@ -959,6 +959,15 @@ def team_paid_notice(group: users.User) -> str:
             f"it in “{GROUPS_BUTTON}”.")
 
 
+def team_given_notice(group: users.User) -> str:
+    """A Team group given by an admin with /plan: how to add the bot to it."""
+    until = f" until {_day(group.paid_until)}" if group.paid_until else " with no end date"
+    return (f"🎁 <b>You've been given Team</b>{until}.\n\n"
+            f"Add me to the group with the “{GROUP_ADD}” button - the link works once. "
+            "I'll set the group's feed up as your first profile right away; you can change "
+            f"it in “{GROUPS_BUTTON}”.")
+
+
 def group_bound_notice(group: users.User) -> str:
     return (f"✅ The group {_title(group)} is connected - cards will go there. I've set its "
             f"feed up as your first profile; to change it - “{GROUP_OPEN}”.")

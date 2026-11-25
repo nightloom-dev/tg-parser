@@ -1040,6 +1040,15 @@ def team_paid_notice(group: users.User) -> str:
             f"«{GROUPS_BUTTON}».")
 
 
+def team_given_notice(group: users.User) -> str:
+    """A Team group given by an admin with /plan: how to add the bot to it."""
+    until = f" до {_day(group.paid_until)}" if group.paid_until else " без срока"
+    return (f"🎁 <b>Тебе выдан Team</b>{until}.\n\n"
+            f"Добавь меня в группу кнопкой «{GROUP_ADD}» - ссылка одноразовая. "
+            "Ленту группы сразу настрою как твой первый профиль; поменять её можно в "
+            f"«{GROUPS_BUTTON}».")
+
+
 def group_bound_notice(group: users.User) -> str:
     return (f"✅ Группа {_title(group)} подключена - карточки пойдут туда. Ленту группы "
             f"я настроил как твой первый профиль; поменять - «{GROUP_OPEN}».")
@@ -1988,7 +1997,8 @@ def forget_done(user_id: int, done: dict[str, int]) -> str:
 
 PLAN_USAGE = ("Так: /plan id или @username - какой план сейчас; /plan id план [дней] - "
               "сменить, на столько дней или без срока. Группе - по её chat id (число с "
-              "минусом, видно в /user владельца): /plan -100… team 30.")
+              "минусом, видно в /user владельца): /plan -100… team 30. Человеку team - "
+              "новая группа: /plan @username team, ссылка на неё уйдёт владельцу в личку.")
 
 
 def group_not_found(ref: str) -> str:
@@ -1997,11 +2007,17 @@ def group_not_found(ref: str) -> str:
 
 
 def plan_wrong_kind(target: users.User) -> str:
-    """/plan with a group's plan for a person, or a person's for a group."""
-    if target.group:
-        return "Группе подходит только групповой план: " + ", ".join(
-            p for p in users.plans() if users.allows(p).group) + f" - или {users.DEFAULT_PLAN}."
-    return "Групповой план даётся группе, по её chat id: /plan -100… team 30."
+    """/plan with a person's plan for a group."""
+    return "Группе подходит только групповой план: " + ", ".join(
+        p for p in users.plans() if users.allows(p).group) + f" - или {users.DEFAULT_PLAN}."
+
+
+def group_given(group: users.User, owner: users.User) -> str:
+    """/plan with a group's plan for a person: the new group made."""
+    until = f"до {_day(group.paid_until)}" if group.paid_until else "без срока"
+    return (f"Новая группа {plan_name(group.plan)} для {who(owner)}, {until}. Ссылку, "
+            "которая добавит меня в группу, отправил владельцу в личку; chat id будет в /user, "
+            "когда добавит.")
 
 
 def plans_line() -> str:

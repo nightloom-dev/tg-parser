@@ -1229,6 +1229,21 @@ def group_migrate(old: int, new: int) -> bool:
     return True
 
 
+def give_group(owner: int, plan: str, until: int | None,
+               notice: Callable[[users.User], dict]) -> users.User:
+    """/plan with a group's plan for a person: a new group of theirs on it,
+    made as a paid Team makes one — with the token of the link that adds the
+    bot — and `notice(group)`, the message with that link, queued to them, in
+    one transaction. The group as it is now."""
+    with _db:
+        group_id = _db.execute(
+            "INSERT INTO groups (owner, token, plan, paid_until, at) VALUES (?,?,?,?,?)",
+            (owner, secrets.token_urlsafe(16), plan, until, now())).lastrowid
+        found = group(group_id)
+        _owe(owner, "plan", notice(found))
+    return found
+
+
 def set_group_plan(group_id: int, plan: str, until: int | None = None) -> bool:
     """/plan for a group: as set_plan. True when either changed."""
     with _db:

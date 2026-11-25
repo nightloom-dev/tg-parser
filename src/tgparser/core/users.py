@@ -48,7 +48,7 @@ country is a line here and nothing else.
 What a plan allows is decided by `allows` and nowhere else, and what it costs
 by `PRICES`: `free` — one profile, three cards a day, each two hours late;
 `plus` — three profiles, every card as it comes; `pro` — five profiles; `team` —
-Pro's five, for a Telegram group rather than a person (`Allows.group`). A new
+seven, for a Telegram group rather than a person (`Allows.group`). A new
 user gets `plus` for TRIAL_DAYS when they finish the setup; a paid plan runs
 until `paid_until`, and is `free` again after it (delivery/billing.py).
 
@@ -317,7 +317,7 @@ PLANS: dict[str, Allows] = {
     "free": Allows(profiles=1, delay=2 * 3600, daily=3),
     "plus": Allows(profiles=3),
     "pro": Allows(profiles=5),
-    "team": Allows(profiles=5, group=True),
+    "team": Allows(profiles=7, group=True),
 }
 # What a new user gets for nothing once they finish the setup, and for how
 # many days.
