@@ -623,8 +623,8 @@ def test_profiles_past_what_the_plan_allows_are_kept_and_not_matched():
 
         store.set_plan(8008, "plus")
         user = store.user(8008)
-        assert match.wants(user, MATCHED) and not user.frozen(user.profiles[2][0]) \
-            and user.frozen(user.profiles[3][0]), "on Plus the first three"
+        assert match.wants(user, MATCHED) and not user.frozen(user.profiles[1][0]) \
+            and user.frozen(user.profiles[2][0]), "on Plus the first two"
         store.set_plan(8008, "free")
         user = store.user(8008)
         assert not match.wants(user, MATCHED), "on Free the first alone"
