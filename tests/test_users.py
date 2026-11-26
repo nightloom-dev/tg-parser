@@ -128,7 +128,7 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
             assert line in summary, (line, summary)
         assert "Дизайн" not in summary and "💰" not in summary
         assert phone.labels() == [texts.DONE,
-                                  *(texts.PARTS[k] for k in ("sal", "fmt", "mkt", "src")),
+                                  *(texts.PARTS[k] for k in ("sal", "fmt", "mkt", "reg", "src")),
                                   texts.BACK], "«Готово» first, then the filters"
         assert store.user(6101).set_up is False and not store.user(6101).gets_cards, \
             "nothing is sent before «Готово»"
@@ -177,11 +177,24 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         assert phone.tap("🚫 Беларусь (Br)") == texts.market_toast(by, False)
         assert [x for x in phone.labels() if x.startswith(texts.LEFT_OUT)] == ["🚫 Россия (₽)"]
         phone.tap(texts.PART_TO_SUMMARY)
+        assert "🛂 Мой регион: не указан" in phone.text(), "nobody asked, nothing kept back"
+
+        phone.tap(texts.PARTS["reg"])
+        assert chosen(phone) == [texts.checked(texts.ANY_REGION, True)], "none until told"
+        eu = users.region("eu")
+        assert phone.tap("🇪🇺 Европа") == texts.region_toast(eu)
+        assert chosen(phone) == ["✅ Европа"], "one region, as one threshold"
+        phone.tap("🌐 СНГ")
+        assert chosen(phone) == ["✅ СНГ"] and store.user(6101).settings.home_region == "cis"
+        assert phone.tap(texts.ANY_REGION) == texts.region_toast(None)
+        assert store.user(6101).settings.home_region is None
+        phone.tap("🇪🇺 Европа")
+        phone.tap(texts.PART_TO_SUMMARY)
 
         summary = phone.text()
         for line in ("💵 Зарплата от $2 000 в месяц или не указана\n",
                      "🏠 Формат работы: удалённо, гибрид\n",
-                     "🌍 Исключённые страны: Россия (₽)"):
+                     "🌍 Исключённые страны: Россия (₽)", "🛂 Мой регион: Европа"):
             assert line in summary, (line, summary)
         assert store.user(6101).plan == users.DEFAULT_PLAN, "no trial before «Готово»"
         phone.tap(texts.DONE)
@@ -196,14 +209,15 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         assert user.settings == users.Settings(
             sections=["vacancy"], niches={"dev": ["frontend"]},
             min_salary_usd=2000, show_no_salary=True, exclude_formats=["office"],
-            exclude_countries=["RU"], exclude_currencies=["RUB"],
+            exclude_countries=["RU"], exclude_currencies=["RUB"], home_region="eu",
         ), user.settings
         assert user.name == "Анна" and user.username == "u6101" and user.joined
         assert user.plan == users.TRIAL_PLAN and user.paid_until is not None
         assert abs(user.paid_until - time.time() - users.TRIAL_DAYS * users.DAY) < 60, \
             "the trial runs from the first «Готово»"
         said = {"", texts.NEED_SECTION, texts.NEED_NICHE, texts.market_toast(ru, True),
-                texts.market_toast(by, True), texts.market_toast(by, False)}
+                texts.market_toast(by, True), texts.market_toast(by, False),
+                *(texts.region_toast(users.region(r)) for r in (None, "eu", "cis"))}
         assert set(phone.toasts) <= said, phone.toasts
 
 
@@ -277,7 +291,8 @@ def test_a_filter_opened_from_the_summary_comes_back_to_it():
         phone = Phone(6102)
         phone.press("u:w:go:sum")
         assert texts.SUMMARY_HEAD in phone.text()
-        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in ("bud", "mkt", "src")),
+        assert phone.labels() == [texts.DONE,
+                                  *(texts.PARTS[k] for k in ("bud", "mkt", "reg", "src")),
                                   texts.BACK]
         phone.tap(texts.PARTS["bud"])
         phone.tap("$50")
@@ -321,7 +336,7 @@ def test_only_vacancies_have_no_budget():
         assert "💵 Зарплата любая, в том числе не указанная" in phone.text()
         assert "🏠 Формат работы: любой" in phone.text()
         assert phone.labels() == [texts.DONE,
-                                  *(texts.PARTS[k] for k in ("sal", "fmt", "mkt", "src")),
+                                  *(texts.PARTS[k] for k in ("sal", "fmt", "mkt", "reg", "src")),
                                   texts.BACK]
         phone.tap(texts.DONE)
         phone.send("/settings")
@@ -347,7 +362,8 @@ def test_only_orders_have_no_salary_and_no_format():
         assert texts.SUMMARY_HEAD in phone.text()
         assert "💵" not in phone.text() and "Формат" not in phone.text()
         assert "💰 Бюджет любой, в том числе не указанный" in phone.text()
-        assert phone.labels() == [texts.DONE, *(texts.PARTS[k] for k in ("bud", "mkt", "src")),
+        assert phone.labels() == [texts.DONE,
+                                  *(texts.PARTS[k] for k in ("bud", "mkt", "reg", "src")),
                                   texts.BACK]
 
         phone.tap(texts.PARTS["bud"])
@@ -1243,7 +1259,7 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
         assert phone.press("u:w:go:sub.video") == "" and texts.TITLES["nic"] in phone.text()
 
         for junk in ("u:w:sec:bogus:1", "u:w:bud:77", "u:w:sub:dev:uiux:1", "u:x:go:sec",
-                     "u:w:sec:order:2", "u:w", "u:w:go:nowhere", "u:w:mkt:US:1",
+                     "u:w:sec:order:2", "u:w", "u:w:go:nowhere", "u:w:mkt:ZZ:1",
                      "u:w:sal:77", "u:w:nos:2", "u:w:fmt:shift:1", "u:w:fmt:remote:2",
                      "u:w:src:myspace:1", "u:w:src:reddit:2", "u:w:src:reddit"):
             assert phone.press(junk) == texts.STALE, junk
@@ -1319,7 +1335,7 @@ def test_every_screen_fits_telegram_and_never_dead_ends():
         min_budget_usd=users.BUDGETS[-1], min_salary_usd=users.SALARIES[-1],
         exclude_formats=["office"],
         exclude_countries=[m.country for m in users.MARKETS],
-        exclude_currencies=[m.currency for m in users.MARKETS]))
+        exclude_currencies=[m.currency for m in users.MARKETS if m.currency]))
     questions = ["sec", "nic", *(f"sub.{n.key}" for n in catalog.CATALOG)]
     filters = list(account._FILTERS)
     # The screens `go` hands to `render`, by who asks: a filter is a part of
@@ -1433,6 +1449,21 @@ def test_settings_are_stored_in_the_payload_s_own_keys_and_codes():
     assert s.niches["dev"] == users.ALL, "turned on again, it keeps what it had"
     users.set_market(s, users.market("BY"), True)
     assert (s.exclude_countries, s.exclude_currencies) == (["BY"], ["BYN"])
+    # Where the user lives: a region the code knows, or none.
+    assert s.home_region is None, "nobody asked"
+    users.set_home(s, "eu")
+    assert s.home_region == "eu"
+    assert users.Settings.from_json(s.to_json()).home_region == "eu"
+    assert users.Settings.from_json('{"home_region": "mars"}').home_region is None
+    assert users.Settings.from_json('{"home_region": ["eu"]}').home_region is None
+    users.set_home(s, "atlantis")
+    assert s.home_region is None
+    assert [r.key for r in users.REGIONS] == list(facts.REGIONS), "every region on the screen"
+    # The USA alone: the dollar is paid the world over, so it stays.
+    users.set_market(s, users.market("US"), True)
+    assert (s.exclude_countries, s.exclude_currencies) == (["BY", "US"], ["BYN"])
+    users.set_market(s, users.market("US"), False)
+    assert (s.exclude_countries, s.exclude_currencies) == (["BY"], ["BYN"])
     # A work format, as a sub-niche: the first one picked narrows to it, and
     # all of them or none of them is every format again.
     users.set_format(s, "hybrid", True)
@@ -1457,7 +1488,10 @@ def test_settings_are_stored_in_the_payload_s_own_keys_and_codes():
     assert s.missing() is None
 
     for m in users.MARKETS:
-        assert re.fullmatch(r"[A-Z]{2}", m.country) and m.currency in facts.RATES, m
+        assert re.fullmatch(r"[A-Z]{2}", m.country), m
+        # A currency of its own, with a rate and a sign; or neither, as the
+        # dollar, which is never left out with a country.
+        assert (m.currency in facts.RATES and m.sign) if m.currency else m.sign is None, m
     assert all(isinstance(b, int) for b in users.BUDGETS) and users.BUDGETS[0] == 0
     assert users.SALARIES[0] == 0 and list(users.SALARIES) == sorted(set(users.SALARIES))
     assert set(s.exclude_formats) <= set(facts.WORK_FORMATS)
@@ -1681,7 +1715,8 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
     mine = users.Settings(sections=["order", "vacancy"], niches={"dev": users.ALL},
                           min_budget_usd=300, show_no_budget=False, min_salary_usd=2000,
                           exclude_formats=["office"], exclude_countries=["RU"],
-                          exclude_currencies=["RUB"], exclude_places=["reddit"])
+                          exclude_currencies=["RUB"], exclude_places=["reddit"],
+                          home_region="cis")
     order = dict(MATCHED, budget_usd=500, currency="USD")
     job = dict(MATCHED, tier="v", section="vacancy", budget_usd=3000, work_format="remote")
     posts = [
@@ -1697,6 +1732,8 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         dict(order, niches={"design": []}, budget_usd=5),  # not their niche: nobody's filter
         dict(order, tier="b", budget_usd=5),               # doubtful: goes to nobody anyway
         dict(order, budget_usd=5, source="reddit:forhire"),  # place, before the budget
+        dict(order, only_from=["us"]),                     # only_from
+        dict(order, only_from=["cis", "eu"]),              # theirs: their region is one
     ]
     rows = [{"id": n, "payload": json.dumps(p)} for n, p in enumerate(posts)]
     with nobody(reader), patched(store, "orders_since", lambda at: rows):
@@ -1704,16 +1741,18 @@ def test_me_says_what_the_user_s_filters_kept_from_them():
         user = store.user(reader)
         _, kept = account.own_numbers(user)
         assert kept == {"place": 1, "budget": 2, "no_budget": 1, "country": 1, "currency": 1,
-                        "salary": 1, "format": 1, texts.FITS: 2, match.NICHE: 1}, kept
+                        "salary": 1, "format": 1, "only_from": 1, texts.FITS: 3,
+                        match.NICHE: 1}, kept
         phone = Phone(reader)
         (answer,) = phone.send("/me")
         lines = answer.split("\n")
-        head = lines.index("🔎 <b>За 7 дней фильтры скрыли 8 карточек:</b>")
+        head = lines.index("🔎 <b>За 7 дней фильтры скрыли 9 карточек:</b>")
         assert lines[head + 1:] == [
             "📡 источник: Reddit - 1",
             "💰 бюджет ниже $300 - 2", "💰 бюджет не указан - 1",
             "💵 зарплата ниже $2 000 в месяц - 1",
             "🏠 формат работы: офис - 1", "🌍 страна или её валюта: Россия - 2",
+            "🛂 только для других регионов (твой - СНГ) - 1",
             texts.KEPT_ASK,
         ], lines
         assert texts.SETTINGS in texts.KEPT_ASK, "each line names what is set, and where"

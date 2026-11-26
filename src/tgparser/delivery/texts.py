@@ -104,7 +104,8 @@ NO_SALARY_SHOW = "Без зарплаты - присылать"
 NO_SALARY_HIDE = "Без зарплаты - не присылать"
 # The parts of /settings, each changed on its own, in the menu's order.
 PARTS = {"sec": "🗂 Разделы", "nic": "🧩 Ниши", "bud": "💰 Бюджет", "sal": "💵 Зарплата",
-         "fmt": "🏠 Формат работы", "mkt": "🌍 Страны", "src": "📡 Источники"}
+         "fmt": "🏠 Формат работы", "mkt": "🌍 Страны", "reg": "🛂 Мой регион",
+         "src": "📡 Источники"}
 
 
 def section_button(key: str, chosen: bool) -> str:
@@ -171,6 +172,11 @@ def market_button(m: users.Market, left_out: bool) -> str:
     return f"{LEFT_OUT if left_out else m.flag} {market_name(m)}"
 
 
+def region_button(r: users.Region, chosen: bool) -> str:
+    """«🇪🇺 Европа», and «✅ Европа» once chosen: as a section's."""
+    return f"{CHOSEN if chosen else r.icon} {r.label}"
+
+
 def place_button(place: str, left_out: bool) -> str:
     """«👽 Reddit», and «🚫 Reddit» once left out: as a country's."""
     icon, name = PLACES[place]
@@ -179,8 +185,9 @@ def place_button(place: str, left_out: bool) -> str:
 
 def market_name(m: users.Market) -> str:
     """«Россия (₽)»: a country and its currency, one choice, written one way
-    on its button, in the summary and in /me."""
-    return f"{m.label} ({m.sign})"
+    on its button, in the summary and in /me; «США» alone, as a country
+    left out without its currency."""
+    return f"{m.label} ({m.sign})" if m.sign else m.label
 
 
 # --- the screens -------------------------------------------------------------
@@ -219,6 +226,7 @@ TITLES = {
     "sal": "От какой зарплаты в месяц?",
     "fmt": "Какой формат работы?",
     "mkt": "Какие страны исключить?",
+    "reg": "Где ты живёшь?",
     "src": "Какие источники исключить?",
 }
 
@@ -258,9 +266,20 @@ SALARY_BODY = ("Выбери минимум - вакансии с зарплат
 FORMATS_BODY = (f"Отметь нужные - или оставь «{ALL_FORMATS}». Вакансии, где формат "
                 "не указан, придут в любом случае.")
 
-# Either of the two leaves a post out (match.why_not), so «или».
+# Either of the two leaves a post out (match.why_not), so «или»; the
+# currency only where the button names one, which the dollar's does not.
 MARKETS_BODY = ("Отметь страну - и я не буду присылать заказы и вакансии, если они "
-                "оттуда или оплата в её валюте.")
+                "оттуда или оплата в её валюте (она в скобках). Доллар не исключается "
+                "никогда: в нём платят по всему миру.")
+
+# One region or none: a post is kept back only when it takes performers
+# from elsewhere alone, and saying so is what the examples are for.
+REGIONS_BODY = ("Выбери свой регион - и я не буду присылать заказы и вакансии, где берут "
+                "только тех, кто живёт в другом месте: «US only», «EU residents only», «только "
+                "резиденты РФ». Все остальные приходят как раньше.\n\n"
+                "СНГ - это Россия, Беларусь, Казахстан, Средняя Азия и Кавказ; Украина и "
+                "Молдова - в Европе, Турция и Египет - на Ближнем Востоке.")
+ANY_REGION = "Не скрывать"
 
 # As the countries': a tick leaves a place out, and the last one stays
 # (LAST_PLACE), since none at all would be no feed.
@@ -381,6 +400,11 @@ def _markets_line(s: users.Settings) -> str:
     return f"🌍 Исключённые страны: {', '.join(out) if out else 'нет'}"
 
 
+def _region_line(s: users.Settings) -> str:
+    r = users.region(s.home_region)
+    return f"🛂 Мой регион: {r.label if r else 'не указан'}"
+
+
 def _places_line(s: users.Settings) -> str:
     out = [name for key, (_, name) in PLACES.items() if key in s.exclude_places]
     return f"📡 Исключённые источники: {', '.join(out) if out else 'нет'}"
@@ -395,13 +419,13 @@ def _filter_lines_of(s: users.Settings, budget: bool, vacancy: bool,
                      markets: bool, places: bool = True) -> list[str]:
     """How it is narrowed: the budget (when orders are on and the plan has
     it), the salary and the work format (when vacancies are), the countries
-    left out, and the places left out (with the countries, when the host
-    reads more than one place: account.places)."""
+    left out and the region lived in, and the places left out (with the
+    countries, when the host reads more than one place: account.places)."""
     lines = [_budget_line(s)] if budget else []
     if vacancy:
         lines += [_salary_line(s), _formats_line(s)]
     if markets:
-        lines.append(_markets_line(s))
+        lines += [_markets_line(s), _region_line(s)]
         if places:
             lines.append(_places_line(s))
     return lines
@@ -483,9 +507,17 @@ def niche_off_toast(niche: catalog.Niche) -> str:
 
 def market_toast(m: users.Market, left_out: bool) -> str:
     """A country ticked or unticked: the one screen where a tick takes away."""
+    named = f"{m.label} и {m.sign}" if m.sign else m.label
     if left_out:
-        return f"{LEFT_OUT} {m.label} и {m.sign} - больше не присылаю"
-    return f"{m.flag} {m.label} и {m.sign} - снова присылаю"
+        return f"{LEFT_OUT} {named} - больше не присылаю"
+    return f"{m.flag} {named} - снова присылаю"
+
+
+def region_toast(r: users.Region | None) -> str:
+    """A region chosen, or none: what it now keeps back."""
+    if r is None:
+        return "Посты только для других регионов снова присылаю"
+    return f"{r.icon} {r.label} - не присылаю посты только для других регионов"
 
 
 def place_toast(place: str, left_out: bool) -> str:
@@ -1516,6 +1548,8 @@ def kept_lines(kept: dict[str, int], s: users.Settings | None) -> list[str]:
         (kept.get("format", 0), "🏠 формат работы" + (f": {out_formats}" if out_formats else "")),
         (kept.get("country", 0) + kept.get("currency", 0),
          "🌍 страна или её валюта" + (f": {out_markets}" if out_markets else "")),
+        (kept.get("only_from", 0), "🛂 только для других регионов"
+         + (f" (твой - {home.label})" if (home := users.region(s.home_region)) else "")),
     ]
     total = sum(n for n, _ in rows)
     if not total:
@@ -1625,6 +1659,9 @@ def _filter_lines(filters: dict[str, dict]) -> list[str]:
     if out := filters.get("markets"):
         lines.append(f"{LEFT_OUT} Исключили: " + " · ".join(
             f"{m.label} {out[m.country]}" for m in users.MARKETS if out.get(m.country)))
+    if out := filters.get("regions"):
+        lines.append("🛂 Регион: " + " · ".join(
+            f"{r.label} {out[r.key]}" for r in users.REGIONS if out.get(r.key)))
     if out := filters.get("places"):
         lines.append("📡 Исключили источники: " + " · ".join(
             f"{name} {out[key]}" for key, (_, name) in PLACES.items() if out.get(key)))

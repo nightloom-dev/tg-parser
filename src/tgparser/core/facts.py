@@ -23,6 +23,13 @@ matching compares against each user's settings, with no model asked:
   budget_per   "project" | "hour" | "day" | "week" | "month" | "year" | None
   currency     str | None — ISO 4217 code of the pay
   country      str | None — ISO 3166 alpha-2 code of the client or the job
+  only_from    [region key, ...] — the regions (REGIONS) the performer must
+               live in, when the post makes that a condition of taking the
+               work ("US only", "EU residents"); [] when anyone may take it,
+               or it cannot be told. Where the performer lives, not where the
+               client is (`country`), nor their citizenship: home_region is
+               where a user lives, and a Russian in Belgrade is a Russian
+               citizen all the same
   work_format  "remote" | "office" | "hybrid" | None — vacancies only
   location     str | None — vacancies only, as written
   company      str | None — vacancies only
@@ -56,12 +63,15 @@ PER_MONTH = {"project": 1.0, "hour": 160.0, "day": 21.0, "week": 4.33, "month": 
              "year": 1 / 12}
 
 # Currency as a model or a post writes it, each pattern before any it
-# contains: Belarusian rubles before rubles, "R$" and "US$" before "$", "E£"
-# before "£".
+# contains: Belarusian rubles before rubles, "R$", "C$", "A$" and "US$"
+# before "$", "E£" before "£".
 _CURRENCY_MARKS: tuple[tuple[str, str], ...] = (
     ("BRL", r"\br\$|\bbrl\b"),
     ("EGP", r"\be£|\begp\b"),
     ("BYN", r"\bbyn\b|\bbyr\b|бел\.?\s*р(?:уб|\.)|белорусск\w* рубл"),
+    # Canada's and Australia's dollars, as their posts write them.
+    ("CAD", r"\bca?\$|\bcad\b|канадск\w* доллар\w*"),
+    ("AUD", r"\bau?\$|\baud\b|австралийск\w* доллар\w*"),
     ("USD", r"us\$|\busdt?\b|\$|доллар\w*|\bбакс\w*|\bdollars?\b"),
     ("EUR", r"€|\beur\b|\beuros?\b|евро\b"),
     ("GBP", r"£|\bgbp\b|фунт\w*"),
@@ -118,7 +128,80 @@ _COUNTRY_ALIASES = {
     "USA": "US", "США": "US", "UNITED STATES": "US",
     "UK": "GB", "GBR": "GB", "UNITED KINGDOM": "GB", "GREAT BRITAIN": "GB",
     "DEU": "DE", "GERMANY": "DE", "ГЕРМАНИЯ": "DE",
+    "U.S.": "US", "U.S.A.": "US", "AMERICA": "US", "UNITED STATES OF AMERICA": "US",
+    "CANADA": "CA", "КАНАДА": "CA", "AUSTRALIA": "AU", "АВСТРАЛИЯ": "AU",
+    "INDIA": "IN", "ИНДИЯ": "IN", "UKRAINE": "UA", "POLAND": "PL", "ПОЛЬША": "PL",
 }
+# Where a post may take its performers from, by region: a user says which one
+# they live in (users.Settings.home_region), and a post that takes only other
+# regions' is not theirs to take. Regions rather than countries: posts say "US
+# only" and "EU residents" far more often than any other country, and nobody
+# looks for theirs among two hundred. The USA and Canada are regions of their
+# own, since that is how they are asked for. Russia's neighbours with Georgia
+# are «СНГ», Ukraine and Moldova Europe, Turkey and Egypt the Middle East.
+REGIONS = ("us", "ca", "eu", "cis", "asia", "mena", "latam", "africa", "oceania")
+_REGION_COUNTRIES = {
+    "us": "US PR GU VI AS MP UM",
+    "ca": "CA",
+    "eu": "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE "
+          "IS LI NO CH GB AD MC SM VA AL BA ME MK RS XK UA MD GI IM JE GG FO GL AX",
+    "cis": "RU BY KZ UZ KG TJ TM AM AZ GE",
+    "asia": "CN HK MO TW JP KR KP MN IN PK BD LK NP BT MV AF TH VN ID PH MY SG KH LA MM BN TL",
+    "mena": "TR AE SA QA KW BH OM YE IQ IR IL PS JO LB SY EG",
+    "latam": "MX GT BZ HN SV NI CR PA CU DO HT JM BS BB TT CO VE EC PE BO CL AR UY PY BR GY "
+             "SR GF AG DM GD KN LC VC AW CW BQ SX MF BL KY TC VG AI MS GP MQ BM",
+    "africa": "DZ AO BJ BW BF BI CV CM CF TD KM CG CD CI DJ GQ ER SZ ET GA GM GH GN GW KE LS "
+              "LR LY MG MW ML MR MU MA MZ NA NE NG RW ST SN SC SL SO ZA SS SD TZ TG TN UG ZM "
+              "ZW EH RE YT SH",
+    "oceania": "AU NZ PG FJ SB VU NC PF WS TO KI TV NR PW FM MH CK NU TK WF NF",
+}
+_REGION_OF = {c: region for region, codes in _REGION_COUNTRIES.items() for c in codes.split()}
+# A region as a post or a model names it, rather than a country's code. Each
+# reads as widely as it is used: APAC takes in Australia, EMEA everything from
+# Lisbon to Cape Town — a region read too narrowly would keep a post from
+# somebody it was meant for, and a card is better than a lost order.
+_REGION_ALIASES: dict[str, tuple[str, ...]] = {
+    # The EU's own words are its members; "Europe" in a post takes in the
+    # Caucasus and Turkey too, where much of this audience moved.
+    **dict.fromkeys(("EU", "EEA", "EUROPEAN UNION", "SCHENGEN", "ЕС", "ЕВРОСОЮЗ"), ("eu",)),
+    **dict.fromkeys(("EUROPE", "ЕВРОПА"), ("eu", "cis", "mena")),
+    # «Только СНГ» is as often "Russian-speaking": Ukraine and the Baltics too.
+    **dict.fromkeys(("CIS", "EAEU", "СНГ", "ЕАЭС"), ("cis", "eu")),
+    # "Asia" takes in Central Asia, which a user there may call СНГ; the
+    # parts of it named do not.
+    **dict.fromkeys(("ASIA", "АЗИЯ"), ("asia", "cis")),
+    **dict.fromkeys(("SOUTH ASIA", "SOUTHEAST ASIA", "EAST ASIA"), ("asia",)),
+    **dict.fromkeys(("APAC", "ASIA PACIFIC", "ASIA-PACIFIC"), ("asia", "oceania")),
+    **dict.fromkeys(("MIDDLE EAST", "GCC", "БЛИЖНИЙ ВОСТОК"), ("mena",)),
+    **dict.fromkeys(("MENA",), ("mena", "africa")),
+    **dict.fromkeys(("EMEA",), ("eu", "cis", "mena", "africa")),
+    **dict.fromkeys(("LATAM", "LATIN AMERICA", "SOUTH AMERICA", "CENTRAL AMERICA",
+                     "ЛАТАМ", "ЛАТИНСКАЯ АМЕРИКА"), ("latam",)),
+    # Egypt is in the Middle East here, and Africa all the same.
+    **dict.fromkeys(("AFRICA", "АФРИКА"), ("africa", "mena")),
+    **dict.fromkeys(("OCEANIA", "ANZ", "ОКЕАНИЯ"), ("oceania",)),
+    **dict.fromkeys(("NORTH AMERICA", "СЕВЕРНАЯ АМЕРИКА"), ("us", "ca", "latam")),
+    # "America" is most often the USA and now and then the continent: read as
+    # the continent, since a Canadian it was meant for losing it costs more
+    # than a card too many to an Argentine. As a country it stays the USA.
+    **dict.fromkeys(("AMERICAS", "AMERICA", "АМЕРИКА"), ("us", "ca", "latam")),
+}
+# What says that anyone may take the work: one of them anywhere in the list,
+# and the post takes everyone.
+_ANYWHERE = {"WORLDWIDE", "GLOBAL", "ANYWHERE", "INTERNATIONAL", "REMOTE", "ANY",
+             "ВЕСЬ МИР", "ЛЮБАЯ", "ЛЮБОЙ", "ВСЕ"}
+# What a model writes for "nothing" in a list it was told to leave empty.
+# Namibia's and Norway's codes among them: a weak model's "NA" or "no" read
+# as a country would keep the post from nearly everyone, and a post that
+# really takes only Namibians reaches a few more people than it should.
+_NOTHING = {"NA", "N/A", "NO", "NONE", "NULL", "NIL", "-", "НЕТ"}
+# US time zones whose letters are countries' codes: "US hours (ET/PT)" read
+# as Ethiopia and Portugal would keep the post from the Americans it is for.
+# A list with one of them is anyone's, as a place the code cannot tell is.
+_TIME_ZONES = {"ET", "PT", "MT"}
+# Several places written as one string: "US/Canada", "EU, UK", "US or CA".
+_LIST_SPLIT = re.compile(r"\s*(?:[/,;|&+]|\bor\b|\band\b|\bили\b)\s*", re.IGNORECASE)
+
 _WORK_FORMATS = {
     "remote": "remote", "удалённо": "remote", "удаленно": "remote", "удалёнка": "remote",
     "удаленка": "remote", "office": "office", "onsite": "office", "on-site": "office",
@@ -204,7 +287,10 @@ def _currency(answer: dict, budget: str | None) -> str | None:
     return currency_of(raw)
 
 
-def _country(raw: object) -> str | None:
+def country_code(raw: object) -> str | None:
+    """An ISO 3166-1 alpha-2 code, from a code or a name as a model or an
+    admin writes it ("US", "usa", "США"); the first one of a list; None for
+    anything else."""
     for one in raw if isinstance(raw, list) else [raw]:
         if not isinstance(one, str):
             continue
@@ -213,6 +299,47 @@ def _country(raw: object) -> str | None:
         if re.fullmatch(r"[A-Z]{2}", code):
             return code
     return None
+
+
+def is_country(code: str) -> bool:
+    """Whether `code` is a country's ISO code, one REGIONS places: "EU" and
+    "XX" are two letters, and no country."""
+    return code in _REGION_OF
+
+
+def regions_of(raw: object) -> list[str]:
+    """The regions a post takes performers from, in REGIONS' order, out of
+    what the model wrote: countries' codes or names and regions' names, one
+    or a list. [] — anyone may take it — for nothing, for a word that says
+    anywhere, and for a list with anything in it the code cannot place: a
+    region it cannot tell must not keep a post from anybody."""
+    found: set[str] = set()
+    words = []
+    for one in raw if isinstance(raw, list) else [raw]:
+        if not isinstance(one, str):
+            continue
+        whole = " ".join(one.replace("_", " ").split()).upper()
+        # "N/A" whole before it is split into an N and an A.
+        words += [whole] if whole in _NOTHING else _LIST_SPLIT.split(whole)
+    for word in words:
+        if not word or word in _NOTHING:
+            continue
+        if word in _ANYWHERE or word in _TIME_ZONES:
+            return []
+        # The words before the keys: "MENA" and "CIS" are keys too, and
+        # read as the key alone they would leave out the Maghreb and Ukraine.
+        if word in _REGION_ALIASES:
+            found.update(_REGION_ALIASES[word])
+        elif word.lower() in REGIONS:
+            found.add(word.lower())
+        elif (code := country_code(word)) and code in _REGION_OF:
+            found.add(_REGION_OF[code])
+        else:
+            # One place it cannot tell, and the list is not known whole:
+            # "Latin America and Spain" read as Latin America alone would
+            # keep it from the Spaniards it was meant for.
+            return []
+    return [r for r in REGIONS if r in found]
 
 
 def _name(raw: object) -> str | None:
@@ -238,7 +365,8 @@ def read(answer: dict) -> dict:
         "budget_usd": to_usd(amount_of(budget), currency, per),
         "budget_per": per if amount_of(budget) is not None else None,
         "currency": currency,
-        "country": _country(answer.get("country")),
+        "country": country_code(answer.get("country")),
+        "only_from": regions_of(answer.get("only_from")),
         "work_format": None, "location": None, "company": None,
     }
     if facts["section"] == "vacancy":

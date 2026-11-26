@@ -170,7 +170,9 @@ cost the post its card. They are stored in the order's payload:
 | `budget_usd` | whole dollars or null | that pay in US dollars, for a month of it when it is a rate |
 | `budget_per` | `project`, `hour`, `day`, `week`, `month`, `year` or null | what the pay is per; `project` for a sum with no rate |
 | `currency` | ISO 4217 code or null | the currency of the pay: rubles are `RUB` |
-| `country` | ISO 3166 alpha-2 code or null | where the client or the job is, when the post says so |
+| `country` | ISO 3166 alpha-2 code or null | where the client or the job is, when the post says so; else the feed's, from `/geo` |
+| `country_from` | `"feed"` or absent | `"feed"` when `country` is the feed's rather than the post's own |
+| `only_from` | `[region, …]` of `facts.REGIONS` | the regions the performer must live in, when the post makes that a condition of taking the work (citizenship alone is none); `[]` when anyone may, or it cannot be told |
 | `work_format` | `remote`, `office`, `hybrid` or null | vacancies only |
 | `location` | text or null | vacancies only, as written |
 | `company` | text or null | vacancies only |
@@ -226,6 +228,51 @@ want to. The country is only where the post says the client or the job is —
 a city, a country, the labour law of the contract, the citizenship asked for —
 never the currency, which is its own fact, and never the language: a foreign
 company hiring remotely, posted in Russian, is not `RU`.
+
+**Who may take the work** is `only_from`, apart from `country`: a US company
+hiring worldwide is a `country` and no `only_from`, "US-based freelancers
+only" is both. It is where the performer must live, as the setting it meets
+asks «where do you live»: a citizenship alone («только граждане РФ») is no
+condition, since a Russian in Belgrade is one all the same and lives in
+Europe. Stage 2 writes what the post says — country codes or region words
+(EU, CIS, LATAM, APAC, EMEA…), a state or a city as its country's code ("CA or
+TX" is the USA, not Canada) — and `facts.regions_of` places each in a region:
+the USA and Canada on their own, as they are asked for; Europe with the UK,
+Ukraine and Moldova; the CIS (`cis`, «СНГ») as Russia's neighbours with
+Georgia; Turkey, Egypt and the Gulf as the Middle East (`mena`); then Asia,
+Latin America, Africa, and Australia with Oceania. The region screen says
+where the border countries are. Regions rather than countries, because that
+is how posts ask and how a user can answer; a region word is read as widely
+as it is used, before the region of the same name: "Europe" takes in the CIS
+and Turkey, where much of this audience moved, «СНГ» Ukraine and the Baltics,
+"Asia" Central Asia, "MENA" and "Africa" the Maghreb and Egypt both, "North
+America" Mexico, "America" («Америка») the whole continent, APAC Australia,
+EMEA everything from Lisbon to Cape Town; the EU's own words ("EU", "EEA",
+«ЕС») are Europe alone. A post that names several places takes every one —
+«из Европы или Америки» is both, and a user in either gets the card — and the
+prompt asks for each region as the post names it, never narrower, so "Europe"
+is not written as the EU. It is `[]` — anyone —
+unless the post makes living somewhere a condition: where the client is, a
+listing's location line ("United States (Remote)", which is `location`), a
+time zone or hours, "preferred", a language, the contract's law or payroll
+(ТК РФ, W-2, 1099), self-employment, a bank or a way of payment, a place left
+out ("except US persons", «кроме РФ») or moved away from («релокация из РФ»)
+are none. And it is `[]` whenever the code cannot read it whole — a place it
+does not know in the list, "N/A", "NA" or "no" (Namibia's and Norway's codes
+are given up for it), the US time zones ET, PT and MT (Ethiopia's, Portugal's
+and Malta's letters), a word that says anywhere — since a condition misread
+keeps the card from the people it was for, and an extra card costs less than
+a lost order.
+
+**A feed's country** fills the gap the text leaves: a post read from a feed
+an admin gave a country with `/geo` (`store.feed_countries`), which names no
+country of its own, is taken to be from that country — `country` is set and
+`country_from` is `"feed"`. For a feed whose posts all are from one country
+and seldom say so: "Hiring a Python dev, DM me" from r/daily_techjobs_india
+is India's, and reaches nobody who left India out. The post's own country
+always wins, and `country_from` is the pipeline's to write, never the
+answer's. Posts already stored keep what they had; `/list` shows each
+feed's country under its platform.
 
 **The card** is drawn in one place, `telegram.render`, and read on a phone in
 two seconds: what, how much, which niche, where. In blocks, a blank line
@@ -306,9 +353,10 @@ plan matches them on (the oldest first, as many as it allows;
 | work format, vacancies only | the post's `work_format` is not one the user left out; a vacancy that names none passes |
 | country | the post's `country` is not one the user left out; a post that names none passes |
 | currency | the post's `currency` is not one the user left out; a post that names none passes |
+| region | the post's `only_from` is `[]`, or names the user's `home_region`. A user who said nothing (`null`) is kept from a post only when it takes nobody but a one-country region's — "US only", "Canada only" — whose country they left out |
 
-The place, the budget, the salary, the format and the country filters apply
-only when the user's plan has them (`users.allows`). `match.why_not` names the first
+The place, the budget, the salary, the format, the country and the region
+filters apply only when the user's plan has them (`users.allows`). `match.why_not` names the first
 filter a post fails for one profile, in the table's order, and `match.fits` is
 that there is none; `match.why_not_user` is the same over every profile
 matched, the reason of the one that came closest when none fits. Some posts reach nobody whatever the settings

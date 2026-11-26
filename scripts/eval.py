@@ -22,6 +22,13 @@ row of dump_all.py's journal.jsonl — plus:
           ("dev", "design", "video"), or a list of them for work in two. A
           card counts as rightly filed when stage 2 put it in every one of
           them; another niche besides is no fault
+  only_from
+          optional, on an order or a vacancy: the regions (facts.REGIONS) the
+          post takes performers from, [] for one anyone may take. Read right
+          when stage 2's is exactly that. A misreading that keeps the card
+          from users it was for — a region where [] was labelled, or fewer
+          than labelled — is counted and listed apart: that is a lost
+          order; one wider than labelled only sends a card too many
   note    optional: why it is labelled so
 
 A row without a label is context only: a chat capture labelled here and there
@@ -69,7 +76,7 @@ os.environ["DB_PATH"] = os.environ.get("EVAL_DB") or ":memory:"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import capture  # noqa: E402
-from src.tgparser.core import config, llm, niches, notify, pipeline, store  # noqa: E402
+from src.tgparser.core import config, facts, llm, niches, notify, pipeline, store  # noqa: E402
 from src.tgparser.core.config import cfg  # noqa: E402
 
 log = logging.getLogger("eval")
@@ -95,6 +102,12 @@ def _labelled(rows: list[dict]) -> list[int]:
     if bad:
         raise SystemExit(f"rows {bad[:10]} carry a niche that is not a catalog key "
                          f"({', '.join(niches.NICHES)}), or on a post that is not wanted")
+    bad = [i for i, row in enumerate(rows, 1) if "only_from" in row and (
+        not _wanted(row.get("label", "")) or not isinstance(row["only_from"], list)
+        or not set(row["only_from"]) <= set(facts.REGIONS))]
+    if bad:
+        raise SystemExit(f"rows {bad[:10]} carry an only_from that is not a list of regions "
+                         f"({', '.join(facts.REGIONS)}), or on a post that is not wanted")
     measured = [i for i, row in enumerate(rows) if "label" in row]
     if not measured:
         raise SystemExit("no row carries a label: nothing to measure")
@@ -161,6 +174,7 @@ async def _stage_2(posts, deadline: float) -> list[dict]:
                 "tier": (payload or {}).get("tier"),
                 "evidence": (payload or {}).get("evidence"),
                 "niches": sorted((payload or {}).get("niches") or {}),
+                "only_from": list((payload or {}).get("only_from") or ()),
                 "title": (payload or {}).get("title"),
             }
 
@@ -202,7 +216,7 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
              stages: set[int]) -> dict:
     """Recall and the rest over every run of one configuration."""
     stats = Counter()
-    misses, flaky, wrong = [], [], []
+    misses, flaky, wrong, regions, hidden = [], [], [], [], []
     for i, row in enumerate(rows):
         results = [run[i] for run in runs]
         positive = _wanted(row["label"])
@@ -231,6 +245,16 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
                     if _niches(row) and b["outcome"] == "order":
                         stats["niche_asked"] += 1
                         stats["niche_right"] += set(_niches(row)) <= set(b.get("niches") or ())
+                    if "only_from" in row and b["outcome"] == "order":
+                        stats["only_asked"] += 1
+                        got, label = set(b.get("only_from") or ()), set(row["only_from"])
+                        stats["only_right"] += got == label
+                        # Somebody the post was for lives outside what was read.
+                        hides = bool(got) and (not label or not label <= got)
+                        stats["only_hides"] += hides
+                        which = hidden if hides else regions
+                        if got != label and i not in which:
+                            which.append(i)
                     if row["label"] in llm.REJECT_REASONS:
                         stats["reason_asked"] += 1
                         stats["reason_right"] += b.get("reject") in (
@@ -261,13 +285,18 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
         print(f"  reject reason as labelled    {pct('reason_right', 'reason_asked')}")
     if stats["niche_asked"]:
         print(f"  niche as labelled            {pct('niche_right', 'niche_asked')}")
+    if stats["only_asked"]:
+        print(f"  only_from as labelled        {pct('only_right', 'only_asked')}")
+        print(f"  only_from keeping a card     {pct('only_hides', 'only_asked')}"
+              "   (from users it was for: a lost order)")
     for key, what in (("s1_fallback", "stage 1 never answered, the bot would pass it through"),
                       ("s1_error", "stage 1 down or too slow"),
                       ("s2_error", "stage 2 gave no verdict")):
         if stats[key]:
             print(f"  no verdict: {what}: {stats[key]}")
     for title, which in (("lost orders", misses), ("non-orders let through", wrong),
-                         ("flaky between runs", flaky)):
+                         ("only_from keeping a card from users it was for", hidden),
+                         ("only_from misread, wider", regions), ("flaky between runs", flaky)):
         if not which:
             continue
         print(f"  {title}:")
@@ -275,7 +304,8 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
             print(f"    {_line(rows[i], [run[i] for run in runs])}")
     recall = stats["pos_delivered"] / stats["pos_answered"] if stats["pos_answered"] else None
     return {"name": name, "stats": dict(stats), "recall": recall,
-            "misses": misses, "wrong": wrong, "flaky": flaky}
+            "misses": misses, "wrong": wrong, "regions": regions, "hidden": hidden,
+            "flaky": flaky}
 
 
 def _line(row: dict, results: list[dict]) -> str:
@@ -288,9 +318,11 @@ def _line(row: dict, results: list[dict]) -> str:
                        else f"s1 no verdict ({a['error'][:60]})")
         elif b is not None:
             mark = b["outcome"] + (f":{b['reason']}" if b.get("reason") else "") + (
-                f" [{','.join(b['niches'])}]" if b.get("niches") else "")
+                f" [{','.join(b['niches'])}]" if b.get("niches") else "") + (
+                f" only:{','.join(b['only_from'])}" if b.get("only_from") else "")
             why.append(f"s2 {mark} ({b.get('model') or b.get('error', '')[:60]})")
-    return f"[{row['label']}] {first} — {'; '.join(why)}"
+    labelled = f" (only_from {','.join(row['only_from']) or '[]'})" if "only_from" in row else ""
+    return f"[{row['label']}]{labelled} {first} — {'; '.join(why)}"
 
 
 async def _evaluate(configs, posts, stages: set[int], args) -> list[list[list[dict]]]:

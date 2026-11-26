@@ -471,7 +471,13 @@ no delivery, since the bot sends it to nobody: an `order` read as doubtful is
 a miss, and a reason is expected to get no card. An `order` or a `vacancy`
 may also carry `niche`, the catalog key of its niche or a list of them: a card
 counts as rightly filed when stage 2 put it in every one, another niche besides
-being no fault, and a key the catalog lacks stops the run. A LinkedIn row
+being no fault, and a key the catalog lacks stops the run. It may carry
+`only_from` too, the regions (`facts.REGIONS`) the post takes performers from,
+`[]` for one anyone may take: read right only when stage 2's are exactly
+those. A misreading that keeps the card from users it was for — a region where
+`[]` was labelled, or fewer regions than labelled — is the miss that matters,
+a lost order: it is counted on a line of its own, «only_from keeping a card»,
+and listed apart from one read wider, which only sends a card too many. A LinkedIn row
 written before posts carried that key is read as `title_only` all the same
 (`capture.posts`), so a week's journal replays the way the bot reads it now,
 and a row of `dump_all.py`'s `mail.jsonl` for a letter that made no post — a
@@ -489,7 +495,15 @@ characters; one split across two messages; automation for a team outside the nic
 project work paid monthly; a digest with one real order in it; design and video
 orders and vacancies in Russian and English, a paid test task among them; a
 job board's post of one opening, which ends with the board's own line; an
-order whose task models quote in another case than the post has it; and
+order whose task models quote in another case than the post has it; who may
+take the work — "US-based freelancers only", "EU residents only", «только
+кандидаты, проживающие в РФ», "must reside in CA or TX" (two states, not
+Canada), several places at once («из Европы или Америки», "the US, the UK or
+Canada"), and beside them what is no condition: a US client hiring worldwide,
+a time zone to overlap with, US hours in PT, «желательно», самозанятость, an
+office abroad, ТК РФ, «только граждане РФ», a LinkedIn listing's "United
+States (Remote)", "except US persons", «кроме РФ и РБ», «релокация из РФ», a
+Russian bank card, a US bank account, «русскоязычные»; and
 what no feed carries — SMM and copywriting, a designer's and an editor's
 self-promo, a course on editing, a free test task, work for a portfolio or for
 equity, a post whose work is already taken — each with a `note` on why it is

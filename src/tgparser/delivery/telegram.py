@@ -2526,6 +2526,7 @@ ADMIN_COMMANDS = (
     ("last", "[n] - перерисовать последние заказы"),
     ("add", "@chat | r/sub … - добавить источники, можно списком"),
     ("remove", "@chat | id | r/sub - убрать источник"),
+    ("geo", "[источник страна | источник -] - страна источника для постов, где её нет"),
     ("off", "telegram | reddit | hn | boards | mail - перестать читать платформу, без деплоя"),
     ("on", "telegram | reddit | hn | boards | mail - снова читать выключенную"),
     ("block", "ключ | id | @юзернейм … - заблокировать автора без карточки, можно списком"),
@@ -2804,6 +2805,100 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
         await m.answer("Использование: /remove @channel или r/sub - или id источника из /list")
         return
     await m.answer(await drop_source(command.args.strip()))
+
+
+GEO_USAGE = ("Использование: /geo r/sub IN - страна источника для его постов, где страна "
+             "не названа; /geo r/sub - - снять; /geo - у каких источников задана. "
+             "Источник - как в /list: r/sub, ключ (reddit:sub, telegram:-100…) или название чата.")
+
+
+def _feeds_named(ref: str) -> list[str]:
+    """The feeds an admin's reference names, as /list shows them: the key
+    (`reddit:forhire`, `telegram:-100…`), the title (`r/forhire`, a chat's
+    name), a subreddit as /add takes it or a chat's id; a feed /geo set a
+    country for and that was removed since, by its key. Any case."""
+    titles = source_titles()
+    low = " ".join(ref.split()).lower()
+    # A subreddit as /add takes it: "/r/x/" and the link to it as well; a
+    # chat's name that only looks like a link is left as it is.
+    bare = low
+    for prefix in ("https://", "http://", "www.", "old.", "new.", "reddit.com/"):
+        bare = bare.removeprefix(prefix)
+    if (bare := bare.strip("/")).startswith("r/"):
+        low = bare
+    if low.startswith("r/"):
+        keys = {f"reddit:{low[2:]}"}
+    elif re.fullmatch(r"-?\d+", low):
+        keys = {f"telegram:{low}"}
+    else:
+        keys = {low}
+    known = set(titles) | set(store.feed_countries())
+    return sorted(k for k in known
+                  if k.lower() in keys or " ".join((titles.get(k) or "").split()).lower() == low)
+
+
+def _geo_list() -> str:
+    """Every feed /geo gave a country, as a rich message."""
+    rows, titles = store.feed_countries(), source_titles()
+    if not rows:
+        return ("<p>Ни у одного источника страна не задана: страна поста - только та, что "
+                f"названа в нём самом.</p><footer>{html.escape(GEO_USAGE)}</footer>")
+    out = [f"<h3>🌐 Страна источника ({len(rows)})</h3>", _ul(
+        f"<b>{html.escape(titles.get(src) or src)}</b> - {html.escape(row['country'])}"
+        + ("" if src in titles else " · источник удалён")
+        + f" · {html.escape(row['by_name'] or str(row['by'] or '-'))}"
+        + (f", {at}" if (at := _moment(row["at"])) else "")
+        + f"<br><code>{html.escape(src)}</code>"
+        for src, row in rows.items())]
+    out.append("<footer>Пост из такого источника, где страна не названа, считается из этой "
+               "страны - и не придёт тем, кто её исключил. Снять: /geo &lt;источник&gt; -</footer>")
+    return "".join(out)
+
+
+@dp.message(Command("geo"))
+async def cmd_geo(m: Message, command: CommandObject) -> None:
+    """/geo: the country of a feed whose posts name none, for the
+    countries' filter (store.feed_countries, pipeline._handle). Only for the
+    posts read from now on: a card already sent stays as it went."""
+    if not await _admin_only(m):
+        return
+    text = " ".join((command.args or "").split())
+    if not text:
+        await _answer_rich(m, _geo_list())
+        return
+    ref, _, code = text.rpartition(" ")
+    if not ref:
+        await m.answer(GEO_USAGE)
+        return
+    feeds = _feeds_named(ref)
+    if not feeds:
+        await m.answer(f"Нет источника «{html.escape(ref)}». Источники и их ключи - в /list.")
+        return
+    if len(feeds) > 1:
+        await m.answer(f"«{html.escape(ref)}» - это несколько источников: "
+                       f"{', '.join(html.escape(f) for f in feeds)}. Укажи ключ.")
+        return
+    source = feeds[0]
+    label = html.escape(source_titles().get(source) or source)
+    if code == "-":
+        if store.set_feed_country(source, None):
+            await m.answer(f"🌐 {label}: страна снята. Страна его постов - только та, "
+                           "что названа в них самих.")
+        else:
+            await m.answer(f"У {label} страна и не была задана.")
+        return
+    country = facts.country_code(code) if len(code) <= 32 else None
+    if country is None or not facts.is_country(country):
+        await m.answer(f"«{html.escape(code)}» - не страна. Нужен код из двух латинских букв: "
+                       "IN, US, RU…")
+        return
+    who = m.from_user
+    if not store.set_feed_country(source, country, who.id, who.full_name[:64]):
+        await m.answer(f"У {label} страна и так {country}.")
+        return
+    await m.answer(f"🌐 {label} - {country}. Его новые посты, где страна не названа, "
+                   f"считаются из {country}: их не получат те, кто исключил эту страну. "
+                   "Уже отправленные карточки не меняются.")
 
 
 @dp.message(Command("off"))
@@ -3603,6 +3698,14 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
                    # Its feeds are listed all the same: /off keeps them.
                    + (" · ⏸ выключен" if name in off else ""))
         parts = _list_parts(lines)
+        # The countries /geo gave this platform's feeds, under its last part:
+        # a feed's line is the adapter's, and this is the core's to say.
+        geo = {src: row["country"] for src, row in store.feed_countries().items()
+               if _platform(src) == name}
+        if geo:
+            legends = legends | {name: [*legends.get(name, []), "🌐 Страна источника (/geo): "
+                                        + ", ".join(f"{html.escape(titles.get(src) or src)} "
+                                                    f"{code}" for src, code in geo.items())]}
         for n, part in enumerate(parts, 1):
             # The legend once, under the last part: it is about the whole list.
             last = n == len(parts)
@@ -3630,7 +3733,8 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
     sections: Counter = Counter()
     chosen: Counter = Counter()
     filters = {key: Counter()
-               for key in ("budget", "salary", "formats", "markets", "places", "hide")}
+               for key in ("budget", "salary", "formats", "markets", "regions", "places",
+                           "hide")}
     people = list(people)
     for user in people:
         # Once a user, whatever number of their profiles chose it.
@@ -3648,6 +3752,8 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
             filters["hide"]["salary"] += not s.show_no_salary
             filters["formats"].update(s.exclude_formats)
         filters["markets"].update(m.country for m in users.MARKETS if s.leaves_out(m))
+        if s.home_region:
+            filters["regions"][s.home_region] += 1
         if account.places_apply():
             filters["places"].update(s.exclude_places)
     return sections, chosen, filters

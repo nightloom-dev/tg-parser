@@ -678,7 +678,7 @@ def test_user_with_every_profile_full_still_arrives():
         niches={n.key: [sub.key for sub in n.subs] for n in catalog.CATALOG},
         min_budget_usd=users.BUDGETS[-1], min_salary_usd=users.SALARIES[-1],
         exclude_formats=["office"], exclude_countries=[m.country for m in users.MARKETS],
-        exclude_currencies=[m.currency for m in users.MARKETS])
+        exclude_currencies=[m.currency for m in users.MARKETS if m.currency])
     with alone():
         # A name as long as Telegram's two halves of 64 allow.
         _user(9301, 3, name="Полина " + "Ж" * 120, username="polina", settings=full,

@@ -82,6 +82,46 @@ def test_facts_keep_only_what_the_code_knows():
         "an order stored before sections were read says it by its tier"
 
 
+def test_who_may_take_the_work_is_read_as_regions_and_never_narrower():
+    """`only_from` is read as regions, in REGIONS' order, out of the codes,
+    names and region words a model writes; and wherever it cannot be read
+    whole it is [] — anyone — since a region misread keeps a post from the
+    people it was meant for."""
+    read = facts.regions_of
+    assert read(["US"]) == ["us"] and read("usa") == ["us"] and read(["U.S."]) == ["us"]
+    assert read(["CA", "US"]) == ["us", "ca"], "REGIONS' order"
+    assert read("US/Canada") == read("US or CA") == ["us", "ca"], "a list written as a string"
+    assert read(["DE", "FR", "UK"]) == ["eu"] and read(["EU"]) == ["eu"]
+    assert read(["RU"]) == read(["Россия"]) == ["cis"]
+    assert read(["CIS"]) == read("СНГ") == ["eu", "cis"], "«только СНГ» takes in Ukraine too"
+    assert read(["Europe"]) == ["eu", "cis", "mena"], "Europe as a post says it: Tbilisi, Istanbul"
+    assert read(["UA"]) == ["eu"] and read(["GE"]) == ["cis"] and read(["TR"]) == ["mena"]
+    assert read(["APAC"]) == ["asia", "oceania"], "a region word read as widely as it is used"
+    assert read(["EMEA"]) == ["eu", "cis", "mena", "africa"]
+    assert read(["MENA"]) == read(["Africa"]) == ["mena", "africa"], \
+        "a word that is a region's key too reads as widely as the word"
+    assert read(["Asia"]) == ["cis", "asia"] and read(["Southeast Asia"]) == ["asia"]
+    assert read(["North America"]) == ["us", "ca", "latam"], "Mexico is North America"
+    assert read(["EUROPE", "AMERICA"]) == read(["Европа", "Америка"]) \
+        == read("Europe or America") == ["us", "ca", "eu", "cis", "mena", "latam"], \
+        "several places are every one of them, «Америка» the continent"
+    assert read(["KZ", "UZ", "KG"]) == ["cis"] and read(["EU", "US"]) == ["us", "eu"]
+    assert facts.country_code("America") == "US", "as a client's country, still the USA"
+    for anyone in (None, [], "", ["worldwide"], ["US", "worldwide"], ["N/A"], "NA", ["no"],
+                   ["null"], ["US only"], ["Latin America", "Spain"], ["XX"], 5, {"us": 1},
+                   ["US", "ET"], "PT/MT"):
+        assert read(anyone) == [], anyone
+    assert read([None, "IN"]) == ["asia"], "what is not a string is not a place"
+    assert facts.read({"only_from": ["US"]})["only_from"] == ["us"]
+    assert facts.read({})["only_from"] == [], "an answer that says nothing takes anyone"
+    assert facts.is_country("IN") and not facts.is_country("EU") and not facts.is_country("XX")
+    every = [c for codes in facts._REGION_COUNTRIES.values() for c in codes.split()]
+    assert len(every) == len(set(every)), "a country is in one region"
+    assert set(facts._REGION_COUNTRIES) == set(facts.REGIONS)
+    for word, regions in facts._REGION_ALIASES.items():
+        assert word == word.upper() and set(regions) <= set(facts.REGIONS), word
+
+
 # Five posts the feed is for, each with what a model would answer about it.
 POSTS = {
     "design": (
@@ -302,3 +342,8 @@ def test_a_dollar_or_pound_sign_another_currency_writes_is_that_currency():
     assert facts.currency_of("E£3000") == "EGP"
     assert facts.currency_of("$500") == "USD" and facts.currency_of("£40/hr") == "GBP"
     assert facts.currency_of("US$ 900") == "USD"
+    # Canada's and Australia's, whose countries a user leaves out with them.
+    assert facts.currency_of("C$5,000") == "CAD" and facts.currency_of("CA$ 80/hr") == "CAD"
+    assert facts.currency_of("A$ 1200") == "AUD" and facts.currency_of("AU$900") == "AUD"
+    assert facts.currency_of("5000 канадских долларов") == "CAD"
+    assert facts.to_usd(facts.amount_of("C$1000"), "CAD", "project") == 730

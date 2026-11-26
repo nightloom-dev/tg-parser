@@ -313,6 +313,20 @@ CREATE TABLE IF NOT EXISTS sources_off (
     at       INTEGER NOT NULL
 ) WITHOUT ROWID;
 
+-- A feed's country, set by an admin with /geo: what a post from it that
+-- names no country of its own is taken to be from (pipeline._handle). For a
+-- feed whose posts all are from one country — r/daily_techjobs_india — and
+-- whose posts say so no more than "Hiring a Python dev, DM me" does: the model
+-- reads the text alone. Keyed by Post.source, so any platform's feed can have
+-- one; never pruned, and kept when the feed is removed, as /list shows it.
+CREATE TABLE IF NOT EXISTS feed_countries (
+    source   TEXT PRIMARY KEY,
+    country  TEXT NOT NULL,      -- ISO 3166-1 alpha-2
+    by       INTEGER,            -- who set it: a Telegram user id
+    by_name  TEXT,
+    at       INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- Per-source, per-day counters. Long format (one row per metric) so a new
 -- metric never needs an ALTER TABLE. Deliberately outside prune_seen: a few
 -- rows a day is nothing, and the whole point is comparing sources over time.
@@ -2430,6 +2444,38 @@ def sources_off() -> dict[str, dict]:
     """{name: who switched it off and when}, for every source that is off."""
     return {row["name"]: dict(row)
             for row in _db.execute("SELECT * FROM sources_off ORDER BY name")}
+
+
+# --- a feed's country ---------------------------------------------------------
+
+def set_feed_country(source: str, country: str | None, by: int | None = None,
+                     by_name: str | None = None) -> bool:
+    """Set the country of the feed `source` — an ISO 3166-1 alpha-2 code — or,
+    with None, take it away. True when that changed anything."""
+    if country is None:
+        cur = _db.execute("DELETE FROM feed_countries WHERE source = ?", (source,))
+    else:
+        cur = _db.execute(
+            "INSERT INTO feed_countries (source, country, by, by_name, at) VALUES (?,?,?,?,?) "
+            "ON CONFLICT (source) DO UPDATE SET country = excluded.country, by = excluded.by, "
+            "by_name = excluded.by_name, at = excluded.at WHERE country != excluded.country",
+            (source, country, by, by_name, now()),
+        )
+    _db.commit()
+    return cur.rowcount > 0
+
+
+def feed_country(source: str) -> str | None:
+    """The country /geo set for `source`, or None."""
+    row = _db.execute("SELECT country FROM feed_countries WHERE source = ?",
+                      (source,)).fetchone()
+    return row["country"] if row else None
+
+
+def feed_countries() -> dict[str, dict]:
+    """{source: {country, by, by_name, at}} for every feed with a country."""
+    return {row["source"]: dict(row)
+            for row in _db.execute("SELECT * FROM feed_countries ORDER BY source")}
 
 
 def authors_seen(names: Iterable[str], ids: Iterable[str]) -> list[dict]:

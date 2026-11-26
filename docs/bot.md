@@ -22,6 +22,7 @@
 | `/last [n]` | DM | admin | redraw the newest order cards, the doubtful ones and those with no niche included, each marked with how many users got it, are still owed it or lost it |
 | `/add <@chat\|r/sub> …` | DM | admin | monitor a Telegram chat, channel, `t.me/+hash` invite, or a subreddit; several at once separated by spaces, commas or newlines |
 | `/remove <@chat\|id\|r/sub>` | DM | admin | stop monitoring it |
+| `/geo [<feed> <CC>\|<feed> -]` | DM | admin | the country of a feed whose posts name none — `/geo r/daily_techjobs_india IN` — for the countries' filter; `-` takes it away, no argument lists every feed that has one. The feed as `/list` names it: `r/sub` (or its link, `/r/sub/`), its key (`reddit:sub`, `telegram:-100…`), a chat's id or title, refused when a title is two feeds'; the country a real one's code, never a region's ("EU") or a made-up one, which no user could leave out. For the posts read from then on; see [pipeline.md](pipeline.md#what-is-read-out-of-a-post) |
 | `/off <telegram\|reddit\|hn\|boards\|mail>`, `/on …` | DM | admin | stop reading a whole platform with no deploy / read it again; without a name, every platform this host reads, on or off, with the command that switches it. Kept in the database, so a restart or a deploy leaves it as it was; see [Switching a platform off](#switching-a-platform-off) |
 | `/block <key\|id\|handle> …` | DM | admin | block an author who has no card to press «Блок» on, if the journal saw them post: by the key `/blocked` prints, a Telegram id, an `@username`, a `u/name` or a forum or HN handle; several at once separated by commas or newlines — or spaces, between entries marked with `@`, `u/` or a key — blocked all together or not at all |
 | `/blocked` | DM | admin | every blocked author, from «Блок» or `/block`: name, key, who blocked and when |
@@ -87,7 +88,8 @@ section, one niche and the filters each ([billing.md](billing.md#profiles)).
 | `min_salary_usd` | 0 (any), 500, 1000, 2000, 3000, 5000 a month — `users.SALARIES` | `budget_usd`, vacancies only: a salary is stored as a month of it |
 | `show_no_salary` | whether a vacancy with no dollar salary is wanted | `budget_usd` is `null` |
 | `exclude_formats` | `remote`, `office`, `hybrid` — the formats left out, never all three | `work_format`, vacancies only |
-| `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT, Uzbekistan and UZS, India and INR, Pakistan and PKR, Bangladesh and BDT, Nigeria and NGN, the Philippines and PHP, Indonesia and IDR, Vietnam and VND, Egypt and EGP, Turkey and TRY, Brazil and BRL; each currency has a rate in `facts.RATES`) | `country`, `currency` |
+| `exclude_countries`, `exclude_currencies` | ISO 3166-1 alpha-2 and ISO 4217 codes, set in pairs from `users.MARKETS` (Russia and RUB, Belarus and BYN, Ukraine and UAH, Kazakhstan and KZT, Uzbekistan and UZS, India and INR, Pakistan and PKR, Bangladesh and BDT, Nigeria and NGN, the Philippines and PHP, Indonesia and IDR, Vietnam and VND, Egypt and EGP, Turkey and TRY, Brazil and BRL, Canada and CAD, the UK and GBP, Australia and AUD; each currency has a rate in `facts.RATES`), and the USA alone: the dollar is paid the world over, so leaving out the USA never leaves out USD (its `currency` is None) | `country`, `currency` |
+| `home_region` | one of `facts.REGIONS` — `us`, `ca`, `eu`, `cis`, `asia`, `mena`, `latam`, `africa`, `oceania` — or `null`, the default: where the user lives, «🛂 Мой регион», whose screen says which region the border countries are in; a new profile starts with the first one's, since it is the person's and not a profile's | `only_from`: a post that takes performers from other regions alone is not theirs. With `null`, only a post that takes nobody but the USA's or Canada's (`users.ONE_COUNTRY`) whose country the user left out |
 | `exclude_places` | keys of `texts.PLACES` — `telegram`, `reddit`, `hn`, `boards`, `linkedin`, `mail` (the forums) — the places left out, never every one this host reads | every place the post came from, its own and its reposts', as the bot names them (`telegram._places_of`): its platform, and LinkedIn apart from the forums' mail |
 
 A choice is offered from one list in `core/users.py` — the budgets, the
@@ -163,7 +165,7 @@ questions are answered, and the greeting before that.
 the button that changes it, the plan («💳 Тариф Plus до 25.11.2026»), and a
 menu: «🗂 Разделы», «🧩 Ниши», «💰 Бюджет»
 (with orders on), «💵 Зарплата» and «🏠 Формат работы» (with vacancies on),
-«🌍 Страны», «📡 Источники» (when this host reads more than one place),
+«🌍 Страны», «🛂 Мой регион», «📡 Источники» (when this host reads more than one place),
 then «➕ Новый профиль» and «💳 Тариф», then «📊 Статистика» — `/me`'s screen, in place — beside «🛟 Поддержка» —
 `/support`'s screen, in place — then the other language («🌐 English»), a row of its own — and last, a row of its own, the switch: «⏸ Поставить на паузу», or «▶️ Включить ленту»
 when the feed is paused or stopped. A part opens the same screen as the
@@ -501,7 +503,8 @@ card arriving is the bot's doing, not the user's. Then how the users whose
 feed is on spread over the sections and the niches, from their settings, and
 how they set their filters — how many chose each budget and each salary and
 how many hide what names none, the work formats, the countries and the
-sources left out, only the lines that have a number; then the ten newest, with name and
+sources left out, how many said they live in each region, only the lines that
+have a number; then the ten newest, with name and
 @username, the `/user_<id>` that opens them, when they joined and where they
 stand — in the words and under the icons their own menu uses («🟢 лента
 включена», «⏸ на паузе»,

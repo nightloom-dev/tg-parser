@@ -32,6 +32,13 @@ def _vacancy(**over) -> dict:
                          work_format="remote") | over))
 
 
+def _leaving_out(country: str) -> dict:
+    """The two lists a tap on the country's button leaves."""
+    s = users.Settings()
+    users.set_market(s, users.market(country), True)
+    return dict(exclude_countries=s.exclude_countries, exclude_currencies=s.exclude_currencies)
+
+
 # (what it checks, the user's settings, the post, whether it goes to them)
 CASES = [
     # the section
@@ -111,7 +118,33 @@ CASES = [
      _settings(exclude_countries=["RU"], exclude_currencies=["RUB"]),
      _post(country=None, currency=None, budget_usd=None), True),
     ("a vacancy from a country left out", _settings(exclude_countries=["RU"]),
-     _post(tier="v", section="vacancy", country="RU"), False),
+     _post(tier="v", section="vacancy", country="RU"), False),    ("the USA left out, a US client", _settings(**_leaving_out("US")),
+     _post(country="US", currency="USD"), False),
+    ("the USA left out, dollars from Germany", _settings(**_leaving_out("US")),
+     _post(currency="USD"), True),
+    ("the USA left out, dollars from nowhere named", _settings(**_leaving_out("US")),
+     _post(country=None, currency="USD"), True),
+    # who may take it: the regions the post takes performers from
+    ("US only, to a user in Europe", _settings(home_region="eu"),
+     _post(only_from=["us"]), False),
+    ("US only, to a user in the USA", _settings(home_region="us"),
+     _post(only_from=["us"]), True),
+    ("US or Canada, to a user in Canada", _settings(home_region="ca"),
+     _post(only_from=["us", "ca"]), True),
+    ("anyone may take it, to a user in Europe", _settings(home_region="eu"),
+     _post(only_from=[]), True),
+    ("a post read before regions were", _settings(home_region="eu"), _post(), True),
+    ("an only_from of the wrong shape is nobody kept out", _settings(home_region="eu"),
+     _post(only_from="us"), True),
+    ("a region the code does not know is nobody kept out", _settings(home_region="eu"),
+     _post(only_from=["mars"]), True),
+    ("US only, to a user who said nothing", _settings(), _post(only_from=["us"]), True),
+    ("US only, to a user who left the USA out", _settings(**_leaving_out("US")),
+     _post(only_from=["us"], country=None), False),
+    ("US or Canada, to a user who left only the USA out", _settings(**_leaving_out("US")),
+     _post(only_from=["us", "ca"], country=None), True),
+    ("EU only, to a user who left the UK out", _settings(**_leaving_out("GB")),
+     _post(only_from=["eu"], country=None), True),
 ]
 
 
@@ -139,6 +172,9 @@ def test_why_not_names_the_first_filter_a_post_fails():
         (_settings(exclude_currencies=["EUR"]), _post(), "currency"),
         # The budget before the country: one reason a post, the first.
         (_settings(min_budget_usd=1000, exclude_countries=["DE"]), _post(), "budget"),
+        (_settings(home_region="cis"), _post(only_from=["eu"]), "only_from"),
+        (_settings(home_region="cis", exclude_countries=["DE"]), _post(only_from=["eu"]),
+         "country"),
         # Where it came from before what it pays.
         (_settings(exclude_places=["reddit"], min_budget_usd=1000), _post(), "place"),
     ]

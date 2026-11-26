@@ -94,15 +94,15 @@ WIZARD, EDIT = "w", "e"
 
 # Where each screen stands in the walk: going forward past a step that is not
 # answered yet is refused, going back never is. "sub" is every sub-niche screen.
-_RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "sal": 5, "fmt": 6, "mkt": 7,
+_RANK = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "bud": 4, "sal": 5, "fmt": 6, "mkt": 7, "reg": 7,
          "src": 7, "sum": 8, "menu": 8, "me": 8, "prof": 8, "new": 8, "del": 8, "plan": 8,
          "groups": 8, "addgroup": 8, "topic": 8, "done": 9, "sup": 0}
 # The filters' screens, in the menu's order: each is there only for the
 # sections it is about, and on a plan that has the filters. Never a step of
 # the setup: opened from its summary or from /settings, always as a part.
-_FILTERS = ("bud", "sal", "fmt", "mkt", "src")
+_FILTERS = ("bud", "sal", "fmt", "mkt", "reg", "src")
 # The verbs that change a filter (`apply`).
-_FILTER_VERBS = ("bud", "nob", "sal", "nos", "fmt", "mkt", "src")
+_FILTER_VERBS = ("bud", "nob", "sal", "nos", "fmt", "mkt", "reg", "src")
 # The step of the setup each of its screens is, for the owner's funnel
 # (users.STEPS, by index).
 STEP_OF = {"hi": 0, "sec": 1, "nic": 2, "sub": 3, "sum": 4, "done": users.DONE_STEP}
@@ -262,7 +262,7 @@ def _steps(user: users.User) -> list[str]:
     if _vacancy_applies(user):
         steps += ["sal", "fmt"]
     if user.allows.filters:
-        steps.append("mkt")
+        steps += ["mkt", "reg"]
         # One place or none is nothing to choose between: never all of them.
         if places_apply():
             steps.append("src")
@@ -494,6 +494,14 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         rows = _grid([(texts.market_button(m, False), _button(
             texts.market_button(m, s.leaves_out(m)), tag, "mkt", m.country,
             int(not s.leaves_out(m)))) for m in users.MARKETS])
+    elif screen == "reg":
+        # One region or none, as a threshold: the one chosen is ticked.
+        text = _heading(user, mode, screen, texts.TITLES["reg"]) + "\n\n" + texts.REGIONS_BODY
+        rows = _grid([(texts.region_button(r, True), _button(
+            texts.region_button(r, s.home_region == r.key), tag, "reg", r.key))
+            for r in users.REGIONS])
+        rows.append([_button(texts.checked(texts.ANY_REGION, s.home_region is None),
+                             tag, "reg", "-")])
     elif screen == "src":
         # As the countries: everything comes until a place is left out.
         text = _heading(user, mode, screen, texts.TITLES["src"]) + "\n\n" + texts.PLACES_BODY
@@ -832,8 +840,12 @@ def _add(user: users.User, args: list[str], data: str) -> tuple[str, str, str, i
             # Its screen, as `go` has it: the menu when it is the only one.
             mode, screen, _ = go(user.view(pid) or user, EDIT, "prof")
             return mode, screen, texts.PROFILE_EXISTS, pid
-    new = store.add_profile(user.id, users.Settings(sections=[section], niches={niche: users.ALL}),
-                            user.allows.profiles)
+    # Where the user lives is theirs, not a profile's: a new one starts from
+    # the first's, or a "US only" post it lets through would come all the
+    # same to a user who said they live in Europe.
+    home = user.every_profile[0][1].home_region if user.every_profile else None
+    new = store.add_profile(user.id, users.Settings(sections=[section], niches={niche: users.ALL},
+                                                    home_region=home), user.allows.profiles)
     if new is None:
         return EDIT, "plan", texts.more_profiles(user), 0
     log.info("user %s added profile %s: %s %s", user.id, new, section, niche)
@@ -975,6 +987,12 @@ def _change(user: users.User, verb: str, args: list[str], data: str) -> tuple[st
             _save(user, s)
         mode, screen, _ = _landed(user, mode, "src")
         return mode, screen, texts.LAST_PLACE if last else texts.place_toast(place, out)
+    if verb == "reg" and len(args) == 1 and allow.filters \
+            and (args[0] == "-" or users.region(args[0])):
+        users.set_home(s, None if args[0] == "-" else args[0])
+        _save(user, s)
+        mode, screen, _ = _landed(user, mode, "reg")
+        return mode, screen, texts.region_toast(users.region(s.home_region))
     if verb == "mkt" and len(args) == 2 and allow.filters and (m := users.market(args[0])):
         out = _on(args[1])
         users.set_market(s, m, out)

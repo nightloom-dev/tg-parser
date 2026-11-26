@@ -200,6 +200,7 @@ Return JSON only, with exactly these keys:
   "budget":      "the stated pay — an order's budget, a vacancy's salary — cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс, $40/час, 150 000 ₽/мес; null when no amount is stated",
   "currency":    "ISO 4217 code of the pay, e.g. USD, EUR, RUB, UAH, KZT; null when the post names none",
   "country":     "ISO 3166 code of the country the client or the job is in, e.g. US, DE, RU, KZ; null when the post does not say, or hires worldwide",
+  "only_from":   ["ISO 3166 code of a country, or a region as the post names it: EUROPE, EU, CIS, ASIA, APAC, MENA, EMEA, LATAM, NORTH AMERICA, AMERICA", ...] — every place the performer may live in, when the post itself makes that a condition; [] otherwise,
   "description": "2-3 sentences: what to do and what to hand over",
   "red_flags":   ["concerns: unrealistic deadline, unpaid test task, vague scope"],
   "client":      "@username or null",
@@ -233,7 +234,31 @@ or country of the client or of the office, the labour law of the contract (ТК 
 the PRECEDING messages, never the currency of the pay, which is "currency", and \
 never the language it is written in: a foreign company hiring remotely, posted \
 in Russian, is not RU. A move away ("релокация из РФ") or an exclusion ("кроме \
-РФ") names the country it is not.""".replace("{NICHES}", niches.prompt_lines())
+РФ") names the country it is not.
+"only_from" is where the performer must live, not where the client is, and it \
+is [] unless the post itself makes living in a place a condition of taking the \
+work: "US only", "US-based freelancers only", "must be located in the EU", \
+"residents of Canada", "must be authorized to work in the US", "только \
+резиденты РФ", "только из Казахстана". A post that names several places takes \
+every one of them, none left out: "US or Canada" is ["US", "CA"], "фрилансер из \
+Европы или Америки" is ["EUROPE", "AMERICA"], "из Казахстана, Узбекистана или \
+Кыргызстана" is ["KZ", "UZ", "KG"]. A region is written as the post names it, \
+never narrower: "Europe" is EUROPE, "EU residents" is EU, "America" is \
+AMERICA. A state, a province or a city is \
+its country's code, never its own letters: "must reside in CA or TX" and \
+"Texas only" are ["US"], "Ontario residents" is ["CA"], "только москвичи" is \
+["RU"]. Leave it [] for everything else, and whenever in doubt: a client or a \
+company in a country ("a US-based startup"); where the job is — an office, a \
+city, or a place written as a listing's location ("United States (Remote)", \
+"Remote (EU)"), which is "location"; a time zone or working hours ("US hours", "CET ±3"); citizenship \
+alone ("только граждане РФ", "US citizens only"); the law or payroll of the \
+contract (ТК РФ, W-2, 1099, B2B) and self-employment (самозанятость, ИП); a \
+bank, a card or a way of payment ("на карту РФ", "a US bank account", "invoice \
+in EUR"); a currency; a language; "preferred", "ideally" or "a plus"; a place \
+left out or moved away from ("except US persons", "кроме РФ", "релокация из \
+РФ"); work open worldwide or to anyone; and anything said only in the \
+PRECEDING messages or in POSTED IN. It never makes a post a reject.""".replace(
+    "{NICHES}", niches.prompt_lines())
 
 def _version(prompt: str) -> str:
     return hashlib.blake2s(prompt.encode(), digest_size=4).hexdigest()
