@@ -207,7 +207,10 @@ def _currency(answer: dict, budget: str | None) -> str | None:
     return currency_of(raw)
 
 
-def _country(raw: object) -> str | None:
+def country_code(raw: object) -> str | None:
+    """An ISO 3166-1 alpha-2 code, from a code or a name as a model or an
+    admin writes it ("US", "usa", "США"); the first one of a list; None for
+    anything else."""
     for one in raw if isinstance(raw, list) else [raw]:
         if not isinstance(one, str):
             continue
@@ -241,7 +244,7 @@ def read(answer: dict) -> dict:
         "budget_usd": to_usd(amount_of(budget), currency, per),
         "budget_per": per if amount_of(budget) is not None else None,
         "currency": currency,
-        "country": _country(answer.get("country")),
+        "country": country_code(answer.get("country")),
         "work_format": None, "location": None, "company": None,
     }
     if facts["section"] == "vacancy":

@@ -478,6 +478,15 @@ async def _handle(post: Post) -> None:
     # not when the card arrives, for a feed read late or with a lag.
     payload["source"] = post.source
     payload["posted_at"] = post.created_at
+    # A feed whose posts all are from one country says so once, with /geo,
+    # for the posts that do not: the model reads the text alone, and "Hiring
+    # a Python dev, DM me" from r/daily_techjobs_india names no country. Only
+    # where the post named none — its own word is the more exact. Ours to
+    # write, never the answer's, so `country_from` is dropped first.
+    payload.pop("country_from", None)
+    if not payload.get("country") and (country := store.feed_country(post.source)):
+        payload["country"] = country
+        payload["country_from"] = "feed"
     # A contract or a vacancy that is only a title: its card says the rest is
     # behind the link, rather than show a description stage 2 could only have
     # guessed.

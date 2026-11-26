@@ -6,6 +6,7 @@ Run through test_pipeline.py at the repo root.
 import ast
 import asyncio
 import functools
+import json
 import logging
 import os
 import pathlib
@@ -987,3 +988,100 @@ def test_off_and_on_switch_a_platform_from_the_bot():
         bot.source_names = saved_names
         registry.health.clear()
         registry.health.update(saved_health)
+
+
+# --- a feed's country (/geo) ---------------------------------------------------
+
+def test_a_feed_s_country_covers_the_posts_that_name_none():
+    """/geo's country goes to a post from the feed only where the post named
+    none: «Hiring a Python dev, DM me» from r/daily_techjobs_india is India's,
+    and so kept from a user who left India out; a post that names its own
+    country keeps it, and another feed's post is left as it was."""
+    from src.tgparser.core import match, users
+    from src.tgparser.core.models import Post
+    from tests.helpers import gibberish, wired
+
+    feed, other = "geotest:india", "geotest:world"
+    said = {"named": "US", "unnamed": None, "elsewhere": None, "injected": None}
+
+    async def parse(context, text, about="", title_only=False):
+        kind = text.split()[0]
+        return {"is_order": True, "reject": None, "tier": "a", "section": "order",
+                "title": f"Заказ {kind}", "stack": [], "description": f"нужен {text}",
+                "niches": {"dev": []}, "country": said[kind],
+                **({"country_from": "feed"} if kind == "injected" else {})}
+
+    store.set_feed_country(feed, "IN", 7, "User 7")
+    sent: list = []
+    try:
+        with patched(llm, "parse", parse), wired(sent):
+            for n, (kind, source) in enumerate((("unnamed", feed), ("named", feed),
+                                                ("elsewhere", other), ("injected", other))):
+                asyncio.run(pipeline._handle(Post(
+                    source=source, external_id=kind, text=f"{kind} {gibberish(900 + n)}",
+                    url=f"https://example.invalid/{kind}")))
+        payloads = {p["title"].split()[1]: p for p in
+                    (json.loads(store.get_order(i)["payload"]) for i in sent)}
+        assert (payloads["unnamed"]["country"], payloads["unnamed"]["country_from"]) == \
+            ("IN", "feed")
+        assert payloads["named"]["country"] == "US" and "country_from" not in payloads["named"]
+        assert payloads["elsewhere"]["country"] is None
+        assert "country_from" not in payloads["injected"], "the answer cannot say where it is from"
+        no_india = users.Settings(sections=["order"], niches={"dev": users.ALL})
+        users.set_market(no_india, users.market("IN"), True)
+        assert match.why_not(no_india, payloads["unnamed"]) == "country"
+        assert match.fits(no_india, payloads["named"])
+    finally:
+        store.set_feed_country(feed, None)
+
+
+def test_geo_sets_a_feed_s_country_by_any_name_list_shows():
+    """/geo finds a feed as /list names it — r/sub, its key, a chat's title
+    or id — sets, changes and takes away its country, says which feeds share
+    a title rather than guess, and /list shows the countries under their
+    platform."""
+    titles = {"reddit:Daily_TechJobs_India": "r/Daily_TechJobs_India",
+              "telegram:-1001": "Вакансии Ташкент", "telegram:-1002": "Вакансии  Ташкент"}
+
+    def geo(text: str, who: int = 7) -> str:
+        m = Msg(user_id=who)
+        asyncio.run(bot.cmd_geo(m, args(text)))
+        return m.replies[-1]
+
+    with patched(bot, "source_titles", lambda: dict(titles)):
+        try:
+            assert "Ни у одного источника" in geo("")
+            assert "только для админов" in geo("r/daily_techjobs_india IN", who=999)
+            assert "Daily_TechJobs_India - IN" in geo("r/daily_techjobs_india IN")
+            assert store.feed_country("reddit:Daily_TechJobs_India") == "IN"
+            assert "и так IN" in geo("reddit:daily_techjobs_india in")
+            assert "- US" in geo("r/Daily_TechJobs_India usa"), "a name a model writes too"
+            assert store.feed_country("reddit:Daily_TechJobs_India") == "US"
+            assert "не страна" in geo("r/daily_techjobs_india india1")
+            assert "Нет источника" in geo("r/nosuch IN")
+            assert "несколько источников" in geo("Вакансии Ташкент UZ")
+            assert store.feed_country("telegram:-1001") is None, "nothing set on a guess"
+            assert "- UZ" in geo("-1001 UZ") and "- KZ" in geo("telegram:-1002 KZ")
+            assert "Использование" in geo("IN")
+            listed = geo("")
+            assert "Страна источника (3)" in listed and "<code>telegram:-1002</code>" in listed
+
+            saved = bot.describe_sources, bot.sources_legend
+            bot.describe_sources = lambda: {"telegram": ["Вакансии Ташкент"], "reddit": []}
+            bot.sources_legend = lambda: {}
+            try:
+                m = Msg()
+                asyncio.run(bot.cmd_list(m, args("telegram")))
+            finally:
+                bot.describe_sources, bot.sources_legend = saved
+            assert "Страна источника (/geo): Вакансии Ташкент UZ" in m.replies[0], m.replies[0]
+            assert "Daily_TechJobs_India" not in m.replies[0], "another platform's feed"
+
+            assert "страна снята" in geo("r/daily_techjobs_india -")
+            assert "не была задана" in geo("r/daily_techjobs_india -")
+            del titles["telegram:-1001"]
+            assert "источник удалён" in geo(""), "a removed feed's country stays, said so"
+            assert "страна снята" in geo("telegram:-1001 -"), "and can be taken away by its key"
+        finally:
+            for source in list(store.feed_countries()):
+                store.set_feed_country(source, None)

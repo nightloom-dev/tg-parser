@@ -170,7 +170,8 @@ cost the post its card. They are stored in the order's payload:
 | `budget_usd` | whole dollars or null | that pay in US dollars, for a month of it when it is a rate |
 | `budget_per` | `project`, `hour`, `day`, `week`, `month`, `year` or null | what the pay is per; `project` for a sum with no rate |
 | `currency` | ISO 4217 code or null | the currency of the pay: rubles are `RUB` |
-| `country` | ISO 3166 alpha-2 code or null | where the client or the job is, when the post says so |
+| `country` | ISO 3166 alpha-2 code or null | where the client or the job is, when the post says so; else the feed's, from `/geo` |
+| `country_from` | `"feed"` or absent | `"feed"` when `country` is the feed's rather than the post's own |
 | `work_format` | `remote`, `office`, `hybrid` or null | vacancies only |
 | `location` | text or null | vacancies only, as written |
 | `company` | text or null | vacancies only |
@@ -226,6 +227,16 @@ want to. The country is only where the post says the client or the job is —
 a city, a country, the labour law of the contract, the citizenship asked for —
 never the currency, which is its own fact, and never the language: a foreign
 company hiring remotely, posted in Russian, is not `RU`.
+
+**A feed's country** fills the gap the text leaves: a post read from a feed
+an admin gave a country with `/geo` (`store.feed_countries`), which names no
+country of its own, is taken to be from that country — `country` is set and
+`country_from` is `"feed"`. For a feed whose posts all are from one country
+and seldom say so: "Hiring a Python dev, DM me" from r/daily_techjobs_india
+is India's, and reaches nobody who left India out. The post's own country
+always wins, and `country_from` is the pipeline's to write, never the
+answer's. Posts already stored keep what they had; `/list` shows each
+feed's country under its platform.
 
 **The card** is drawn in one place, `telegram.render`, and read on a phone in
 two seconds: what, how much, which niche, where. In blocks, a blank line
