@@ -82,6 +82,34 @@ def test_facts_keep_only_what_the_code_knows():
         "an order stored before sections were read says it by its tier"
 
 
+def test_who_may_take_the_work_is_read_as_regions_and_never_narrower():
+    """`only_from` is read as regions, in REGIONS' order, out of the codes,
+    names and region words a model writes; and wherever it cannot be read
+    whole it is [] — anyone — since a region misread keeps a post from the
+    people it was meant for."""
+    read = facts.regions_of
+    assert read(["US"]) == ["us"] and read("usa") == ["us"] and read(["U.S."]) == ["us"]
+    assert read(["CA", "US"]) == ["us", "ca"], "REGIONS' order"
+    assert read("US/Canada") == read("US or CA") == ["us", "ca"], "a list written as a string"
+    assert read(["DE", "FR", "UK"]) == ["eu"] and read(["EU"]) == ["eu"]
+    assert read(["RU"]) == read(["Россия"]) == read(["CIS"]) == ["cis"]
+    assert read(["UA"]) == ["eu"] and read(["GE"]) == ["cis"] and read(["TR"]) == ["mena"]
+    assert read(["APAC"]) == ["asia", "oceania"], "a region word read as widely as it is used"
+    assert read(["EMEA"]) == ["eu", "cis", "mena", "africa"]
+    assert read(["North America"]) == ["us", "ca"]
+    for anyone in (None, [], "", ["worldwide"], ["US", "worldwide"], ["N/A"], "NA", ["no"],
+                   ["null"], ["US only"], ["Latin America", "Spain"], ["XX"], 5, {"us": 1}):
+        assert read(anyone) == [], anyone
+    assert read([None, "IN"]) == ["asia"], "what is not a string is not a place"
+    assert facts.read({"only_from": ["US"]})["only_from"] == ["us"]
+    assert facts.read({})["only_from"] == [], "an answer that says nothing takes anyone"
+    every = [c for codes in facts._REGION_COUNTRIES.values() for c in codes.split()]
+    assert len(every) == len(set(every)), "a country is in one region"
+    assert set(facts._REGION_COUNTRIES) == set(facts.REGIONS)
+    for word, regions in facts._REGION_ALIASES.items():
+        assert word == word.upper() and set(regions) <= set(facts.REGIONS), word
+
+
 # Five posts the feed is for, each with what a model would answer about it.
 POSTS = {
     "design": (

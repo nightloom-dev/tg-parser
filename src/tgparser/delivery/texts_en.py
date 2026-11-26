@@ -125,6 +125,20 @@ MARKET_NAMES: dict[str, str] = {
 }
 
 
+# A region's name, by Region.key.
+REGION_NAMES: dict[str, str] = {
+    "us": "USA",
+    "ca": "Canada",
+    "eu": "Europe",
+    "cis": "CIS",
+    "asia": "Asia",
+    "mena": "Middle East",
+    "latam": "Latin America",
+    "africa": "Africa",
+    "oceania": "Australia and Oceania",
+}
+
+
 def _niche_list() -> str:
     """“💻 development, 🎨 design, 🎬 video”, from the catalog."""
     return ", ".join(f"{n.icon} {niche_label(n.key).lower()}" for n in catalog.CATALOG)
@@ -162,7 +176,8 @@ NO_BUDGET_HIDE = "No budget - don't send"
 NO_SALARY_SHOW = "No salary - send"
 NO_SALARY_HIDE = "No salary - don't send"
 PARTS = {"sec": "🗂 Sections", "nic": "🧩 Niches", "bud": "💰 Budget", "sal": "💵 Salary",
-         "fmt": "🏠 Work format", "mkt": "🌍 Countries", "src": "📡 Sources"}
+         "fmt": "🏠 Work format", "mkt": "🌍 Countries", "reg": "🛂 My region",
+         "src": "📡 Sources"}
 
 
 def section_button(key: str, chosen: bool) -> str:
@@ -197,6 +212,10 @@ def format_button(key: str, wanted: bool) -> str:
 
 def market_button(m: users.Market, left_out: bool) -> str:
     return f"{LEFT_OUT if left_out else m.flag} {market_name(m)}"
+
+
+def region_button(r: users.Region, chosen: bool) -> str:
+    return f"{CHOSEN if chosen else r.icon} {REGION_NAMES[r.key]}"
 
 
 def place_button(place: str, left_out: bool) -> str:
@@ -242,6 +261,7 @@ TITLES = {
     "sal": "What's the minimum monthly salary?",
     "fmt": "Which work format?",
     "mkt": "Which countries to exclude?",
+    "reg": "Where do you live?",
     "src": "Which sources to exclude?",
 }
 
@@ -278,6 +298,11 @@ FORMATS_BODY = (f"Select the ones you need - or leave “{ALL_FORMATS}”. Jobs 
 MARKETS_BODY = ("Select a country - and I won't send gigs and jobs that come "
                 "from there or pay in its currency (in brackets). The dollar is never "
                 "left out: it is paid all over the world.")
+
+REGIONS_BODY = ("Select your region - and I won't send gigs and jobs that take only "
+                "people from elsewhere: “US only”, “EU residents only”. Everything else "
+                "comes as before.")
+ANY_REGION = "Don't hide"
 
 PLACES_BODY = ("Select a source - and I won't send gigs and jobs from there. "
                "At least one has to stay.")
@@ -382,6 +407,11 @@ def _markets_line(s: users.Settings) -> str:
     return f"🌍 Excluded countries: {', '.join(out) if out else 'none'}"
 
 
+def _region_line(s: users.Settings) -> str:
+    r = users.region(s.home_region)
+    return f"🛂 My region: {REGION_NAMES[r.key] if r else 'not set'}"
+
+
 def _places_line(s: users.Settings) -> str:
     out = [name for key, (_, name) in PLACES.items() if key in s.exclude_places]
     return f"📡 Excluded sources: {', '.join(out) if out else 'none'}"
@@ -400,7 +430,7 @@ def _filter_lines_of(s: users.Settings, budget: bool, vacancy: bool,
     if vacancy:
         lines += [_salary_line(s), _formats_line(s)]
     if markets:
-        lines.append(_markets_line(s))
+        lines += [_markets_line(s), _region_line(s)]
         if places:
             lines.append(_places_line(s))
     return lines
@@ -470,6 +500,13 @@ def market_toast(m: users.Market, left_out: bool) -> str:
     if left_out:
         return f"{LEFT_OUT} {named} - no longer sending"
     return f"{m.flag} {named} - sending again"
+
+
+def region_toast(r: users.Region | None) -> str:
+    """A region chosen, or none: what it now keeps back."""
+    if r is None:
+        return "Sending posts only for other regions again"
+    return f"{r.icon} {REGION_NAMES[r.key]} - not sending posts only for other regions"
 
 
 def place_toast(place: str, left_out: bool) -> str:
@@ -1388,6 +1425,9 @@ def kept_lines(kept: dict[str, int], s: users.Settings | None) -> list[str]:
         (kept.get("format", 0), "🏠 work format" + (f": {out_formats}" if out_formats else "")),
         (kept.get("country", 0) + kept.get("currency", 0),
          "🌍 country or its currency" + (f": {out_markets}" if out_markets else "")),
+        (kept.get("only_from", 0), "🛂 only for other regions"
+         + (f" (yours: {REGION_NAMES[home.key]})" if (home := users.region(s.home_region))
+            else "")),
     ]
     total = sum(n for n, _ in rows)
     if not total:

@@ -181,3 +181,37 @@ def test_the_eval_counts_a_card_in_its_niche():
         assert filed(["design", "dev"], ["design", "dev", "video"])["niche_right"] == 1
         assert filed(["design", "dev"], ["design"])["niche_right"] == 0
         assert filed("video", [])["niche_asked"] == 1
+
+
+def test_the_eval_reads_who_may_take_the_work_exactly():
+    """A row's `only_from` is regions on a wanted post, or the run stops; a
+    card reads it right only when stage 2's regions are exactly the row's,
+    and one that names a region where [] was labelled — a card kept from the
+    users it was for — is listed."""
+    with _eval_module() as ev:
+        good = {"text": "x", "label": "order", "only_from": ["us", "ca"]}
+        assert ev._labelled([good, {"text": "y", "label": "vacancy", "only_from": []}]) == [0, 1]
+        for bad in ({"text": "x", "label": "order", "only_from": ["US"]},
+                    {"text": "x", "label": "order", "only_from": "us"},
+                    {"text": "x", "label": "not_order", "only_from": []}):
+            try:
+                ev._labelled([good, bad])
+            except SystemExit:
+                continue
+            raise AssertionError(f"{bad} was measured")
+
+        def read(labelled, got):
+            row = {"text": "Hiring, US only", "label": "order", "only_from": labelled}
+            result = {"stage1": None, "stage2": {
+                "outcome": "order", "tier": "a", "reject": None, "niches": [],
+                "only_from": got}}
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                summary = ev._summary("t", [row], [None], [[result]], {2})
+            return summary["stats"]["only_right"], summary["regions"], out.getvalue()
+
+        assert read(["us"], ["us"])[:2] == (1, [])
+        assert read(["us", "ca"], ["ca", "us"])[:2] == (1, []), "in any order"
+        right, listed, said = read([], ["us"])
+        assert (right, listed) == (0, [0]) and "only_from misread" in said
+        assert "(only_from [])" in said and "only:us" in said, said
+        assert read(["eu"], [])[:2] == (0, [0]), "a condition missed is listed too"

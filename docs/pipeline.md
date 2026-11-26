@@ -172,6 +172,7 @@ cost the post its card. They are stored in the order's payload:
 | `currency` | ISO 4217 code or null | the currency of the pay: rubles are `RUB` |
 | `country` | ISO 3166 alpha-2 code or null | where the client or the job is, when the post says so; else the feed's, from `/geo` |
 | `country_from` | `"feed"` or absent | `"feed"` when `country` is the feed's rather than the post's own |
+| `only_from` | `[region, …]` of `facts.REGIONS` | the regions the post takes performers from, when it makes living there, or being a citizen, a condition of taking the work; `[]` when anyone may, or it cannot be told |
 | `work_format` | `remote`, `office`, `hybrid` or null | vacancies only |
 | `location` | text or null | vacancies only, as written |
 | `company` | text or null | vacancies only |
@@ -227,6 +228,24 @@ want to. The country is only where the post says the client or the job is —
 a city, a country, the labour law of the contract, the citizenship asked for —
 never the currency, which is its own fact, and never the language: a foreign
 company hiring remotely, posted in Russian, is not `RU`.
+
+**Who may take the work** is `only_from`, apart from `country`: a US company
+hiring worldwide is a `country` and no `only_from`, "US-based freelancers
+only" is both. Stage 2 writes what the post says — country codes or region
+words (EU, CIS, LATAM, APAC, EMEA…) — and `facts.regions_of` places each in a
+region: the USA and Canada on their own, as they are asked for; Europe with
+the UK, Ukraine and Moldova; the CIS (`cis`, «СНГ») as Russia's neighbours with
+Georgia; Turkey, Egypt and the Gulf as the Middle East (`mena`); then Asia,
+Latin America, Africa, and Australia with Oceania. Regions rather than
+countries, because that is how posts ask and how a user can answer «where do
+you live»; a region word is read as widely as it is used (APAC takes in
+Australia, EMEA everything from Lisbon to Cape Town). It is `[]` — anyone —
+unless the post makes it a condition: a time zone, "preferred", a language,
+self-employment, an office or a city (that is `location`) are none. And it is
+`[]` whenever the code cannot read it whole — a place it does not know in the
+list, "N/A", "NA" or "no" (Namibia's and Norway's codes are given up for it),
+a word that says anywhere — since a condition misread keeps the card from the
+people it was for, and an extra card costs less than a lost order.
 
 **A feed's country** fills the gap the text leaves: a post read from a feed
 an admin gave a country with `/geo` (`store.feed_countries`), which names no
@@ -317,9 +336,10 @@ plan matches them on (the oldest first, as many as it allows;
 | work format, vacancies only | the post's `work_format` is not one the user left out; a vacancy that names none passes |
 | country | the post's `country` is not one the user left out; a post that names none passes |
 | currency | the post's `currency` is not one the user left out; a post that names none passes |
+| region | the post's `only_from` is `[]`, or names the user's `home_region`. A user who said nothing (`null`) is kept from a post only when it takes nobody but a one-country region's — "US only", "Canada only" — whose country they left out |
 
-The place, the budget, the salary, the format and the country filters apply
-only when the user's plan has them (`users.allows`). `match.why_not` names the first
+The place, the budget, the salary, the format, the country and the region
+filters apply only when the user's plan has them (`users.allows`). `match.why_not` names the first
 filter a post fails for one profile, in the table's order, and `match.fits` is
 that there is none; `match.why_not_user` is the same over every profile
 matched, the reason of the one that came closest when none fits. Some posts reach nobody whatever the settings

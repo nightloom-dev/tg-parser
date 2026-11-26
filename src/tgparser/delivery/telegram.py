@@ -3726,7 +3726,8 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
     sections: Counter = Counter()
     chosen: Counter = Counter()
     filters = {key: Counter()
-               for key in ("budget", "salary", "formats", "markets", "places", "hide")}
+               for key in ("budget", "salary", "formats", "markets", "regions", "places",
+                           "hide")}
     people = list(people)
     for user in people:
         # Once a user, whatever number of their profiles chose it.
@@ -3744,6 +3745,8 @@ def _spread(people: Iterable[users.User]) -> tuple[Counter, Counter, dict[str, C
             filters["hide"]["salary"] += not s.show_no_salary
             filters["formats"].update(s.exclude_formats)
         filters["markets"].update(m.country for m in users.MARKETS if s.leaves_out(m))
+        if s.home_region:
+            filters["regions"][s.home_region] += 1
         if account.places_apply():
             filters["places"].update(s.exclude_places)
     return sections, chosen, filters

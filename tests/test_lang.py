@@ -81,6 +81,8 @@ def test_every_niche_and_country_is_named_in_english():
             assert texts_en.NICHE_NAMES.get(key), f"no English name for the niche {key}"
     for market in users.MARKETS:
         assert texts_en.MARKET_NAMES.get(market.country), f"no English name for {market.country}"
+    for region in users.REGIONS:
+        assert texts_en.REGION_NAMES.get(region.key), f"no English name for {region.key}"
     assert texts_en.niche_label("dev", "bots") == texts_en.NICHE_NAMES["bots"]
     assert texts_en.niche_label("gone") == "gone", "a key the catalog lost is drawn as it is"
 

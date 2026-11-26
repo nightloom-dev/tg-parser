@@ -28,14 +28,19 @@ the same keys and codes, so the comparison is direct:
   country     the post's `country` is not in `exclude_countries`, and its
   currency    `currency` not in `exclude_currencies`; a post that names
               neither is left out by neither
+  only_from   the post's `only_from` — the regions it takes performers from
+              — is empty, or names the user's `home_region`. With no home
+              region said, only a post that takes nobody but a one-country
+              region's (users.ONE_COUNTRY: "US only") whose country the user
+              left out is kept from them
 
-The place, the budget, the salary, the format and the country filters apply
-only when the user's plan has them (`users.allows`). `why_not` names the first of these
-a post fails, in the order above, for one profile, and `why_not_user` for
-all of a user's (/me says what their filters kept from them); `fits` is that
-there is none. Whether anything
-is sent to the user at all — set up, not paused, stopped, banned or
-unreachable — is `User.gets_cards`, and `wants` asks it first.
+The place, the budget, the salary, the format, the country and the region
+filters apply only when the user's plan has them (`users.allows`). `why_not`
+names the first of these a post fails, in the order above, for one profile,
+and `why_not_user` for all of a user's (/me says what their filters kept
+from them); `fits` is that there is none. Whether anything is sent to the
+user at all — set up, not paused, stopped, banned or unreachable — is
+`User.gets_cards`, and `wants` asks it first.
 
 Some posts go to nobody whoever the users are (`deliverable`): a doubtful one
 (tier B), one an older version kept from every chat (`hidden`), and one with
@@ -87,7 +92,7 @@ def _dollars(payload: dict) -> int | float | None:
 # fails. The ones a user set themselves and can loosen are FILTERS.
 SECTION, NICHE = "section", "niche"
 FILTERS = ("place", "budget", "no_budget", "salary", "no_salary", "format", "country",
-           "currency")
+           "currency", "only_from")
 
 
 def why_not(settings: users.Settings, payload: dict,
@@ -127,7 +132,20 @@ def why_not(settings: users.Settings, payload: dict,
         return "country"
     if (currency := payload.get("currency")) and currency in settings.exclude_currencies:
         return "currency"
+    if only := only_from(payload):
+        if settings.home_region is not None:
+            if settings.home_region not in only:
+                return "only_from"
+        elif all(users.ONE_COUNTRY.get(r) in settings.exclude_countries for r in only):
+            return "only_from"
     return None
+
+
+def only_from(payload: dict) -> set[str]:
+    """The regions the post takes performers from; empty — anyone — for a
+    post read before they were, or with anything but a list of them."""
+    found = payload.get("only_from")
+    return {r for r in found if r in facts.REGIONS} if isinstance(found, list) else set()
 
 
 def fits(settings: users.Settings, payload: dict, allows: users.Allows | None = None,

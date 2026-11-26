@@ -34,6 +34,12 @@ matches what it says. A profile's fields:
                       ([] is every format)
   exclude_countries   [ISO 3166-1 alpha-2, ...], compared with `country`
   exclude_currencies  [ISO 4217, ...], compared with `currency`
+  home_region         one of facts.REGIONS or None — where the user lives:
+                      a post whose `only_from` names regions and not this one
+                      is not theirs. None, the default, is nobody asked, and
+                      no post is kept back by it — save one that takes only
+                      a one-country region (us, ca) whose country the user
+                      left out (ONE_COUNTRY)
   exclude_places      [place, ...] — where a post came from, as the bot names
                       it (telegram._place: "telegram", "reddit", "hn",
                       "boards", "linkedin", "mail"); compared with the place
@@ -125,6 +131,38 @@ def market(country: str) -> Market | None:
     return _MARKET.get(country)
 
 
+@dataclass(frozen=True)
+class Region:
+    """A region a user says they live in (Settings.home_region), keyed as
+    facts.REGIONS, as the bot shows it in Russian."""
+
+    key: str
+    label: str
+    icon: str
+
+
+REGIONS: tuple[Region, ...] = (
+    Region("us", "США", "🇺🇸"),
+    Region("ca", "Канада", "🇨🇦"),
+    Region("eu", "Европа", "🇪🇺"),
+    Region("cis", "СНГ", "🌐"),
+    Region("asia", "Азия", "🌏"),
+    Region("mena", "Ближний Восток", "🏜"),
+    Region("latam", "Латинская Америка", "🌎"),
+    Region("africa", "Африка", "🌍"),
+    Region("oceania", "Австралия и Океания", "🏝"),
+)
+_REGION = {r.key: r for r in REGIONS}
+# Regions that are one country. A post that takes only theirs is kept from a
+# user who left that country out, whether or not they said where they live:
+# leaving out the USA means "US only" too.
+ONE_COUNTRY = {"us": "US", "ca": "CA"}
+
+
+def region(key: str | None) -> Region | None:
+    return _REGION.get(key) if key else None
+
+
 # --- settings ----------------------------------------------------------------
 
 @dataclass
@@ -141,6 +179,7 @@ class Settings:
     exclude_countries: list[str] = field(default_factory=list)
     exclude_currencies: list[str] = field(default_factory=list)
     exclude_places: list[str] = field(default_factory=list)
+    home_region: str | None = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
@@ -177,6 +216,8 @@ class Settings:
         out.exclude_countries = _strings(raw.get("exclude_countries"))
         out.exclude_currencies = _strings(raw.get("exclude_currencies"))
         out.exclude_places = _strings(raw.get("exclude_places"))
+        home = raw.get("home_region")
+        out.home_region = home if isinstance(home, str) and home in facts.REGIONS else None
         return out
 
     def missing(self) -> str | None:
@@ -285,6 +326,11 @@ def set_market(s: Settings, m: Market, leave_out: bool) -> None:
         countries - {x.country for x in MARKETS})
     s.exclude_currencies = [c for c in offered if c in currencies] + sorted(
         currencies - set(offered))
+
+
+def set_home(s: Settings, key: str | None) -> None:
+    """Where the user lives, a region of facts.REGIONS, or None: not said."""
+    s.home_region = key if key in facts.REGIONS else None
 
 
 def set_place(s: Settings, place: str, leave_out: bool) -> None:

@@ -284,6 +284,10 @@ def _first_run(w: _Walk) -> Phone:
     russia = users.market("RU")
     w.tap(a, texts.market_button(russia, False), "Страны: исключена одна")
     a.tap(texts.PART_TO_SUMMARY)
+    w.tap(a, texts.PARTS["reg"], "Регион: не указан",
+          f"«{texts.PART_TO_SUMMARY}», затем «{texts.PARTS['reg']}»")
+    w.tap(a, texts.region_button(users.region("eu"), False), "Регион: Европа")
+    a.tap(texts.PART_TO_SUMMARY)
     w.tap(a, texts.PARTS["src"], "Источники: никто не исключён",
           f"«{texts.PART_TO_SUMMARY}», затем «{texts.PARTS['src']}»")
     w.tap(a, texts.place_button("reddit", False), "Источники: исключён один")
@@ -363,7 +367,7 @@ def _settings(w: _Walk, a: Phone) -> None:
     w.tap(a, other, "Ниши: другая вместо выбранной")
     w.tap(a, texts.TO_SUBS, "Ниши → направления", f"«{texts.TO_SUBS}»")
     a.tap(texts.PART_DONE)
-    for key in ("sal", "fmt", "mkt", "src"):
+    for key in ("sal", "fmt", "mkt", "reg", "src"):
         w.tap(a, texts.PARTS[key], f"Часть: {texts.PARTS[key]}")
         toast = a.tap(texts.PART_DONE)
     w.screen(a, "Меню после частей", f"«{texts.PART_DONE}»", toast)
@@ -698,7 +702,7 @@ def test_the_setup_is_three_questions_and_seven_taps():
     steps = [(shot, *map(int, found)) for shot in _users_own()
              for found in re.findall(r"Шаг (\d+) из (\d+)", shot.text)]
     assert {total for _, _, total in steps} == {3} and {n for _, n, _ in steps} == {1, 2, 3}
-    filters = [texts.TITLES[key] for key in ("bud", "sal", "fmt", "mkt", "src")]
+    filters = [texts.TITLES[key] for key in ("bud", "sal", "fmt", "mkt", "reg", "src")]
     for shot in _users_own():
         if any(title in shot.text for title in filters):
             assert "Шаг" not in shot.text, shot.name
@@ -707,7 +711,7 @@ def test_the_setup_is_three_questions_and_seven_taps():
         if shot.text.startswith(texts.SUMMARY_HEAD) or texts.SUMMARY_HEAD in shot.text:
             assert shot.labels[0] == texts.DONE and shot.labels[-1] == texts.BACK, shot.name
             assert set(shot.labels[1:-1]) <= {texts.PARTS[k]
-                                              for k in ("bud", "sal", "fmt", "mkt", "src")}
+                                              for k in ("bud", "sal", "fmt", "mkt", "reg", "src")}
             assert shot.state == IN_SETUP, "the summary is the setup's: the menu takes its place"
 
 
