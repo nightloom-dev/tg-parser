@@ -92,17 +92,24 @@ def test_who_may_take_the_work_is_read_as_regions_and_never_narrower():
     assert read(["CA", "US"]) == ["us", "ca"], "REGIONS' order"
     assert read("US/Canada") == read("US or CA") == ["us", "ca"], "a list written as a string"
     assert read(["DE", "FR", "UK"]) == ["eu"] and read(["EU"]) == ["eu"]
-    assert read(["RU"]) == read(["Россия"]) == read(["CIS"]) == ["cis"]
+    assert read(["RU"]) == read(["Россия"]) == ["cis"]
+    assert read(["CIS"]) == read("СНГ") == ["eu", "cis"], "«только СНГ» takes in Ukraine too"
+    assert read(["Europe"]) == ["eu", "cis", "mena"], "Europe as a post says it: Tbilisi, Istanbul"
     assert read(["UA"]) == ["eu"] and read(["GE"]) == ["cis"] and read(["TR"]) == ["mena"]
     assert read(["APAC"]) == ["asia", "oceania"], "a region word read as widely as it is used"
     assert read(["EMEA"]) == ["eu", "cis", "mena", "africa"]
-    assert read(["North America"]) == ["us", "ca"]
+    assert read(["MENA"]) == read(["Africa"]) == ["mena", "africa"], \
+        "a word that is a region's key too reads as widely as the word"
+    assert read(["Asia"]) == ["cis", "asia"] and read(["Southeast Asia"]) == ["asia"]
+    assert read(["North America"]) == ["us", "ca", "latam"], "Mexico is North America"
     for anyone in (None, [], "", ["worldwide"], ["US", "worldwide"], ["N/A"], "NA", ["no"],
-                   ["null"], ["US only"], ["Latin America", "Spain"], ["XX"], 5, {"us": 1}):
+                   ["null"], ["US only"], ["Latin America", "Spain"], ["XX"], 5, {"us": 1},
+                   ["US", "ET"], "PT/MT"):
         assert read(anyone) == [], anyone
     assert read([None, "IN"]) == ["asia"], "what is not a string is not a place"
     assert facts.read({"only_from": ["US"]})["only_from"] == ["us"]
     assert facts.read({})["only_from"] == [], "an answer that says nothing takes anyone"
+    assert facts.is_country("IN") and not facts.is_country("EU") and not facts.is_country("XX")
     every = [c for codes in facts._REGION_COUNTRIES.values() for c in codes.split()]
     assert len(every) == len(set(every)), "a country is in one region"
     assert set(facts._REGION_COUNTRIES) == set(facts.REGIONS)

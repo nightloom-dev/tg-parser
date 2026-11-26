@@ -23,12 +23,13 @@ matching compares against each user's settings, with no model asked:
   budget_per   "project" | "hour" | "day" | "week" | "month" | "year" | None
   currency     str | None — ISO 4217 code of the pay
   country      str | None — ISO 3166 alpha-2 code of the client or the job
-  only_from    [region key, ...] — the regions (REGIONS) the post takes
-               performers from, when it makes living in them, or being their
-               citizen, a condition of taking the work ("US only", "EU
-               residents"); [] when anyone may take it, or it cannot be told.
-               Who may take the work, not where the client is: that is
-               `country`
+  only_from    [region key, ...] — the regions (REGIONS) the performer must
+               live in, when the post makes that a condition of taking the
+               work ("US only", "EU residents"); [] when anyone may take it,
+               or it cannot be told. Where the performer lives, not where the
+               client is (`country`), nor their citizenship: home_region is
+               where a user lives, and a Russian in Belgrade is a Russian
+               citizen all the same
   work_format  "remote" | "office" | "hybrid" | None — vacancies only
   location     str | None — vacancies only, as written
   company      str | None — vacancies only
@@ -160,19 +161,26 @@ _REGION_OF = {c: region for region, codes in _REGION_COUNTRIES.items() for c in 
 # Lisbon to Cape Town — a region read too narrowly would keep a post from
 # somebody it was meant for, and a card is better than a lost order.
 _REGION_ALIASES: dict[str, tuple[str, ...]] = {
-    **dict.fromkeys(("EU", "EEA", "EUROPE", "EUROPEAN UNION", "SCHENGEN", "ЕС", "ЕВРОПА",
-                     "ЕВРОСОЮЗ"), ("eu",)),
-    **dict.fromkeys(("CIS", "EAEU", "СНГ", "ЕАЭС"), ("cis",)),
-    **dict.fromkeys(("ASIA", "SOUTH ASIA", "SOUTHEAST ASIA", "EAST ASIA", "АЗИЯ"), ("asia",)),
+    # The EU's own words are its members; "Europe" in a post takes in the
+    # Caucasus and Turkey too, where much of this audience moved.
+    **dict.fromkeys(("EU", "EEA", "EUROPEAN UNION", "SCHENGEN", "ЕС", "ЕВРОСОЮЗ"), ("eu",)),
+    **dict.fromkeys(("EUROPE", "ЕВРОПА"), ("eu", "cis", "mena")),
+    # «Только СНГ» is as often "Russian-speaking": Ukraine and the Baltics too.
+    **dict.fromkeys(("CIS", "EAEU", "СНГ", "ЕАЭС"), ("cis", "eu")),
+    # "Asia" takes in Central Asia, which a user there may call СНГ; the
+    # parts of it named do not.
+    **dict.fromkeys(("ASIA", "АЗИЯ"), ("asia", "cis")),
+    **dict.fromkeys(("SOUTH ASIA", "SOUTHEAST ASIA", "EAST ASIA"), ("asia",)),
     **dict.fromkeys(("APAC", "ASIA PACIFIC", "ASIA-PACIFIC"), ("asia", "oceania")),
     **dict.fromkeys(("MIDDLE EAST", "GCC", "БЛИЖНИЙ ВОСТОК"), ("mena",)),
     **dict.fromkeys(("MENA",), ("mena", "africa")),
     **dict.fromkeys(("EMEA",), ("eu", "cis", "mena", "africa")),
     **dict.fromkeys(("LATAM", "LATIN AMERICA", "SOUTH AMERICA", "CENTRAL AMERICA",
                      "ЛАТАМ", "ЛАТИНСКАЯ АМЕРИКА"), ("latam",)),
-    **dict.fromkeys(("AFRICA", "АФРИКА"), ("africa",)),
+    # Egypt is in the Middle East here, and Africa all the same.
+    **dict.fromkeys(("AFRICA", "АФРИКА"), ("africa", "mena")),
     **dict.fromkeys(("OCEANIA", "ANZ", "ОКЕАНИЯ"), ("oceania",)),
-    **dict.fromkeys(("NORTH AMERICA", "СЕВЕРНАЯ АМЕРИКА"), ("us", "ca")),
+    **dict.fromkeys(("NORTH AMERICA", "СЕВЕРНАЯ АМЕРИКА"), ("us", "ca", "latam")),
     **dict.fromkeys(("AMERICAS",), ("us", "ca", "latam")),
 }
 # What says that anyone may take the work: one of them anywhere in the list,
@@ -184,6 +192,10 @@ _ANYWHERE = {"WORLDWIDE", "GLOBAL", "ANYWHERE", "INTERNATIONAL", "REMOTE", "ANY"
 # as a country would keep the post from nearly everyone, and a post that
 # really takes only Namibians reaches a few more people than it should.
 _NOTHING = {"NA", "N/A", "NO", "NONE", "NULL", "NIL", "-", "НЕТ"}
+# US time zones whose letters are countries' codes: "US hours (ET/PT)" read
+# as Ethiopia and Portugal would keep the post from the Americans it is for.
+# A list with one of them is anyone's, as a place the code cannot tell is.
+_TIME_ZONES = {"ET", "PT", "MT"}
 # Several places written as one string: "US/Canada", "EU, UK", "US or CA".
 _LIST_SPLIT = re.compile(r"\s*(?:[/,;|&+]|\bor\b|\band\b|\bили\b)\s*", re.IGNORECASE)
 
@@ -286,6 +298,12 @@ def country_code(raw: object) -> str | None:
     return None
 
 
+def is_country(code: str) -> bool:
+    """Whether `code` is a country's ISO code, one REGIONS places: "EU" and
+    "XX" are two letters, and no country."""
+    return code in _REGION_OF
+
+
 def regions_of(raw: object) -> list[str]:
     """The regions a post takes performers from, in REGIONS' order, out of
     what the model wrote: countries' codes or names and regions' names, one
@@ -303,12 +321,14 @@ def regions_of(raw: object) -> list[str]:
     for word in words:
         if not word or word in _NOTHING:
             continue
-        if word in _ANYWHERE:
+        if word in _ANYWHERE or word in _TIME_ZONES:
             return []
-        if word.lower() in REGIONS:
-            found.add(word.lower())
-        elif word in _REGION_ALIASES:
+        # The words before the keys: "MENA" and "CIS" are keys too, and
+        # read as the key alone they would leave out the Maghreb and Ukraine.
+        if word in _REGION_ALIASES:
             found.update(_REGION_ALIASES[word])
+        elif word.lower() in REGIONS:
+            found.add(word.lower())
         elif (code := country_code(word)) and code in _REGION_OF:
             found.add(_REGION_OF[code])
         else:

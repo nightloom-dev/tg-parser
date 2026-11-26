@@ -2819,6 +2819,13 @@ def _feeds_named(ref: str) -> list[str]:
     country for and that was removed since, by its key. Any case."""
     titles = source_titles()
     low = " ".join(ref.split()).lower()
+    # A subreddit as /add takes it: "/r/x/" and the link to it as well; a
+    # chat's name that only looks like a link is left as it is.
+    bare = low
+    for prefix in ("https://", "http://", "www.", "old.", "new.", "reddit.com/"):
+        bare = bare.removeprefix(prefix)
+    if (bare := bare.strip("/")).startswith("r/"):
+        low = bare
     if low.startswith("r/"):
         keys = {f"reddit:{low[2:]}"}
     elif re.fullmatch(r"-?\d+", low):
@@ -2881,7 +2888,7 @@ async def cmd_geo(m: Message, command: CommandObject) -> None:
             await m.answer(f"У {label} страна и не была задана.")
         return
     country = facts.country_code(code) if len(code) <= 32 else None
-    if country is None:
+    if country is None or not facts.is_country(country):
         await m.answer(f"«{html.escape(code)}» - не страна. Нужен код из двух латинских букв: "
                        "IN, US, RU…")
         return

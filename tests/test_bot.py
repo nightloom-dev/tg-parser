@@ -1058,6 +1058,12 @@ def test_geo_sets_a_feed_s_country_by_any_name_list_shows():
             assert "- US" in geo("r/Daily_TechJobs_India usa"), "a name a model writes too"
             assert store.feed_country("reddit:Daily_TechJobs_India") == "US"
             assert "не страна" in geo("r/daily_techjobs_india india1")
+            for nowhere in ("EU", "XX"):
+                assert "не страна" in geo(f"r/daily_techjobs_india {nowhere}"), \
+                    "two letters no user's exclusion could ever match"
+            for link in ("/r/daily_techjobs_india/",
+                         "https://www.reddit.com/r/Daily_TechJobs_India/"):
+                assert "и так US" in geo(f"{link} US"), "a subreddit as /add takes it"
             assert "Нет источника" in geo("r/nosuch IN")
             assert "несколько источников" in geo("Вакансии Ташкент UZ")
             assert store.feed_country("telegram:-1001") is None, "nothing set on a guess"

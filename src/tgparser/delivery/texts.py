@@ -275,8 +275,10 @@ MARKETS_BODY = ("Отметь страну - и я не буду присыла�
 # One region or none: a post is kept back only when it takes performers
 # from elsewhere alone, and saying so is what the examples are for.
 REGIONS_BODY = ("Выбери свой регион - и я не буду присылать заказы и вакансии, где берут "
-                "только исполнителей из других мест: «US only», «EU residents only», «только "
-                "граждане РФ». Все остальные приходят как раньше.")
+                "только тех, кто живёт в другом месте: «US only», «EU residents only», «только "
+                "резиденты РФ». Все остальные приходят как раньше.\n\n"
+                "СНГ - это Россия, Беларусь, Казахстан, Средняя Азия и Кавказ; Украина и "
+                "Молдова - в Европе, Турция и Египет - на Ближнем Востоке.")
 ANY_REGION = "Не скрывать"
 
 # As the countries': a tick leaves a place out, and the last one stays

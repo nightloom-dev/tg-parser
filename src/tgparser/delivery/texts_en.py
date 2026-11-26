@@ -300,8 +300,10 @@ MARKETS_BODY = ("Select a country - and I won't send gigs and jobs that come "
                 "left out: it is paid all over the world.")
 
 REGIONS_BODY = ("Select your region - and I won't send gigs and jobs that take only "
-                "people from elsewhere: “US only”, “EU residents only”. Everything else "
-                "comes as before.")
+                "people who live elsewhere: “US only”, “EU residents only”. Everything "
+                "else comes as before.\n\n"
+                "CIS is Russia, Belarus, Kazakhstan, Central Asia and the Caucasus; Ukraine "
+                "and Moldova are in Europe, Turkey and Egypt in the Middle East.")
 ANY_REGION = "Don't hide"
 
 PLACES_BODY = ("Select a source - and I won't send gigs and jobs from there. "

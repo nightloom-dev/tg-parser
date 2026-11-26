@@ -685,6 +685,11 @@ def test_a_profile_s_button_changes_that_profile_alone():
         assert phone.press("u:e:add:order:dev") == texts.PROFILE_EXISTS
         assert texts.MENU_HEAD in phone.text() and texts.DELETE_PROFILE not in phone.labels()
 
+        # A new profile lives where the first one does.
+        assert phone.press("u:e:reg:eu") == texts.region_toast(users.region("eu"))
+        assert phone.press("u:e:add:vacancy:design") == texts.PROFILE_ADDED
+        assert [s.home_region for _, s in store.user(8015).profiles] == ["eu", "eu"]
+
 
 def test_a_profile_kept_from_before_takes_off_what_is_tapped():
     """A profile from before profiles has both sections and several niches,

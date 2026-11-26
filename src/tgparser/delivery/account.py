@@ -840,8 +840,12 @@ def _add(user: users.User, args: list[str], data: str) -> tuple[str, str, str, i
             # Its screen, as `go` has it: the menu when it is the only one.
             mode, screen, _ = go(user.view(pid) or user, EDIT, "prof")
             return mode, screen, texts.PROFILE_EXISTS, pid
-    new = store.add_profile(user.id, users.Settings(sections=[section], niches={niche: users.ALL}),
-                            user.allows.profiles)
+    # Where the user lives is theirs, not a profile's: a new one starts from
+    # the first's, or a "US only" post it lets through would come all the
+    # same to a user who said they live in Europe.
+    home = user.every_profile[0][1].home_region if user.every_profile else None
+    new = store.add_profile(user.id, users.Settings(sections=[section], niches={niche: users.ALL},
+                                                    home_region=home), user.allows.profiles)
     if new is None:
         return EDIT, "plan", texts.more_profiles(user), 0
     log.info("user %s added profile %s: %s %s", user.id, new, section, niche)

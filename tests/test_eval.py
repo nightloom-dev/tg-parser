@@ -186,8 +186,9 @@ def test_the_eval_counts_a_card_in_its_niche():
 def test_the_eval_reads_who_may_take_the_work_exactly():
     """A row's `only_from` is regions on a wanted post, or the run stops; a
     card reads it right only when stage 2's regions are exactly the row's,
-    and one that names a region where [] was labelled — a card kept from the
-    users it was for — is listed."""
+    and one that keeps it from users it was for — a region where [] was
+    labelled, or fewer than labelled — is counted and listed apart from one
+    read wider, which only sends a card too many."""
     with _eval_module() as ev:
         good = {"text": "x", "label": "order", "only_from": ["us", "ca"]}
         assert ev._labelled([good, {"text": "y", "label": "vacancy", "only_from": []}]) == [0, 1]
@@ -207,11 +208,18 @@ def test_the_eval_reads_who_may_take_the_work_exactly():
                 "only_from": got}}
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 summary = ev._summary("t", [row], [None], [[result]], {2})
-            return summary["stats"]["only_right"], summary["regions"], out.getvalue()
+            stats = summary["stats"]
+            return (stats["only_right"], stats.get("only_hides", 0), summary["hidden"],
+                    summary["regions"], out.getvalue())
 
-        assert read(["us"], ["us"])[:2] == (1, [])
-        assert read(["us", "ca"], ["ca", "us"])[:2] == (1, []), "in any order"
-        right, listed, said = read([], ["us"])
-        assert (right, listed) == (0, [0]) and "only_from misread" in said
+        assert read(["us"], ["us"])[:4] == (1, 0, [], [])
+        assert read(["us", "ca"], ["ca", "us"])[:4] == (1, 0, [], []), "in any order"
+        right, hides, hidden, wider, said = read([], ["us"])
+        assert (right, hides, hidden, wider) == (0, 1, [0], [])
+        assert "keeping a card from users it was for" in said and "1/1" in said, said
         assert "(only_from [])" in said and "only:us" in said, said
-        assert read(["eu"], [])[:2] == (0, [0]), "a condition missed is listed too"
+        assert read(["us", "ca"], ["us"])[:4] == (0, 1, [0], []), "Canadians left out"
+        right, hides, hidden, wider, said = read(["eu"], [])
+        assert (right, hides, hidden, wider) == (0, 0, [], [0]), "a condition missed loses nothing"
+        assert "only_from misread, wider" in said
+        assert read(["eu"], ["eu", "cis"])[:4] == (0, 0, [], [0])

@@ -25,8 +25,10 @@ row of dump_all.py's journal.jsonl — plus:
   only_from
           optional, on an order or a vacancy: the regions (facts.REGIONS) the
           post takes performers from, [] for one anyone may take. Read right
-          when stage 2's is exactly that; a region where [] was labelled is
-          a card kept from the users it was for, and is listed
+          when stage 2's is exactly that. A misreading that keeps the card
+          from users it was for — a region where [] was labelled, or fewer
+          than labelled — is counted and listed apart: that is a lost
+          order; one wider than labelled only sends a card too many
   note    optional: why it is labelled so
 
 A row without a label is context only: a chat capture labelled here and there
@@ -214,7 +216,7 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
              stages: set[int]) -> dict:
     """Recall and the rest over every run of one configuration."""
     stats = Counter()
-    misses, flaky, wrong, regions = [], [], [], []
+    misses, flaky, wrong, regions, hidden = [], [], [], [], []
     for i, row in enumerate(rows):
         results = [run[i] for run in runs]
         positive = _wanted(row["label"])
@@ -245,10 +247,14 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
                         stats["niche_right"] += set(_niches(row)) <= set(b.get("niches") or ())
                     if "only_from" in row and b["outcome"] == "order":
                         stats["only_asked"] += 1
-                        right = set(b.get("only_from") or ()) == set(row["only_from"])
-                        stats["only_right"] += right
-                        if not right and i not in regions:
-                            regions.append(i)
+                        got, label = set(b.get("only_from") or ()), set(row["only_from"])
+                        stats["only_right"] += got == label
+                        # Somebody the post was for lives outside what was read.
+                        hides = bool(got) and (not label or not label <= got)
+                        stats["only_hides"] += hides
+                        which = hidden if hides else regions
+                        if got != label and i not in which:
+                            which.append(i)
                     if row["label"] in llm.REJECT_REASONS:
                         stats["reason_asked"] += 1
                         stats["reason_right"] += b.get("reject") in (
@@ -281,13 +287,16 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
         print(f"  niche as labelled            {pct('niche_right', 'niche_asked')}")
     if stats["only_asked"]:
         print(f"  only_from as labelled        {pct('only_right', 'only_asked')}")
+        print(f"  only_from keeping a card     {pct('only_hides', 'only_asked')}"
+              "   (from users it was for: a lost order)")
     for key, what in (("s1_fallback", "stage 1 never answered, the bot would pass it through"),
                       ("s1_error", "stage 1 down or too slow"),
                       ("s2_error", "stage 2 gave no verdict")):
         if stats[key]:
             print(f"  no verdict: {what}: {stats[key]}")
     for title, which in (("lost orders", misses), ("non-orders let through", wrong),
-                         ("only_from misread", regions), ("flaky between runs", flaky)):
+                         ("only_from keeping a card from users it was for", hidden),
+                         ("only_from misread, wider", regions), ("flaky between runs", flaky)):
         if not which:
             continue
         print(f"  {title}:")
@@ -295,7 +304,8 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
             print(f"    {_line(rows[i], [run[i] for run in runs])}")
     recall = stats["pos_delivered"] / stats["pos_answered"] if stats["pos_answered"] else None
     return {"name": name, "stats": dict(stats), "recall": recall,
-            "misses": misses, "wrong": wrong, "regions": regions, "flaky": flaky}
+            "misses": misses, "wrong": wrong, "regions": regions, "hidden": hidden,
+            "flaky": flaky}
 
 
 def _line(row: dict, results: list[dict]) -> str:
