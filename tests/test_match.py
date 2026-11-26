@@ -32,6 +32,13 @@ def _vacancy(**over) -> dict:
                          work_format="remote") | over))
 
 
+def _leaving_out(country: str) -> dict:
+    """The two lists a tap on the country's button leaves."""
+    s = users.Settings()
+    users.set_market(s, users.market(country), True)
+    return dict(exclude_countries=s.exclude_countries, exclude_currencies=s.exclude_currencies)
+
+
 # (what it checks, the user's settings, the post, whether it goes to them)
 CASES = [
     # the section
@@ -111,7 +118,12 @@ CASES = [
      _settings(exclude_countries=["RU"], exclude_currencies=["RUB"]),
      _post(country=None, currency=None, budget_usd=None), True),
     ("a vacancy from a country left out", _settings(exclude_countries=["RU"]),
-     _post(tier="v", section="vacancy", country="RU"), False),
+     _post(tier="v", section="vacancy", country="RU"), False),    ("the USA left out, a US client", _settings(**_leaving_out("US")),
+     _post(country="US", currency="USD"), False),
+    ("the USA left out, dollars from Germany", _settings(**_leaving_out("US")),
+     _post(currency="USD"), True),
+    ("the USA left out, dollars from nowhere named", _settings(**_leaving_out("US")),
+     _post(country=None, currency="USD"), True),
 ]
 
 

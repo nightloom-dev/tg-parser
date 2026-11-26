@@ -179,8 +179,9 @@ def place_button(place: str, left_out: bool) -> str:
 
 def market_name(m: users.Market) -> str:
     """«Россия (₽)»: a country and its currency, one choice, written one way
-    on its button, in the summary and in /me."""
-    return f"{m.label} ({m.sign})"
+    on its button, in the summary and in /me; «США» alone, as a country
+    left out without its currency."""
+    return f"{m.label} ({m.sign})" if m.sign else m.label
 
 
 # --- the screens -------------------------------------------------------------
@@ -258,9 +259,11 @@ SALARY_BODY = ("Выбери минимум - вакансии с зарплат
 FORMATS_BODY = (f"Отметь нужные - или оставь «{ALL_FORMATS}». Вакансии, где формат "
                 "не указан, придут в любом случае.")
 
-# Either of the two leaves a post out (match.why_not), so «или».
+# Either of the two leaves a post out (match.why_not), so «или»; the
+# currency only where the button names one, which the dollar's does not.
 MARKETS_BODY = ("Отметь страну - и я не буду присылать заказы и вакансии, если они "
-                "оттуда или оплата в её валюте.")
+                "оттуда или оплата в её валюте (она в скобках). Доллар не исключается "
+                "никогда: в нём платят по всему миру.")
 
 # As the countries': a tick leaves a place out, and the last one stays
 # (LAST_PLACE), since none at all would be no feed.
@@ -483,9 +486,10 @@ def niche_off_toast(niche: catalog.Niche) -> str:
 
 def market_toast(m: users.Market, left_out: bool) -> str:
     """A country ticked or unticked: the one screen where a tick takes away."""
+    named = f"{m.label} и {m.sign}" if m.sign else m.label
     if left_out:
-        return f"{LEFT_OUT} {m.label} и {m.sign} - больше не присылаю"
-    return f"{m.flag} {m.label} и {m.sign} - снова присылаю"
+        return f"{LEFT_OUT} {named} - больше не присылаю"
+    return f"{m.flag} {named} - снова присылаю"
 
 
 def place_toast(place: str, left_out: bool) -> str:

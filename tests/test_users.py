@@ -1243,7 +1243,7 @@ def test_a_tap_on_an_old_screen_does_something_sensible():
         assert phone.press("u:w:go:sub.video") == "" and texts.TITLES["nic"] in phone.text()
 
         for junk in ("u:w:sec:bogus:1", "u:w:bud:77", "u:w:sub:dev:uiux:1", "u:x:go:sec",
-                     "u:w:sec:order:2", "u:w", "u:w:go:nowhere", "u:w:mkt:US:1",
+                     "u:w:sec:order:2", "u:w", "u:w:go:nowhere", "u:w:mkt:ZZ:1",
                      "u:w:sal:77", "u:w:nos:2", "u:w:fmt:shift:1", "u:w:fmt:remote:2",
                      "u:w:src:myspace:1", "u:w:src:reddit:2", "u:w:src:reddit"):
             assert phone.press(junk) == texts.STALE, junk
@@ -1319,7 +1319,7 @@ def test_every_screen_fits_telegram_and_never_dead_ends():
         min_budget_usd=users.BUDGETS[-1], min_salary_usd=users.SALARIES[-1],
         exclude_formats=["office"],
         exclude_countries=[m.country for m in users.MARKETS],
-        exclude_currencies=[m.currency for m in users.MARKETS]))
+        exclude_currencies=[m.currency for m in users.MARKETS if m.currency]))
     questions = ["sec", "nic", *(f"sub.{n.key}" for n in catalog.CATALOG)]
     filters = list(account._FILTERS)
     # The screens `go` hands to `render`, by who asks: a filter is a part of
@@ -1433,6 +1433,11 @@ def test_settings_are_stored_in_the_payload_s_own_keys_and_codes():
     assert s.niches["dev"] == users.ALL, "turned on again, it keeps what it had"
     users.set_market(s, users.market("BY"), True)
     assert (s.exclude_countries, s.exclude_currencies) == (["BY"], ["BYN"])
+    # The USA alone: the dollar is paid the world over, so it stays.
+    users.set_market(s, users.market("US"), True)
+    assert (s.exclude_countries, s.exclude_currencies) == (["BY", "US"], ["BYN"])
+    users.set_market(s, users.market("US"), False)
+    assert (s.exclude_countries, s.exclude_currencies) == (["BY"], ["BYN"])
     # A work format, as a sub-niche: the first one picked narrows to it, and
     # all of them or none of them is every format again.
     users.set_format(s, "hybrid", True)
@@ -1457,7 +1462,10 @@ def test_settings_are_stored_in_the_payload_s_own_keys_and_codes():
     assert s.missing() is None
 
     for m in users.MARKETS:
-        assert re.fullmatch(r"[A-Z]{2}", m.country) and m.currency in facts.RATES, m
+        assert re.fullmatch(r"[A-Z]{2}", m.country), m
+        # A currency of its own, with a rate and a sign; or neither, as the
+        # dollar, which is never left out with a country.
+        assert (m.currency in facts.RATES and m.sign) if m.currency else m.sign is None, m
     assert all(isinstance(b, int) for b in users.BUDGETS) and users.BUDGETS[0] == 0
     assert users.SALARIES[0] == 0 and list(users.SALARIES) == sorted(set(users.SALARIES))
     assert set(s.exclude_formats) <= set(facts.WORK_FORMATS)

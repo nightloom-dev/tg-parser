@@ -56,12 +56,15 @@ PER_MONTH = {"project": 1.0, "hour": 160.0, "day": 21.0, "week": 4.33, "month": 
              "year": 1 / 12}
 
 # Currency as a model or a post writes it, each pattern before any it
-# contains: Belarusian rubles before rubles, "R$" and "US$" before "$", "E£"
-# before "£".
+# contains: Belarusian rubles before rubles, "R$", "C$", "A$" and "US$"
+# before "$", "E£" before "£".
 _CURRENCY_MARKS: tuple[tuple[str, str], ...] = (
     ("BRL", r"\br\$|\bbrl\b"),
     ("EGP", r"\be£|\begp\b"),
     ("BYN", r"\bbyn\b|\bbyr\b|бел\.?\s*р(?:уб|\.)|белорусск\w* рубл"),
+    # Canada's and Australia's dollars, as their posts write them.
+    ("CAD", r"\bca?\$|\bcad\b|канадск\w* доллар\w*"),
+    ("AUD", r"\bau?\$|\baud\b|австралийск\w* доллар\w*"),
     ("USD", r"us\$|\busdt?\b|\$|доллар\w*|\bбакс\w*|\bdollars?\b"),
     ("EUR", r"€|\beur\b|\beuros?\b|евро\b"),
     ("GBP", r"£|\bgbp\b|фунт\w*"),

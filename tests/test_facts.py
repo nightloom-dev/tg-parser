@@ -302,3 +302,8 @@ def test_a_dollar_or_pound_sign_another_currency_writes_is_that_currency():
     assert facts.currency_of("E£3000") == "EGP"
     assert facts.currency_of("$500") == "USD" and facts.currency_of("£40/hr") == "GBP"
     assert facts.currency_of("US$ 900") == "USD"
+    # Canada's and Australia's, whose countries a user leaves out with them.
+    assert facts.currency_of("C$5,000") == "CAD" and facts.currency_of("CA$ 80/hr") == "CAD"
+    assert facts.currency_of("A$ 1200") == "AUD" and facts.currency_of("AU$900") == "AUD"
+    assert facts.currency_of("5000 канадских долларов") == "CAD"
+    assert facts.to_usd(facts.amount_of("C$1000"), "CAD", "project") == 730

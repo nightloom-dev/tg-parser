@@ -84,14 +84,16 @@ SALARIES: tuple[int, ...] = (0, 500, 1000, 2000, 3000, 5000)
 class Market:
     """A client's country and its currency, left out together: "no clients
     from Russia, no pay in rubles" is one choice. Stored as the two codes,
-    since a post may name either without the other."""
+    since a post may name either without the other. A country whose currency
+    is paid the world over has none here: leaving out the United States must
+    not leave out every order paid in dollars."""
 
-    country: str   # ISO 3166-1 alpha-2
-    currency: str  # ISO 4217
-    # What the bot shows, in Russian.
+    country: str          # ISO 3166-1 alpha-2
+    currency: str | None  # ISO 4217, or None for the country alone
+    # What the bot shows, in Russian; `sign` is None with the currency.
     label: str
     flag: str
-    sign: str
+    sign: str | None
 
 
 # What the screens offer to leave out. Nothing is left out by default.
@@ -111,6 +113,10 @@ MARKETS: tuple[Market, ...] = (
     Market("EG", "EGP", "Египет", "🇪🇬", "E£"),
     Market("TR", "TRY", "Турция", "🇹🇷", "₺"),
     Market("BR", "BRL", "Бразилия", "🇧🇷", "R$"),
+    Market("US", None, "США", "🇺🇸", None),
+    Market("CA", "CAD", "Канада", "🇨🇦", "C$"),
+    Market("GB", "GBP", "Великобритания", "🇬🇧", "£"),
+    Market("AU", "AUD", "Австралия", "🇦🇺", "A$"),
 )
 _MARKET = {m.country: m for m in MARKETS}
 
@@ -197,7 +203,8 @@ class Settings:
         return sorted(subs, key=lambda s: order.index(s) if s in order else len(order))
 
     def leaves_out(self, m: Market) -> bool:
-        return m.country in self.exclude_countries or m.currency in self.exclude_currencies
+        return m.country in self.exclude_countries or (
+            m.currency is not None and m.currency in self.exclude_currencies)
 
 
 def _strings(value: object) -> list[str]:
@@ -265,17 +272,19 @@ def set_format(s: Settings, work_format: str, wanted: bool) -> None:
 
 def set_market(s: Settings, m: Market, leave_out: bool) -> None:
     countries, currencies = set(s.exclude_countries), set(s.exclude_currencies)
+    own = {m.currency} - {None}
     if leave_out:
         countries.add(m.country)
-        currencies.add(m.currency)
+        currencies |= own
     else:
         countries.discard(m.country)
-        currencies.discard(m.currency)
+        currencies -= own
     # Offered markets in their order first, then any code set some other way.
+    offered = [x.currency for x in MARKETS if x.currency is not None]
     s.exclude_countries = [x.country for x in MARKETS if x.country in countries] + sorted(
         countries - {x.country for x in MARKETS})
-    s.exclude_currencies = [x.currency for x in MARKETS if x.currency in currencies] + sorted(
-        currencies - {x.currency for x in MARKETS})
+    s.exclude_currencies = [c for c in offered if c in currencies] + sorted(
+        currencies - set(offered))
 
 
 def set_place(s: Settings, place: str, leave_out: bool) -> None:

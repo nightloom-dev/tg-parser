@@ -118,6 +118,10 @@ MARKET_NAMES: dict[str, str] = {
     "EG": "Egypt",
     "TR": "Turkey",
     "BR": "Brazil",
+    "US": "USA",
+    "CA": "Canada",
+    "GB": "UK",
+    "AU": "Australia",
 }
 
 
@@ -201,8 +205,9 @@ def place_button(place: str, left_out: bool) -> str:
 
 
 def market_name(m: users.Market) -> str:
-    """“Russia (₽)”: a country and its currency, one choice."""
-    return f"{MARKET_NAMES[m.country]} ({m.sign})"
+    """“Russia (₽)”: a country and its currency, one choice; “USA” alone."""
+    name = MARKET_NAMES[m.country]
+    return f"{name} ({m.sign})" if m.sign else name
 
 
 # --- the screens -------------------------------------------------------------
@@ -271,7 +276,8 @@ FORMATS_BODY = (f"Select the ones you need - or leave “{ALL_FORMATS}”. Jobs 
                 "no format come either way.")
 
 MARKETS_BODY = ("Select a country - and I won't send gigs and jobs that come "
-                "from there or pay in its currency.")
+                "from there or pay in its currency (in brackets). The dollar is never "
+                "left out: it is paid all over the world.")
 
 PLACES_BODY = ("Select a source - and I won't send gigs and jobs from there. "
                "At least one has to stay.")
@@ -460,9 +466,10 @@ def niche_off_toast(niche: catalog.Niche) -> str:
 
 def market_toast(m: users.Market, left_out: bool) -> str:
     """A country ticked or unticked: the one screen where a tick takes away."""
+    named = f"{MARKET_NAMES[m.country]} and {m.sign}" if m.sign else MARKET_NAMES[m.country]
     if left_out:
-        return f"{LEFT_OUT} {MARKET_NAMES[m.country]} and {m.sign} - no longer sending"
-    return f"{m.flag} {MARKET_NAMES[m.country]} and {m.sign} - sending again"
+        return f"{LEFT_OUT} {named} - no longer sending"
+    return f"{m.flag} {named} - sending again"
 
 
 def place_toast(place: str, left_out: bool) -> str:
