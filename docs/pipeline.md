@@ -246,8 +246,12 @@ is how posts ask and how a user can answer; a region word is read as widely
 as it is used, before the region of the same name: "Europe" takes in the CIS
 and Turkey, where much of this audience moved, «СНГ» Ukraine and the Baltics,
 "Asia" Central Asia, "MENA" and "Africa" the Maghreb and Egypt both, "North
-America" Mexico, APAC Australia, EMEA everything from Lisbon to Cape Town;
-the EU's own words ("EU", "EEA", «ЕС») are Europe alone. It is `[]` — anyone —
+America" Mexico, "America" («Америка») the whole continent, APAC Australia,
+EMEA everything from Lisbon to Cape Town; the EU's own words ("EU", "EEA",
+«ЕС») are Europe alone. A post that names several places takes every one —
+«из Европы или Америки» is both, and a user in either gets the card — and the
+prompt asks for each region as the post names it, never narrower, so "Europe"
+is not written as the EU. It is `[]` — anyone —
 unless the post makes living somewhere a condition: where the client is, a
 listing's location line ("United States (Remote)", which is `location`), a
 time zone or hours, "preferred", a language, the contract's law or payroll

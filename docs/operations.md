@@ -498,7 +498,8 @@ job board's post of one opening, which ends with the board's own line; an
 order whose task models quote in another case than the post has it; who may
 take the work — "US-based freelancers only", "EU residents only", «только
 кандидаты, проживающие в РФ», "must reside in CA or TX" (two states, not
-Canada), and beside them what is no condition: a US client hiring worldwide,
+Canada), several places at once («из Европы или Америки», "the US, the UK or
+Canada"), and beside them what is no condition: a US client hiring worldwide,
 a time zone to overlap with, US hours in PT, «желательно», самозанятость, an
 office abroad, ТК РФ, «только граждане РФ», a LinkedIn listing's "United
 States (Remote)", "except US persons", «кроме РФ и РБ», «релокация из РФ», a

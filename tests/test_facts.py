@@ -102,6 +102,11 @@ def test_who_may_take_the_work_is_read_as_regions_and_never_narrower():
         "a word that is a region's key too reads as widely as the word"
     assert read(["Asia"]) == ["cis", "asia"] and read(["Southeast Asia"]) == ["asia"]
     assert read(["North America"]) == ["us", "ca", "latam"], "Mexico is North America"
+    assert read(["EUROPE", "AMERICA"]) == read(["Европа", "Америка"]) \
+        == read("Europe or America") == ["us", "ca", "eu", "cis", "mena", "latam"], \
+        "several places are every one of them, «Америка» the continent"
+    assert read(["KZ", "UZ", "KG"]) == ["cis"] and read(["EU", "US"]) == ["us", "eu"]
+    assert facts.country_code("America") == "US", "as a client's country, still the USA"
     for anyone in (None, [], "", ["worldwide"], ["US", "worldwide"], ["N/A"], "NA", ["no"],
                    ["null"], ["US only"], ["Latin America", "Spain"], ["XX"], 5, {"us": 1},
                    ["US", "ET"], "PT/MT"):

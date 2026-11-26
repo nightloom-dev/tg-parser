@@ -200,7 +200,7 @@ Return JSON only, with exactly these keys:
   "budget":      "the stated pay — an order's budget, a vacancy's salary — cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс, $40/час, 150 000 ₽/мес; null when no amount is stated",
   "currency":    "ISO 4217 code of the pay, e.g. USD, EUR, RUB, UAH, KZT; null when the post names none",
   "country":     "ISO 3166 code of the country the client or the job is in, e.g. US, DE, RU, KZ; null when the post does not say, or hires worldwide",
-  "only_from":   ["ISO 3166 code, or EU, CIS, LATAM, APAC, MENA, EMEA, NORTH AMERICA for a region", ...] — the only places the performer must live in, when the post itself says so; [] otherwise,
+  "only_from":   ["ISO 3166 code of a country, or a region as the post names it: EUROPE, EU, CIS, ASIA, APAC, MENA, EMEA, LATAM, NORTH AMERICA, AMERICA", ...] — every place the performer may live in, when the post itself makes that a condition; [] otherwise,
   "description": "2-3 sentences: what to do and what to hand over",
   "red_flags":   ["concerns: unrealistic deadline, unpaid test task, vague scope"],
   "client":      "@username or null",
@@ -240,7 +240,11 @@ is [] unless the post itself makes living in a place a condition of taking the \
 work: "US only", "US-based freelancers only", "must be located in the EU", \
 "residents of Canada", "must be authorized to work in the US", "только \
 резиденты РФ", "только из Казахстана". A post that names several places takes \
-all of them: "US or Canada" is ["US", "CA"]. A state, a province or a city is \
+every one of them, none left out: "US or Canada" is ["US", "CA"], "фрилансер из \
+Европы или Америки" is ["EUROPE", "AMERICA"], "из Казахстана, Узбекистана или \
+Кыргызстана" is ["KZ", "UZ", "KG"]. A region is written as the post names it, \
+never narrower: "Europe" is EUROPE, "EU residents" is EU, "America" is \
+AMERICA. A state, a province or a city is \
 its country's code, never its own letters: "must reside in CA or TX" and \
 "Texas only" are ["US"], "Ontario residents" is ["CA"], "только москвичи" is \
 ["RU"]. Leave it [] for everything else, and whenever in doubt: a client or a \

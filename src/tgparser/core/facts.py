@@ -181,7 +181,10 @@ _REGION_ALIASES: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(("AFRICA", "АФРИКА"), ("africa", "mena")),
     **dict.fromkeys(("OCEANIA", "ANZ", "ОКЕАНИЯ"), ("oceania",)),
     **dict.fromkeys(("NORTH AMERICA", "СЕВЕРНАЯ АМЕРИКА"), ("us", "ca", "latam")),
-    **dict.fromkeys(("AMERICAS",), ("us", "ca", "latam")),
+    # "America" is most often the USA and now and then the continent: read as
+    # the continent, since a Canadian it was meant for losing it costs more
+    # than a card too many to an Argentine. As a country it stays the USA.
+    **dict.fromkeys(("AMERICAS", "AMERICA", "АМЕРИКА"), ("us", "ca", "latam")),
 }
 # What says that anyone may take the work: one of them anywhere in the list,
 # and the post takes everyone.
