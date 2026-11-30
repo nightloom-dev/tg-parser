@@ -629,10 +629,9 @@ def _profiles(plan: str) -> str:
 
 def _after_trial(plan: str) -> str:
     """What comes after the trial of `plan`, said where a user meets it."""
-    price = users.PRICES.get((plan, 1))
     return (f"After that the feed keeps running on {plan_name(users.DEFAULT_PLAN)}: "
             f"{_feed(users.DEFAULT_PLAN)}"
-            + (f". {plan_name(plan)} is ${price} a month" if price else ""))
+            + (f". {plan_name(plan)} is {cost(plan)} a month" if (plan, 1) in users.PRICES else ""))
 
 
 def plan_line(user: users.User) -> str:
@@ -641,7 +640,14 @@ def plan_line(user: users.User) -> str:
     if user.promoted:
         return (f"💳 <b>{plan_name(users.PROMO_PLAN)}</b> until {PROMO_ENDS}, "
                 f"then the {_held(user)}")
-    return f"💳 {_held(user)}"
+    return f"💳 {_held(user)}{_then(user)}"
+
+
+def _then(user: users.User) -> str:
+    if not user.next_plan or user.paid_until is None:
+        return ""
+    return (f", then <b>{plan_name(user.next_plan)}</b> until "
+            f"{_day(user.paid_until + user.next_term)}")
 
 
 def _held(user: users.User) -> str:
@@ -659,11 +665,12 @@ def plans_screen(user: users.User, offers: bool) -> str:
     gives and costs a month, and - when `offers` - that a plan's button below
     leads to its terms."""
     lines = [f"<b>{TARIFF}</b>", plan_line(user), ""]
+    if users.on_sale():
+        lines[2:2] = [SALE_LINE, ""]
     for key in users.plans():
-        price = users.PRICES.get((key, 1))
         group = " per group" if users.allows(key).group else ""
-        cost = f" · ${price} a month{group}" if price else ""
-        lines.append(f"<b>{plan_name(key)}</b> - {plan_gives(key)}{cost}")
+        price = f" · {cost(key)} a month{group}" if (key, 1) in users.PRICES else ""
+        lines.append(f"<b>{plan_name(key)}</b> - {plan_gives(key)}{price}")
     lines += ["", "A profile is a section (gigs or jobs), a niche and filters."]
     if offers:
         lines.append("Pick a plan below - you'll choose the term and see the price next.")
@@ -674,7 +681,7 @@ def plans_screen(user: users.User, offers: bool) -> str:
 
 def plan_button(plan: str) -> str:
     """A plan on /tariff: the button that opens its terms."""
-    return f"{plan_name(plan)} - ${users.PRICES[(plan, 1)]} a month"
+    return f"{plan_name(plan)} - {money(users.price(plan, 1))} a month"
 
 
 def terms_screen(plan: str) -> str:
@@ -685,7 +692,8 @@ def terms_screen(plan: str) -> str:
         f"<b>{TARIFF}: {plan_name(plan)}</b>", "",
         f"{gives[:1].upper()}{gives[1:]}.", "",
         f"Pick a term. {term_days()} {pay_ways()} The term is added to the one you "
-        "have, and when you move from Plus to Pro I convert the days left by price.",
+        "have, and when you move from Plus to Pro I convert the days left by price. "
+        "What you buy during the trial starts after it.",
     ])
 
 
@@ -713,7 +721,7 @@ def _term(months: int) -> str:
 def buy_button(plan: str, months: int) -> str:
     """A term of a plan and its sum - in Stars first while they are sold.
     The plan is not named: the button stands on that plan's own screen."""
-    usd, stars = money(users.PRICES[(plan, months)]), _stars(plan, months)
+    usd, stars = money(users.price(plan, months)), _stars(plan, months)
     return f"{_term(months)} - " + (f"{stars_sum(stars)} ({usd})" if stars else usd)
 
 
@@ -801,7 +809,14 @@ def pay_soon(team: list[str]) -> str:
 
 
 def paid_notice(user: users.User) -> str:
-    return (f"✅ <b>Payment received!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
+    if user.next_plan:
+        head = (f"✅ <b>Payment received!</b>\n\n{plan_line(user)}.\n"
+                f"{plan_name(user.next_plan)} starts by itself when the trial ends. "
+                f"Need it now? Tap “{start_now_button(user.next_plan)}” below - I'll convert "
+                "the trial days left by price.")
+    else:
+        head = f"✅ <b>Payment received!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
+    return (head
             + ("\nAdd profiles - /settings." if user.allows.profiles > 1 else "")
             + (f"\n\n⏸ Your feed is still paused - turn it on with the “{RESUME}” button "
                "below." if user.paused else ""))
@@ -839,6 +854,29 @@ def ending_notice(user: users.User) -> str:
     return (f"⏳ Your <b>{plan_name(user.plan)}</b> plan ends on {_day(user.paid_until or 0)}. "
             f"After that - {free}: {plan_gives(users.DEFAULT_PLAN)}.\n"
             "Renew it with the button below.")
+
+
+def next_started_notice(user: users.User) -> str:
+    nxt = user.next_plan or ""
+    return (f"Your trial has ended, <b>{plan_name(nxt)}</b> is on until "
+            f"{_day((user.paid_until or 0) + user.next_term)}: {plan_gives(nxt)}.")
+
+
+def start_now_button(plan: str) -> str:
+    return f"⚡ {plan_name(plan)} now"
+
+
+def started_now(user: users.User) -> str:
+    return f"⚡ {plan_name(user.plan)} is on until {_day(user.paid_until or 0)}"
+
+
+NOTHING_WAITS = "It's on already - here are the plans."
+
+
+def cost(plan: str, months: int = 1) -> str:
+    now, was = users.price(plan, months), users.PRICES[(plan, months)]
+    return money(now) if now == was else f"{money(now)} (was {money(was)})"
+SALE_LINE = "🔥 <b>Cyber Week:</b> lower prices until the end of December 6."
 
 
 def ended_notice(plan: str) -> str:
@@ -1534,7 +1572,7 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + support(team)
         + "<h4>Plans</h4>"
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
-               + (f", ${users.PRICES[(p, 1)]} a month"
+               + (f", {cost(p)} a month"
                   + (" per group" if users.allows(p).group else "")
                   if (p, 1) in users.PRICES else "")
                for p in users.PLANS])

@@ -81,6 +81,8 @@ reddit.REQUEST_GAP = 0.0
 # Pro for everyone until a date (users.PROMO_UNTIL): the checks are about the
 # plans as they stand without it, and the one about it sets its own.
 users.PROMO_UNTIL = 0
+# Cyber Week's prices (users.SALE_UNTIL), the same way.
+users.SALE_UNTIL = 0
 
 # The shared fakes, and the one patch they make, before any area's module.
 import tests.helpers  # noqa: E402, F401

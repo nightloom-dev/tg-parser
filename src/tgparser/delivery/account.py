@@ -581,6 +581,8 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         text = texts.plans_screen(user, bool(offers))
         rows = [[_button(texts.plan_button(name), EDIT, "go", f"plan.{name}")]
                 for name in dict.fromkeys(name for name, _ in offers)]
+        if user.next_plan:
+            rows.insert(0, [start_now_button(user)])
         rows += [[_button(texts.TEAM_BUTTON, EDIT, "go", "addgroup")],
                  [_button(texts.TO_MENU, EDIT, "go", "menu")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
@@ -698,6 +700,12 @@ TEAM_BUY = "pay:grp:"
 # invoice in Stars (billing.invoice_screen). Without it, in Stars while they
 # are sold — and a button drawn before there were Stars has nothing there.
 CRYPTO = ":c"
+
+
+def start_now_button(user: users.User) -> InlineKeyboardButton:
+    """The plan bought on the trial, from now rather than after it
+    (store.start_now): on /tariff and under the payment's notice."""
+    return _button(texts.start_now_button(user.next_plan or ""), EDIT, "now", user.next_plan or "")
 
 
 def offered(user: users.User) -> list[tuple[str, int]]:
@@ -864,6 +872,14 @@ def _change(user: users.User, verb: str, args: list[str], data: str) -> tuple[st
     s, allow = user.settings, user.allows
     if verb == "go":
         return go(user, mode, args[0])
+    if verb == "now" and len(args) == 1 and not user.group:
+        # The plan bought on the trial, from now. Tapped twice, or after it
+        # began by itself: the plans as they stand, and said so.
+        started = store.start_now(user.id, args[0])
+        if started is None:
+            return EDIT, "plan", texts.NOTHING_WAITS
+        log.info("user %s started %s now, until %s", user.id, started.plan, started.paid_until)
+        return EDIT, "plan", texts.started_now(started)
     if verb == "lang" and len(args) == 1 and args[0] in texts.LANGS:
         if user.group:
             raise _Stale(data)

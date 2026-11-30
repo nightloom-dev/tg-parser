@@ -94,7 +94,9 @@ CREATE TABLE IF NOT EXISTS users (
     paid_until INTEGER,                    -- when the plan ends; NULL: free, or no end
     reminded  INTEGER,                     -- the paid_until its last reminder was for
     lang      TEXT NOT NULL DEFAULT 'ru',  -- the language the bot writes to them in
-    given     INTEGER                      -- the paid_until /plan last set (plan_source)
+    given     INTEGER,                     -- the paid_until /plan last set (plan_source)
+    next_plan TEXT,                        -- paid on the trial, starts when it ends (users.waits)
+    next_term INTEGER NOT NULL DEFAULT 0   -- its seconds
 );
 
 -- What each user wants sent, a row a profile (users.py): a section, a niche
@@ -553,6 +555,8 @@ def connect() -> sqlite3.Connection:
         ("users", "reminded", "INTEGER"),
         ("users", "lang", "TEXT NOT NULL DEFAULT 'ru'"),
         ("users", "given", "INTEGER"),
+        ("users", "next_plan", "TEXT"),
+        ("users", "next_term", "INTEGER NOT NULL DEFAULT 0"),
         ("payments", "group_id", "INTEGER"),
         ("payments", "stars", "INTEGER"),
         ("payments", "charge", "TEXT"),
@@ -832,6 +836,7 @@ def _user(row: sqlite3.Row, profiles: list[tuple[int, users.Settings]] | None = 
         set_up=bool(row["set_up"]), reached=row["reached"], paused=bool(row["paused"]),
         stopped=bool(row["stopped"]), banned=bool(row["banned"]),
         reachable=bool(row["reachable"]), plan=row["plan"], paid_until=row["paid_until"],
+        next_plan=row["next_plan"], next_term=row["next_term"],
         legacy=bool(row["legacy"]), invited=row["invited"], lang=row["lang"],
     )
 
@@ -1558,9 +1563,14 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
     with _db:
         row = _db.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
         payer = row and _db.execute(
-            "SELECT plan, paid_until, banned FROM users WHERE user_id = ?",
+            "SELECT plan, paid_until, banned, next_plan FROM users WHERE user_id = ?",
             (row["user_id"],)).fetchone()
         for_group = bool(row) and users.allows(row["plan"]).group
+        # Read before this payment is marked paid, which would make the trial
+        # a plan paid for.
+        waits = bool(payer) and not for_group and users.waits(
+            payer["plan"], payer["paid_until"], payer["next_plan"], row["plan"], at,
+            plan_source(row["user_id"])[0] == "trial")
         before = payer
         if for_group:
             # A group's term is its owner's to buy: a payment naming someone
@@ -1581,8 +1591,13 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
                 (detail[:300], at, payment_id, "expired" if late else "open")).rowcount == 0:
             return None
         _hears(row["user_id"], own_feed=not for_group)
-        plan, until = users.extend(before[0], before[1], row["plan"], row["months"], at)
-        if for_group:
+        term = users.TERMS[row["months"]] * users.DAY
+        plan, until = users.extend(before[0], before[1], row["plan"], term, at)
+        if waits:
+            _db.execute("UPDATE users SET next_plan = ?, next_term = next_term + ?"
+                        " WHERE user_id = ?", (row["plan"], term, row["user_id"]))
+            found = user(row["user_id"])
+        elif for_group:
             group_id = row["group_id"]
             if group_id is None:
                 group_id = _db.execute(
@@ -1702,6 +1717,41 @@ def end_plan(key: int, until: int, body: dict, at: int | None = None, group: boo
         if chat and chat[0] is not None and group_body is not None:
             _owe(chat[0], "plan", group_body)
     return True
+
+
+def start_next(user_id: int, until: int, body: dict, at: int | None = None) -> bool:
+    """The trial whose end `until` has come by `at` (now), and a plan that
+    waited for it (users.waits): that plan now, for its whole term from
+    that end, and `body` queued to say so — in one transaction, unless it
+    was renewed meanwhile. end_plan's twin for a person with a plan
+    waiting."""
+    with _db:
+        if _db.execute("UPDATE users SET plan = next_plan, paid_until = paid_until + next_term,"
+                       " reminded = NULL, next_plan = NULL, next_term = 0"
+                       " WHERE user_id = ? AND paid_until = ? AND paid_until <= ?"
+                       " AND next_plan IS NOT NULL",
+                       (user_id, until, now() if at is None else at)).rowcount == 0:
+            return False
+        _owe(user_id, "plan", body)
+    return True
+
+
+def start_now(user_id: int, plan: str, at: int | None = None) -> users.User | None:
+    """«⚡ сейчас»: the plan waiting (users.waits), `plan` by name, from
+    now instead of after the trial — what is left of the trial carried into
+    it at the ratio of the prices, as an upgrade's is (users.extend). The
+    user as they are now; None when nothing by that name waits."""
+    at = now() if at is None else at
+    with _db:
+        row = _db.execute("SELECT plan, paid_until, next_plan, next_term FROM users"
+                          " WHERE user_id = ?", (user_id,)).fetchone()
+        if row is None or row["next_plan"] != plan:
+            return None
+        new, until = users.extend(row["plan"], row["paid_until"], plan, row["next_term"], at)
+        _db.execute("UPDATE users SET plan = ?, paid_until = ?, reminded = NULL,"
+                    " next_plan = NULL, next_term = 0 WHERE user_id = ?", (new, until, user_id))
+        _release(user_id, new, at)
+    return user(user_id)
 
 
 def cards_on(chat_id: int, at: float) -> int:
