@@ -422,9 +422,9 @@ before; the owner, 2026-11-30): until `users.SALE_UNTIL` a term is sold at
 `users.SALE` — Plus $2 a month, $5 for 3, $20 for 12; Pro $7, $17.5, $70;
 Team $15, $37.5, $150 — through `users.price`, which the invoice, Stars and
 every screen read; after it, `PRICES` again by itself. /tariff says it
-above the plans («🔥 Кибернеделя: цены ниже до конца 6 декабря») with the
-old monthly price struck out (`texts.cost`); a button, with no tags, has the
-new one. What a plan's days are worth against another's (`extend`) and
+above the plans («🔥 Кибернеделя: цены ниже до конца 6 декабря»), and it and
+/help give the new monthly price with the old one beside it, «$2 (было $10)»
+(`texts.cost`); a button has the new one alone. What a plan's days are worth against another's (`extend`) and
 which plans are on offer stay `PRICES`'. An invoice keeps the sum it was
 opened with, paid before or after the end. The self-check runs with it off
 (`test_pipeline.py`), and one check turns it on.

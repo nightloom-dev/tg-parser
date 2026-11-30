@@ -129,10 +129,10 @@ def money(amount: int) -> str:
 
 def cost(plan: str, months: int = 1) -> str:
     """A term's price as a screen shows it: «$10», or on sale (users.SALE)
-    the price before it struck out, «<s>$10</s> $2». A button, which has no
-    tags, shows `money(users.price(…))`."""
+    the price before it beside it, «$2 (было $10)» (the owner, 2026-11-30).
+    A button shows `money(users.price(…))` alone."""
     now, was = users.price(plan, months), users.PRICES[(plan, months)]
-    return money(now) if now == was else f"<s>{money(was)}</s> {money(now)}"
+    return money(now) if now == was else f"{money(now)} (было {money(was)})"
 
 
 def stars_sum(amount: int) -> str:
@@ -2469,7 +2469,7 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + support(team)
         + "<h4>Тарифы</h4>"
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
-               + (f", {money(users.price(p, 1))} в месяц"
+               + (f", {cost(p)} в месяц"
                   + (" за группу" if users.allows(p).group else "")
                   if (p, 1) in users.PRICES else "")
                for p in users.PLANS])

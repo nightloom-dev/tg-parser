@@ -143,13 +143,15 @@ def test_cyber_week_prices_hold_until_their_end():
             assert texts.buy_button("pro", 3) == "3 месяца - 875 ⭐ ($17.5)" or \
                 texts.buy_button("pro", 3) == "3 месяца - $17.5", texts.buy_button("pro", 3)
             screen = texts.plans_screen(store.user(8111), True)
-            assert texts.SALE_LINE in screen and "<s>$10</s> $2" in screen, screen
+            assert texts.SALE_LINE in screen and "$2 (было $10)" in screen, screen
+            with texts.use("en"):
+                assert "$2 (was $10)" in texts.plans_screen(store.user(8111), True)
             row = asyncio.run(billing.open_invoice(store.user(8111), "plus", 1))
             assert row is not None and row["usd"] == 2
         with patched(users, "SALE_UNTIL", time.time() - 1):
             assert users.price("plus", 1) == users.PRICES[("plus", 1)]
             screen = texts.plans_screen(store.user(8111), True)
-            assert texts.SALE_LINE not in screen and "<s>" not in screen
+            assert texts.SALE_LINE not in screen and "было" not in screen
             assert store.payment(row["id"])["usd"] == 2, "the invoice keeps its sum"
 
 

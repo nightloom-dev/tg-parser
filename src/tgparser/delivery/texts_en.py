@@ -45,7 +45,6 @@ from .texts import (  # noqa: F401 - the public ones are read through this modul
     _stars,
     _ul,
     checked,
-    cost,
     feed_state,
     money,
     part,
@@ -826,6 +825,11 @@ def started_now(user: users.User) -> str:
 
 
 NOTHING_WAITS = "It's on already - here are the plans."
+
+
+def cost(plan: str, months: int = 1) -> str:
+    now, was = users.price(plan, months), users.PRICES[(plan, months)]
+    return money(now) if now == was else f"{money(now)} (was {money(was)})"
 SALE_LINE = "🔥 <b>Cyber Week:</b> lower prices until the end of December 6."
 
 
@@ -1519,7 +1523,7 @@ def help_html(commands: list[str], team: list[str]) -> str:
         + support(team)
         + "<h4>Plans</h4>"
         + _ul([f"<b>{plan_name(p)}</b> - {plan_gives(p)}"
-               + (f", {money(users.price(p, 1))} a month"
+               + (f", {cost(p)} a month"
                   + (" per group" if users.allows(p).group else "")
                   if (p, 1) in users.PRICES else "")
                for p in users.PLANS])
