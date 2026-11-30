@@ -399,6 +399,36 @@ cheaper plan never replaces a dearer one still running — an invoice opened
 before an upgrade and paid after it — its days are added to the dearer
 plan's at the same ratio.
 
+**Bought on the trial, a dearer plan waits** (`users.waits`; the owner,
+2026-11-30). Pro paid while the trial runs does not start at once: the
+trial's Plus runs its days, and Pro begins at its end for the whole term
+paid (`users.next_plan`, `next_term`, in seconds). More Pro paid meanwhile
+waits too; more Plus lengthens the trial's Plus as always and Pro starts
+that much later. The trial is `store.plan_source`'s «trial», read before the
+payment is marked paid. The payment's notice and the plans name both — «💳
+Тариф Plus до 05.12.2026, потом Pro до 04.01.2027» (`texts.plan_line`,
+admins' views through `_plan_term`) — with «⚡ Pro сейчас»
+(`account.start_now_button`): Pro from that tap, the trial's days left
+carried into it at the ratio of the prices, as an upgrade's
+(`store.start_now`); tapped twice, or after Pro began, it says so and opens
+the plans. When the trial's end comes, the loop starts the waiting plan
+(`store.start_next`) instead of ending it, and says so; no reminder goes the
+day before, since nothing ends. A Plus paid for (not the trial) and then Pro
+is an upgrade, at once, as above. `/plan` leaves a waiting plan alone: one
+whose plan /plan gave no end starts it only with the button.
+
+**Cyber Week, until 2026-12-07 00:00 Kyiv time** (22:00 UTC the day
+before; the owner, 2026-11-30): until `users.SALE_UNTIL` a term is sold at
+`users.SALE` — Plus $2 a month, $5 for 3, $20 for 12; Pro $7, $17.5, $70;
+Team $15, $37.5, $150 — through `users.price`, which the invoice, Stars and
+every screen read; after it, `PRICES` again by itself. /tariff says it
+above the plans («🔥 Кибернеделя: цены ниже до конца 6 декабря») with the
+old monthly price struck out (`texts.cost`); a button, with no tags, has the
+new one. What a plan's days are worth against another's (`extend`) and
+which plans are on offer stay `PRICES`'. An invoice keeps the sum it was
+opened with, paid before or after the end. The self-check runs with it off
+(`test_pipeline.py`), and one check turns it on.
+
 ## Team: a group's plan
 
 Team is for a Telegram group: up to seven profiles, every card at once and
@@ -457,7 +487,8 @@ owner reminded once. The person's own plan is apart, and ends on its own.
 ## A plan's end
 
 The same pass moves every user whose `paid_until` has come back to the
-default plan (`store.end_plan`) and queues the line that says so with the
+default plan (`store.end_plan`) — or, with a plan bought on the trial
+waiting, to that plan (`store.start_next`, above) — and queues the line that says so with the
 button to the plans; a user whose plan ends within a day is reminded once
 (`store.remind`, `users.reminded` holding the end it was for — a renewal
 moves the end, and the new one is reminded of again). Both are in the

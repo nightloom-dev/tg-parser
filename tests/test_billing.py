@@ -9,12 +9,13 @@ Run through test_pipeline.py at the repo root.
 import asyncio
 import contextlib
 import json
+import time
 
 from src.tgparser.core import match, notify, store, users
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, billing, texts
 from src.tgparser.delivery import telegram as bot
-from tests.helpers import MATCHED, Phone, flush, nobody, patched, set_up
+from tests.helpers import MATCHED, Phone, everything, flush, nobody, patched, set_up
 
 DAY = users.DAY
 ADMIN = 7
@@ -43,24 +44,113 @@ def _admins(told):
 
 def test_a_paid_term_carries_over_what_is_left():
     at = 1_800_000_000
-    assert users.extend("free", None, "plus", 1, at) == ("plus", at + 30 * DAY)
-    assert users.extend("plus", at + 10 * DAY, "plus", 3, at) == ("plus", at + 100 * DAY), \
+    assert users.extend("free", None, "plus", 30 * DAY, at) == ("plus", at + 30 * DAY)
+    assert users.extend("plus", at + 10 * DAY, "plus", 90 * DAY, at) == ("plus", at + 100 * DAY), \
         "the same plan's days are added on"
-    assert users.extend("plus", at + 10 * DAY, "pro", 1, at) == ("pro", at + 35 * DAY), \
+    assert users.extend("plus", at + 10 * DAY, "pro", 30 * DAY, at) == ("pro", at + 35 * DAY), \
         "another's at the ratio of the monthly prices: ten days of $10 are five of $20"
-    assert users.extend("pro", at + 10 * DAY, "plus", 1, at) == ("pro", at + 25 * DAY), \
+    assert users.extend("pro", at + 10 * DAY, "plus", 30 * DAY, at) == ("pro", at + 25 * DAY), \
         "a cheaper plan paid while a dearer one runs lengthens it, never steps down"
-    assert users.extend("pro", None, "plus", 1, at) == ("pro", None)
-    assert users.extend("plus", at - 5, "plus", 1, at) == ("plus", at + 30 * DAY), \
+    assert users.extend("pro", None, "plus", 30 * DAY, at) == ("pro", None)
+    assert users.extend("plus", at - 5, "plus", 30 * DAY, at) == ("plus", at + 30 * DAY), \
         "an end gone by carries nothing"
-    assert users.extend("pro", None, "pro", 12, at) == ("pro", at + 365 * DAY), \
+    assert users.extend("pro", None, "pro", 365 * DAY, at) == ("pro", at + 365 * DAY), \
         "a plan with no end has nothing to carry"
-    assert users.extend("free", at + 10 * DAY, "pro", 1, at) == ("pro", at + 30 * DAY), \
+    assert users.extend("free", at + 10 * DAY, "pro", 30 * DAY, at) == ("pro", at + 30 * DAY), \
         "nor has the default plan"
     assert users.ends("plus") and users.ends("pro") and not users.ends("free") \
         and not users.ends(None)
     for (plan, months), usd in users.PRICES.items():
         assert plan in users.PLANS and months in users.TERMS and usd > 0
+
+
+def test_a_dearer_plan_bought_on_the_trial_waits_for_it():
+    """Pro paid on the trial starts when the trial ends, for its whole term;
+    more of it waits too, more Plus lengthens the trial's Plus and Pro moves
+    along with it. Nothing is said to end meanwhile. «⚡ сейчас» starts it at
+    once, the trial's days left carried over by price, as an upgrade's."""
+    at = 1_800_000_000
+    assert users.waits("plus", at + DAY, None, "pro", at, trial=True)
+    assert not users.waits("plus", at + DAY, None, "pro", at, trial=False), "a paid Plus: upgrade"
+    assert not users.waits("plus", at + DAY, None, "plus", at, trial=True), "Plus lengthens Plus"
+    assert not users.waits("plus", at - 1, None, "pro", at, trial=True), "a trial gone by"
+    assert users.waits("plus", at + DAY, "pro", "pro", at, trial=False), "more of what waits"
+    assert not users.waits("plus", at + DAY, "pro", "plus", at, trial=False)
+
+    def paid(uid: int, plan: str, months: int) -> users.User:
+        found = store.pay(store.payment_open(uid, plan, months, users.PRICES[(plan, months)]),
+                          billing._paid, "paid")
+        assert found is not None
+        return found
+
+    with nobody(8101, 8102):
+        for uid in (8101, 8102):
+            store.join(uid, "Анна")
+            store.save_settings(uid, everything())
+            assert store.finish_setup(uid, users.TRIAL_PLAN, users.TRIAL_DAYS)
+        trial_end = store.user(8101).paid_until
+
+        me = paid(8101, "pro", 1)
+        assert (me.plan, me.paid_until, me.next_plan, me.next_term) == \
+            ("plus", trial_end, "pro", 30 * DAY), "the trial runs on, Pro waits"
+        body = json.loads(_owed(8101)[-1]["body"])
+        assert "начнётся сам" in body["text"] and "потом <b>Pro</b>" in body["text"], body["text"]
+        assert body["markup"]["inline_keyboard"][0][0]["text"] == texts.start_now_button("pro")
+        me = paid(8101, "pro", 1)
+        assert me.next_term == 60 * DAY, "more Pro waits too"
+        me = paid(8101, "plus", 1)
+        assert (me.plan, me.paid_until, me.next_plan, me.next_term) == \
+            ("plus", trial_end + 30 * DAY, "pro", 60 * DAY), "Plus lengthens Plus, Pro after it"
+
+        # «⚡ сейчас»: from the plans, Pro at once.
+        paid(8102, "pro", 1)
+        left = store.user(8102).paid_until - store.now()
+        phone = Phone(8102)
+        phone.send("/tariff")
+        toast = phone.tap(texts.start_now_button("pro"))
+        them = store.user(8102)
+        assert them.plan == "pro" and them.next_plan is None, them
+        assert toast == texts.started_now(them), toast
+        assert abs(them.paid_until - store.now() - 30 * DAY - left // 2) < 60, \
+            "the trial's days left are half as many of Pro's"
+        assert texts.start_now_button("pro") not in phone.labels()
+        assert phone.press(account._data(account.EDIT, "now", "pro")) == texts.NOTHING_WAITS
+        assert store.user(8102).paid_until == them.paid_until, "tapped twice, nothing twice"
+
+        said = len(_said(8101))
+        asyncio.run(billing.check(me.paid_until - 3600))
+        assert len(_said(8101)) == said, "nothing ends, nothing is reminded"
+        asyncio.run(billing.check(me.paid_until + 1))
+        now = store.user(8101)
+        assert (now.plan, now.paid_until, now.next_plan, now.next_term) == \
+            ("pro", me.paid_until + 60 * DAY, None, 0), "Pro from the trial's end, whole"
+        assert "включён <b>Pro</b>" in _said(8101)[-1], _said(8101)[-1]
+        asyncio.run(billing.check(me.paid_until + 2))
+        assert store.user(8101).plan == "pro" and len(_said(8101)) == said + 1, "once"
+
+
+def test_cyber_week_prices_hold_until_their_end():
+    """Until users.SALE_UNTIL a term is sold and shown at users.SALE's price,
+    the old one struck out on the plans; after it, at PRICES' again. An
+    invoice keeps the sum it was opened with."""
+    for key, usd in users.SALE.items():
+        assert key in users.PRICES and 0 < usd < users.PRICES[key], key
+    with nobody(8111):
+        set_up(8111)
+        with patched(users, "SALE_UNTIL", time.time() + 3600):
+            assert users.price("plus", 1) == 2 and users.price("pro", 3) == 17.5
+            assert users.stars("team", 1, 50) == 750
+            assert texts.buy_button("pro", 3) == "3 месяца - 875 ⭐ ($17.5)" or \
+                texts.buy_button("pro", 3) == "3 месяца - $17.5", texts.buy_button("pro", 3)
+            screen = texts.plans_screen(store.user(8111), True)
+            assert texts.SALE_LINE in screen and "<s>$10</s> $2" in screen, screen
+            row = asyncio.run(billing.open_invoice(store.user(8111), "plus", 1))
+            assert row is not None and row["usd"] == 2
+        with patched(users, "SALE_UNTIL", time.time() - 1):
+            assert users.price("plus", 1) == users.PRICES[("plus", 1)]
+            screen = texts.plans_screen(store.user(8111), True)
+            assert texts.SALE_LINE not in screen and "<s>" not in screen
+            assert store.payment(row["id"])["usd"] == 2, "the invoice keeps its sum"
 
 
 def test_an_invoice_is_paid_once_and_releases_what_waited():

@@ -1007,14 +1007,15 @@ def test_an_old_forget_confirmation_erases_nothing_that_changed_since():
         assert admin.text(old) == texts.forget_stale(target), admin.text(old)
         assert not admin.buttons(old), "the old buttons are gone"
         me = store.user(target)
-        assert me is not None and (me.plan, me.paid_until) == ("pro", until), \
-            "nothing is erased: the year they paid for is theirs"
+        assert me is not None and \
+            (me.plan, me.paid_until, me.next_plan) == ("plus", until, "pro"), \
+            "nothing is erased: the year they paid for, after the trial, is theirs"
         admin.press(f"forget:{target}:1", message_id=old)
         assert store.user(target) is not None, "nor by a button of before the stamp"
 
         # Looked at again, the preview says what the tap would destroy.
         (preview,) = admin.send(f"/forget {target}")
-        for said in ("Pro", texts._when(until, year=True), f"оплачен, счёт #{paid}",
+        for said in ("потом <b>pro</b>", texts._when(until, year=True), f"оплачен, счёт #{paid}",
                      "оплачено: 1", "открытый счёт: 1"):
             assert said in preview, (said, preview)
         assert "—" not in preview and "–" not in preview

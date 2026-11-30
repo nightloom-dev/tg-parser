@@ -261,7 +261,13 @@ def _paid(reader: users.User) -> dict:
         if reader.group:
             return message(texts.team_paid_notice(reader), "menu", reader)
         # Paused from before a /stop the payment lifted: one tap away.
-        return message(texts.paid_notice(reader), "menu", switch=reader)
+        body = message(texts.paid_notice(reader), "menu", switch=reader)
+        if reader.next_plan:
+            # Bought on the trial, it waits: the button that starts it now.
+            button = account.start_now_button(reader)
+            body["markup"]["inline_keyboard"].insert(
+                0, [button.model_dump(mode="json", exclude_none=True)])
+        return body
 
 
 def given(group: users.User) -> dict:
@@ -335,7 +341,7 @@ async def open_invoice(user: users.User, plan: str, months: int, group: int | No
         return await _open_stars(bot, user, plan, months, group)
     if store.payments_open(user.id, int(time.time()) - LIFETIME) >= OPEN_MOST:
         raise TooMany
-    payment_id = store.payment_open(user.id, plan, months, users.PRICES[(plan, months)], group)
+    payment_id = store.payment_open(user.id, plan, months, users.price(plan, months), group)
     if not live():
         store.payment_invoice(payment_id, f"{STUB}{payment_id}", None)
         return store.payment(payment_id)
@@ -362,7 +368,7 @@ async def _open_stars(bot: Bot, user: users.User, plan: str, months: int,
     language: the tap is theirs. None when Telegram would not make it:
     closed `failed`, and the admins told."""
     price = users.stars(plan, months, cfg.stars_per_usd)
-    payment_id = store.payment_open(user.id, plan, months, users.PRICES[(plan, months)], group,
+    payment_id = store.payment_open(user.id, plan, months, users.price(plan, months), group,
                                     stars=price)
     row = store.payment(payment_id)
     title = texts.stars_title(plan, months)
@@ -491,6 +497,14 @@ async def check(at: float | None = None) -> None:
     queued = 0
     for user in store.plans_ended(int(at)):
         try:
+            if user.next_plan and user.paid_until is not None:
+                # The trial is over and the plan bought on it starts.
+                with texts.use(user.lang):
+                    notice = message(texts.next_started_notice(user), "menu")
+                if store.start_next(user.id, user.paid_until, notice, int(at)):
+                    log.info("user %s: %s ended, %s starts", user.id, user.plan, user.next_plan)
+                    queued += 1
+                continue
             with texts.use(user.lang):
                 notice = message(texts.ended_notice(user.plan))
             if user.paid_until is not None and store.end_plan(
@@ -514,6 +528,9 @@ async def check(at: float | None = None) -> None:
         except Exception:
             log.exception("group %s: plan not ended", group.group)
     for user in store.plans_ending(int(at + REMIND)):
+        if user.next_plan:
+            # Nothing ends for them: the plan they bought follows.
+            continue
         try:
             with texts.use(user.lang):
                 notice = message(texts.ending_notice(user))

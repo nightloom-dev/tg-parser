@@ -50,7 +50,8 @@ by `PRICES`: `free` — one profile, three cards a day, each two hours late;
 `plus` — two profiles, every card as it comes; `pro` — five profiles; `team` —
 seven, for a Telegram group rather than a person (`Allows.group`). A new
 user gets `plus` for TRIAL_DAYS when they finish the setup; a paid plan runs
-until `paid_until`, and is `free` again after it (delivery/billing.py).
+until `paid_until`, and is `free` again after it (delivery/billing.py) — or
+the plan bought on the trial that waited for it (`waits`).
 
 **A reader is a person or a group.** A group the Team plan is paid for is kept
 in a `User` too (`User.group`, its id in `groups`): `id` is its chat's id —
@@ -335,12 +336,34 @@ PRICES: dict[tuple[str, int], int] = {
     ("team", 1): 49, ("team", 3): 129, ("team", 12): 490,
 }
 TERMS = {1: 30, 3: 90, 12: 365}
+# Cyber Week (the owner, 2026-11-30): what a term is sold for until SALE_UNTIL,
+# 2026-12-07 00:00 Kyiv time (22:00 UTC the day before), PRICES again after
+# it by itself. The 3 and 12 months keep PRICES' ratio to the month. Only
+# what is charged and shown: what a plan's days are worth against another's
+# (`extend`) and which plans are on offer stay PRICES'. An invoice keeps the
+# sum it was opened with, paid before or after the end.
+SALE_UNTIL = 1796594400
+SALE: dict[tuple[str, int], float] = {
+    ("plus", 1): 2, ("plus", 3): 5, ("plus", 12): 20,
+    ("pro", 1): 7, ("pro", 3): 17.5, ("pro", 12): 70,
+    ("team", 1): 15, ("team", 3): 37.5, ("team", 12): 150,
+}
+
+
+def on_sale() -> bool:
+    return time.time() < SALE_UNTIL
+
+
+def price(plan: str, months: int) -> float:
+    """What a term of a plan is sold for now, in US dollars: SALE's while it
+    runs, PRICES' otherwise. KeyError for a term not sold, as PRICES."""
+    return SALE.get((plan, months), PRICES[(plan, months)]) if on_sale() else PRICES[(plan, months)]
 
 
 def stars(plan: str, months: int, rate: int) -> int:
     """A term's price in Telegram Stars at `rate` Stars a dollar
-    (STARS_PER_USD): its dollars, turned into whole Stars."""
-    return max(1, round(PRICES[(plan, months)] * rate))
+    (STARS_PER_USD): its dollars now (`price`), turned into whole Stars."""
+    return max(1, round(price(plan, months) * rate))
 
 
 def plans() -> tuple[str, ...]:
@@ -378,17 +401,17 @@ def ends(plan: str | None) -> bool:
     return (plan or DEFAULT_PLAN) != DEFAULT_PLAN
 
 
-def extend(plan: str, until: int | None, bought: str, months: int, at: int
+def extend(plan: str, until: int | None, bought: str, term: int, at: int
            ) -> tuple[str, int | None]:
-    """The plan and when it ends after `months` of `bought` are paid for at
-    `at`. What is left of a plan still running carries over: the same plan's
+    """The plan and when it ends after `term` seconds of `bought` are paid
+    for (or a waiting plan started, `User.next_plan`) at `at`. What is left
+    of a plan still running carries over: the same plan's
     days are added on, another's are turned into days of this one at the
     ratio of their monthly prices — an upgrade mid-term loses nothing, and
     the trial's days count as `plus`'s. A plan with no end (set by /plan) has
     nothing to carry: the paid term starts now. A plan cheaper than the one
     running never replaces it: its days are added to the dearer one's at the
     same ratio."""
-    term = TERMS[months] * DAY
     old, new = PRICES.get((plan, 1)), PRICES.get((bought, 1))
     running = ends(plan) and (until is None or until > at)
     if running and old and new and old > new:
@@ -401,6 +424,22 @@ def extend(plan: str, until: int | None, bought: str, months: int, at: int
     if left and plan != bought:
         left = left * old // new if old and new else 0
     return bought, at + left + term
+
+
+def waits(plan: str, until: int | None, waiting: str | None, bought: str, at: int,
+          trial: bool) -> bool:
+    """Whether a payment for `bought` waits for the plan running to end
+    rather than replacing it now (the owner, 2026-11-30): a dearer plan
+    bought on the trial, which runs its days first, then `bought` for its
+    whole term — or more of the plan already waiting. The plan running
+    itself is lengthened as always, and the waiting one starts later by as
+    much. Anything else replaces the plan now (`extend`).
+    ponytail: one plan waits at a time; a third plan bought while one waits
+    replaces the running one now, and the waiting one still follows it."""
+    if waiting is not None:
+        return bought == waiting
+    return (trial and until is not None and until > at
+            and PRICES.get((bought, 1), 0) > PRICES.get((plan, 1), 0))
 
 
 # --- the setup, as the owner's funnel counts it -------------------------------
@@ -452,6 +491,10 @@ class User:
     # When a paid plan or the trial ends; None for `free`, and for a plan
     # /plan set with no end.
     paid_until: int | None = None
+    # A plan paid for on the trial, and its seconds, that starts when the
+    # plan running ends (`waits`) — or at once, with «⚡ сейчас».
+    next_plan: str | None = None
+    next_term: int = 0
     # A subscriber of the feed before there were settings, carried over.
     legacy: bool = False
     # When the invitation to set up went to a legacy user — or when they came
