@@ -265,7 +265,8 @@ def test_archive_asks_again_after_a_moment_and_not_after_a_refusal():
         rows = asyncio.run(api.posts("forhire", 0))
         assert [r["id"] for r in rows] == ["a"] and len(session.asked) == 3
         # Sat out in the pacing step, with every other request: "slow down".
-        assert [round(s) for s in slept] == [arctic.RETRY_BASE, arctic.RETRY_BASE * 3], slept
+        # two seconds each time, not longer with every try.
+        assert [round(s) for s in slept] == [arctic.BUSY_PAUSE, arctic.BUSY_PAUSE], slept
         assert api.errors == Counter(busy=2)
 
         slept.clear()

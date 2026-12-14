@@ -74,8 +74,16 @@ Once an hour, and at the first round after a start, every subreddit is read
 six hours back instead (`SWEEP_DEPTH`): a post the archive adds hours after it
 was written — filling in an outage of its own once it reads Reddit live again —
 is behind every cursor by then, and would be found no other way. It costs about
-one request a subreddit an hour; what it finds is counted as `late` too. A
-round in which a subreddit failed is no sweep, so the next round sweeps again.
+one request a subreddit an hour; what it finds is counted as `late` too.
+
+The six-hour read is the heavy question, and the one a loaded archive answers
+422. A subreddit turned away for it is read the usual ten minutes back in the
+same round, so it is not left unread, and its long read is asked for again at
+every round until it is answered; the round's log line says how many are still
+owed one. The hour's sweep is done whoever failed. Until 2026-12-14 one failed
+subreddit made the next round a sweep of them all: once the archive turned
+away most six-hour reads, every round was a sweep, took half an hour, and the
+stale alert came at nearly every one.
 
 A page holds a hundred posts, and `after` is exclusive in the archive: the next
 page is asked for from the second of the last post again, so several posts
@@ -101,9 +109,12 @@ names, so the per-feed statistics in `/stats` stay honest.
 under the "couple of requests per second" the archive says a normal user never
 has to think about. Every answer carries `X-RateLimit-Reset`; a 429 is waited
 out for that long by every request after it, not just the one that got it, and
-so is the pause after a 422 "slow down a bit". A 408, 422, 429 or 5xx, a
+so is the two-second pause after a 422 "slow down a bit" (`BUSY_PAUSE`): a 422
+is the archive's own query timing out under load, the header says nothing on
+it, and a request two seconds later is often answered. A 408, 429 or 5xx, a
 timeout or a dropped connection is tried twice more, 5s and 15s later (or after
-the wait the 429 named, when that is under a minute). A wait longer than a
+the wait the 429 named, when that is under a minute); a 422 twice more, two
+seconds apart. A wait longer than a
 minute is not sat out: every request inside it fails at once without being
 made, so the round ends and the next one asks again, and the stale alert comes
 if it lasts. A wait the archive names is believed up to an hour — its window is

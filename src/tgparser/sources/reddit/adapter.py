@@ -99,7 +99,9 @@ LOOKBACK = 600
 # adds well after it was written — filling in its own outage once it reads
 # Reddit live again, say — is behind every cursor by then. The claim ledger
 # drops the repeats, and `late` counts what it finds. ~One request a
-# subreddit an hour.
+# subreddit an hour. It is the heavy question, the one a loaded archive
+# answers 422: a subreddit it is turned away for is read a LOOKBACK back in
+# the same round, and owed the long read at every round until one is answered.
 SWEEP_EVERY = 3600.0
 SWEEP_DEPTH = 6 * 3600
 # Pages of one subreddit in one round. A round reads every subreddit, so one
@@ -310,6 +312,9 @@ class RedditSource:
         # When a round last read every subreddit SWEEP_DEPTH back; never at
         # the start, so the first round after one does.
         self._swept = 0.0
+        # Subreddits whose read SWEEP_DEPTH back did not get through: asked
+        # for again at every round until it does, whatever the hour.
+        self._deep_owed: set[str] = set()
         # Whether a round has run since the start, for /list.
         self._polled = False
         # The rounds' client while it runs: a wait the archive named it is
@@ -615,16 +620,21 @@ class RedditSource:
             if failed or not done:
                 tally["poll_fail"] += 1
             self._count(api, tally)
-        if sweep and not failed:
+        if sweep and "*" not in failed:
+            # Done for the hour whoever failed: those are in _deep_owed, and a
+            # sweep started over for them made every round a sweep once the
+            # archive turned away most of the long reads (2026-12-14).
             self._swept = now
         if failed and "*" not in failed:
             sample = "; ".join(f"r/{sub}: {why}" for sub, why in list(failed.items())[:5])
             log.warning("%d of %d subreddits not read this round, read again at the next:"
                         " %s%s", len(failed), len(subs), sample,
                         " …" if len(failed) > 5 else "")
-        log.info("%d new of %d fetched from %d subreddits%s%s%s",
+        owed = len(self._deep_owed)
+        log.info("%d new of %d fetched from %d subreddits%s%s%s%s",
                  tally["fresh"], tally["fetched"], 0 if "*" in failed else len(subs) - len(failed),
                  f" {registry.span(SWEEP_DEPTH)} back" if sweep else "",
+                 f", {owed} owed a read {registry.span(SWEEP_DEPTH)} back" if owed else "",
                  f", {tally['removed']} hidden by Reddit" if tally["removed"] else "",
                  f", {tally['approved']} approved late" if tally["approved"] else "")
         if tally["late"]:
@@ -665,13 +675,13 @@ class RedditSource:
             if (lag := now - frontier) > FRONTIER_LAG:
                 log.warning("the archive's newest post is %s old: it is behind Reddit,"
                             " and no subreddit is read past it", registry.span(lag))
-            await self._read_all(api, sink, subs, frontier, now,
-                                 SWEEP_DEPTH if sweep else LOOKBACK, tally, failed)
+            await self._read_all(api, sink, subs, frontier, now, sweep, tally, failed)
         await self._recheck(api, sink, now, tally)
 
     async def _read_all(self, api: Archive, sink: Sink, subs: dict[str, int], frontier: int,
-                        now: float, depth: int, tally: Counter, failed: dict[str, str]) -> None:
+                        now: float, sweep: bool, tally: Counter, failed: dict[str, str]) -> None:
         cursors = reddit_store.cursors()
+        self._deep_owed &= subs.keys()
         # The Atom reader's mark: what was written since went unread when the
         # feed went away, and a subreddit with no cursor yet starts there.
         legacy = reddit_store.covered()
@@ -691,9 +701,23 @@ class RedditSource:
                 start = max(legacy, added)
             else:
                 start = added
+            deep = sweep or sub in self._deep_owed
+            if deep:
+                self._deep_owed.add(sub)
             try:
-                moved = await self._read(api, sink, sub, added, start, depth, frontier, now,
-                                         tally)
+                try:
+                    moved = await self._read(api, sink, sub, added, start,
+                                             SWEEP_DEPTH if deep else LOOKBACK, frontier, now,
+                                             tally)
+                except ArchiveError as exc:
+                    if not deep or exc.kind != "busy":
+                        raise
+                    # Turned away for the long read: the usual one now, so the
+                    # subreddit is not left unread for it, and the long one
+                    # stays owed.
+                    deep = False
+                    moved = await self._read(api, sink, sub, added, start, LOOKBACK, frontier,
+                                             now, tally)
             except ArchiveFatal as exc:
                 failed[sub] = str(exc)
                 log.error("the archive refused r/%s: %s", sub, exc)
@@ -704,6 +728,8 @@ class RedditSource:
             if moved is None:
                 failed[sub] = "no way past a full page"
                 return
+            if deep:
+                self._deep_owed.discard(sub)
             owed, until = max(start, added), int(now - MAX_AGE)
             if back or owed >= until:
                 reddit_store.move(sub, moved, back=back)
