@@ -16,8 +16,11 @@ What it does not do, measured on 2026-11-18:
 - Promise anything. "No uptime or performance guarantees": a free service run
   by one person. Its limits move with its load; a heavier query is answered
   422 "Timeout. Maybe slow down a bit" now and then (one in thirty requests of
-  a test round), and a caller over its limit gets a 429 and
-  `X-RateLimit-Reset`, the seconds until it may ask again.
+  a test round then; on 2026-12-14, asked a second apart, 7 of 20 ten-minute
+  questions and 15 of 20 six-hour ones), and a caller over its limit gets a
+  429 and `X-RateLimit-Reset`, the seconds until it may ask again. Every
+  answer carries that header, counting down a minute: on a 422 it says
+  nothing, and the next request may well be answered.
 - Show a post as it is now. A post is archived the moment it is written and
   read once more 48 hours later (86 of 100 r/forhire posts, 48.0–48.1h; the
   other 14 were never read again), and `_meta.retrieved_2nd_on` says when.
@@ -54,6 +57,11 @@ TIMEOUT = 30.0
 # subreddit to one costs that subreddit an interval.
 RETRIES = 2
 RETRY_BASE = 5.0
+# The pause after a 422, for every request: the archive's own query timed out
+# under load, and one asked two seconds later is often answered. Pauses of 5,
+# 15 and 45 seconds for all, when most six-hour questions were turned away,
+# held a round of 262 subreddits for half an hour (2026-12-14).
+BUSY_PAUSE = 2.0
 # The longest wait a retry sits through, the archive's own reset included. One
 # longer than this is left to the next round rather than shortened to fit, and
 # every request until it is over fails at once instead of queueing behind it.
@@ -221,7 +229,8 @@ class Archive:
                 self.errors[exc.kind] += 1
                 if isinstance(exc, ArchiveFatal):
                     raise
-                wait = exc.retry_after if exc.retry_after is not None else delay
+                wait = exc.retry_after if exc.retry_after is not None else (
+                    BUSY_PAUSE if exc.kind == "busy" else delay)
                 # A wait the archive named, or its "slow down a bit", is
                 # everybody's: the requests running beside this one must not
                 # knock inside it either, so it is sat out in _turn with them.

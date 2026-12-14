@@ -481,3 +481,62 @@ def test_reddit_reads_hours_back_once_an_hour():
         before = ops()
         asyncio.run(source._poll(archive, pipeline.sink))
         assert ids(drain()) == ["w0"] and grew(before, "late") == 1, ops()
+
+
+def test_reddit_reads_the_usual_way_a_subreddit_whose_long_read_is_turned_away():
+    """The six-hour read is the heavy one, and the one a loaded archive answers
+    422. Its subreddit is read a LOOKBACK back in the same round, so it is not
+    left unread; the hour's sweep is done for the others all the same; and the
+    long read is asked for again at every round until it is answered."""
+    now = time.time()
+    at = int(now - 300)
+    busy = arctic.ArchiveError("HTTP 422: Timeout", kind="busy", status=422)
+    archive = FakeArchive([archived("d1", "deepa", now - 60), archived("d2", "deepb", now - 60)],
+                          fail={"deepb": [busy]})
+    with subreddits("deepa", "deepb", at=int(now - 86400)):
+        reddit_store.move("deepa", at)
+        reddit_store.move("deepb", at)
+        source = reddit.RedditSource()
+        registry._state("reddit")["last_ok"] = 0.0
+        before = ops()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert sorted(archive.asked) == [("deepa", at - reddit.SWEEP_DEPTH),
+                                         ("deepb", at - reddit.SWEEP_DEPTH),
+                                         ("deepb", at - reddit.LOOKBACK)], archive.asked
+        assert ids(drain()) == ["d1", "d2"], "read in the same round, the usual way"
+        assert not grew(before, "poll_fail") and registry._state("reddit")["last_ok"] > 0, \
+            "every subreddit was read to the present"
+
+        # Written three hours ago and in the archive only now: behind every
+        # cursor, and found by the long read alone.
+        archive.items += [archived("d0", "deepb", now - 3 * 3600),
+                          archived("d9", "deepa", now - 3 * 3600)]
+        archive.asked.clear()
+        before = ops()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        asked = dict(archive.asked)
+        assert len(archive.asked) == 2 and asked["deepa"] > now - 2 * reddit.LOOKBACK, \
+            "the sweep is not started over for everybody"
+        assert asked["deepb"] <= now + 5 - reddit.SWEEP_DEPTH, "the one still owed it"
+        assert ids(drain()) == ["d0"] and grew(before, "late") == 1, ops()
+
+        archive.asked.clear()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert all(after > now - 2 * reddit.LOOKBACK for _, after in archive.asked), \
+            f"owed to nobody now: {archive.asked}"
+
+        # A failure that is no 422 gets no second question in the same round,
+        # and the long read stays owed.
+        source._swept -= reddit.SWEEP_EVERY
+        archive.fail["deepb"] = [arctic.ArchiveError("HTTP 503", kind="5xx", status=503)]
+        archive.asked.clear()
+        before = ops()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        assert [sub for sub, _ in archive.asked].count("deepb") == 1 \
+            and grew(before, "poll_fail") == 1, archive.asked
+        archive.asked.clear()
+        asyncio.run(source._poll(archive, pipeline.sink))
+        asked = dict(archive.asked)
+        assert asked["deepb"] <= now + 5 - reddit.SWEEP_DEPTH \
+            and asked["deepa"] > now - 2 * reddit.LOOKBACK, archive.asked
+        assert ids(drain()) == ["d9"], "found by the hour's sweep before the 503"
