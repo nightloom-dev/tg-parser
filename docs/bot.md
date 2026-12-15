@@ -476,10 +476,11 @@ group reads its owner's language.
 written are stage 2's words, not the bot's, and it writes each of them twice
 in the one answer: in Russian, and in English under the same key and `_en`
 (`llm.WRITTEN`; [pipeline.md](pipeline.md#the-two-gates)). `telegram.render`
-draws the English for a reader in English (`_in_language`), and the Russian
-wherever there is no English to draw: an order stored before stage 2 wrote
-it, or an answer that left a key out. An English pay never stands in for a
-Russian one `facts.read` found nothing in. The post's own words are quoted as
+draws the English for a reader in English (`_in_language`) wherever it came,
+and the Russian wherever there is no English to draw: an order stored before
+stage 2 wrote it, or an answer that left a key out. An English pay never
+stands in for a Russian one `facts.read` found nothing in, and a card made of
+the post's own text (`pipeline._from_text`) is that text in either language. The post's own words are quoted as
 posted, in either language, and a feed's title is the owner's.
 
 `tests/test_lang.py` holds the two files together: every worded name of

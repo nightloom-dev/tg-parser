@@ -86,14 +86,16 @@ shows, it returns:
   «смонтировать ролики для Reels»).
 
 What the card shows in stage 2's own words — `title`, `description`,
-`red_flags` and `budget`, the pay as written (`llm.WRITTEN`) — comes in
-Russian whatever the language of the post, and once more in English under
-the same key and `_en` (`title_en`, …), in the same answer: the bot's users
-read it in Russian or in English ([bot.md](bot.md#languages-russian-and-english)),
-and one reading of a post serves both. `llm.parse` keeps an English word only
-when it is a text (`red_flags_en` a list of them), so a model that writes an
-object there costs the card its English, never the card. The facts are read
-from the Russian `budget` alone; `budget_en` is only drawn.
+`red_flags` and `budget`, the pay as written (`llm.WRITTEN`) — comes in Russian
+whatever the language of the post, and once more in English under the same key
+and `_en` (`title_en`, …), in the same answer: the bot's users read it in
+Russian or in English ([bot.md](bot.md#languages-russian-and-english)), and one
+reading of a post serves both. A reader in English gets an English word
+wherever it came, a Russian one where it did not; the pay only beside a Russian
+one, which the facts are read from. `llm.parse` keeps an English word only when
+it is a text (`red_flags_en` a list of them), so a model that writes an object
+there costs the card its English, never the card. The facts are read from the
+Russian `budget` alone; `budget_en` is only drawn.
 
 `is_order: false` means nobody is offering work at all, and the post ends
 there — unless the same answer names a reason. The prompt keeps `is_order`
@@ -128,7 +130,8 @@ hires for several roles, or a LinkedIn contract that is only a role, a company
 and a place, reads that way to some models — is still delivered: the card's
 title is the post's first line with a word in it (cut at 100 characters), or
 none, and the card is titled by its section in its reader's language, when no
-line has a word; its description is the post itself (a LinkedIn contract's card adds the note
+line has a word; its description is the post itself, and both are the post's
+own words for a reader in English too, whatever English the model wrote (a LinkedIn contract's card adds the note
 in [LinkedIn job alerts](mail.md#linkedin-job-alerts-by-mail)). Such a card
 is folded only by the hash of its text, never by the fuzzy pass: three lines
 of a listing are mostly its role, and two employers hiring for one role would

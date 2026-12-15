@@ -581,15 +581,15 @@ def _hyphens(value: Any) -> Any:
 def _in_language(payload: dict) -> dict:
     """`payload` with stage 2's words in the language in use: its English
     (llm.WRITTEN, under "_en") in place of the Russian for a reader in
-    English. Only where the Russian is there to replace and the English came:
-    an order stored before stage 2 wrote English, or an answer that left a key
-    out, keeps its Russian, and a budget facts.read found none in is not
-    brought back by its English."""
+    English, wherever the English came: an order stored before stage 2 wrote
+    English, or an answer that left a key out, keeps its Russian. The pay
+    only where the Russian is there too: the facts are read from it, and a
+    budget facts.read found none in is not brought back by its English."""
     if texts.lang() == texts.DEFAULT_LANG:
         return payload
     return {**payload, **{
         key: twin for key in llm.WRITTEN
-        if payload.get(key) and (twin := payload.get(key + llm.ENGLISH))}}
+        if (twin := payload.get(key + llm.ENGLISH)) and (key != "budget" or payload.get(key))}}
 
 
 def render(

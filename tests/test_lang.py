@@ -8,7 +8,7 @@ import json
 import pathlib
 import re
 
-from src.tgparser.core import niches, store, users
+from src.tgparser.core import niches, pipeline, store, users
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, billing, texts, texts_en
 from src.tgparser.delivery import telegram as bot
@@ -174,6 +174,18 @@ def test_a_card_and_a_notice_are_in_their_reader_s_language():
             assert "A bot for a shop" not in old and "$300 per bot" in old
             unpaid = bot.render(dict(both, budget=None, budget_usd=None), [])
             assert "per bot" not in unpaid and texts_en.NO_BUDGET in unpaid, unpaid
+            # A title stage 2 wrote in English alone is a title all the same.
+            only_en = bot.render(dict(both, title=None), [])
+            assert only_en.startswith("<b>A bot for a shop</b>\n"), only_en
+
+        # A card made of the post's own words is those words for everyone,
+        # whatever English the model wrote with no Russian beside it.
+        hollow = {"tier": "a", "section": "order", "niches": {"dev": ["bots"]},
+                  "title_en": "Model's title", "description_en": "Model's words."}
+        pipeline._from_text(hollow, "Need a Telegram bot\nFor my shop, $300")
+        with texts.use("en"):
+            card = bot.render(hollow, [])
+        assert card.startswith("<b>Need a Telegram bot</b>\n") and "Model's" not in card, card
 
         # A notice the billing loop queues, with no update around it to say
         # whose language: its reader's.

@@ -193,6 +193,11 @@ def _from_text(payload: dict, text: str) -> None:
         line = (cut[:space] if space > TITLE_FROM_TEXT // 2 else cut).rstrip() + "…"
     payload["title"] = line
     payload["description"] = text.strip()
+    # The post's own words in every reader's language: an English the model
+    # wrote with no Russian beside it would make the card another one for
+    # them than the journal's note says.
+    for key in ("title", "description"):
+        payload[key + llm.ENGLISH] = None
     payload["from_text"] = True
 
 
