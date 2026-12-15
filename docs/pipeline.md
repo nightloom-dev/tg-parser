@@ -13,12 +13,18 @@ come mostly from the crypto job boards ([boards.md](boards.md)); web3
 development is filed under both Development's `web3` and Web3's `contracts`.
 A niche is what is handed over, not the tool it is made with: a model, a
 render, a visualization or a game's models made in Blender, 3ds Max or Unity
-are 3D (`three_d`), never development, which is writing code — a Blender
-add-on, a game's logic, a three.js viewer. Both prompts say so; before 3D was
-a niche of its own, renders reached the developers. 3D animation is Video's
-`animation` as well as 3D's `anim3d`, and the code files it under both
-(`niches.ALSO`), so the video readers who picked animation before keep it;
-animation alone may be 2D and brings no 3D with it.
+are 3D (`three_d`), never development, which is building software, in code or
+on a builder — a Blender add-on, a game's logic, a three.js viewer, as much as
+an n8n workflow or a Tilda site. Stage 2's prompt says so, and stage 1's names
+3D as a niche of its own and a render as 3D whatever its tool; before 3D was a
+niche, renders reached the developers. Its sub-niches' keys say 3D
+(`models3d`, `viz3d`, `anim3d`, `print3d`): a bare "print" or "models" a model
+writes under Design or Development is no sub-niche of 3D, and does not move
+the post there. 3D animation is Video's `animation` as well as 3D's `anim3d`,
+and the code files it under both (`niches.ALSO`), so the video readers who
+picked animation before keep it; animation alone may be 2D and brings no 3D
+with it, but `animation` named under 3D is `anim3d`. Video named with no
+sub-niche stays any sub-niche of it.
 
 ## The two gates
 

@@ -75,13 +75,23 @@ def test_3d_is_a_niche_and_its_animation_is_video_s_too():
     assert niches.clean(["anim3d"]) == both, "a bare sub-niche, as a list"
     assert niches.clean({"video": ["anim3d"]}) == both, "filed under video, still both"
     assert niches.clean({"video": ["animation"]}) == {"video": ["animation"]}, "one way only"
-    assert niches.clean({"three_d": ["viz"], "dev": []}) == {"dev": [], "three_d": ["viz"]}
+    assert niches.clean({"three_d": ["animation"]}) == both, \
+        "Video's animation filed under 3D is 3D animation, and 3D keeps it"
+    assert niches.clean(["3d/animation"]) == both and niches.clean({"3d": "animation"}) == both
+    assert niches.clean({"video": [], "three_d": ["anim3d"]}) == {
+        "video": [], "three_d": ["anim3d"]}, "any sub-niche of Video is not narrowed to one"
+    # A word a model may write under another niche is no 3D sub-niche: the
+    # keys say 3D, so a flyer to print stays design and an ML model dev.
+    assert niches.clean({"design": ["print"]}) == {"design": []}
+    assert niches.clean({"dev": ["ai", "models"]}) == {"dev": ["ai"]}
+    assert niches.clean({"dev": ["parsing", "viz"]}) == {"dev": ["parsing"]}
+    assert niches.clean({"three_d": ["viz3d"], "dev": []}) == {"dev": [], "three_d": ["viz3d"]}
     assert all(sub in niches._OWNER and twin in niches._OWNER
                for sub, twin in niches.ALSO.items()), "both ends are catalog keys"
     # "3D graphics" reads as "3d" to a model, and a key starts with a letter.
     assert niches.clean({"3D": []}) == {"three_d": []}
-    assert niches.clean(["3d/viz", "3d"]) == {"three_d": ["viz"]}
-    assert niches.label("three_d", "viz") == "Визуализация и рендеры"
+    assert niches.clean(["3d/viz3d", "3d"]) == {"three_d": ["viz3d"]}
+    assert niches.label("three_d", "viz3d") == "Визуализация и рендеры"
 
 
 def test_a_card_names_its_niche():

@@ -74,7 +74,9 @@ workflow automation and integrations (n8n, Make, Zapier, API and webhook glue), 
 sites on WordPress, Tilda, Webflow or Shopify, Web3, devops, AI and LLM \
 integrations, parsing and data, QA, game dev, embedded. Building an automation \
 counts even when what it automates does not: an n8n workflow for a sales team is \
-development, doing the sales is not. Development is writing code.
+development, doing the sales is not. Development is building software, in \
+code or on a builder; a 3D model or a render is 3D graphics, whatever tool it is \
+made in.
 - Design: UI/UX and web design, logos and brand identity, graphics and social \
 media visuals, presentations, marketplace product cards and infographics, \
 illustration.
@@ -140,17 +142,18 @@ When unsure whether it is a staff job or an order, it is an order.
 
 THE NICHES, each by its key, with its sub-niches by theirs:
 {NICHES}
-Development also takes QA, game dev, embedded and other engineering, with no \
-sub-niche of their own. Web3 takes any role at a crypto, blockchain or web3 \
-project or company, marketing, community, moderation, support and sales \
+Development also takes QA, game dev, embedded and other software engineering, \
+with no sub-niche of their own. Web3 takes any role at a crypto, blockchain or \
+web3 project or company, marketing, community, moderation, support and sales \
 included. Web3 development is in both: Development's "web3" and Web3's \
 "contracts".
 A niche is what is handed over, never the tool it is made with. A 3D model, a \
 render, a visualization, a 3D scene or a game's models and environments are \
 "three_d", never "dev", even when they are made in Blender, Unreal or Unity or \
-the tool can be scripted. "dev" is writing code: a Blender add-on or script, a \
-game's logic, a three.js or WebGL viewer. 3D animation is in both: Video's \
-"animation" and 3D's "anim3d". Editing footage that was rendered is "video".
+the tool can be scripted. "dev" is building software, in code or on a builder \
+(n8n, Tilda) as its sub-niches say: a Blender add-on or script, a game's logic, \
+a three.js or WebGL viewer. 3D animation is in both: Video's "animation" and \
+3D's "anim3d". Editing footage that was rendered is "video".
 
 DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
   "not_niche"  — the work is in none of the five niches: SMM, targeting and \
@@ -1412,14 +1415,16 @@ async def parse(context: Sequence[str], candidate: str, about: str = "",
     data["section"] = "vacancy" if named_vacancy else _section(data.get("section"))
     # Lists of strings from here on, whatever came back: a stack sent as a dict
     # of areas once made the card raise on every retry, for the order's week.
-    for key in ("stack", "red_flags", "red_flags" + ENGLISH):
+    for key in ("stack", "red_flags"):
         raw = data.get(key)
         data[key] = [str(x) for x in raw] if isinstance(raw, list) else [str(raw)] if raw else []
-    # The English of the card's words, a text or nothing: what a model writes
-    # in place of one — an object, a list, true — would be drawn as its repr.
+    # The English of the card's words, texts only: what a model writes in
+    # place of one — an object, a list, true — would be drawn as its repr,
+    # and the card has the Russian to fall back on.
     for key in WRITTEN:
-        if key != "red_flags":
-            data[key + ENGLISH] = _text(data.get(key + ENGLISH))
+        raw = data.get(key + ENGLISH)
+        data[key + ENGLISH] = [t for t in map(_text, raw if isinstance(raw, list) else [raw]) if t] \
+            if key == "red_flags" else _text(raw)
     # Checked against the messages as the model was shown them, so a quote it
     # "found" outside the truncated window counts as not found — and without
     # the POSTED IN line, which is the same words on every post from a board.

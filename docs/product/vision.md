@@ -101,7 +101,8 @@ What a user does **not** get, on purpose:
 4. **Every day after**, cards arrive as orders appear. Settings, pause,
    statistics and help are a command away.
 
-Everything the bot says is in Russian.
+Everything the bot says is in Russian or in English, whichever the user
+reads, the card's own words included; the admins read Russian.
 
 ## The quality bar, the same for everyone
 
