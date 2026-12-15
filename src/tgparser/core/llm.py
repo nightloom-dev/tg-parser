@@ -196,13 +196,17 @@ Return JSON only, with exactly these keys:
   "evidence":    "verbatim fragment, or null",
   "niches":      {"<niche key>": ["<sub-niche key>", ...]} — keys from THE NICHES only, e.g. {"design": ["brand"]}, {"dev": ["frontend"], "design": ["uiux"]}, {"video": []},
   "title":       "what the work is, 3-8 words, e.g. Лендинг для тренера с формой заявок; for a vacancy, the role",
+  "title_en":    "the same title in English, e.g. Landing page for a coach with a lead form",
   "stack":       ["technology, tool or software", ...],
   "budget":      "the stated pay — an order's budget, a vacancy's salary — cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс, $40/час, 150 000 ₽/мес; null when no amount is stated",
+  "budget_en":   "the same pay with its unit in English, e.g. 3000 ₽ per site, $750–1500 fixed, $40/hr, 150 000 ₽/mo; null when budget is null",
   "currency":    "ISO 4217 code of the pay, e.g. USD, EUR, RUB, UAH, KZT; null when the post names none",
   "country":     "ISO 3166 code of the country the client or the job is in, e.g. US, DE, RU, KZ; null when the post does not say, or hires worldwide",
   "only_from":   ["ISO 3166 code of a country, or a region as the post names it: EUROPE, EU, CIS, ASIA, APAC, MENA, EMEA, LATAM, NORTH AMERICA, AMERICA", ...] — every place the performer may live in, when the post itself makes that a condition; [] otherwise,
   "description": "2-3 sentences: what to do and what to hand over",
+  "description_en": "the same description in English",
   "red_flags":   ["concerns: unrealistic deadline, unpaid test task, vague scope"],
+  "red_flags_en": ["the same concerns in English, one for each of red_flags"],
   "client":      "@username or null",
   "company":     "for a vacancy: the employer's name; null otherwise, or when not named",
   "work_format": "for a vacancy: remote | office | hybrid; null otherwise, or when not said",
@@ -225,9 +229,12 @@ fixed-term title is an order, any other title in the niches a vacancy. Its \
 missing description is never "no_task" and never makes is_order false; title and \
 description are then written from the title, the company and the place.
 Write title, description and red_flags in Russian whatever the language of the \
-original: Russian-speaking freelancers read them. Never invent a budget figure, \
-and never convert one: write it in the currency the post names. A missing \
-budget is not a red flag — the card shows it anyway.
+original, and title_en, description_en, red_flags_en and budget_en in English \
+whatever the language of the original: freelancers read the card in Russian or \
+in English. The English says the same as the Russian, no more and no less; \
+names, technologies and figures stay as they are. Never invent a budget figure, \
+and never convert one: write it in the currency the post names, in budget_en as \
+in budget. A missing budget is not a red flag — the card shows it anyway.
 "country" is where the client or the job is, as the post itself says: the city \
 or country of the client or of the office, the labour law of the contract (ТК \
 РФ, ТК РБ), the citizenship or residency asked for — never another post among \
@@ -1327,6 +1334,21 @@ _NAMELESS = "no niche of the catalog"
 NO_NICHE = "no_niche"
 
 
+# What stage 2 writes in words of its own for the card, in Russian under these
+# keys and in English under the same key and ENGLISH ("title_en"): one reading
+# of a post, and its card is drawn in each reader's language from it.
+WRITTEN = ("title", "description", "red_flags", "budget")
+ENGLISH = "_en"
+
+
+def _text(value: object) -> str | None:
+    """A text a model wrote, its spaces collapsed; None for anything that is
+    not one, or is empty."""
+    if not isinstance(value, str | int | float) or isinstance(value, bool):
+        return None
+    return " ".join(str(value).split()) or None
+
+
 def shown(context: Sequence[str]) -> Sequence[str]:
     """The preceding messages stage 2 is shown: the last CONTEXT_SIZE. A slice
     from -0 is the whole tuple, so CONTEXT_SIZE=0 has to be spelled out: it
@@ -1381,9 +1403,14 @@ async def parse(context: Sequence[str], candidate: str, about: str = "",
     data["section"] = "vacancy" if named_vacancy else _section(data.get("section"))
     # Lists of strings from here on, whatever came back: a stack sent as a dict
     # of areas once made the card raise on every retry, for the order's week.
-    for key in ("stack", "red_flags"):
+    for key in ("stack", "red_flags", "red_flags" + ENGLISH):
         raw = data.get(key)
         data[key] = [str(x) for x in raw] if isinstance(raw, list) else [str(raw)] if raw else []
+    # The English of the card's words, a text or nothing: what a model writes
+    # in place of one — an object, a list, true — would be drawn as its repr.
+    for key in WRITTEN:
+        if key != "red_flags":
+            data[key + ENGLISH] = _text(data.get(key + ENGLISH))
     # Checked against the messages as the model was shown them, so a quote it
     # "found" outside the truncated window counts as not found — and without
     # the POSTED IN line, which is the same words on every post from a board.

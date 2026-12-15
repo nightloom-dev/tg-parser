@@ -2545,6 +2545,12 @@ def use(lang: str) -> Iterator[None]:
         _lang.reset(token)
 
 
+def lang() -> str:
+    """The language in use: what a card draws stage 2's words in, which are
+    the payload's and not this module's (telegram.render)."""
+    return _lang.get()
+
+
 def switch(lang: str) -> None:
     """From here on in `lang`, for the rest of the update being answered: a
     tap that changes the language is answered in the new one. `use`, which

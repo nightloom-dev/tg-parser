@@ -1078,3 +1078,17 @@ task gave.
 - **«Отписал» tapped in a group is refused.** — A group's card has «Беру»
   instead; a mark redrawn on it would turn the card everyone reads into
   one person's. Change: `telegram.cb_pitch`.
+
+## The owner's request of 2026-12-15: the card in English, a niche for 3D
+
+- **Stage 2 writes the card's words in both languages in the one answer**
+  (`title_en`, `description_en`, `red_flags_en`, `budget_en` beside the
+  Russian), rather than a second call that translates for readers in
+  English. — One reading of a post serves every reader, and a call per post
+  and language would double the calls for a share of the readers; the price
+  is about a third more of stage 2's output tokens. Change: `PARSE_PROMPT`
+  and `llm.WRITTEN`.
+- **An order stored before keeps its Russian for a reader in English**; none
+  is read again to get its English. — A card is read the day it comes, and
+  a second call for each stored order buys nothing a reader sees. Change:
+  `telegram._in_language`.

@@ -179,10 +179,11 @@ def _from_text(payload: dict, text: str) -> None:
     """A title and a description for an answer that has neither, out of the
     post itself: its first line with a word in it, and the whole of it.
 
-    In the post's own language, not the Russian the prompt asks for — but a
-    card in English beats no card. A LinkedIn listing's first line is the role
-    and a Hacker News post's the company and the role, which is what the
-    title would have said anyway."""
+    In the post's own language, not the reader's the prompt asks for — but a
+    card in the post's words beats no card. A LinkedIn listing's first line is
+    the role and a Hacker News post's the company and the role, which is what
+    the title would have said anyway. A post with no such line gets no title,
+    and the card names it by its section, in its reader's language."""
     line = next((s.strip() for s in text.splitlines() if _WORD.search(s)), "")
     if len(line) > TITLE_FROM_TEXT:
         # At a word, unless the last space is so early that the title would be
@@ -190,7 +191,7 @@ def _from_text(payload: dict, text: str) -> None:
         cut = line[:TITLE_FROM_TEXT]
         space = cut.rfind(" ")
         line = (cut[:space] if space > TITLE_FROM_TEXT // 2 else cut).rstrip() + "…"
-    payload["title"] = line or ("Вакансия" if payload.get("tier") == "v" else "Заказ")
+    payload["title"] = line
     payload["description"] = text.strip()
     payload["from_text"] = True
 
