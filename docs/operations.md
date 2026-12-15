@@ -471,7 +471,11 @@ no delivery, since the bot sends it to nobody: an `order` read as doubtful is
 a miss, and a reason is expected to get no card. An `order` or a `vacancy`
 may also carry `niche`, the catalog key of its niche or a list of them: a card
 counts as rightly filed when stage 2 put it in every one, another niche besides
-being no fault, and a key the catalog lacks stops the run. It may carry
+being no fault, and a key the catalog lacks stops the run. Beside it, `not_in`
+names the niches it must not be filed under, where a model is known to reach
+for them — `["dev"]` on a render made in Blender: a card filed under one of
+them is filed wrong, and listed apart, «filed under a niche it is not in»,
+since it reaches readers it is not for. It may carry
 `only_from` too, the regions (`facts.REGIONS`) the post takes performers from,
 `[]` for one anyone may take: read right only when stage 2's are exactly
 those. A misreading that keeps the card from users it was for — a region where
@@ -493,7 +497,10 @@ the same function the pipeline uses.
 to get wrong — an order at the end of a long post, past stage 1's 1500
 characters; one split across two messages; automation for a team outside the niches;
 project work paid monthly; a digest with one real order in it; design and video
-orders and vacancies in Russian and English, a paid test task among them; a
+orders and vacancies in Russian and English, a paid test task among them;
+3D orders and vacancies beside the code that looks like them — renders and
+game models in Blender, 3ds Max or Unity, a model for 3D printing, against a
+Blender add-on and a three.js viewer, which are development; a
 job board's post of one opening, which ends with the board's own line; an
 order whose task models quote in another case than the post has it; who may
 take the work — "US-based freelancers only", "EU residents only", «только

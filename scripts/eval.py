@@ -19,9 +19,13 @@ row of dump_all.py's journal.jsonl — plus:
   accept  optional: other reasons that count as right for a reason label, where
           the prompt's own order of reasons makes either defensible
   niche   optional, on an order or a vacancy: the catalog key of its niche
-          ("dev", "design", "video"), or a list of them for work in two. A
+          ("dev", "design", "three_d", ...), or a list of them for work in two. A
           card counts as rightly filed when stage 2 put it in every one of
-          them; another niche besides is no fault
+          them; another niche besides is no fault, unless it is in not_in
+  not_in  optional, beside a niche: the catalog keys it must not be filed
+          under, where a model is known to reach for them ("dev" for a render
+          made in Blender). A card filed under one of them is filed wrong,
+          and is listed apart: it reaches readers it is not for
   only_from
           optional, on an order or a vacancy: the regions (facts.REGIONS) the
           post takes performers from, [] for one anyone may take. Read right
@@ -102,6 +106,13 @@ def _labelled(rows: list[dict]) -> list[int]:
     if bad:
         raise SystemExit(f"rows {bad[:10]} carry a niche that is not a catalog key "
                          f"({', '.join(niches.NICHES)}), or on a post that is not wanted")
+    bad = [i for i, row in enumerate(rows, 1) if "not_in" in row and (
+        not _niches(row) or not isinstance(row["not_in"], list) or not row["not_in"]
+        or not set(row["not_in"]) <= set(niches.NICHES)
+        or set(row["not_in"]) & set(_niches(row)))]
+    if bad:
+        raise SystemExit(f"rows {bad[:10]} carry a not_in that is not a list of catalog "
+                         "keys apart from its niche, or one with no niche beside it")
     bad = [i for i, row in enumerate(rows, 1) if "only_from" in row and (
         not _wanted(row.get("label", "")) or not isinstance(row["only_from"], list)
         or not set(row["only_from"]) <= set(facts.REGIONS))]
@@ -216,7 +227,7 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
              stages: set[int]) -> dict:
     """Recall and the rest over every run of one configuration."""
     stats = Counter()
-    misses, flaky, wrong, regions, hidden = [], [], [], [], []
+    misses, flaky, wrong, regions, hidden, misfiled = [], [], [], [], [], []
     for i, row in enumerate(rows):
         results = [run[i] for run in runs]
         positive = _wanted(row["label"])
@@ -243,8 +254,12 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
                     if positive and b["outcome"] == "order":
                         stats[f"tier_{b['tier']}"] += 1
                     if _niches(row) and b["outcome"] == "order":
+                        got = set(b.get("niches") or ())
                         stats["niche_asked"] += 1
-                        stats["niche_right"] += set(_niches(row)) <= set(b.get("niches") or ())
+                        stats["niche_right"] += set(_niches(row)) <= got \
+                            and not got & set(row.get("not_in", ()))
+                        if got & set(row.get("not_in", ())) and i not in misfiled:
+                            misfiled.append(i)
                     if "only_from" in row and b["outcome"] == "order":
                         stats["only_asked"] += 1
                         got, label = set(b.get("only_from") or ()), set(row["only_from"])
@@ -296,6 +311,7 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
             print(f"  no verdict: {what}: {stats[key]}")
     for title, which in (("lost orders", misses), ("non-orders let through", wrong),
                          ("only_from keeping a card from users it was for", hidden),
+                         ("filed under a niche it is not in", misfiled),
                          ("only_from misread, wider", regions), ("flaky between runs", flaky)):
         if not which:
             continue
@@ -305,6 +321,7 @@ def _summary(name: str, rows: list[dict], posts, runs: list[list[dict]],
     recall = stats["pos_delivered"] / stats["pos_answered"] if stats["pos_answered"] else None
     return {"name": name, "stats": dict(stats), "recall": recall,
             "misses": misses, "wrong": wrong, "regions": regions, "hidden": hidden,
+            "misfiled": misfiled,
             "flaky": flaky}
 
 

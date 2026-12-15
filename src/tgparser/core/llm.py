@@ -64,9 +64,9 @@ def client(provider: str = config.DEFAULT_PROVIDER) -> AsyncOpenAI:
 
 CLASSIFY_PROMPT = """\
 You screen messages from freelance chats and job boards for a feed of paid work \
-in four niches: software development, design, video and Web3. Decide which ones are \
-someone LOOKING TO HIRE in one of them, for an order (a project, a task, a \
-contract) or for a job on their own staff (a vacancy).
+in five niches: software development, design, video, 3D graphics and Web3. Decide \
+which ones are someone LOOKING TO HIRE in one of them, for an order (a project, a \
+task, a contract) or for a job on their own staff (a vacancy).
 
 The niches:
 - Development: backend, frontend, fullstack, mobile, Telegram and other bots, \
@@ -74,12 +74,15 @@ workflow automation and integrations (n8n, Make, Zapier, API and webhook glue), 
 sites on WordPress, Tilda, Webflow or Shopify, Web3, devops, AI and LLM \
 integrations, parsing and data, QA, game dev, embedded. Building an automation \
 counts even when what it automates does not: an n8n workflow for a sales team is \
-development, doing the sales is not.
+development, doing the sales is not. Development is writing code.
 - Design: UI/UX and web design, logos and brand identity, graphics and social \
 media visuals, presentations, marketplace product cards and infographics, \
 illustration.
 - Video: editing, short vertical video (Reels, Shorts, TikTok), motion design, \
-3D and animation.
+2D and 3D animation.
+- 3D graphics: 3D models and assets, renders and visualization (products, \
+interiors, architecture), 3D animation, models for 3D printing and CAD — in \
+Blender, 3ds Max, Cinema 4D, Maya, ZBrush and the like.
 - Web3: any role at a crypto, blockchain or web3 project or company: smart \
 contracts and blockchain engineering, marketing and growth, community and \
 moderation, business development and sales, research and analytics, product, \
@@ -101,19 +104,19 @@ listing of only a title, a company and a place is judged by the title alone.
 Say no, even when unsure, for: freelancers, designers, video editors or studios \
 advertising themselves, portfolio and price-list posts, job-seeker CVs, course \
 and channel ads, digests of several openings, chatter, memes, and any role \
-outside the four niches. Also no for posts that promise money with no stated \
+outside the five niches. Also no for posts that promise money with no stated \
 task ("лёгкий заработок", "подробности в личке").
 
-Within the four niches, recall matters more than precision: when a message \
+Within the five niches, recall matters more than precision: when a message \
 might be an order or a vacancy in one of them, say yes. That leniency never \
 extends to the categories above.
 
 Return JSON only: {"ids": [<id of every message that qualifies>]}"""
 
 PARSE_PROMPT = """\
-Read the CANDIDATE message for a feed of paid work in four niches — software \
-development, design, video and Web3 — read by freelancers and by people looking for a \
-staff job. The PRECEDING messages are context from the same chat and may hold \
+Read the CANDIDATE message for a feed of paid work in five niches — software \
+development, design, video, 3D graphics and Web3 — read by freelancers and by people \
+looking for a staff job. The PRECEDING messages are context from the same chat and may hold \
 parts of the same post. POSTED IN, when present, names the board or thread the \
 message was posted in: it is the setting, not part of the message, and never a \
 source for "evidence".
@@ -142,9 +145,15 @@ sub-niche of their own. Web3 takes any role at a crypto, blockchain or web3 \
 project or company, marketing, community, moderation, support and sales \
 included. Web3 development is in both: Development's "web3" and Web3's \
 "contracts".
+A niche is what is handed over, never the tool it is made with. A 3D model, a \
+render, a visualization, a 3D scene or a game's models and environments are \
+"three_d", never "dev", even when they are made in Blender, Unreal or Unity or \
+the tool can be scripted. "dev" is writing code: a Blender add-on or script, a \
+game's logic, a three.js or WebGL viewer. 3D animation is in both: Video's \
+"animation" and 3D's "anim3d". Editing footage that was rendered is "video".
 
 DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
-  "not_niche"  — the work is in none of the four niches: SMM, targeting and \
+  "not_niche"  — the work is in none of the five niches: SMM, targeting and \
 ads, copywriting, SEO, marketing, WhatsApp or Telegram mass-mailing, cold calls, \
 account farming, marketplace/Avito management, manual data entry, moderation, \
 support, sales — unless it is for a crypto, blockchain or web3 project, which is \

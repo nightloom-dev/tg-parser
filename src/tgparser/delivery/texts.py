@@ -51,7 +51,13 @@ SECTIONS = {
 
 def _niche_list() -> str:
     """«💻 разработка, 🎨 дизайн, 🎬 видео», from the catalog."""
-    return ", ".join(f"{n.icon} {n.label.lower()}" for n in catalog.CATALOG)
+    return ", ".join(f"{n.icon} {_lowered(n.label)}" for n in catalog.CATALOG)
+
+
+def _lowered(name: str) -> str:
+    """A name in the middle of a sentence: its first letter small, the rest as
+    written - «web3», but «3D-графика», not «3d-графика»."""
+    return name[:1].lower() + name[1:]
 
 
 def _ul(items: list[str]) -> str:

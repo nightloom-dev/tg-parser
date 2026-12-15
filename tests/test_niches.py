@@ -9,11 +9,11 @@ from src.tgparser.core import niches
 
 
 def test_the_catalog_is_the_visions_table():
-    """Three niches and their sub-niches, as docs/product/vision.md lists them.
+    """The niches and their sub-niches, as docs/product/vision.md lists them.
     A key is stored with every order and every user's settings: ASCII, and
     unique across the whole catalog, so a sub-niche alone says its niche."""
-    assert [n.key for n in niches.CATALOG] == ["dev", "design", "video", "crypto"]
-    assert [len(n.subs) for n in niches.CATALOG] == [11, 6, 4, 6]
+    assert [n.key for n in niches.CATALOG] == ["dev", "design", "video", "three_d", "crypto"]
+    assert [len(n.subs) for n in niches.CATALOG] == [11, 6, 4, 4, 6]
     keys = [n.key for n in niches.CATALOG] + [s.key for n in niches.CATALOG for s in n.subs]
     assert len(keys) == len(set(keys)), "a key twice"
     assert all(re.fullmatch(r"[a-z][a-z0-9_]*", k) for k in keys), keys
@@ -63,6 +63,25 @@ def test_a_niche_named_only_for_another_s_sub_niche_is_not_kept():
         "a niche named with nothing under it is kept as it always was"
     assert niches.clean({"uiux": ["brand"]}) == {"design": ["uiux", "brand"]}, \
         "a sub-niche named as a niche, with a sub-niche of its own niche"
+
+
+def test_3d_is_a_niche_and_its_animation_is_video_s_too():
+    """A render made in Blender reached developers: 3D is a niche of its own.
+    Its animation is filed under Video's animation as well, by the code and
+    not only by the prompt, so the video readers who picked animation before
+    keep it; animation alone may be 2D, and brings no 3D with it."""
+    both = {"video": ["animation"], "three_d": ["anim3d"]}
+    assert niches.clean({"three_d": ["anim3d"]}) == both
+    assert niches.clean(["anim3d"]) == both, "a bare sub-niche, as a list"
+    assert niches.clean({"video": ["anim3d"]}) == both, "filed under video, still both"
+    assert niches.clean({"video": ["animation"]}) == {"video": ["animation"]}, "one way only"
+    assert niches.clean({"three_d": ["viz"], "dev": []}) == {"dev": [], "three_d": ["viz"]}
+    assert all(sub in niches._OWNER and twin in niches._OWNER
+               for sub, twin in niches.ALSO.items()), "both ends are catalog keys"
+    # "3D graphics" reads as "3d" to a model, and a key starts with a letter.
+    assert niches.clean({"3D": []}) == {"three_d": []}
+    assert niches.clean(["3d/viz", "3d"]) == {"three_d": ["viz"]}
+    assert niches.label("three_d", "viz") == "Визуализация и рендеры"
 
 
 def test_a_card_names_its_niche():

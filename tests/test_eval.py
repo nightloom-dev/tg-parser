@@ -132,9 +132,13 @@ def test_the_eval_refuses_a_niche_it_cannot_measure():
     with _eval_module() as ev:
         good = {"text": "x", "label": "order", "niche": ["design", "dev"]}
         assert ev._labelled([good]) == [0]
+        assert ev._labelled([dict(good, not_in=["three_d"])]) == [0]
         for bad in ({"text": "x", "label": "order", "niche": "smm"},
                     {"text": "x", "label": "order", "niche": []},
-                    {"text": "x", "label": "not_niche", "niche": "design"}):
+                    {"text": "x", "label": "not_niche", "niche": "design"},
+                    dict(good, not_in=["dev"]), dict(good, not_in=["smm"]),
+                    dict(good, not_in="three_d"), dict(good, not_in=[]),
+                    {"text": "x", "label": "order", "not_in": ["dev"]}):
             try:
                 ev._labelled([good, bad])
             except SystemExit:
@@ -167,20 +171,30 @@ def test_the_eval_expects_what_the_bot_does():
 
 def test_the_eval_counts_a_card_in_its_niche():
     """A card counts as rightly filed when stage 2 put it in every niche its
-    row names; another niche besides is no fault, and a row with none is not
-    counted."""
+    row names; another niche besides is no fault, unless the row names it in
+    `not_in` — a render filed under development too reaches developers — and
+    such a card is listed apart. A row with none is not counted."""
     with _eval_module() as ev:
-        def filed(label_niche, read):
-            row = {"text": "x", "label": "order", "niche": label_niche}
+        def summary(label_niche, read, **more):
+            row = {"text": "x", "label": "order", "niche": label_niche, **more}
             result = {"stage1": None, "stage2": {
                 "outcome": "order", "tier": "a", "reject": None, "niches": read}}
             with contextlib.redirect_stdout(io.StringIO()):
-                return ev._summary("t", [row], [None], [[result]], {2})["stats"]
+                return ev._summary("t", [row], [None], [[result]], {2})
+
+        def filed(label_niche, read, **more):
+            return summary(label_niche, read, **more)["stats"]
 
         assert filed("design", ["design"])["niche_right"] == 1
         assert filed(["design", "dev"], ["design", "dev", "video"])["niche_right"] == 1
         assert filed(["design", "dev"], ["design"])["niche_right"] == 0
         assert filed("video", [])["niche_asked"] == 1
+        render = {"not_in": ["dev"]}
+        assert filed("three_d", ["three_d"], **render)["niche_right"] == 1
+        assert filed("three_d", ["three_d", "video"], **render)["niche_right"] == 1
+        wrong = summary("three_d", ["dev", "three_d"], **render)
+        assert wrong["stats"]["niche_right"] == 0 and wrong["misfiled"] == [0]
+        assert summary("three_d", ["three_d"], **render)["misfiled"] == []
 
 
 def test_the_eval_reads_who_may_take_the_work_exactly():
