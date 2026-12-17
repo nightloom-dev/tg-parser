@@ -64,9 +64,9 @@ def client(provider: str = config.DEFAULT_PROVIDER) -> AsyncOpenAI:
 
 CLASSIFY_PROMPT = """\
 You screen messages from freelance chats and job boards for a feed of paid work \
-in four niches: software development, design, video and Web3. Decide which ones are \
-someone LOOKING TO HIRE in one of them, for an order (a project, a task, a \
-contract) or for a job on their own staff (a vacancy).
+in five niches: software development, design, video, 3D graphics and Web3. Decide \
+which ones are someone LOOKING TO HIRE in one of them, for an order (a project, a \
+task, a contract) or for a job on their own staff (a vacancy).
 
 The niches:
 - Development: backend, frontend, fullstack, mobile, Telegram and other bots, \
@@ -74,12 +74,17 @@ workflow automation and integrations (n8n, Make, Zapier, API and webhook glue), 
 sites on WordPress, Tilda, Webflow or Shopify, Web3, devops, AI and LLM \
 integrations, parsing and data, QA, game dev, embedded. Building an automation \
 counts even when what it automates does not: an n8n workflow for a sales team is \
-development, doing the sales is not.
+development, doing the sales is not. Development is building software, in \
+code or on a builder; a 3D model or a render is 3D graphics, whatever tool it is \
+made in.
 - Design: UI/UX and web design, logos and brand identity, graphics and social \
 media visuals, presentations, marketplace product cards and infographics, \
 illustration.
 - Video: editing, short vertical video (Reels, Shorts, TikTok), motion design, \
-3D and animation.
+2D and 3D animation.
+- 3D graphics: 3D models and assets, renders and visualization (products, \
+interiors, architecture), 3D animation, models for 3D printing and CAD — in \
+Blender, 3ds Max, Cinema 4D, Maya, ZBrush and the like.
 - Web3: any role at a crypto, blockchain or web3 project or company: smart \
 contracts and blockchain engineering, marketing and growth, community and \
 moderation, business development and sales, research and analytics, product, \
@@ -101,19 +106,19 @@ listing of only a title, a company and a place is judged by the title alone.
 Say no, even when unsure, for: freelancers, designers, video editors or studios \
 advertising themselves, portfolio and price-list posts, job-seeker CVs, course \
 and channel ads, digests of several openings, chatter, memes, and any role \
-outside the four niches. Also no for posts that promise money with no stated \
+outside the five niches. Also no for posts that promise money with no stated \
 task ("лёгкий заработок", "подробности в личке").
 
-Within the four niches, recall matters more than precision: when a message \
+Within the five niches, recall matters more than precision: when a message \
 might be an order or a vacancy in one of them, say yes. That leniency never \
 extends to the categories above.
 
 Return JSON only: {"ids": [<id of every message that qualifies>]}"""
 
 PARSE_PROMPT = """\
-Read the CANDIDATE message for a feed of paid work in four niches — software \
-development, design, video and Web3 — read by freelancers and by people looking for a \
-staff job. The PRECEDING messages are context from the same chat and may hold \
+Read the CANDIDATE message for a feed of paid work in five niches — software \
+development, design, video, 3D graphics and Web3 — read by freelancers and by people \
+looking for a staff job. The PRECEDING messages are context from the same chat and may hold \
 parts of the same post. POSTED IN, when present, names the board or thread the \
 message was posted in: it is the setting, not part of the message, and never a \
 source for "evidence".
@@ -137,14 +142,21 @@ When unsure whether it is a staff job or an order, it is an order.
 
 THE NICHES, each by its key, with its sub-niches by theirs:
 {NICHES}
-Development also takes QA, game dev, embedded and other engineering, with no \
-sub-niche of their own. Web3 takes any role at a crypto, blockchain or web3 \
-project or company, marketing, community, moderation, support and sales \
+Development also takes QA, game dev, embedded and other software engineering, \
+with no sub-niche of their own. Web3 takes any role at a crypto, blockchain or \
+web3 project or company, marketing, community, moderation, support and sales \
 included. Web3 development is in both: Development's "web3" and Web3's \
 "contracts".
+A niche is what is handed over, never the tool it is made with. A 3D model, a \
+render, a visualization, a 3D scene or a game's models and environments are \
+"three_d", never "dev", even when they are made in Blender, Unreal or Unity or \
+the tool can be scripted. "dev" is building software, in code or on a builder \
+(n8n, Tilda) as its sub-niches say: a Blender add-on or script, a game's logic, \
+a three.js or WebGL viewer. 3D animation is in both: Video's "animation" and \
+3D's "anim3d". Editing footage that was rendered is "video".
 
 DOES NOT QUALIFY — pick the FIRST reason that applies and put it in "reject":
-  "not_niche"  — the work is in none of the four niches: SMM, targeting and \
+  "not_niche"  — the work is in none of the five niches: SMM, targeting and \
 ads, copywriting, SEO, marketing, WhatsApp or Telegram mass-mailing, cold calls, \
 account farming, marketplace/Avito management, manual data entry, moderation, \
 support, sales — unless it is for a crypto, blockchain or web3 project, which is \
@@ -196,13 +208,17 @@ Return JSON only, with exactly these keys:
   "evidence":    "verbatim fragment, or null",
   "niches":      {"<niche key>": ["<sub-niche key>", ...]} — keys from THE NICHES only, e.g. {"design": ["brand"]}, {"dev": ["frontend"], "design": ["uiux"]}, {"video": []},
   "title":       "what the work is, 3-8 words, e.g. Лендинг для тренера с формой заявок; for a vacancy, the role",
+  "title_en":    "the same title in English, e.g. Landing page for a coach with a lead form",
   "stack":       ["technology, tool or software", ...],
   "budget":      "the stated pay — an order's budget, a vacancy's salary — cut to figure, currency and unit, e.g. 3000 ₽ за сайт, $750–1500 фикс, $40/час, 150 000 ₽/мес; null when no amount is stated",
+  "budget_en":   "the same pay with its unit in English, e.g. 3000 ₽ per site, $750–1500 fixed, $40/hr, 150 000 ₽/mo; null when budget is null",
   "currency":    "ISO 4217 code of the pay, e.g. USD, EUR, RUB, UAH, KZT; null when the post names none",
   "country":     "ISO 3166 code of the country the client or the job is in, e.g. US, DE, RU, KZ; null when the post does not say, or hires worldwide",
   "only_from":   ["ISO 3166 code of a country, or a region as the post names it: EUROPE, EU, CIS, ASIA, APAC, MENA, EMEA, LATAM, NORTH AMERICA, AMERICA", ...] — every place the performer may live in, when the post itself makes that a condition; [] otherwise,
   "description": "2-3 sentences: what to do and what to hand over",
+  "description_en": "the same description in English",
   "red_flags":   ["concerns: unrealistic deadline, unpaid test task, vague scope"],
+  "red_flags_en": ["the same concerns in English, one for each of red_flags"],
   "client":      "@username or null",
   "company":     "for a vacancy: the employer's name; null otherwise, or when not named",
   "work_format": "for a vacancy: remote | office | hybrid; null otherwise, or when not said",
@@ -225,9 +241,12 @@ fixed-term title is an order, any other title in the niches a vacancy. Its \
 missing description is never "no_task" and never makes is_order false; title and \
 description are then written from the title, the company and the place.
 Write title, description and red_flags in Russian whatever the language of the \
-original: Russian-speaking freelancers read them. Never invent a budget figure, \
-and never convert one: write it in the currency the post names. A missing \
-budget is not a red flag — the card shows it anyway.
+original, and title_en, description_en, red_flags_en and budget_en in English \
+whatever the language of the original: freelancers read the card in Russian or \
+in English. The English says the same as the Russian, no more and no less; \
+names, technologies and figures stay as they are. Never invent a budget figure, \
+and never convert one: write it in the currency the post names, in budget_en as \
+in budget. A missing budget is not a red flag — the card shows it anyway.
 "country" is where the client or the job is, as the post itself says: the city \
 or country of the client or of the office, the labour law of the contract (ТК \
 РФ, ТК РБ), the citizenship or residency asked for — never another post among \
@@ -1327,6 +1346,21 @@ _NAMELESS = "no niche of the catalog"
 NO_NICHE = "no_niche"
 
 
+# What stage 2 writes in words of its own for the card, in Russian under these
+# keys and in English under the same key and ENGLISH ("title_en"): one reading
+# of a post, and its card is drawn in each reader's language from it.
+WRITTEN = ("title", "description", "red_flags", "budget")
+ENGLISH = "_en"
+
+
+def _text(value: object) -> str | None:
+    """A text a model wrote, its spaces collapsed; None for anything that is
+    not one, or is empty."""
+    if not isinstance(value, str | int | float) or isinstance(value, bool):
+        return None
+    return " ".join(str(value).split()) or None
+
+
 def shown(context: Sequence[str]) -> Sequence[str]:
     """The preceding messages stage 2 is shown: the last CONTEXT_SIZE. A slice
     from -0 is the whole tuple, so CONTEXT_SIZE=0 has to be spelled out: it
@@ -1384,6 +1418,13 @@ async def parse(context: Sequence[str], candidate: str, about: str = "",
     for key in ("stack", "red_flags"):
         raw = data.get(key)
         data[key] = [str(x) for x in raw] if isinstance(raw, list) else [str(raw)] if raw else []
+    # The English of the card's words, texts only: what a model writes in
+    # place of one — an object, a list, true — would be drawn as its repr,
+    # and the card has the Russian to fall back on.
+    for key in WRITTEN:
+        raw = data.get(key + ENGLISH)
+        data[key + ENGLISH] = [t for t in map(_text, raw if isinstance(raw, list) else [raw]) if t] \
+            if key == "red_flags" else _text(raw)
     # Checked against the messages as the model was shown them, so a quote it
     # "found" outside the truncated window counts as not found — and without
     # the POSTED IN line, which is the same words on every post from a board.

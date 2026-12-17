@@ -79,7 +79,8 @@ def test_a_new_user_goes_through_every_setup_screen_to_done():
         phone = Phone(6101)
         (greeting,) = phone.send("/start")
         assert "бесплатно" in greeting and "минуту" in greeting, "what it costs and takes"
-        assert all(n.label.lower() in greeting for n in catalog.CATALOG), "and which niches"
+        assert all(n.label[:1].lower() + n.label[1:] in greeting for n in catalog.CATALOG), \
+            "and which niches, «3D-графика» as written"
         assert phone.labels() == [texts.START, texts.language_button("ru")] \
             and store.user(6101).set_up is False
         screen = phone.last
@@ -1568,7 +1569,7 @@ def test_help_says_what_the_bot_does_in_russian():
     for words in ("Что я умею", "📝 Заказы", "💼 Вакансии", "бесплатн", "/settings"):
         assert words in text, words
     for n in catalog.CATALOG:
-        assert n.label.lower() in text
+        assert n.label[:1].lower() + n.label[1:] in text, n.label
     for name, _ in bot.PUBLIC_COMMANDS:
         assert f"/{name}" in text
     assert "/status" not in text and "Блок" not in text and "/stats" not in text, \

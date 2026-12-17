@@ -1,7 +1,8 @@
 # The pipeline: the strict gate and dedup
 
-The feed is for freelancers and for people after a staff job in four niches —
-development, design, video and Web3, with the sub-niches of `core/niches.py` —
+The feed is for freelancers and for people after a staff job in five niches —
+development, design, video, 3D graphics and Web3, with the sub-niches of
+`core/niches.py` —
 and has two sections, orders and vacancies. Copywriting, SMM, targeting, SEO and
 marketing are not niches: posts about them are turned away for everyone —
 unless they are for a crypto, blockchain or web3 project or company, where
@@ -10,12 +11,26 @@ blockchain, marketing and growth, community and moderation, BD and sales,
 research and analytics, product, operations and the rest), since its listings
 come mostly from the crypto job boards ([boards.md](boards.md)); web3
 development is filed under both Development's `web3` and Web3's `contracts`.
+A niche is what is handed over, not the tool it is made with: a model, a
+render, a visualization or a game's models made in Blender, 3ds Max or Unity
+are 3D (`three_d`), never development, which is building software, in code or
+on a builder — a Blender add-on, a game's logic, a three.js viewer, as much as
+an n8n workflow or a Tilda site. Stage 2's prompt says so, and stage 1's names
+3D as a niche of its own and a render as 3D whatever its tool; before 3D was a
+niche, renders reached the developers. Its sub-niches' keys say 3D
+(`models3d`, `viz3d`, `anim3d`, `print3d`): a bare "print" or "models" a model
+writes under Design or Development is no sub-niche of 3D, and does not move
+the post there. 3D animation is Video's `animation` as well as 3D's `anim3d`,
+and the code files it under both (`niches.ALSO`), so the video readers who
+picked animation before keep it; animation alone may be 2D and brings no 3D
+with it, but `animation` named under 3D is `anim3d`. Video named with no
+sub-niche stays any sub-niche of it.
 
 ## The two gates
 
 Stage 1 reads bare messages in batches on the cheap model and is tuned for
 recall: yes to anything that might be an order or a vacancy in one of the
-four niches, no to self-promotion and CVs, ads, digests, chatter, bait and
+five niches, no to self-promotion and CVs, ads, digests, chatter, bait and
 every role outside them. Stage 2 sees one message with its context on the
 expensive model, so it is where the criteria belong. Besides what the card
 shows, it returns:
@@ -32,7 +47,7 @@ shows, it returns:
 
   | Reason | What it catches |
   |---|---|
-  | `not_niche` | work in none of the four niches: SMM, ads, copywriting, SEO, marketing, mass-mailing, marketplace managers, support, sales — unless for a crypto, blockchain or web3 project, which is Web3; and building an automation *for* any of those (n8n, Make, Zapier) is development, and making their visuals or editing their videos is design or video |
+  | `not_niche` | work in none of the five niches: SMM, ads, copywriting, SEO, marketing, mass-mailing, marketplace managers, support, sales — unless for a crypto, blockchain or web3 project, which is Web3; and building an automation *for* any of those (n8n, Make, Zapier) is development, and making their visuals or editing their videos is design or video |
   | `ad` | course, school or channel promos (a design or video course too), service offers, affiliate posts, and mass recruiting for AI-training, data-annotation or "remote tasks" platforms, whatever role it names. Not a job board's post of one opening — its employer, its role, the pay or a link to apply — however it ends ("Register for free at … for more remote opportunities"): the opening is judged, not the board's line |
   | `self_promo` | a freelancer, designer, video editor or studio advertising themselves or their portfolio, or a CV |
   | `digest` | several unrelated openings from different employers or clients in one post — not one order. One company hiring for several roles is not a digest |
@@ -70,6 +85,18 @@ shows, it returns:
   format to do it with («лендинг на Tilda», «логотип для кофейни»,
   «смонтировать ролики для Reels»).
 
+What the card shows in stage 2's own words — `title`, `description`,
+`red_flags` and `budget`, the pay as written (`llm.WRITTEN`) — comes in Russian
+whatever the language of the post, and once more in English under the same key
+and `_en` (`title_en`, …), in the same answer: the bot's users read it in
+Russian or in English ([bot.md](bot.md#languages-russian-and-english)), and one
+reading of a post serves both. A reader in English gets an English word
+wherever it came, a Russian one where it did not; the pay only beside a Russian
+one, which the facts are read from. `llm.parse` keeps an English word only when
+it is a text (`red_flags_en` a list of them), so a model that writes an object
+there costs the card its English, never the card. The facts are read from the
+Russian `budget` alone; `budget_en` is only drawn.
+
 `is_order: false` means nobody is offering work at all, and the post ends
 there — unless the same answer names a reason. The prompt keeps `is_order`
 true for anything that fails the criteria, so a reason is the model saying it
@@ -101,8 +128,10 @@ weighs it like any other.
 An answer with no title, stack and description — a Hacker News post that
 hires for several roles, or a LinkedIn contract that is only a role, a company
 and a place, reads that way to some models — is still delivered: the card's
-title is the post's first line with a word in it (cut at 100 characters), and
-its description is the post itself (a LinkedIn contract's card adds the note
+title is the post's first line with a word in it (cut at 100 characters), or
+none, and the card is titled by its section in its reader's language, when no
+line has a word; its description is the post itself, and both are the post's
+own words for a reader in English too, whatever English the model wrote (a LinkedIn contract's card adds the note
 in [LinkedIn job alerts](mail.md#linkedin-job-alerts-by-mail)). Such a card
 is folded only by the hash of its text, never by the fuzzy pass: three lines
 of a listing are mostly its role, and two employers hiring for one role would
@@ -184,7 +213,9 @@ order. A sub-niche filed under the wrong niche moves to its own: sub-niche
 keys are unique across the catalog for that reason. The niche it was filed
 under is kept only when the model named something else under it, a
 sub-niche of its own or one the catalog does not know: `{"dev": ["uiux"]}` is
-`{"design": ["uiux"]}`, as `["dev/uiux"]` always was. Left behind with `[]`
+`{"design": ["uiux"]}`, as `["dev/uiux"]` always was. A niche spelled from
+its label is read as its key: "3d" is `three_d`, since a key starts with a
+letter. Left behind with `[]`
 it read as "development, any sub-niche", and a web-design order reached every
 developer. A post that spans two
 niches — a design and its layout, a video and its motion graphics — carries
@@ -200,7 +231,7 @@ It used to be set aside and asked again every six hours for the week the
 queue keeps a post — about ninety billed calls, at temperature 0 to the same
 answer — and end as nothing. A try that got no answer at all among them (a
 refusal, no JSON) is still no verdict, and the post is set aside as before.
-Work outside the four niches is turned away as `not_niche`, never let
+Work outside the five niches is turned away as `not_niche`, never let
 through with none. The `no_niche` counter (no `rej:` in front) is a guard
 that should read zero: an order stored with no niche anyway is logged as an
 error and reaches nobody.
@@ -274,8 +305,9 @@ always wins, and `country_from` is the pipeline's to write, never the
 answer's. Posts already stored keep what they had; `/list` shows each
 feed's country under its platform.
 
-**The card** is drawn in one place, `telegram.render`, and read on a phone in
-two seconds: what, how much, which niche, where. In blocks, a blank line
+**The card** is drawn in one place, `telegram.render`, in its reader's
+language (the examples below are the Russian), and read on a phone in two
+seconds: what, how much, which niche, where. In blocks, a blank line
 between them:
 
 1. the title in bold, cut at a word with «…» past 70 characters

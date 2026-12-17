@@ -472,10 +472,16 @@ viewer (`telegram._card`), and the notices of a plan paid, ending or ended, of
 the day's cards used up and of the bot's place in a group for their reader. A
 group reads its owner's language.
 
-**What stays as it is.** A card's title, description and red flags are
-written by stage 2 in Russian whatever the reader's language
-([pipeline.md](pipeline.md)), and the post's own words are quoted as posted;
-a feed's title is the owner's. English there is a change to stage 2's prompt.
+**What stage 2 wrote.** A card's title, description, red flags and pay as
+written are stage 2's words, not the bot's, and it writes each of them twice
+in the one answer: in Russian, and in English under the same key and `_en`
+(`llm.WRITTEN`; [pipeline.md](pipeline.md#the-two-gates)). `telegram.render`
+draws the English for a reader in English (`_in_language`) wherever it came,
+and the Russian wherever there is no English to draw: an order stored before
+stage 2 wrote it, or an answer that left a key out. An English pay never
+stands in for a Russian one `facts.read` found nothing in, and a card made of
+the post's own text (`pipeline._from_text`) is that text in either language. The post's own words are quoted as
+posted, in either language, and a feed's title is the owner's.
 
 `tests/test_lang.py` holds the two files together: every worded name of
 `texts.py` outside the owner's sections is in `texts_en.py` with the same

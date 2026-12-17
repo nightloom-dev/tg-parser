@@ -153,7 +153,8 @@ def test_users_counts_every_user_of_a_fixture():
     spread = lines.index("<b>Что выбрали</b> те, у кого лента включена:")
     assert lines[spread + 1:spread + 5] == [
         "📝 Заказы 2 · 💼 Вакансии 1",
-        f"{LABEL['dev']} 2 · {LABEL['design']} 1 · {LABEL['video']} 1 · {LABEL['crypto']} 1",
+        f"{LABEL['dev']} 2 · {LABEL['design']} 1 · {LABEL['video']} 1 · {LABEL['three_d']} 1"
+        f" · {LABEL['crypto']} 1",
         "💰 Бюджет: любой 2",
         "💵 Зарплата: любая 1",
     ], lines

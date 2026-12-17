@@ -42,6 +42,7 @@ from .texts import (  # noqa: F401 - the public ones are read through this modul
     _clock,
     _crypto,
     _group_terms,
+    _lowered,
     _stars,
     _ul,
     checked,
@@ -91,7 +92,12 @@ NICHE_NAMES: dict[str, str] = {
     "editing": "Editing",
     "shorts": "Short vertical videos",
     "motion": "Motion design",
-    "animation": "3D and animation",
+    "animation": "Animation",
+    "three_d": "3D graphics",
+    "models3d": "Modelling and assets",
+    "viz3d": "Renders and visualization",
+    "anim3d": "3D animation",
+    "print3d": "3D printing and CAD",
     "crypto": "Web3",
     "contracts": "Smart contracts and blockchain",
     "growth": "Marketing and growth",
@@ -141,7 +147,7 @@ REGION_NAMES: dict[str, str] = {
 
 def _niche_list() -> str:
     """“💻 development, 🎨 design, 🎬 video”, from the catalog."""
-    return ", ".join(f"{n.icon} {niche_label(n.key).lower()}" for n in catalog.CATALOG)
+    return ", ".join(f"{n.icon} {_lowered(niche_label(n.key))}" for n in catalog.CATALOG)
 
 
 def niche_label(key: str, sub: str | None = None) -> str:

@@ -8,7 +8,7 @@ import json
 import pathlib
 import re
 
-from src.tgparser.core import niches, store, users
+from src.tgparser.core import niches, pipeline, store, users
 from src.tgparser.core.config import cfg
 from src.tgparser.delivery import account, billing, texts, texts_en
 from src.tgparser.delivery import telegram as bot
@@ -147,6 +147,45 @@ def test_a_card_and_a_notice_are_in_their_reader_s_language():
             assert vars(words)["niche_label"]("dev", "bots") in text, "the niche"
             assert vars(words)["NO_BUDGET"] in text, "the card's own words"
             assert vars(words)["PITCH_BUTTON"] in _labels(markup), "and its buttons"
+
+        # What stage 2 wrote for the card is in its reader's language too:
+        # the English it wrote beside the Russian, through the outbox.
+        words = {"title": ("Бот для магазина", "A bot for a shop"),
+                 "description": ("Сделать бота с оплатой.", "Build a bot that takes payments."),
+                 "budget": ("$300 за бота", "$300 per bot"),
+                 "red_flags": (["нет ТЗ"], ["no spec"])}
+        both = dict(payload, budget_usd=300, **{k: ru_ for k, (ru_, _) in words.items()},
+                    **{k + "_en": en_ for k, (_, en_) in words.items()})
+        order_id = store.insert_order("lang fixture 2", both, ["https://t.me/chat/2"])
+        asyncio.run(bot.deliver(order_id, both, ["https://t.me/chat/2"]))
+        cards = {chat: text for chat, text, _ in flush() if chat in (ru, en)}
+        for chat, side in ((ru, 0), (en, 1)):
+            for key, pair in words.items():
+                shown = pair[side][0] if key == "red_flags" else pair[side]
+                hidden = pair[1 - side][0] if key == "red_flags" else pair[1 - side]
+                assert shown in cards[chat], (chat, key, cards[chat])
+                assert hidden not in cards[chat], (chat, key, cards[chat])
+
+        # An order stored before stage 2 wrote English keeps its Russian, and
+        # an English budget does not bring back one facts.read found none in.
+        with texts.use("en"):
+            old = bot.render(dict(both, title_en=None, description_en=None), [])
+            assert "Бот для магазина" in old and "Сделать бота с оплатой." in old
+            assert "A bot for a shop" not in old and "$300 per bot" in old
+            unpaid = bot.render(dict(both, budget=None, budget_usd=None), [])
+            assert "per bot" not in unpaid and texts_en.NO_BUDGET in unpaid, unpaid
+            # A title stage 2 wrote in English alone is a title all the same.
+            only_en = bot.render(dict(both, title=None), [])
+            assert only_en.startswith("<b>A bot for a shop</b>\n"), only_en
+
+        # A card made of the post's own words is those words for everyone,
+        # whatever English the model wrote with no Russian beside it.
+        hollow = {"tier": "a", "section": "order", "niches": {"dev": ["bots"]},
+                  "title_en": "Model's title", "description_en": "Model's words."}
+        pipeline._from_text(hollow, "Need a Telegram bot\nFor my shop, $300")
+        with texts.use("en"):
+            card = bot.render(hollow, [])
+        assert card.startswith("<b>Need a Telegram bot</b>\n") and "Model's" not in card, card
 
         # A notice the billing loop queues, with no update around it to say
         # whose language: its reader's.

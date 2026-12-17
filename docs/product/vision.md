@@ -23,13 +23,16 @@ owner are in [decisions.md](decisions.md); the work is cut into
 
 ## Niches
 
-Three niches at launch, each with sub-niches the user picks from:
+Three niches at launch, Web3 and 3D graphics added since, each with
+sub-niches the user picks from:
 
 | Niche | Sub-niches |
 |---|---|
 | Development | frontend; backend; fullstack; mobile apps; bots; automation and integrations (n8n, Make, Zapier, APIs); sites on CMS and no-code (WordPress, Tilda, Webflow, Shopify); Web3; DevOps and servers; AI and LLM; parsing and data |
 | Design | UI/UX and web design; logo and brand identity; graphics and social media visuals; presentations; marketplace cards and infographics; illustration |
-| Video | editing; short vertical video (Reels, Shorts, TikTok); motion design; 3D and animation |
+| Video | editing; short vertical video (Reels, Shorts, TikTok); motion design; animation, 2D and 3D |
+| Web3 | any role at a crypto project: smart contracts and blockchain; marketing and growth; community and moderation; BD and sales; research and analytics; product, operations and the rest |
+| 3D graphics | modelling and assets; renders and visualization (products, interiors, architecture); 3D animation, which is Video's animation too; 3D printing and CAD |
 
 The catalog lives in the code and changes by commit. More niches come later,
 together with the chats that carry them, which the owner adds with `/add`.
@@ -98,7 +101,8 @@ What a user does **not** get, on purpose:
 4. **Every day after**, cards arrive as orders appear. Settings, pause,
    statistics and help are a command away.
 
-Everything the bot says is in Russian.
+Everything the bot says is in Russian or in English, whichever the user
+reads, the card's own words included; the admins read Russian.
 
 ## The quality bar, the same for everyone
 

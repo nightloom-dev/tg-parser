@@ -24,6 +24,7 @@ from tests.helpers import (
     api_error,
     journalled,
     moderated,
+    patched,
     paused,
     post,
     provider,
@@ -417,6 +418,34 @@ def test_stage_2_cannot_write_what_is_ours_to_write():
     assert "hidden" not in data, data
 
 
+def test_stage_2_writes_the_card_in_english_too_and_only_text_is_kept():
+    """A card is drawn in its reader's language out of one reading of the
+    post: the prompt asks for each of the card's words in English beside the
+    Russian, and what comes back in place of a text is no text."""
+    for key in llm.WRITTEN:
+        assert f'"{key}{llm.ENGLISH}":' in llm.PARSE_PROMPT, f"the prompt asks for {key}_en"
+    answer = {"is_order": True, "reject": None, "section": "order", "niches": {"dev": ["bots"]},
+              "title": "Бот для магазина", "title_en": "  A bot   for a shop ",
+              "description": "Сделать бота.", "description_en": {"text": "Build a bot."},
+              "budget": "$300", "budget_en": True,
+              "red_flags": ["нет ТЗ"], "red_flags_en": "no spec"}
+
+    async def fake_json_call(model, system, user, **kw):
+        return dict(answer)
+
+    with patched(llm, "_json_call", fake_json_call):
+        data = asyncio.run(llm.parse((), "Нужен бот для магазина, $300"))
+    assert data["title_en"] == "A bot for a shop", "spaces collapsed, as the title's"
+    assert data["description_en"] is None and data["budget_en"] is None, \
+        "an object or a flag is no text: the card keeps the Russian"
+    assert data["red_flags_en"] == ["no spec"], "a list of strings, like red_flags"
+    for junk, kept in ((True, []), ({"a": 1}, []), (["late pay", {"b": 2}, None], ["late pay"])):
+        answer["red_flags_en"] = junk
+        with patched(llm, "_json_call", fake_json_call):
+            got = asyncio.run(llm.parse((), "Нужен бот для магазина, $300"))["red_flags_en"]
+        assert got == kept, (junk, got)
+
+
 def test_llm_alerts_after_repeated_failures():
     """A dead provider must reach the admins, once, and again only after the
     cooldown — not on every request for six hours."""
@@ -753,14 +782,15 @@ def test_both_gates_count_workflow_automation_as_development():
         assert "n8n" in prompt and "Make" in prompt and "automation" in prompt
 
 
-def test_both_gates_read_three_niches_orders_and_vacancies():
-    """The feed is for freelancers and job seekers in development, design and
-    video, not one team's: both gates name the three niches and let
+def test_both_gates_read_every_niche_orders_and_vacancies():
+    """The feed is for freelancers and job seekers in its niches, not one
+    team's: both gates name every niche and let
     vacancies through, stage 2 answers in the section and reasons the code
     knows, and nothing speaks of a team taking the work any more."""
     for prompt in (llm.CLASSIFY_PROMPT, llm.PARSE_PROMPT):
         low = prompt.lower()
-        assert all(word in low for word in ("development", "design", "video", "vacanc")), prompt
+        assert all(word in low for word in (
+            "development", "design", "video", "3d graphics", "web3", "vacanc")), prompt
         assert "the team" not in low and "we offer" not in low and "we take" not in low
         assert "copywriting" in low and "smm" in low, "named as outside the niches"
     for reason in llm.REJECT_REASONS:

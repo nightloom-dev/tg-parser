@@ -16,6 +16,7 @@ from src.tgparser.core import llm, notify, pipeline, store
 from src.tgparser.core.config import cfg
 from src.tgparser.core.models import Post
 from src.tgparser.delivery import telegram as bot
+from src.tgparser.delivery import texts, texts_en
 from src.tgparser.sources.mail import adapter as mail
 from src.tgparser.sources.reddit import adapter as reddit
 from src.tgparser.sources.telegram import adapter as reader
@@ -185,8 +186,11 @@ def test_a_parse_with_nothing_in_it_still_makes_a_card():
         "the first line with a letter in it, not a rule of underscores, cut at a word"
     assert cards["hard"]["title"] == no_space[:pipeline.TITLE_FROM_TEXT] + "…", \
         "a line with no space to cut at past the first word is cut where it has to be"
-    assert cards["bare"]["title"] == cards["bare2"]["title"] == "Заказ", \
-        "no word to take: named for what it is"
+    assert cards["bare"]["title"] == cards["bare2"]["title"] == "", "no word to take"
+    for lang, named in (("ru", "Заказ"), ("en", texts_en.UNTITLED["order"])):
+        with texts.use(lang):
+            assert bot.render(cards["bare"], []).startswith(f"<b>{named}</b>\n"), \
+                "named for what it is, in its reader's language"
 
     today = store.day()
     counted = store.stats_between(today, today)[feed]

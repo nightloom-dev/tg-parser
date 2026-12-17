@@ -578,23 +578,39 @@ def _hyphens(value: Any) -> Any:
     return value
 
 
+def _in_language(payload: dict) -> dict:
+    """`payload` with stage 2's words in the language in use: its English
+    (llm.WRITTEN, under "_en") in place of the Russian for a reader in
+    English, wherever the English came: an order stored before stage 2 wrote
+    English, or an answer that left a key out, keeps its Russian. The pay
+    only where the Russian is there too: the facts are read from it, and a
+    budget facts.read found none in is not brought back by its English."""
+    if texts.lang() == texts.DEFAULT_LANG:
+        return payload
+    return {**payload, **{
+        key: twin for key in llm.WRITTEN
+        if (twin := payload.get(key + llm.ENGLISH)) and (key != "budget" or payload.get(key))}}
+
+
 def render(
     payload: dict, links: list[str], text: str | None = None, *, admin: bool = False,
     ban: dict | None = None, notes: Iterable[str] = (),
 ) -> str:
-    """The card, in Russian HTML within Telegram's limit: what, then the
-    section and how much — the two lines a notification shows — a vacancy's
-    company, format and place, which niche, what is needed, where it is
-    from — and the post's own words (`text`, orders.text) folded at the
-    bottom, cut to fit. The post itself is a button: _keyboard.
+    """The card, in HTML within Telegram's limit and in the language in use
+    (texts.use): what, then the section and how much — the two lines a
+    notification shows — a vacancy's company, format and place, which niche,
+    what is needed, where it is from — and the post's own words (`text`,
+    orders.text) folded at the bottom, cut to fit. The post itself is a
+    button: _keyboard.
 
     `admin` draws what only an admin's card says: why a card nobody else got
     was held back, and `ban`, store.blocked() of its author. `notes` are
     escaped HTML lines /last adds under the tags."""
     e = lambda v: html.escape(str(v))  # noqa: E731
     # What stage 2 wrote reads like the bot's own words: a plain hyphen where
-    # it put a long dash. The post's own (`text`) are quoted as posted.
-    payload = {key: _hyphens(value) for key, value in payload.items()}
+    # it put a long dash, and in the reader's language. The post's own
+    # (`text`) are quoted as posted.
+    payload = {key: _hyphens(value) for key, value in _in_language(payload).items()}
     head = [f"<b>{e(_title(payload))}</b>", _what(payload), _vacancy(payload), _tags(payload)]
     if payload.get("tier") == "b":
         # Only /last draws a doubtful card (match.UNSENT_TIERS): it says why
