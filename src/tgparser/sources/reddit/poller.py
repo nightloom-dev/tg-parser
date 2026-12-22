@@ -37,9 +37,11 @@ from . import store as reddit_store
 from .adapter import (
     _VALID_NAME,
     DORMANT,
+    FINAL,
     MAX_AGE,
     MAX_SUBS,
     NAME,
+    RECHECK_AFTER,
     RedditSource,
     _names,
     _subreddit_name,
@@ -458,6 +460,9 @@ class ListingSource(RedditSource):
             return registry.Later(
                 f"Не удалось проверить r/{name}: Monid просил подождать"
                 f" {registry.span(wait)}. Не добавлен - попробуй позже.", wait)
+        if self._level() > 1:
+            return (f"r/{name} не добавлен: дневной бюджет исчерпан (DAILY_BUDGET_USD), а"
+                    " проверка платная. Попробуй завтра или подними бюджет.")
         # A client of its own: /off may close the readers' in the middle.
         api = self._provider()
         try:
@@ -555,6 +560,14 @@ class ListingSource(RedditSource):
         except ProviderError as exc:
             tally["poll_fail"] += 1
             self._failed(sub, exc, now)
+        except Exception as exc:
+            # A bug, for the supervisor. The subreddit is put off all the same:
+            # left due, it would be the first one read by every restart, and
+            # each time paid for.
+            log.error("r/%s: its read broke: %s", sub, type(exc).__name__)
+            self._fails[sub] += 1
+            reddit_store.again(sub, int(now + self._retry_in(sub)))
+            raise
         else:
             self._fails.pop(sub, None)
             self._streak = 0
@@ -574,12 +587,17 @@ class ListingSource(RedditSource):
         again, they are the claim ledger's to drop.
         """
         row = reddit_store.polls().get(sub)
-        if row is None or row["polled_at"] is None:
+        # Last read before it was added: taken off and put back by a version
+        # that knew nothing of these reads. It begins again.
+        if (row is None or row["polled_at"] is None
+                or row["polled_at"] < reddit_store.subreddits().get(sub, 0)):
             page = await api.fetch_new([sub])
             tally["fetched"] += len(page.rows)
             self._begin(sub, page, now)
             return
-        read_to = row["polled_at"]
+        # The cursor is later than this reader's own last read when the archive
+        # was read in between, and what was read there is not lost.
+        read_to = max(row["polled_at"], min(int(now), reddit_store.cursors().get(sub, 0)))
         too_old = int(now - MAX_AGE)
         seen: dict[str, int | None] = {}
         newest: int | None = None
@@ -653,6 +671,9 @@ class ListingSource(RedditSource):
             since=rows[-1]["created_utc"] if rows and page.cursor else 0, lost=lost)
         if written and lost:
             store.bump_platform(NAME, "gap")
+            # The alert names ten subreddits of the list; the rest are here.
+            log.error("r/%s: posts written %s to %s were not read: the reader before this one"
+                      " left them", sub, _when(read_to), _when(now))
         self._new_at = time.time()
         log.info("r/%s: first read, %d posts there already", sub, len(rows))
 
@@ -670,17 +691,22 @@ class ListingSource(RedditSource):
             tally["foreign"] += 1
             return
         created = post.created_at
-        if why := item["removed"]:
-            # Nobody can answer it now. Not written down as seen: one that is
-            # shown again later is new then.
-            if reddit_store.hold(post.external_id, sub, created, why, None):
-                tally["removed"] += 1
-                pipeline.skipped(post, "removed", why)
-            return
         if stale:
+            # Before what Reddit hides: a hidden post is forgotten at this age,
+            # and still on the page it would be counted hidden again and again.
             seen[item["id"]] = None
             tally["stale"] += 1
             pipeline.skipped(post, stale)
+            return
+        if why := item["removed"]:
+            # Nobody can answer it now. Not written down as seen: one that is
+            # shown again later is new then. The time of the second look is the
+            # archive reader's, should it be switched back to.
+            if reddit_store.hold(post.external_id, sub, created, why,
+                                 created + RECHECK_AFTER if created and why not in FINAL
+                                 else None):
+                tally["removed"] += 1
+                pipeline.skipped(post, "removed", why)
             return
         self._new_at = time.time()
         seen[item["id"]] = max(0, int(self._new_at - created)) if created else None
@@ -689,14 +715,18 @@ class ListingSource(RedditSource):
 
     # --- what goes wrong ------------------------------------------------------------
 
+    def _retry_in(self, sub: str) -> float:
+        """Seconds until a subreddit whose read failed is asked for again."""
+        return min(self._every(sub, None), RETRY_AFTER * 2 ** min(self._fails[sub] - 1, 6))
+
     def _failed(self, sub: str, exc: ProviderError, now: float) -> None:
         """A read that failed: made again sooner than the interval, less and
         less so, and by nobody for a while once they all fail."""
         self._fails[sub] += 1
-        wait = min(self._every(sub, None), RETRY_AFTER * 2 ** min(self._fails[sub] - 1, 6))
-        reddit_store.again(sub, int(now + max(wait, exc.retry_after or 0.0)))
+        wait = max(self._retry_in(sub), exc.retry_after or 0.0)
+        reddit_store.again(sub, int(now + wait))
         log.warning("r/%s not read, %s: %s; again in %s", sub, exc.kind, exc,
-                    registry.span(max(wait, exc.retry_after or 0.0)))
+                    registry.span(wait))
         if exc.kind == "429":
             # The client holds everybody back by itself.
             return

@@ -25,6 +25,11 @@ any of them. Its reader is still here, switched off
 | `DAILY_BUDGET_USD` | `2` | dollars a day the calls may cost ([the budget](#what-it-costs)) |
 | `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new; shorter than the 7-day claim retention and at least 12h, four intervals of the slowest tier |
 
+**The key goes into the production `.env` before the deploy.** The self-check
+does not need one and passes without it; the bot then refuses to start,
+`deploy.sh` rolls back to the version before, and everything the bot does
+stands still for the half minute in between. `/off reddit` is no way round it.
+
 The list of subreddits is not a setting: it is kept in the database and changed
 from the bot ([below](#the-subreddit-list)).
 
@@ -85,7 +90,7 @@ journal instead of the models:
 | `before_added` | on the page at the subreddit's first read, or older than all of it: it was there all along and slid up when others were deleted |
 | `listed_late` | not there when the subreddit was last read, and older than `REDDIT_MAX_AGE` by now: let through after days |
 | `too_old` | written since the last read and older than `REDDIT_MAX_AGE` before anybody read it: a loss, alerted |
-| `removed` | shown as `[removed]` or `[deleted]`: nobody can answer it. Its id is not kept, so if it is shown again it is new |
+| `removed` | shown as `[removed]` or `[deleted]`: nobody can answer it. Its id is not kept, so if it is shown again within `REDDIT_MAX_AGE` it is new |
 
 **The first read of a subreddit delivers nothing.** One that the archive reader
 left behind has lost what was written since its cursor; the posts of it still
@@ -127,10 +132,12 @@ clock.
   left alone for an hour and the admins are told; when all of them did, reading
   stops.
 - **`DAILY_BUDGET_USD`** is counted from what the calls say they cost, by the
-  day of the counters. A call whose end nobody saw — a timeout, `/off` in the
-  middle — is booked at the most it may cost. At the whole budget only
-  `REDDIT_PRIORITY` is read (with none on the list, the first tier); at 120%
-  nothing is until the next day. What was not read then is read next, as far as
+  day of the counters. A call whose end nobody saw — a timeout, a 5xx of
+  Monid's own, `/off` in the middle — is booked at the most it may cost: what
+  is spent may be a little less than `/status` says, never more. At the whole
+  budget only `REDDIT_PRIORITY` is read (with none on the list, the first
+  tier); at 120% nothing is until the next day, and `/add`, whose check is
+  paid, says so. What was not read then is read next, as far as
   three pages reach.
 - **Set a budget control in Monid's workspace too.** This one counts what this
   bot spends and nothing else the key is used for.
@@ -147,9 +154,9 @@ the route that gave it, so a second page is asked of that one only.
 | `COMPLETED` | not a success yet: `providerResponse.httpStatus` is read |
 | the provider's 5xx or 408, a `FAILED` run | once more, with a new key, then the next route |
 | `found: false`, or the provider's 404 | the next route is asked; when it agrees, a miss. Three misses in a row and the subreddit is not read any more, the admins are told, and `/add` brings it back. Counted only while other subreddits are found |
-| 429 | everybody waits for `Retry-After`; up to a minute the same request is repeated after it |
-| a timeout, a dropped connection, Monid's own 5xx | the same request under the same `Idempotency-Key`, so it is not paid for twice |
-| `BLOCKED`, 401, 403, 402, every route over `maxCost` | **reading stops** and the admins are told why, again every day. Mend it, then `/off reddit` and `/on reddit`, or a restart |
+| 429 | everybody waits for `Retry-After`, an hour at most; up to a minute the same request is repeated after it |
+| a timeout, a dropped connection, Monid's own 5xx | the same request once more under the same `Idempotency-Key`, so it is not paid for twice; then the next route |
+| `BLOCKED`, 401, 403, 402, a 404 or 410 with Monid's own error code, every route over `maxCost` | **reading stops** and the admins are told why, again every day. Mend it, then `/off reddit` and `/on reddit`, or a restart |
 
 Every try is a run of its own and has a key of its own; only a repeat of a
 request nobody saw the end of goes under the same one.

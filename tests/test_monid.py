@@ -16,6 +16,7 @@ import json
 import logging
 import pathlib
 import tempfile
+import time
 
 from aiohttp import web
 
@@ -277,7 +278,37 @@ def test_monid_s_own_failure_is_repeated_once_and_then_another_route():
     (page,), api = ask(server)
     assert server.routes == ["albatross", "albatross", "backchannel"]
     assert server.keys[0] == server.keys[1] != server.keys[2]
-    assert api.errors == {"monid": 2} and abs(api.spent - 0.0003) < 1e-9
+    assert api.errors == {"monid": 2}
+    assert abs(api.spent - 0.0004 - 0.0003) < 1e-9, \
+        "whether the first one ran nobody said: booked at the most it may have cost"
+
+    # A gateway's 404 is no word of Monid's that the endpoint is gone.
+    server = Server((404, "default backend - 404"), (200, fixture("forhire_page1")))
+    (page,), api = ask(server)
+    assert len(page.rows) == 25 and server.keys[0] == server.keys[1]
+    gone = (410, {"code": 410, "message": "retired", "errorCode": "ENDPOINT_RETIRED"})
+    exc, api = ask(Server(gone))
+    assert isinstance(exc, Stopped) and exc.kind == "retired" and api.spent == 0
+
+
+def test_monid_s_lost_answer_is_repeated_whatever_came_before_it():
+    """The repeat under one key is owed to the timeout, not to the first of the
+    tries: after a 429 it went to the next route with a new key, and the run
+    nobody saw the end of was paid for and thrown away."""
+    limited = (429, fixture("error_429"), {"Retry-After": "0"})
+    with patched(monid, "TIMEOUT", 0.2):
+        server = Server(limited, 0.6, (200, fixture("forhire_page1")))
+        (_,), api = ask(server)
+    assert server.routes == ["albatross"] * 3 and len(set(server.keys)) == 1
+    assert abs(api.spent - 0.0003) < 1e-9
+
+
+def test_monid_s_wait_is_read_as_seconds_or_a_date_and_never_for_ever():
+    from email.utils import formatdate
+    for header, least, most in ((formatdate(time.time() + 600, usegmt=True), 590, 601),
+                                ("20000", 3600, 3600), ("1e30", 3600, 3600)):
+        exc, api = ask(Server((429, fixture("error_429"), {"Retry-After": header})))
+        assert exc.kind == "429" and least <= exc.retry_after <= most, (header, exc.retry_after)
 
 
 def test_monid_never_raises_the_price_by_itself():
@@ -334,6 +365,15 @@ def test_monid_follows_a_run_that_is_not_finished_at_once():
         assert server.routes == ["albatross", "backchannel"] and api.errors == {"slow": 1}
         assert abs(api.spent - (monid.MAX_COST + 0.0003)) < 1e-9, "it may yet be billed"
 
+    # An error page has a `status` too, and is not the run's end: taken for it,
+    # the run went on and was paid for, and another was started beside it.
+    server = Server(accepted, runs=[(502, {"status": 502, "title": "Bad gateway"}),
+                                    (500, {"status": "error"}),
+                                    (200, fixture("forhire_page1"))])
+    (page,), api = ask(server)
+    assert len(page.rows) == 25 and server.routes == ["albatross"]
+    assert abs(api.spent - 0.0003) < 1e-9
+
     # A key that may start runs and not read them pays for nothing it can use.
     exc, _ = ask(Server(accepted, runs=[(403, fixture("error_401"))]))
     assert isinstance(exc, Stopped) and exc.kind == "key"
@@ -345,6 +385,26 @@ def test_monid_s_answers_that_make_no_sense_are_failures():
         (page,), api = ask(server)
         assert len(page.rows) == 3 and api.errors == {"notjson": 1}, body
         assert server.routes == ["albatross", "backchannel"]
+
+    # Nothing in it is a date, and one post like it must not stop the rest.
+    odd = fixture("forhire_page1")
+    for item, created in zip(odd["output"]["data"]["posts"], (1e999, -5, 1e30, "x", None),
+                             strict=False):
+        item["createdUtc"] = created
+    server = Server((200, json.dumps(odd)))
+    (page,), api = ask(server)
+    assert [item["created_utc"] for item in page.rows[:5]] == [0] * 5 and len(page.rows) == 25
+    for body in ('{"runId": "x", "status": ["COMPLETED"]}', "[" * 100_000):
+        server = Server((200, body), (200, fixture("forhire_backchannel")))
+        (page,), api = ask(server)
+        assert len(page.rows) == 3 and api.errors == {"notjson": 1}
+
+    # Monid's schema lets the provider's status be left out: posts are posts.
+    bare = fixture("forhire_page1")
+    del bare["providerResponse"]["httpStatus"]
+    server = Server((200, bare))
+    (page,), api = ask(server)
+    assert len(page.rows) == 25 and len(server.asked) == 1
 
     exc, api = ask(Server((422, {"code": 422, "message": "no", "errorCode": "VALIDATION_FAILED"})))
     assert exc.kind == "fatal" and api.spent == 0, "refused as asked: every route would"
@@ -363,6 +423,13 @@ def test_monid_s_key_is_in_no_log_and_no_error():
         exc, _ = ask(Server((401, {"code": 401, "message": f"bad key {KEY}",
                                    "errorCode": "UNAUTHENTICATED"})))
         ask(Server(*[(500, f"echo {KEY}")] * 6))
+        # The provider's own words, and an output that makes no sense.
+        echo = fixture("provider_502")
+        echo["providerResponse"]["error"] = {"error": f"Bearer {KEY}"}
+        odd = dict(fixture("forhire_page1"), output={"echo": KEY})
+        for body in (echo, odd):
+            said, _ = ask(Server(*[(200, body)] * 4))
+            assert isinstance(said, ProviderError) and KEY not in str(said), said
     finally:
         monid.log.removeHandler(handler)
     assert "bad key" in str(exc) and KEY not in str(exc)

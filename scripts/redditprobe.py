@@ -12,8 +12,9 @@ new key has to be asked before it goes into the production .env: whether Monid
 takes it, whether it may read the balance, how fresh the listing is, and what a
 call costs. The key is MONID_API_KEY's and is never printed.
 
-Every page is a paid call: at most MOST of them, and the day's budget of the
-bot does not count them. No database, no queue, no model: nothing is remembered
+Every page is a paid call, and one that fails is asked for again by the next
+route: no page is begun after MOST calls. The day's budget of the bot does not
+count them. No database, no queue, no model: nothing is remembered
 and nothing is sent.
 """
 
@@ -36,17 +37,21 @@ from src.tgparser.sources.reddit.adapter import (  # noqa: E402
 )
 from src.tgparser.sources.reddit.provider import NotFound, ProviderError, Stopped  # noqa: E402
 
-# Calls one run may make: under two cents.
+# Calls after which a run asks for nothing more: about two cents.
 MOST = 50
 
 
 async def probe(subs: list[str], pages: int, show: bool, out: Path | None) -> int:
-    failed = 0
+    failed, stopped = 0, False
     rows = []
     async with monid.Monid() as api:
         for sub in subs:
             cursor, seen = None, set()
             for number in range(1, pages + 1):
+                if api.requests >= MOST:
+                    print(f"== {api.requests} calls made: nothing more is asked")
+                    stopped = True
+                    break
                 began, before = time.monotonic(), api.spent
                 try:
                     page = await api.fetch_new([sub], cursor)
@@ -59,7 +64,7 @@ async def probe(subs: list[str], pages: int, show: bool, out: Path | None) -> in
                     failed += 1
                     if isinstance(exc, Stopped):
                         print("   the poller would stop here until somebody mends it")
-                        return 1
+                        stopped = True
                     break
                 took = time.monotonic() - began
                 new = [item for item in page.rows if item["id"] not in seen]
@@ -79,6 +84,9 @@ async def probe(subs: list[str], pages: int, show: bool, out: Path | None) -> in
                 cursor = page.cursor
                 if not cursor:
                     break
+            if stopped:
+                # What was paid for is still written out below.
+                break
         print(f"\n{api.requests} calls, ${api.spent:.5f}"
               + (f", failures: {dict(api.errors)}" if api.errors else ""))
         try:
@@ -89,7 +97,7 @@ async def probe(subs: list[str], pages: int, show: bool, out: Path | None) -> in
         with out.open("w", encoding="utf-8") as file:
             file.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
         print(f"{len(rows)} posts written to {out}")
-    return 1 if failed else 0
+    return 1 if failed or stopped else 0
 
 
 def main() -> int:

@@ -109,6 +109,16 @@ def due_now(*subs: str) -> None:
     conn.commit()
 
 
+def last_read(seconds: float) -> None:
+    """Every subreddit was read to the end that long ago, and not since."""
+    at = int(time.time() - seconds)
+    conn = store.conn()
+    conn.execute("UPDATE reddit_polls SET polled_at = ?", (at,))
+    conn.execute("UPDATE reddit_cursor SET at = ?", (at,))
+    conn.execute("UPDATE reddit_subs SET added_at = MIN(added_at, ?)", (at,))
+    conn.commit()
+
+
 @contextlib.contextmanager
 def alerts():
     told: list[str] = []
@@ -239,14 +249,13 @@ def test_what_grew_too_old_while_nobody_read_is_a_loss():
         source = source_for(api)
         go(source, api)
         reddit_store.told([loss["rowid"] for loss in reddit_store.losses()])
-        store.conn().execute("UPDATE reddit_polls SET polled_at = ?", (int(now - 5 * 86400),))
-        store.conn().commit()
+        last_read(5 * 86400)
         api.listings["forhire"] += [item("gone4", now - 4 * 86400), item("gone1", now - 86400)]
         due_now()
         go(source, api)
         assert ids() == ["gone1"], "down for five days: what is still news is read"
         (lost,) = reddit_store.losses()
-        assert lost["since"] == int(now - 5 * 86400)
+        assert abs(lost["since"] - (now - 5 * 86400)) < 5
         assert abs(lost["until"] - (now - reddit.MAX_AGE)) < 5
         assert journalled("reddit:forhire", "gone4")["reason"] == "too_old", \
             "the word the dump counts a loss by"
@@ -271,8 +280,7 @@ def test_a_page_with_nothing_known_is_read_on_to_three_pages():
         assert not reddit_store.losses() and "gap" not in ops()
 
         # A hundred new: three pages, and what is under them is lost and told.
-        store.conn().execute("UPDATE reddit_polls SET polled_at = ?", (int(now - 5000),))
-        store.conn().commit()
+        last_read(5000)
         api.listings["forhire"] += [item(f"b{n}", now + 1 - n * 10) for n in range(100, 0, -1)]
         api.listings["forhire"] = [p for p in api.listings["forhire"] if p["id"][0] != "a"]
         api.asked.clear()
@@ -281,7 +289,7 @@ def test_a_page_with_nothing_known_is_read_on_to_three_pages():
         assert [cursor for _, cursor in api.asked] == [None, "25", "50"], "three pages at most"
         assert len(ids()) == 75
         (lost,) = reddit_store.losses()
-        assert lost["since"] == int(now - 5000) and lost["until"] == int(now + 1 - 750)
+        assert abs(lost["since"] - (now - 5000)) < 5 and lost["until"] == int(now + 1 - 750)
         assert ops()["gap"] == 1
         asyncio.run(source._look(api))
         assert any("часть постов потеряна" in t and "r/forhire" in t for t in told), told
@@ -395,6 +403,83 @@ def test_what_the_reader_before_left_unread_is_told_once():
         assert ids() == [] and ops()["gap"] == 2
         assert reddit_store.cursors()["forhire"] >= int(now) - 1, \
             "and the old reader's cursor moves along, for the day it is switched back"
+
+
+def test_what_the_archive_read_in_between_is_not_told_as_lost():
+    """Switched to the archive and back: its cursor says how far it read, and
+    from this reader's own last read on it was all told as lost."""
+    now = time.time()
+    with reddit_of("forhire"):
+        api = FakeReddit({"forhire": [item("b0", now - 90000)]})
+        source = source_for(api)
+        go(source, api)
+        last_read(2 * 86400)
+        reddit_store.move("forhire", int(now - 60))
+        api.listings["forhire"] += [item(f"b{n}", now - n * 600) for n in range(1, 200)]
+        due_now()
+        go(source, api)
+        assert len(ids()) == 75 and not reddit_store.losses() and "gap" not in ops()
+
+
+def test_a_subreddit_put_back_by_a_version_that_knew_no_polls_begins_again():
+    now = time.time()
+    with reddit_of("forhire"):
+        api = FakeReddit({"forhire": [item("r0", now - 9000)]})
+        source = source_for(api)
+        go(source, api)
+        # /remove and /add of the version before this one.
+        store.conn().execute("UPDATE reddit_polls SET polled_at = ?", (int(now - 8000),))
+        store.conn().commit()
+        api.listings["forhire"].append(item("r1", now - 4000))
+        due_now()
+        go(source, api)
+        assert ids() == [], "written before it was added"
+
+
+def test_a_hidden_post_that_stays_on_the_page_is_counted_once():
+    now = time.time()
+    with reddit_of("forhire"):
+        api = FakeReddit({"forhire": [item("s0", now - 900)]})
+        source = source_for(api)
+        go(source, api)
+        api.listings["forhire"].append(item("hid1", now - 300, selftext="[removed]"))
+        due_now()
+        go(source, api)
+        (held,) = store.conn().execute("SELECT next_at FROM reddit_held WHERE id = 'hid1'")
+        assert held["next_at"] == int(now - 300) + reddit.RECHECK_AFTER, \
+            "for the archive's second look, should it be read again"
+        for _ in range(3):
+            # Older than MAX_AGE now, so forgotten, and still on the page.
+            with patched(poller, "MAX_AGE", 200):
+                source._pruned = 0.0
+                asyncio.run(source._look(api))
+                due_now()
+                go(source, api)
+        assert ops()["removed"] == 1 and ops()["stale"] == 1, ops()
+
+
+def test_a_read_that_breaks_is_not_the_first_one_of_the_next_start():
+    now = time.time()
+    with reddit_of("forhire"):
+        api = FakeReddit({"forhire": [item("k0", now - 900)]})
+        source = source_for(api)
+        go(source, api)
+        api.listings["forhire"].append(item("k1", now))
+
+        async def broken(post):
+            raise KeyError("boom")
+
+        due_now()
+        try:
+            go(source, api, broken)
+        except KeyError:
+            pass
+        else:
+            raise AssertionError("a bug goes up")
+        assert reddit_store.polls()["forhire"]["next_at"] > now + 100
+        due_now()
+        go(source, api)
+        assert ids() == ["k1"], "and the post is still new"
 
 
 # --- how often ------------------------------------------------------------------
@@ -612,6 +697,10 @@ def test_the_day_s_budget_leaves_the_priority_ones_and_then_nothing():
         store.bump_platform("reddit", "usd_micro", 2_000)
         due_now()
         assert go(source, api) == [], "at 120% nothing"
+        asked = len(api.asked)
+        answer = asyncio.run(source.add("r/python"))
+        assert "бюджет исчерпан" in answer and len(api.asked) == asked, "nor by /add"
+        assert not isinstance(answer, registry.Later)
         asyncio.run(source._look(api))
         spent = [t for t in told if "дневной бюджет исчерпан" in t]
         assert len(spent) == 2 and "не читается" in spent[1]

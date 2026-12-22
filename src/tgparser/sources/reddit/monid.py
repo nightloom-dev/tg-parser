@@ -25,8 +25,10 @@ import json
 import logging
 import math
 import os
+import time
 import uuid
 from collections import Counter
+from email.utils import parsedate_to_datetime
 from typing import Self
 
 import aiohttp
@@ -81,9 +83,13 @@ RUN_EVERY = (1.0, 8.0)
 DEAR_FOR = 3600.0
 
 _RUNNING = frozenset({"READY", "RUNNING", "STOPPING"})
+_ENDED = frozenset({"COMPLETED", "FAILED", "BLOCKED", "STOPPED", "TIMED_OUT"})
 # Failures of the provider worth the route's second try before the next route.
 # Not Monid's own (`monid`, `timeout`): those were repeated under one key.
 _AGAIN = frozenset({"5xx", "408", "failed", "busy"})
+# The latest moment a post is believed to be of: past it the number is no date,
+# and the database could not hold every one.
+_LATEST = 1 << 40
 # What a body reads when Reddit does not show the post any more.
 _GONE = ("[removed]", "[deleted]")
 
@@ -106,7 +112,9 @@ def row(item: dict) -> dict:
         "id": str(item.get("id") or "").removeprefix("t3_"),
         "title": _text(item.get("title")),
         "body": "" if body in _GONE else body,
-        "created_utc": int(created) if isinstance(created, int | float) else 0,
+        # Not a number, or no date: unknown, like one that is not there.
+        "created_utc": int(created) if isinstance(created, int | float)
+        and 0 <= created < _LATEST else 0,
         "author": str(item.get("author") or ""),
         "permalink": str(item.get("permalink") or item.get("url") or ""),
         "subreddit": str(item.get("subreddit") or ""),
@@ -237,19 +245,23 @@ class Monid:
         one is only a call that got through, not one that worked."""
         status = _dig(run, "providerResponse", "httpStatus")
         output = run.get("output")
+        if status is None:
+            # Left out, which Monid's schema allows: the output says itself
+            # whether it is an answer, and one paid for is not asked for again.
+            status = 200
         if status == 404:
             raise NotFound(f"r/{sub}: 404", status=404)
         if not isinstance(status, int) or not 200 <= status < 300:
             said = _dig(run, "providerResponse", "error")
             detail = said.get("error") or said.get("message") if isinstance(said, dict) else said
             kind = self._fail(_kind(status))
-            raise ProviderError(f"provider {status}: {str(detail or '')[:200]}", kind=kind,
+            raise ProviderError(f"provider {status}: {self._clean(detail or '')}", kind=kind,
                                 status=status if isinstance(status, int) else None)
         if isinstance(output, dict) and output.get("found") is False:
             raise NotFound(f"r/{sub}: not found on {route}")
         posts = _dig(output, "data", "posts")
         if not isinstance(posts, list):
-            raise ProviderError(f"no posts in the answer: {str(output)[:200]}",
+            raise ProviderError(f"no posts in the answer: {self._clean(output)}",
                                 kind=self._fail("notjson"))
         token = _dig(output, "data", "nextCursor")
         return Page(rows=[row(item) for item in posts if isinstance(item, dict)],
@@ -267,8 +279,10 @@ class Monid:
         early than overrun.
         """
         billed = False
-        # Whether a run may exist whose end nobody has seen.
+        # Whether a run may exist whose end nobody has seen, and how many of
+        # the requests may have been it.
         open_run = False
+        unseen = 0
         try:
             for left in range(REPEATS, -1, -1):
                 await self._turn()
@@ -291,51 +305,57 @@ class Monid:
                     kind = self._fail("timeout" if isinstance(exc, TimeoutError) else "net")
                     # Once more under the same key, no longer: two timeouts are
                     # a minute already, and there are other routes.
-                    if left < REPEATS:
+                    unseen += 1
+                    if unseen > 1 or not left:
                         raise ProviderError(self._clean(exc), kind=kind) from exc
                     await asyncio.sleep(pause)
                     continue
-                if isinstance(answer, dict) and answer.get("runId") and answer.get("status"):
-                    run = answer
+                if (run := _a_run(answer)) and run.get("runId"):
                     if run["status"] in _RUNNING:
                         run = await self._finished(str(run["runId"]))
                     billed = True
                     self._bill(run)
                     return self._outcome(run)
                 # Refused, so nothing ran — but for a 409, which says the same
-                # request is being started, and a success with no run in it.
-                open_run = before or status == 409 or status < 400
-                await self._refused(status, headers, answer, left, pause, body)
+                # request is being started, a success with no run in it, and a
+                # 5xx: a gateway gives up on a run that goes on and is billed.
+                open_run = before or status == 409 or status < 400 or status >= 500
+                unseen += status >= 500
+                await self._refused(status, headers, answer, left > 0 and unseen < 2,
+                                    pause, body)
             raise AssertionError("unreachable")  # pragma: no cover
         finally:
             if open_run and not billed:
                 self.spent += MAX_COST
 
-    async def _refused(self, status: int, headers, answer: object, left: int, pause: float,
+    async def _refused(self, status: int, headers, answer: object, more: bool, pause: float,
                        body: dict) -> None:
         """Monid's own refusal, told from the provider's by having no run in
-        it: raised, or waited out for the same request to be repeated."""
+        it: raised, or waited out for the same request to be repeated, if
+        there is `more` to try."""
         said = self._said(status, answer)
         code = answer.get("errorCode") if isinstance(answer, dict) else None
         if status == 429:
             self._fail("429")
             wait = _seconds(headers.get("Retry-After"))
-            wait = pause if wait is None else wait
+            wait = pause if wait is None else min(wait, OWE_MAX)
             # Everybody's wait: the runs beside this one must not knock
             # inside it either.
             self._owe(wait)
-            if not left or wait > RETRY_MAX:
+            if not more or wait > RETRY_MAX:
                 raise ProviderError(said, kind="429", status=status, retry_after=wait)
             return
         if status == 409:
             # The same request is still being started.
-            if not left:
+            if not more:
                 raise ProviderError(said, kind=self._fail("monid"), status=status)
             await asyncio.sleep(pause)
             return
-        if status >= 500 or status == 408:
+        if status >= 500 or status == 408 or status in (404, 410) and not code:
+            # A 404 without a code is not Monid's word that the endpoint is
+            # gone: a gateway between two deploys says it too.
             self._fail("monid")
-            if left < REPEATS:
+            if not more:
                 raise ProviderError(said, kind="monid", status=status)
             await asyncio.sleep(pause)
             return
@@ -374,19 +394,20 @@ class Monid:
         while True:
             if _now() + pause > deadline:
                 self._fail("slow")
-                raise ProviderError(f"run {run_id} is not finished after {RUN_WAIT:.0f}s",
-                                    kind="slow")
+                raise ProviderError(
+                    f"run {self._clean(run_id)} is not finished after {RUN_WAIT:.0f}s",
+                    kind="slow")
             await asyncio.sleep(pause)
             pause = min(pause * 1.5, longest)
             try:
                 status, headers, answer = await self._send("GET", f"/v1/runs/{run_id}")
             except (TimeoutError, aiohttp.ClientError, UnicodeDecodeError) as exc:
-                log.info("could not ask after run %s, asking again: %s", run_id,
+                log.info("could not ask after run %s, asking again: %s", self._clean(run_id),
                          self._clean(exc))
                 continue
-            if isinstance(answer, dict) and answer.get("status"):
-                if answer["status"] not in _RUNNING:
-                    return answer
+            if run := _a_run(answer):
+                if run["status"] in _ENDED:
+                    return run
             elif status in (401, 403):
                 # A key with `runs:create` and no `runs:get`: every run would
                 # be paid for and never read.
@@ -411,7 +432,8 @@ class Monid:
         if status == "BLOCKED":
             raise Stopped(reason, kind="blocked")
         kind = "408" if status == "TIMED_OUT" else "failed"
-        raise ProviderError(f"run {run.get('runId')} {reason}", kind=self._fail(kind))
+        raise ProviderError(f"run {self._clean(run.get('runId'))}: {reason}",
+                            kind=self._fail(kind))
 
     # --- the wire -------------------------------------------------------------------
 
@@ -429,7 +451,7 @@ class Monid:
             text = await resp.text()
         try:
             return resp.status, resp.headers, json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return resp.status, resp.headers, text
 
     async def _turn(self) -> None:
@@ -438,7 +460,7 @@ class Monid:
             await asyncio.sleep(wait)
 
     def _owe(self, seconds: float) -> None:
-        self._not_before = max(self._not_before, _now() + min(seconds, OWE_MAX))
+        self._not_before = max(self._not_before, _now() + seconds)
 
     def _fail(self, kind: str) -> str:
         self.errors[kind] += 1
@@ -456,6 +478,16 @@ class Monid:
 
 def _now() -> float:
     return asyncio.get_running_loop().time()
+
+
+def _a_run(answer: object) -> dict | None:
+    """The answer, when it is a run. An error of whoever stands in front of
+    Monid has a `status` too — 502, "error" — and taken for a run's end it
+    would have a run that goes on paid for again."""
+    if isinstance(answer, dict) and isinstance(status := answer.get("status"), str) \
+            and (status in _RUNNING or status in _ENDED):
+        return answer
+    return None
 
 
 def _dig(body: object, *path: str) -> object:
@@ -477,8 +509,12 @@ def _kind(status: object) -> str:
 
 
 def _seconds(raw: str | None) -> float | None:
+    """A Retry-After: seconds, or the date HTTP allows in their place."""
     try:
         wait = float(raw or "")
     except ValueError:
-        return None
+        try:
+            wait = parsedate_to_datetime(raw or "").timestamp() - time.time()
+        except (ValueError, OverflowError):
+            return None
     return max(0.0, wait) if math.isfinite(wait) else None
