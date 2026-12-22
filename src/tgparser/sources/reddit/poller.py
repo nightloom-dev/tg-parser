@@ -105,8 +105,10 @@ RETRY_AFTER = 120.0
 STREAK = 10
 HOLD = (60.0, 900.0)
 # "No such subreddit" this many times in a row, and it is not read any more.
-# Counted only while others are read: a provider that finds nothing at all has
-# not lost every subreddit.
+# Counted only while no more subreddits were missing than found over PROOF
+# seconds: a provider that finds little or nothing has not lost them all. A page
+# further down that is not there is asked for as many times before it is
+# believed.
 MISSES = 3
 PROOF = 900.0
 # How long a post is remembered by its id after a page last showed it: as long
@@ -121,14 +123,26 @@ BALANCE_EVERY = 1800.0
 ERROR_SHARE = 0.1
 ERROR_WINDOW = 900.0
 ERROR_LEAST = 10
-# No new post anywhere for this long, while this many reads went through and
-# should have found one: a source that shows an old listing, which is what
-# Arctic Shift did from 2026-12-17, with every request answered.
+# No new post anywhere for this long, while the reads that went through should
+# have found EXPECTED of them by how often each subreddit is written in: a
+# source that shows an old listing, which is what Arctic Shift did from
+# 2026-12-17, with every request answered. Two hundred subreddits come to that
+# many within the half hour, five quiet ones in hours; at night they are written
+# in several times less, hence so many. No subreddit counts for more than
+# EXPECTED_EACH: one that had a burst and fell quiet is no sign. And whatever is
+# expected, SILENCE_MOST with nothing new is told.
 SILENCE = 1800.0
-SILENCE_LEAST = 20
+EXPECTED = 20.0
+EXPECTED_EACH = 10.0
+SILENCE_MOST = 3 * 86400.0
 # How long a subreddit may go unread before the admins hear of it: this, or
-# three of its intervals.
+# three of its intervals, and LATE_FOR more. Moved to a faster tier, or free to
+# be read again at midnight, it is late by its interval and read within minutes.
 STALE_AFTER = 3600.0
+LATE_FOR = 900.0
+# How long after one alert of unread subreddits the ones that joined them are
+# told of: each tier comes late at an hour of its own.
+STALE_AGAIN = 3 * 3600.0
 # How long the first reads of a list may take before what they left unread is
 # told all the same: one message for the whole list, not one for each.
 FIRST_READS = 900.0
@@ -174,15 +188,22 @@ class ListingSource(RedditSource):
         self._fails: Counter[str] = Counter()
         self._streak = 0
         self._hold = 0.0
+        self._holds = 0
+        # {subreddit: (when it last answered, whether it was found)}.
+        self._answers: dict[str, tuple[float, bool]] = {}
         # When this run began: what went unread before it is not its doing.
         self._began = time.time()
-        # What the alerts are worked out from: (when, requests, failures), the
-        # reads that got through, and when a post nobody had seen last came.
+        # What the alerts are worked out from: (when, requests, failures), when
+        # a post nobody had seen last came, and since when each subreddit is
+        # late. Then the late ones already told of, and when.
         self._calls: deque[tuple[float, int, int]] = deque()
-        self._reads: deque[float] = deque()
         self._new_at = time.time()
+        self._late: dict[str, float] = {}
+        self._late_told: set[str] = set()
+        self._late_at = -math.inf
         self._money: tuple[float, float] | None = None
         self._money_next = 0.0
+        self._money_since = time.time()
         self._pruned = 0.0
         # Alerts by what they are about: (when last told, whether it still
         # holds); and the budget's, by the day and how far it went.
@@ -217,15 +238,17 @@ class ListingSource(RedditSource):
         """{subreddit: its tier}, worked out once a day and when the list
         changes: the priority ones first, then by the useful posts they brought
         in RANK_DAYS — orders and vacancies, then the doubtful ones, then
-        whether anything is written there at all."""
+        whether anything is written there at all. The ones not read any more
+        come last: they hold no place of the fast ones."""
         subs = tuple(subs)
-        if self._ranked_for == (store.day(), subs):
+        off = frozenset(sub for sub, row in reddit_store.polls().items() if row["off_at"])
+        if self._ranked_for == (store.day(), subs, off):
             return self._ranks
         stats = store.stats_between(store.day(-RANK_DAYS), store.day())
 
         def rank(sub: str) -> tuple:
             n = stats.get(f"{NAME}:{sub}", {})
-            return (sub not in PRIORITY, -n.get("orders", 0) - n.get("vacancies", 0),
+            return (sub in off, sub not in PRIORITY, -n.get("orders", 0) - n.get("vacancies", 0),
                     -n.get("maybe", 0), -n.get("seen", 0), sub)
 
         order = sorted(subs, key=rank)
@@ -235,11 +258,11 @@ class ListingSource(RedditSource):
             if tier == 0:
                 # Every priority subreddit is in the fastest tier, however
                 # many there are.
-                size = max(size or 0, sum(sub in PRIORITY for sub in subs))
+                size = max(size or 0, sum(sub in PRIORITY and sub not in off for sub in subs))
             end = len(order) if size is None else start + size
             ranks.update(dict.fromkeys(order[start:end], tier))
             start = end
-        self._ranks, self._ranked_for = ranks, (store.day(), subs)
+        self._ranks, self._ranked_for = ranks, (store.day(), subs, off)
         log.info("%d subreddits: %s; about $%.2f a day of $%.2f", len(subs), ", ".join(
             f"{n} every {registry.span(every)}" for every, n in self._paces().items()),
             self._projection(), BUDGET)
@@ -344,9 +367,12 @@ class ListingSource(RedditSource):
         lines = [f"Через Monid, каждый опрос платный: {paces}. Кто чаще, решают заказы за"
                  f" {RANK_DAYS} дней, пересчёт раз в сутки. Добавить - /add r/имя,"
                  " убрать - /remove r/имя"]
-        if PRIORITY:
-            lines.append("Всегда в числе частых (REDDIT_PRIORITY): "
-                         + _names(list(PRIORITY)))
+        subs = reddit_store.subreddits()
+        if listed := [sub for sub in PRIORITY if sub in subs]:
+            lines.append("Всегда в числе частых (REDDIT_PRIORITY): " + _names(listed))
+        if absent := [sub for sub in PRIORITY if sub not in subs]:
+            lines.append("В REDDIT_PRIORITY, но не в списке, поэтому не читаются: "
+                         + _names(absent))
         return lines
 
     def vitals(self) -> list[str]:
@@ -374,7 +400,7 @@ class ListingSource(RedditSource):
             head += f" · отключено: {off}"
         lines = [head, "опрос: " + ", ".join(
             f"{n} раз в {registry.span(every)}" for every, n in paces.items())] if paces else [head]
-        if stale := self._behind_schedule(now):
+        if stale := self._late_long(now):
             warnings.append(f"⚠️ давно не читались: {_names(sorted(stale))}")
         if lags := reddit_store.lags(int(now - 86400)):
             lines.append(f"от поста до бота за сутки: p50 {registry.span(_quantile(lags, 0.5))}"
@@ -385,7 +411,7 @@ class ListingSource(RedditSource):
         errors = " · ".join(f"{kind[4:]}×{n}" for kind, n in sorted(ops.items())
                             if kind.startswith("err:"))
         if ops.get("gap"):
-            warnings.append(f"⚠️ сабреддитов с потерянными постами: {ops['gap']}")
+            warnings.append(f"⚠️ посты терялись, раз за сегодня: {ops['gap']}")
         if ops.get("poll_fail") or errors:
             warnings.append(f"⚠️ неудачных опросов: {ops.get('poll_fail', 0)}"
                             + (f" ({html.escape(errors)})" if errors else ""))
@@ -489,13 +515,16 @@ class ListingSource(RedditSource):
         async with self._provider() as api:
             self._reader = api
             self._busy.clear()
-            self._halted, self._streak, self._hold = None, 0, 0.0
+            self._halted, self._streak, self._hold, self._holds = None, 0, 0.0, 0
             # Still refused, it is told at once: somebody just tried to mend it.
             self._told.pop("halted", None)
             self._began = self._new_at = time.time()
             self._calls.clear()
-            self._reads.clear()
-            self._money_next = 0.0
+            self._answers.clear()
+            # Nothing is late to a run that just began, and that is no news of
+            # its being read again.
+            self._late, self._late_told, self._late_at = {}, set(), -math.inf
+            self._money_next, self._money_since = 0.0, self._began
             log.info("reading %d subreddits through Monid", len(reddit_store.subreddits()))
             try:
                 async with asyncio.TaskGroup() as group:
@@ -540,9 +569,11 @@ class ListingSource(RedditSource):
             if row and row["off_at"] or level and not self._spared(sub, ranks):
                 continue
             at = row["next_at"] if row else 0
-            # Due further ahead than any interval reaches: written by a clock
-            # that was wrong, or before the tiers were made faster.
-            if at <= now or at > now + 2 * TIERS[-1].every:
+            # Due further ahead than its interval reaches: written by a clock
+            # that was wrong, or before it was moved to a faster tier. The
+            # tier's own interval, not the shorter one of a busy subreddit:
+            # held to less than `_due` may give it, it would be due for ever.
+            if at <= now or at > now + TIERS[ranks[sub]].every * (1 + JITTER) + 1:
                 due.append((ranks[sub], at, sub))
         return min(due)[2] if due else None
 
@@ -556,7 +587,7 @@ class ListingSource(RedditSource):
             tally["poll_fail"] += 1
             await self._halt(exc)
         except NotFound as exc:
-            await self._absent(sub, exc, now, tally)
+            await self._absent(api, sub, exc, now, tally)
         except ProviderError as exc:
             tally["poll_fail"] += 1
             self._failed(sub, exc, now)
@@ -570,8 +601,8 @@ class ListingSource(RedditSource):
             raise
         else:
             self._fails.pop(sub, None)
-            self._streak = 0
-            self._reads.append(time.time())
+            self._streak = self._holds = 0
+            self._answers[sub] = time.time(), True
             registry.beat(NAME)
         finally:
             self._count(api, tally)
@@ -587,10 +618,11 @@ class ListingSource(RedditSource):
         again, they are the claim ledger's to drop.
         """
         row = reddit_store.polls().get(sub)
+        added = reddit_store.subreddits().get(sub)
         # Last read before it was added: taken off and put back by a version
         # that knew nothing of these reads. It begins again.
         if (row is None or row["polled_at"] is None
-                or row["polled_at"] < reddit_store.subreddits().get(sub, 0)):
+                or row["polled_at"] < (added or 0)):
             page = await api.fetch_new([sub])
             tally["fetched"] += len(page.rows)
             self._begin(sub, page, now)
@@ -598,6 +630,11 @@ class ListingSource(RedditSource):
         # The cursor is later than this reader's own last read when the archive
         # was read in between, and what was read there is not lost.
         read_to = max(row["polled_at"], min(int(now), reddit_store.cursors().get(sub, 0)))
+        # And how far this reader can vouch for: the newest post its last read
+        # saw, not the time of it. A listing that lags shows later what was
+        # written before, and a clock that was ahead says it was read later.
+        saw_to = (read_to if read_to > row["polled_at"]
+                  else min(read_to, row["last_created"] or read_to))
         too_old = int(now - MAX_AGE)
         seen: dict[str, int | None] = {}
         newest: int | None = None
@@ -610,10 +647,20 @@ class ListingSource(RedditSource):
             except NotFound:
                 if number == 0:
                     raise
-                # How the provider says that the list ends here.
-                reached = True
-                break
+                page = Page([], None)
+            if reddit_store.subreddits().get(sub) != added:
+                # Taken off the list while the page was on its way, and what
+                # was known of it with it: everything on it would look new.
+                return
             tally["fetched"] += len(page.rows)
+            if number and not page.rows:
+                # The end of the list, or a source that missed the page this
+                # once: the answer is the same. Asked for again with the next
+                # read, and when it stays so, what is below is told as lost.
+                if self._fails[sub] < MISSES - 1:
+                    api.errors["missing"] += 1
+                    raise ProviderError(f"page {number + 1} is not there", kind="missing")
+                break
             # Pages overlap: a post written meanwhile pushes the last ones of
             # a page onto the next.
             rows = [item for item in page.rows if item["id"] and item["id"] not in seen]
@@ -639,15 +686,18 @@ class ListingSource(RedditSource):
                 break
         # What was written since the last read and never seen: below the last
         # page of a read that met nothing it knew, or too old by now.
-        until = max(0 if reached else oldest, too_old if expired else 0)
-        lost = (read_to, until) if until > read_to else None
+        lost = None
+        if not reached and oldest > saw_to:
+            lost = (saw_to, max(oldest, too_old if expired else 0))
+        elif expired and too_old > read_to:
+            lost = (read_to, too_old)
         late = now - row["next_at"] > self._every(sub, span) / 2
         if reddit_store.read(sub, at=int(now), posts=list(seen.items()), newest=newest,
                              span=span, next_at=self._due(sub, now, span, spread=late),
                              lost=lost) and lost:
             store.bump_platform(NAME, "gap")
             log.error("r/%s: posts written %s to %s were not read: more of them than %d pages,"
-                      " or older than REDDIT_MAX_AGE", sub, _when(read_to), _when(until), PAGES)
+                      " or older than REDDIT_MAX_AGE", sub, *map(_when, lost), PAGES)
 
     def _begin(self, sub: str, page: Page, now: float) -> None:
         """The first read of a subreddit: its page written down, and nothing
@@ -674,7 +724,6 @@ class ListingSource(RedditSource):
             # The alert names ten subreddits of the list; the rest are here.
             log.error("r/%s: posts written %s to %s were not read: the reader before this one"
                       " left them", sub, _when(read_to), _when(now))
-        self._new_at = time.time()
         log.info("r/%s: first read, %d posts there already", sub, len(rows))
 
     async def _offer(self, sink: Sink, item: dict, sub: str, stale: str | None,
@@ -723,7 +772,7 @@ class ListingSource(RedditSource):
         """A read that failed: made again sooner than the interval, less and
         less so, and by nobody for a while once they all fail."""
         self._fails[sub] += 1
-        wait = max(self._retry_in(sub), exc.retry_after or 0.0)
+        wait = self._retry_in(sub)
         reddit_store.again(sub, int(now + wait))
         log.warning("r/%s not read, %s: %s; again in %s", sub, exc.kind, exc,
                     registry.span(wait))
@@ -731,17 +780,30 @@ class ListingSource(RedditSource):
             # The client holds everybody back by itself.
             return
         self._streak += 1
-        if self._streak >= STREAK:
+        if self._streak >= STREAK and time.time() >= self._hold:
+            # The workers beside this one fail with it, and it is one failure:
+            # only the first of them after a wait makes the next one longer.
             least, most = HOLD
-            hold = min(most, least * 2 ** min(self._streak - STREAK, 10))
-            self._hold = max(self._hold, time.time() + hold)
+            hold = min(most, least * 2 ** min(self._holds, 10))
+            self._holds += 1
+            self._hold = time.time() + hold
             log.error("%d reads failed in a row: nothing is asked for %s", self._streak,
                       registry.span(hold))
 
-    async def _absent(self, sub: str, exc: NotFound, now: float, tally: Counter) -> None:
+    def _finds_most(self, now: float) -> bool:
+        """Whether the provider lately found at least as many subreddits as it
+        did not: then one that is missing is the subreddit's own doing."""
+        lately = [found for at, found in self._answers.values() if now - at < PROOF]
+        return any(lately) and 2 * sum(lately) >= len(lately)
+
+    async def _absent(self, api: Provider, sub: str, exc: NotFound, now: float,
+                      tally: Counter) -> None:
         """The provider knows no such subreddit. Three times in a row, while it
         finds others, and it is not read any more."""
-        if not any(now - at < PROOF for at in self._reads):
+        self._answers[sub] = time.time(), False
+        if not self._finds_most(now):
+            # An answer, and still a failure: nothing else would say so.
+            api.errors["missing"] += 1
             tally["poll_fail"] += 1
             self._failed(sub, exc, now)
             return
@@ -774,8 +836,6 @@ class ListingSource(RedditSource):
         now = time.time()
         while self._calls and now - self._calls[0][0] > ERROR_WINDOW:
             self._calls.popleft()
-        while self._reads and now - self._reads[0] > max(SILENCE, PROOF):
-            self._reads.popleft()
         while api.notes:
             await self._owed.tell(api.notes.pop(0))
         if self._halted is not None:
@@ -807,13 +867,20 @@ class ListingSource(RedditSource):
                         "⚠️ <b>Reddit: баланс Monid не виден</b>\n"
                         "Ключу не хватает права wallet:read. Чтению это не мешает, но о"
                         f" балансе ниже ${LOW_BALANCE:.0f} я не предупрежу."), again=math.inf)
+                else:
+                    await self._flag("no balance", now - self._money_since > REMIND, (
+                        "⚠️ <b>Reddit: баланс Monid не читается уже сутки</b>\n"
+                        f"Причина: {html.escape(str(exc)[:200])}. О балансе ниже"
+                        f" ${LOW_BALANCE:.0f} я не предупрежу, посмотри его в кабинете Monid."))
             else:
+                self._money_since = now
+                await self._flag("no balance", False, "")
                 value = self._money[0]
                 days = value / max(self._projection(), 0.01)
                 await self._flag("balance", value < LOW_BALANCE, (
                     f"⚠️ <b>На балансе Monid ${value:.2f}</b>\n"
                     f"По нынешнему плану Reddit этого хватит примерно на {days:.1f} дн."
-                    " Кончится баланс - чтение остановится."))
+                    " Кончится баланс - чтение остановится."), quiet=REMIND)
         level, day = self._level(), store.day()
         if level > (self._budget_told[1] if self._budget_told[0] == day else 0):
             self._budget_told = (day, level)
@@ -830,40 +897,79 @@ class ListingSource(RedditSource):
             f"⚠️ <b>Reddit: план дороже бюджета</b>\n"
             f"При нынешних интервалах выходит ${planned:.2f} в день, а DAILY_BUDGET_USD"
             f" ${BUDGET:.2f}: к вечеру останутся только приоритетные. Подними бюджет или"
-            " убери лишние сабреддиты."), again=7 * REMIND)
+            " убери лишние сабреддиты."), again=7 * REMIND, quiet=7 * REMIND)
 
     async def _look_at_reads(self, now: float) -> None:
         requests = sum(n for _, n, _ in self._calls)
         failed = sum(n for _, _, n in self._calls)
         share = failed / requests if requests else 0.0
         if requests >= ERROR_LEAST:
-            await self._flag("errors", share > ERROR_SHARE, (
+            # Over again only once it is well under: a share that stays about
+            # the limit would be told every hour as begun and as over.
+            limit = ERROR_SHARE / 2 if self._told.get("errors", (0, False))[1] else ERROR_SHARE
+            await self._flag("errors", share > limit, (
                 f"⚠️ <b>Reddit: много ошибок</b>\n"
                 f"За {registry.span(ERROR_WINDOW)} не удалось {failed} из {requests} вызовов"
                 f" ({share:.0%}). Неудачные повторяются, непрочитанное дочитается."
                 "\n\nПодробности: /status"),
                 f"✅ <b>Reddit: ошибок снова мало</b> ({share:.0%} за"
-                f" {registry.span(ERROR_WINDOW)}).")
-        reads = sum(now - at <= SILENCE for at in self._reads)
+                f" {registry.span(ERROR_WINDOW)}).", quiet=6 * QUIET)
         quiet = now - self._new_at
-        await self._flag("silence", quiet > SILENCE and reads >= SILENCE_LEAST, (
+        expected = self._expected()
+        await self._flag("silence", quiet > SILENCE and expected >= EXPECTED
+                         or quiet > SILENCE_MOST and expected >= 1, (
             f"🚨 <b>Reddit: ни одного нового поста за {registry.span(quiet)}</b>\n"
-            f"Опросы проходят ({reads} за {registry.span(SILENCE)}), но нового нет ни в одном"
-            " сабреддите. Похоже, источник отдаёт старую выдачу."
+            "Опросы проходят, но нового нет ни в одном сабреддите, а обычно за это время"
+            f" набирается не меньше {expected:.0f}. Похоже, источник отдаёт старую выдачу."
             "\n\nПодробности: /status"),
             "✅ <b>Reddit: новые посты снова идут.</b>")
-        stale = self._behind_schedule(now)
-        if new := sorted(stale - self._stale):
-            log.error("%d subreddits not read for too long: %s", len(new), ", ".join(new))
-            await self._owed.tell(
-                "⚠️ <b>Reddit не дочитывается</b>\n"
-                f"Давно не удаётся прочитать: {_names(new)} (всего {len(new)})."
-                f" Старше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}) посты как новые не"
-                " читаются.\n\nПодробности: /status")
-        elif self._stale and not stale:
-            await self._owed.tell("✅ <b>Reddit снова читается</b> весь. Если что-то"
-                                  " потеряно, об этом будет отдельное сообщение.")
-        self._stale = stale
+        await self._look_at_late(now)
+
+    def _expected(self) -> float:
+        """How many new posts the reads since the last one should have found, by
+        how close together the posts of each subreddit's page are. Only as far
+        as each was read: while nothing can be read nothing is expected, and
+        the errors are told instead."""
+        polls = reddit_store.polls()
+        total = 0.0
+        for sub in self._active():
+            row = polls.get(sub)
+            if row and row["span"] and row["last_created"]:
+                read_for = max(0.0, (row["polled_at"] or 0) - self._new_at)
+                covers = row["span"] + max(0, row["polled_at"] - row["last_created"])
+                total += min(EXPECTED_EACH, read_for * monid.PAGE / covers)
+        return total
+
+    def _late_long(self, now: float) -> set[str]:
+        """The subreddits late for longer than LATE_FOR."""
+        late = self._behind_schedule(now)
+        self._late = {sub: self._late.get(sub, now) for sub in late}
+        return {sub for sub, since in self._late.items() if now - since >= LATE_FOR}
+
+    async def _look_at_late(self, now: float) -> None:
+        """One alert when subreddits begin to go unread, one more for the ones
+        that joined them every STALE_AGAIN, and every day it lasts."""
+        late = self._late_long(now)
+        if not late:
+            # Late for less than LATE_FOR is not yet over, and not yet begun;
+            # and past the budget a subreddit is not late only because nobody
+            # is to read it.
+            if self._late_told and not self._late and not self._level():
+                self._late_told = set()
+                await self._owed.tell("✅ <b>Reddit снова читается</b> весь. Если что-то"
+                                      " потеряно, об этом будет отдельное сообщение.")
+            return
+        ago = now - self._late_at
+        if ago < (QUIET if not self._late_told else
+                  STALE_AGAIN if late - self._late_told else REMIND):
+            return
+        self._late_told, self._late_at = late, now
+        log.error("%d subreddits not read for too long: %s", len(late), ", ".join(sorted(late)))
+        await self._owed.tell(
+            "⚠️ <b>Reddit не дочитывается</b>\n"
+            f"Давно не удаётся прочитать: {_names(sorted(late))} (всего {len(late)})."
+            f" Старше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}) посты как новые не"
+            " читаются.\n\nПодробности: /status")
 
     def _behind_schedule(self, now: float) -> set[str]:
         """Subreddits unread for STALE_AFTER and three of their intervals, of
@@ -875,7 +981,13 @@ class ListingSource(RedditSource):
         late = set()
         for sub, every in self._active().items():
             row = polls.get(sub)
-            if row and row["misses"] or level and not self._spared(sub, ranks):
+            # One that is missing while others are found is on its way to being
+            # switched off, which is told by itself.
+            if (row and row["misses"] and self._finds_most(now)
+                    or level and not self._spared(sub, ranks)):
+                continue
+            # Nothing failed and its turn has not come: moved to a faster tier.
+            if row and row["next_at"] > now and not self._fails[sub]:
                 continue
             # What went unread while this was not running is not a failure to
             # read; it is caught up, or told as lost.
@@ -890,13 +1002,13 @@ class ListingSource(RedditSource):
                    polls[sub]["off_at"] for sub in reddit_store.subreddits())
 
     async def _flag(self, key: str, holds: bool, text: str, ok: str = "",
-                    again: float = REMIND) -> None:
+                    again: float = REMIND, quiet: float = QUIET) -> None:
         """An alert for as long as its reason holds: told when it begins, again
         every `again` seconds, and `ok` once it is over. One that comes and
-        goes is told once an hour at most."""
+        goes is told once in `quiet` seconds at most."""
         now = time.time()
         told, held = self._told.get(key, (-math.inf, False))
-        if holds and now - told >= (again if held else QUIET):
+        if holds and now - told >= (again if held else quiet):
             self._told[key] = (now, True)
             log.error("alert: %s", re.sub(r"<[^>]+>", "", text).replace("\n", " "))
             await self._owed.tell(text)

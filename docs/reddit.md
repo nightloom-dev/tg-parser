@@ -72,10 +72,13 @@ fastest tier first. A read of one subreddit:
 
 1. **Its newest page.** A post is new when no page showed it before: told by its
    id and nothing else. A date would lose the post a moderator let through
-   hours after it was written, which takes its place below posts read long ago.
+   after it was written, which takes its place below posts read long ago.
 2. **The page after it**, while nothing on the page was known, up to `PAGES`
    (3). Pages overlap and a post is offered once. A pinned post stands on top
-   of every page, so knowing it does not stop the read.
+   of every page, so knowing it does not stop the read. A page that is not
+   there or is empty may be the end of the list or one the source missed this
+   once: the read is made again, and after three times what lies below is told
+   as lost.
 3. **Written down only when the read is whole**: ids to `reddit_seen`, the time
    and the newest post to `reddit_polls`. A page that fails after the first
    leaves nothing marked, so the next read goes down again to where the last
@@ -97,7 +100,15 @@ left behind has lost what was written since its cursor; the posts of it still
 on the page are journalled as `before_added`, and the hours are told once, in
 one message for the whole list.
 
-**A loss** is what was written between the last read and the oldest post three
+**A post approved late is found only while it is on the first page.** With
+known posts on that page nobody asks for the next one, and a post let through
+when 25 newer ones were already there stands below it: never read, and nothing
+can tell that it was missed. A page of r/forhire covers 14 hours, so there a
+moderator has that long; at 150 posts a day it is 4 hours, at 300 two. Reading
+deeper is a call more for every read.
+
+**A loss** is what was written between the newest post the last read saw — not
+the time of that read, since a listing may lag — and the oldest post three
 pages reach, or the age limit. It is counted (`gap`), written to `reddit_lost`
 in the transaction that moves the subreddit past it, and told with the times;
 the row leaves only once an admin got the message.
@@ -114,7 +125,8 @@ The best are the ones that brought the most orders and vacancies in 30 days,
 then the most doubtful posts, then the most posts of any kind; ranked again
 once a day and whenever the list changes. A subreddit so busy that two pages of
 new posts would pile up in its interval is read sooner, never faster than every
-10 minutes. Each interval is up to a tenth longer or shorter by chance
+10 minutes. One moved to a faster tier is read at once, and one switched off
+leaves its place to the next. Each interval is up to a tenth longer or shorter by chance
 (`JITTER`), and a first or late read is due again anywhere in its interval, so
 that the calls spread out rather than come in a burst.
 
@@ -153,7 +165,7 @@ the route that gave it, so a second page is asked of that one only.
 | 202, or a run still `RUNNING` | `GET /v1/runs/{id}`, less and less often, up to a minute; then the next route |
 | `COMPLETED` | not a success yet: `providerResponse.httpStatus` is read |
 | the provider's 5xx or 408, a `FAILED` run | once more, with a new key, then the next route |
-| `found: false`, or the provider's 404 | the next route is asked; when it agrees, a miss. Three misses in a row and the subreddit is not read any more, the admins are told, and `/add` brings it back. Counted only while other subreddits are found |
+| `found: false`, or the provider's 404 | the next route is asked; when it agrees, a miss. Three misses in a row and the subreddit is not read any more, the admins are told, and `/add` brings it back. Counted only while at least as many subreddits are found as are missing; else it is a failure of the provider, `err:missing` |
 | 429 | everybody waits for `Retry-After`, an hour at most; up to a minute the same request is repeated after it |
 | a timeout, a dropped connection, Monid's own 5xx | the same request once more under the same `Idempotency-Key`, so it is not paid for twice; then the next route |
 | `BLOCKED`, 401, 403, 402, a 404 or 410 with Monid's own error code, every route over `maxCost` | **reading stops** and the admins are told why, again every day. Mend it, then `/off reddit` and `/on reddit`, or a restart |
@@ -163,7 +175,8 @@ request nobody saw the end of goes under the same one.
 
 A read that failed is made again after two minutes, twice as long each time,
 never later than its interval. After ten failures in a row over all the
-subreddits nothing is asked for a minute, then two, up to a quarter of an hour.
+subreddits nothing is asked for a minute; when the first read after it fails
+too, for two, and so on up to a quarter of an hour.
 
 ## What the admins hear
 
@@ -171,11 +184,11 @@ Besides the losses, the stop and a subreddit switched off:
 
 | Alert | When |
 |---|---|
-| the balance is low | under $3, looked at every half hour; with how many days it lasts. A key without `wallet:read` is told of once |
-| many errors | over 10% of the requests of 15 minutes, from 10 requests on; and when it is over |
-| no new posts | nothing new in any subreddit for 30 minutes, over at least 20 reads that got through: what Arctic Shift did, and no error says it |
+| the balance is low | under $3, looked at every half hour; with how many days it lasts. A key without `wallet:read` is told of once, and a balance nobody could read for a day |
+| many errors | over 10% of the requests of 15 minutes, from 10 requests on; over again under 5%, and told as begun four times a day at most |
+| no new posts | nothing new in any subreddit for 30 minutes, while the reads made since should have found 20 by how often each subreddit is written in: what Arctic Shift did, and no error says it. A couple of hundred subreddits come to 20 within the half hour, five quiet ones in several hours; three days of nothing are told whatever was expected |
 | the budget | at 100% and at 120%, once a day each; and when the plan itself is dearer than the budget |
-| a subreddit is not read | for an hour and three of its intervals |
+| subreddits are not read | for an hour or three of their intervals, whichever is longer, and a quarter of an hour more: one message, one more for those that joined them after three hours, and one when all are read again |
 
 Each is told when it begins, once more every day it lasts, and at most once an
 hour when it comes and goes; one that reached no admin is kept and sent later

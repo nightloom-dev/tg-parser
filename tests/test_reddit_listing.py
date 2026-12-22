@@ -331,7 +331,23 @@ def test_the_end_of_the_listing_is_not_a_missing_subreddit():
         due_now()
         go(source, api)
         assert len(ids()) == 25 and reddit_store.polls()["forhire"]["misses"] == 0
-        assert not reddit_store.losses()
+        # The same answer is a page the source failed to find this once: asked
+        # for again, it is there.
+        due_now()
+        go(source, api)
+        assert ids() == ["a25"] and not reddit_store.losses()
+
+        # Not there three times: the end of the list, or a hole. Told.
+        last_read(5000)
+        api.listings["forhire"] = [item(f"z{n}", now - n) for n in range(40)]
+        for left in (2, 1, 0):
+            api.fail["forhire"] = [None, NotFound("no more")]
+            due_now()
+            go(source, api)
+            assert len(reddit_store.losses()) == (not left), left
+        assert len(ids()) == 25
+        (lost,) = reddit_store.losses()
+        assert lost["until"] == int(now - 24)
 
 
 def test_a_pinned_post_is_not_where_a_read_stops():
@@ -635,12 +651,17 @@ def test_a_subreddit_that_is_gone_is_switched_off_after_three_times():
 
         # A provider that finds nothing at all has not lost every subreddit.
         api.listings.clear()
-        source._reads.clear()
+        source._answers.clear()
         for _ in range(5):
             due_now()
             source._hold = 0.0
             go(source, api)
         assert reddit_store.polls()["forhire"]["off_at"] is None and len(told) == 1
+        assert ops()["err:missing"] == 5, "a failure like any other, for the alert of errors"
+        # And what stays unread is late, whatever the reason.
+        source._began = 0.0
+        last_read(9000)
+        assert source._behind_schedule(now) == {"forhire"}
 
         # /add asks for it again, and reads it on from there.
         assert "не находится" in asyncio.run(source.add("r/gone"))
@@ -748,38 +769,181 @@ def test_the_admins_hear_of_errors_silence_and_an_empty_wallet():
         look()
         look()
         assert len(told) == 1 and "много ошибок" in told[0] and "7 из 25" in told[0], told
+        source._calls.append((now, 50, 0))
+        look()
+        assert len(told) == 1, "under a tenth and not well under: it would be told again"
         source._calls.append((now, 100, 0))
         look()
         assert len(told) == 2 and "снова мало" in told[1]
 
         # Every read answered, and nothing new anywhere: an old listing.
         told.clear()
+        for sub, span in (("forhire", 3600), ("webdev", 3600)):
+            reddit_store.add(sub, int(now - 9000))
+            reddit_store.read(sub, at=int(now), next_at=int(now + 600), posts=[],
+                              newest=int(now - 1900), span=span)
         source._new_at = now - 1900
-        source._reads.extend([now - 10] * 19)
         look()
-        assert not told, "too few reads to expect anything of"
-        source._reads.append(now)
+        assert not told, "eight or nine posts of each are what is missing, and that happens"
+        source._new_at = now - 2400
         look()
         look()
         assert len(told) == 1 and "ни одного нового поста" in told[0], told
+        # Nothing can be read: that is another alert, and not the end of this.
+        api.fail["forhire"] = ProviderError("x", kind="5xx")
+        source._answers.clear()
+        look()
+        assert len(told) == 1
         source._new_at = time.time()
         look()
         assert len(told) == 2 and "снова идут" in told[1]
 
-        # Unread for more than three of its intervals.
+        # Quiet subreddits promise nothing in an hour, and something in days.
         told.clear()
-        source._began = 0.0
-        reddit_store.read("forhire", at=int(now - 40000), next_at=0, posts=[], newest=None,
-                          span=None)
+        source._told.clear()
+        for sub in ("forhire", "webdev"):
+            reddit_store.read(sub, at=int(now), next_at=int(now + 600), posts=[],
+                              newest=int(now - 90000), span=20 * 86400)
+        source._new_at = now - 6 * 3600
         look()
+        assert not told
+        source._new_at = now - 4 * 86400
         look()
-        assert len(told) == 1 and "не дочитывается" in told[0] and "r/forhire" in told[0], told
+        assert len(told) == 1 and "ни одного нового поста" in told[0], told
+        source._new_at = now
+        look()
 
         told.clear()
         with patched(poller, "BUDGET", 0.0001):
             look()
-        assert any("план дороже бюджета" in t for t in told), told
+        look()
+        with patched(poller, "BUDGET", 0.0001):
+            look()
+        assert len([t for t in told if "план дороже бюджета" in t]) == 1, "once a week"
         assert not any("—" in t for t in told)
+
+
+def test_what_goes_unread_is_told_in_one_alert_and_not_for_nothing():
+    """One by one, each subreddit as it came late, an outage of a night was a
+    hundred and sixty messages; and a subreddit moved to a faster tier, or free
+    to be read again at midnight, was late the minute it was."""
+    names = [f"sub{n}" for n in range(30)]
+    clock = [time.time()]
+    fake_time = SimpleNamespace(time=lambda: clock[0], strftime=time.strftime,
+                                localtime=time.localtime)
+    with reddit_of(*names), alerts() as told, patched(poller, "time", fake_time):
+        api = FakeReddit({sub: [item(f"q{sub}", clock[0] - 50, sub)] for sub in names})
+        source = source_for(api)
+        go(source, api)
+        source._began = 0.0
+
+        def look_for(hours: float) -> list[str]:
+            told.clear()
+            for _ in range(int(hours * 12)):
+                clock[0] += 300
+                asyncio.run(source._look(api))
+            return [t for t in told if "дочитывается" in t or "снова читается" in t]
+
+        assert look_for(1) == [], "an hour and three intervals"
+        said = look_for(24)
+        assert 2 <= len(said) <= 4 and "sub0" in said[0] and "всего 30" in said[-1], said
+        assert len(look_for(48)) == 2, "and every day it lasts"
+
+        # The budget spent: nobody is to read them, which is no good news.
+        with patched(poller, "BUDGET", 1e-9):
+            assert look_for(1) == []
+        # Midnight: all of them late, and read within minutes.
+        due_now()
+        for name in names:
+            api.listings[name].append(item(f"w{name}", clock[0], name))
+        go(source, api)
+        (said,) = look_for(0.1)
+        assert "снова читается" in said
+        assert look_for(0.1) == []
+
+
+def test_a_subreddit_moved_up_is_read_at_once_and_none_holds_a_place_it_does_not_use():
+    names = [f"sub{n:03d}" for n in range(30)]
+    with reddit_of(*names):
+        api = FakeReddit({sub: [] for sub in names})
+        source = source_for(api)
+        go(source, api)
+        slow = next(sub for sub, tier in source._ranks.items() if tier == 1)
+        store.conn().execute("UPDATE reddit_polls SET next_at = ?", (int(time.time() + 600),))
+        store.conn().execute("UPDATE reddit_polls SET next_at = ? WHERE name = ?",
+                             (int(time.time() + 3600), slow))
+        store.conn().commit()
+        assert go(source, api) == []
+        with patched(poller, "PRIORITY", (slow,)):
+            source._ranked_for = None
+            assert go(source, api) == [slow] and go(source, api) == []
+
+        # Switched off, the best one leaves its place to the next.
+        source._ranked_for = None
+        first = names[0]
+        assert source._tiers(names)[first] == 0
+        store.conn().execute("UPDATE reddit_polls SET off_at = 1 WHERE name = ?", (first,))
+        store.conn().commit()
+        ranks = source._tiers(names)
+        assert ranks[first] == 1 and sum(tier == 0 for tier in ranks.values()) == 20
+
+
+def test_a_busy_subreddit_is_not_due_for_ever():
+    """Its page covers minutes once and nothing the next time: held to the pace
+    of the page before, its next read is always too far ahead, and is paid for
+    again and again."""
+    now = time.time()
+    names = [f"sub{n:03d}" for n in range(30)]
+    with reddit_of(*names):
+        api = FakeReddit({sub: [] for sub in names})
+        source = source_for(api)
+        go(source, api)
+        slow = next(sub for sub, tier in source._ranks.items() if tier == 1)
+        reddit_store.read(slow, at=int(now), next_at=0, posts=[], newest=None, span=60)
+        api.asked.clear()
+        assert go(source, api) == [slow]
+        assert len(api.asked) == 1
+
+
+def test_a_subreddit_taken_off_while_its_page_is_on_its_way_hands_nothing_over():
+    now = time.time()
+    with reddit_of("forhire"):
+        api = FakeReddit({"forhire": [item(f"v{n}", now - n * 60) for n in range(20)]})
+        source = source_for(api)
+        go(source, api)
+        plain = api.fetch_new
+
+        async def slow(subs, cursor=None):
+            page = await plain(subs, cursor)
+            await source.drop("r/forhire")
+            return page
+
+        api.fetch_new = slow
+        due_now()
+        go(source, api)
+        assert ids() == [] and "forhire" not in reddit_store.polls()
+
+
+def test_a_loss_is_measured_from_the_newest_post_seen():
+    """The listing lags by minutes, or the clock was ahead when it was read:
+    from the time of the last read, what lies between was lost in silence."""
+    now = time.time()
+    for read_at in (now - 120, now + 7200):
+        with reddit_of("forhire"):
+            api = FakeReddit({"forhire": [item("u0", now - 900)]})
+            source = source_for(api)
+            go(source, api)
+            store.conn().execute("UPDATE reddit_polls SET polled_at = ?", (int(read_at),))
+            store.conn().execute("UPDATE reddit_cursor SET at = ?", (int(read_at),))
+            store.conn().execute("UPDATE reddit_subs SET added_at = ?", (int(now - 5000),))
+            store.conn().commit()
+            # All written before the last read, and on no page of it.
+            api.listings["forhire"] += [item(f"u{n}", now - 800 + n * 5) for n in range(1, 101)]
+            due_now()
+            go(source, api)
+            assert len(ids()) == 75
+            (lost,) = reddit_store.losses()
+            assert (lost["since"], lost["until"]) == (int(now - 900), int(now - 800 + 26 * 5))
 
 
 def test_a_note_of_the_provider_and_an_alert_nobody_got_are_kept():
