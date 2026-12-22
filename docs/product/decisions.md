@@ -1112,3 +1112,20 @@ task gave.
 - **Evals can say where a post must not go** (`not_in`). — A render filed
   under 3D and development at once counted as filed right, though it reached
   every developer; such a card is now filed wrong and listed apart.
+
+## Reddit through a paid API (2026-12-22)
+
+- **Monid, by the call, in place of the free archive**, which has had no new
+  posts since 2026-12-17. — Asked for by the owner. The archive's reader stays
+  in the code, switched off by `REDDIT_PROVIDER`, not removed.
+- **Subreddits are read at three paces, not all alike.** — One call reads one
+  subreddit (several in one are refused, measured), so the pace is the price:
+  20 every ten minutes, 80 hourly and the rest every three hours cost what all
+  of them hourly do, $1.80 a day for 250. Who is fast is decided by the orders
+  of the last 30 days and by `REDDIT_PRIORITY`. Change: `poller.TIERS`.
+- **The first read of a subreddit delivers nothing**, on the day of the switch
+  too. — What was written while the archive stood still is told as a loss, in
+  one message, rather than sent as a burst of orders days old.
+- **At the day's budget the priority subreddits go on, at 120% nothing does.**
+  — A runaway day is capped at $2.40; the price of a call is never accepted
+  higher by the code. Change: `DAILY_BUDGET_USD`, `monid.MAX_COST`.

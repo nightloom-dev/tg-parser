@@ -1,55 +1,242 @@
 # Reddit
 
-Read out of [Arctic Shift](https://arctic-shift.photon-reddit.com), a public
-archive of Reddit that reads every new post seconds after it is written and
-serves it over a plain JSON API: no key, no Reddit app, no OAuth, no bill.
-Reddit's own anonymous ways in are gone — since November 2026 its Atom feeds
-(`/r/<sub>/new.rss`, what this reader used before) answer 404 and its `.json`
-listings 403 — and its API wants a registered app and OAuth this project does
-not depend on.
+Read through [Monid](https://monid.ai), by the call: AnyAPI's
+`/reddit.subreddit_posts`, which gives the same newest page Reddit's own
+`/r/<sub>/new` shows. Reddit's anonymous ways in have been gone since November
+2026 — its Atom feeds answer 404, its `.json` listings 403 — and its API wants
+a registered app. Arctic Shift, the free archive this source read after that,
+has had no new posts since 2026-12-17: every request answered, nothing newer in
+any of them. Its reader is still here, switched off
+([below](#the-archive-reader)).
 
-The price is a dependency on one person's archive. It promises nothing: it
-says it may answer slowly or not at all, and Reddit's terms do not bless
-third-party archives. So nothing here assumes it is up — a round that cannot
-read it keeps every cursor, the admins hear of a subreddit unread for an hour,
-and of any post too old to read by the time it came back. The client is
-`sources/reddit/arctic.py`; the reading and the alerts are `adapter.py`.
+| File | What it is |
+|---|---|
+| `provider.py` | what the poller asks of whoever sells the listing: `fetch_new(subs, cursor)`, and what may go wrong. Another provider is another module like `monid.py` |
+| `monid.py` | Monid's client: routes, retries, what a call cost |
+| `poller.py` | what is new, how often each subreddit is read, the day's budget, the alerts |
+| `store.py` | the list, each subreddit's last read, the ids seen, losses not told yet |
+| `adapter.py`, `arctic.py` | the archive reader, and what the two share: the list and a post's text |
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `REDDIT_PROVIDER` | `monid` | `monid`, or `arctic` for the archive reader |
+| `MONID_API_KEY` | — | required with `monid`: the bot does not start without it. Made at [app.monid.ai](https://app.monid.ai/access/api-keys) and shown there once; scopes `runs:create` and `runs:get`, and `wallet:read` for the balance. Never logged: errors are quoted with it cut out, and redirects are not followed |
+| `REDDIT_PRIORITY` | — | subreddits always read at the fastest pace, and the only ones read past the day's budget; they have to be on the list as well |
+| `DAILY_BUDGET_USD` | `2` | dollars a day the calls may cost ([the budget](#what-it-costs)) |
+| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new; shorter than the 7-day claim retention and at least 12h, four intervals of the slowest tier |
+
+The list of subreddits is not a setting: it is kept in the database and changed
+from the bot ([below](#the-subreddit-list)).
+
+## What was measured first
+
+On 2026-12-22, eleven calls for $0.0021 before the code was written:
+
+| Asked | Found |
+|---|---|
+| how fresh | r/AskReddit's newest post was 21 seconds old |
+| how many posts a page | 24-25 on `albatross` and `backchannel`, whatever `limit` says; 100 on `crawl4ai` |
+| `forhire+AskReddit+webdev` | "not found" on two routes, a 502 on the third: **one subreddit a call** |
+| a subreddit that does not exist | not a 404: a 200, `COMPLETED`, free, with `found: false`. The end of a paged list is the same answer |
+| `backchannel` against `albatross` | the same posts and text, 2-3s either |
+| `crawl4ai` | $0.00032, 15-24s, every line break, list and link address gone from the text |
+
+So a cycle over all the subreddits is a call for each, and how often each is
+read is the whole price. `crawl4ai`'s hundred posts a call would have made it
+four times cheaper to page, but an order without its links is worth less than
+that, so it is only the last way round a failure.
+
+## The subreddit list
+
+Added and removed from the bot, exactly like Telegram chats — `/add r/forhire`,
+`/remove r/forhire` (or its `reddit:forhire` key) — and kept in `reddit_subs`,
+so a change takes effect at once and survives a restart. It stops at 300. A
+fresh deployment reads nothing until the first `/add`, and says so at startup.
+
+`/add` reads the subreddit's page before it writes anything down, and that is
+its first read: what is on it is written down as seen and not delivered. A name
+no route finds is refused. When Monid does not answer, the answer is "not now"
+(`registry.Later`) and `/add` asks again by itself, up to three tries; when it
+refuses for good — no money, no key — the answer says why. The newest post is
+named with its age, and one older than a month comes with a warning.
+
+## A read
+
+`PARALLEL` (5) workers, each taking the subreddit that is due the most, the
+fastest tier first. A read of one subreddit:
+
+1. **Its newest page.** A post is new when no page showed it before: told by its
+   id and nothing else. A date would lose the post a moderator let through
+   hours after it was written, which takes its place below posts read long ago.
+2. **The page after it**, while nothing on the page was known, up to `PAGES`
+   (3). Pages overlap and a post is offered once. A pinned post stands on top
+   of every page, so knowing it does not stop the read.
+3. **Written down only when the read is whole**: ids to `reddit_seen`, the time
+   and the newest post to `reddit_polls`. A page that fails after the first
+   leaves nothing marked, so the next read goes down again to where the last
+   one ended, and the claim ledger drops what was already handed over.
+
+Ids are kept 7 days after a page last showed them (`SEEN_FOR`), as long as the
+core's own claims. A post new by its id may still be no news, and goes to the
+journal instead of the models:
+
+| Reason | What it was |
+|---|---|
+| `before_added` | on the page at the subreddit's first read, or older than all of it: it was there all along and slid up when others were deleted |
+| `listed_late` | not there when the subreddit was last read, and older than `REDDIT_MAX_AGE` by now: let through after days |
+| `too_old` | written since the last read and older than `REDDIT_MAX_AGE` before anybody read it: a loss, alerted |
+| `removed` | shown as `[removed]` or `[deleted]`: nobody can answer it. Its id is not kept, so if it is shown again it is new |
+
+**The first read of a subreddit delivers nothing.** One that the archive reader
+left behind has lost what was written since its cursor; the posts of it still
+on the page are journalled as `before_added`, and the hours are told once, in
+one message for the whole list.
+
+**A loss** is what was written between the last read and the oldest post three
+pages reach, or the age limit. It is counted (`gap`), written to `reddit_lost`
+in the transaction that moves the subreddit past it, and told with the times;
+the row leaves only once an admin got the message.
+
+### How often
+
+| Tier | Subreddits | Read every |
+|---|---|---|
+| 1 | `REDDIT_PRIORITY`, and the best of the rest up to 20 | 10 min |
+| 2 | the next 80 | 1h |
+| 3 | all the others | 3h |
+
+The best are the ones that brought the most orders and vacancies in 30 days,
+then the most doubtful posts, then the most posts of any kind; ranked again
+once a day and whenever the list changes. A subreddit so busy that two pages of
+new posts would pile up in its interval is read sooner, never faster than every
+10 minutes. Each interval is up to a tenth longer or shorter by chance
+(`JITTER`), and a first or late read is due again anywhere in its interval, so
+that the calls spread out rather than come in a burst.
+
+### What it costs
+
+A call is $0.0003. Two hundred and fifty subreddits in these tiers come to
+2880 + 1920 + 1200 = 6000 calls, $1.80 a day, about $54 a month: what reading
+all of them hourly costs. A page after the first is a call of its own. What is
+planned and what was spent are both in `/status`, and
+`test_a_day_of_polling_costs_what_was_planned` runs a day of it by a false
+clock.
+
+- **`maxCost` $0.0004 goes with every call.** Monid refuses a dearer one before
+  it runs. The limit is never raised by the code: a route that got dearer is
+  left alone for an hour and the admins are told; when all of them did, reading
+  stops.
+- **`DAILY_BUDGET_USD`** is counted from what the calls say they cost, by the
+  day of the counters. A call whose end nobody saw — a timeout, `/off` in the
+  middle — is booked at the most it may cost. At the whole budget only
+  `REDDIT_PRIORITY` is read (with none on the list, the first tier); at 120%
+  nothing is until the next day. What was not read then is read next, as far as
+  three pages reach.
+- **Set a budget control in Monid's workspace too.** This one counts what this
+  bot spends and nothing else the key is used for.
+
+### When a call fails
+
+The routes in order: `albatross` twice, `backchannel`, `crawl4ai`. `badger` and
+`scrapecreators` are not used: dearer, and they fail more. A cursor is good on
+the route that gave it, so a second page is asked of that one only.
+
+| Answer | What is done |
+|---|---|
+| 202, or a run still `RUNNING` | `GET /v1/runs/{id}`, less and less often, up to a minute; then the next route |
+| `COMPLETED` | not a success yet: `providerResponse.httpStatus` is read |
+| the provider's 5xx or 408, a `FAILED` run | once more, with a new key, then the next route |
+| `found: false`, or the provider's 404 | the next route is asked; when it agrees, a miss. Three misses in a row and the subreddit is not read any more, the admins are told, and `/add` brings it back. Counted only while other subreddits are found |
+| 429 | everybody waits for `Retry-After`; up to a minute the same request is repeated after it |
+| a timeout, a dropped connection, Monid's own 5xx | the same request under the same `Idempotency-Key`, so it is not paid for twice |
+| `BLOCKED`, 401, 403, 402, every route over `maxCost` | **reading stops** and the admins are told why, again every day. Mend it, then `/off reddit` and `/on reddit`, or a restart |
+
+Every try is a run of its own and has a key of its own; only a repeat of a
+request nobody saw the end of goes under the same one.
+
+A read that failed is made again after two minutes, twice as long each time,
+never later than its interval. After ten failures in a row over all the
+subreddits nothing is asked for a minute, then two, up to a quarter of an hour.
+
+## What the admins hear
+
+Besides the losses, the stop and a subreddit switched off:
+
+| Alert | When |
+|---|---|
+| the balance is low | under $3, looked at every half hour; with how many days it lasts. A key without `wallet:read` is told of once |
+| many errors | over 10% of the requests of 15 minutes, from 10 requests on; and when it is over |
+| no new posts | nothing new in any subreddit for 30 minutes, over at least 20 reads that got through: what Arctic Shift did, and no error says it |
+| the budget | at 100% and at 120%, once a day each; and when the plan itself is dearer than the budget |
+| a subreddit is not read | for an hour and three of its intervals |
+
+Each is told when it begins, once more every day it lasts, and at most once an
+hour when it comes and goes; one that reached no admin is kept and sent later
+(`notify.Owed`).
+
+## In the bot
+
+`/list reddit` shows each subreddit, how long ago its newest post was written,
+how often it is read, and the ones switched off. `/status` shows what is wrong
+first; then how many subreddits are read at which pace, how late posts came over
+the last day (p50 and p95 of the time from a post to the bot), today's reads,
+calls and new posts, what they cost of the budget, and the balance. New posts by
+subreddit are in `/stats reddit`, as for every feed.
+
+## Trying a key
+
+`scripts/redditprobe.py` reads a subreddit through the same client, with no
+database and nothing sent: whether Monid takes the key, how fresh the page is,
+what it cost, and the balance.
+
+```bash
+MONID_API_KEY=… uv run python scripts/redditprobe.py forhire --pages 2 --show
+```
+
+## The text
+
+On `r/forhire` the title carries the tag and the headline — `[Hiring] Django
+dev for a 3-week build` — and plenty of posts say everything there, so it is
+part of the text the models read, above the selftext. The selftext is Reddit's
+own Markdown, less the zero-width space its editor writes where someone wanted
+a blank line. The archive writes `&`, `<` and `>` as entities, and they are
+taken back; Monid gives them as they are. It gives no flair on the main route,
+so whether a post is `[Hiring]` or `[For Hire]` is read off its title. A link post's text is its title. Beyond that the selection is the same
+as Telegram's — the same stage-1 classifier, the same strict gate, the same
+dedup — so a `[For Hire]` post is rejected by the model as `self_promo`, not by
+a filter here.
+
+## The archive reader
+
+`REDDIT_PROVIDER=arctic` reads [Arctic Shift](https://arctic-shift.photon-reddit.com)
+instead, a public archive of Reddit behind a plain JSON API: no key, no bill. It
+is off because the archive has had no new posts since 2026-12-17; nothing was
+taken out of it, and everything below is about it alone. The list, `/add`,
+`/remove` and the claim ledger are the same, and while Monid is read the
+archive's cursors are moved along with it, so switched back it goes on from
+there: it finds new what Monid read in the last minutes, and the ledger drops
+it. Switched back to Monid, each subreddit goes on from its own last read.
+
+It depends on one person's archive, which promises nothing, and Reddit's terms
+do not bless third-party archives. So nothing here assumes it is up: a round
+that cannot read it keeps every cursor.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `REDDIT_INTERVAL` | `300` | seconds between the starts of two rounds — how late an order may arrive, on top of the ~15s the archive takes to read it; under 60 it reads as 60, with a warning, since a round is a request per subreddit |
-| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new, and so the longest outage nothing is lost in; has to be shorter than the 7-day claim retention and at least the hour before the stale alert plus an interval and the ten-minute look back, and over 49h for the second look at hidden posts (below) |
+| `REDDIT_MAX_AGE` | `259200` | as above, and here also the longest outage nothing is lost in; at least the hour before the stale alert plus an interval and the ten-minute look back, and over 49h for the second look at hidden posts |
 | `REDDIT_USER_AGENT` | `tg-parser/0.1 (+…)` | the archive asks callers to say who they are; put your contact in it |
 
-`REDDIT_LIMIT` and `REDDIT_JOBS_DEPTH` belonged to the Atom reader and are read
-by nothing now; the log names either one at startup when it is still set.
+`REDDIT_LIMIT` and `REDDIT_JOBS_DEPTH` belonged to the Atom reader before it and
+are read by nothing now; the log names either one at startup when it is set.
 
-## The subreddit list
+`/add` asks for the subreddit's newest post in the archive, with no retries; a
+name the archive has no post of is refused. It cannot tell a quiet subreddit
+from a private or banned one. Every subreddit is a request of its own: the
+archive answers `a,b` and `a+b` with an empty list rather than an error. At two
+requests in flight, half a second apart, three hundred take about four minutes.
 
-Which subreddits are read is not configuration. They are added and removed from
-the bot, exactly like Telegram chats — `/add r/forhire`, `/remove r/forhire` (or
-its `reddit:forhire` key) — and kept in the `reddit_subs` table, so a change
-takes effect at the next round without a restart and survives one. A fresh
-deployment reads nothing until the first `/add`, and says so at startup.
-
-`/add` checks before it writes anything down: one request for the subreddit's
-newest post in the archive, with no retries. A name the archive has no post of
-is refused — no such subreddit, or one nobody outside it has ever read. One the
-archive could not answer about right then (its 422 "Timeout. Maybe slow down a
-bit", a 429, a timeout) is not added either, but that answer is "not now"
-(`registry.Later`), and `/add` asks again by itself: up to three tries, 30s and
-then 60s apart. The answer names the newest post and how old it is; one older
-than a month comes with a warning, since the archive cannot tell a quiet
-subreddit from a private or banned one. The name has to be Reddit-shaped
-(letters, digits and `_`, 2–21 characters).
-
-The list stops at 300, because every subreddit is a request of its own every
-round: the archive answers `a,b` and `a+b` with an empty list rather than an
-error (checked 2026-11-18), so there is no merged listing to read. At two
-requests in flight, half a second apart, three hundred take about four minutes
-a round.
-
-## A round
+### A round
 
 Every `REDDIT_INTERVAL` seconds, counted from the start of the last round, so a
 restart does not make the interval shorter:
@@ -103,7 +290,7 @@ A post the archive files under another subreddit than the one asked for is not
 read, and `foreign` counts it; `Post.source` is the subreddit the post itself
 names, so the per-feed statistics in `/stats` stay honest.
 
-### Requests and errors
+#### Requests and errors
 
 `PARALLEL` (2) requests at a time, `REQUEST_GAP` (0.5s) between two starting:
 under the "couple of requests per second" the archive says a normal user never
@@ -131,7 +318,7 @@ A subreddit whose read fails keeps its cursor, and the next round reads that
 stretch again; the others move on. Only a round that read every subreddit is a
 heartbeat for `/status`; any other is a `poll_fail`.
 
-## What Reddit hides
+### What Reddit hides
 
 The archive reads a post when it is written, and a post Reddit hides at that
 moment — held by the spam filter or AutoModerator for a moderator, removed,
@@ -165,7 +352,7 @@ A post approved in the minutes after it was written, before the archive got to
 it, needs none of this: the archive reads it shown, and it arrives like any
 other.
 
-## When reading stops
+### When reading stops
 
 A subreddit unread for an hour (or three intervals, if that is longer) — every
 round since failed, or none ran — is an alert, once per subreddit: which ones,
@@ -201,7 +388,7 @@ A subreddit that has been on the list a day since the start with nothing read
 from it is named in the log once: the archive answers a private or banned
 subreddit exactly like a quiet one.
 
-## From the Atom reader
+### From the Atom reader
 
 The Atom reader kept one mark for every subreddit in `reddit_read`: when its
 last complete poll began. A subreddit with no cursor yet starts its first read
@@ -214,7 +401,7 @@ read and never written; a fresh database has none and starts every subreddit
 where it was added. The Atom reader's counters (`pages`, `jobs_*`, `stale`,
 `short`) keep their labels in `/stats` for the days they were counted.
 
-## In the bot
+### Its numbers in the bot
 
 `/list reddit` shows each subreddit, how long ago its newest post was written,
 and when it was added. `/status` shows how far every subreddit is read (⚠️ past
@@ -223,21 +410,10 @@ more than a quarter of an hour, how many hidden posts wait for a second look
 and how many were approved today, any loss or failed round, and today's rounds,
 requests, new posts and hidden ones.
 
-## The text
-
-On `r/forhire` the title carries the tag and the headline — `[Hiring] Django
-dev for a 3-week build` — and plenty of posts say everything there, so it is
-part of the text the models read, above the selftext. The selftext is Reddit's
-own Markdown with `&`, `<` and `>` written as entities: they are taken back, and
-the zero-width space Reddit's editor writes where someone wanted a blank line is
-dropped. A link post's text is its title. Beyond that the selection is the same
-as Telegram's — the same stage-1 classifier, the same strict gate, the same
-dedup — so a `[For Hire]` post is rejected by the model as `self_promo`, not by
-a filter here.
-
-`scripts/dump_all.py --reddit` reads the same archive back a week for every
-subreddit and says what production did with each post (`hidden` is why Reddit
-hid one); see [the journal](operations.md#the-journal).
+`scripts/dump_all.py --reddit` still reads the archive, back a week for every
+subreddit, and says what production did with each post (`hidden` is why Reddit
+hid one; [the journal](operations.md#the-journal)): of a week after 2026-12-17
+it finds nothing.
 
 Checked and rejected: Arctic Shift's `fields` cannot select
 `removed_by_category` or `permalink` (a 400), so posts are fetched whole, ~3 KB

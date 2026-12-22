@@ -1,0 +1,97 @@
+{
+ "runId": "01FIXTURE0000000000000000",
+ "provider": "anyapi",
+ "endpoint": "/reddit.subreddit_posts",
+ "tag": "reddit-poll",
+ "tenantId": "main",
+ "status": "COMPLETED",
+ "input": {
+  "body": {
+   "limit": 100,
+   "route": "backchannel",
+   "sort": "new",
+   "subreddit": "forhire"
+  }
+ },
+ "providerResponse": {
+  "httpStatus": 200
+ },
+ "price": {
+  "type": "PER_UNIT_MATRIX",
+  "amount": {
+   "value": 0.0003,
+   "currency": "USD"
+  }
+ },
+ "cost": {
+  "value": 0.0003,
+  "currency": "USD"
+ },
+ "resultCount": 1,
+ "billedUnits": 1,
+ "createdAt": "2026-12-22T18:57:58.767Z",
+ "startedAt": "2026-12-22T18:57:59.071Z",
+ "completedAt": "2026-12-22T18:58:01.365Z",
+ "output": {
+  "data": {
+   "nextCursor": "cur_oD89",
+   "posts": [
+    {
+     "id": "fx001",
+     "title": "[For Hire] Mobile app development, Flutter",
+     "author": "redditor_001",
+     "score": 1,
+     "numComments": 0,
+     "url": "https://www.reddit.com/r/forhire/comments/fx001/post_001/",
+     "permalink": "/r/forhire/comments/fx001/post_001/",
+     "createdUtc": 1797964926,
+     "subreddit": "forhire",
+     "upvoteRatio": 1,
+     "authorId": "au001",
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "nsfw": false,
+     "isLocked": false,
+     "isArchived": false,
+     "media": []
+    },
+    {
+     "id": "fx002",
+     "title": "[For Hire] Full stack developer | SaaS MVPs | $15/hr",
+     "author": "redditor_002",
+     "score": 1,
+     "numComments": 0,
+     "url": "https://www.reddit.com/r/forhire/comments/fx002/post_002/",
+     "permalink": "/r/forhire/comments/fx002/post_002/",
+     "createdUtc": 1797959556,
+     "subreddit": "forhire",
+     "upvoteRatio": 1,
+     "authorId": "au002",
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "nsfw": false,
+     "isLocked": false,
+     "isArchived": false,
+     "media": []
+    },
+    {
+     "id": "fx003",
+     "title": "[For Hire] Data entry and spreadsheet cleanup",
+     "author": "redditor_003",
+     "score": 1,
+     "numComments": 0,
+     "url": "https://www.reddit.com/r/forhire/comments/fx003/post_003/",
+     "permalink": "/r/forhire/comments/fx003/post_003/",
+     "createdUtc": 1797958654,
+     "subreddit": "forhire",
+     "upvoteRatio": 1,
+     "authorId": "au003",
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "nsfw": false,
+     "isLocked": false,
+     "isArchived": false,
+     "media": []
+    }
+   ]
+  },
+  "found": true
+ }
+}

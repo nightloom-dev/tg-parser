@@ -428,7 +428,7 @@ their letters, which live in code, not names — and a bare `/add` says so.
 A pasted list goes to `/add` in one go: each reference is added in turn,
 `ADD_GAP` (5s) apart so a dozen lookups or joins do not land in the same second,
 and the answers come back as one report, a reference that failed included. A
-reference whose source answered "not now" — the Reddit archive too busy for the check, the
+reference whose source answered "not now" — Monid not answering the check of a subreddit, the
 Telegram reader reconnecting — is tried again before the list moves on
 (`ADD_TRIES`, pauses of `ADD_RETRY_GAP` 30s and then 60s), so a report comes
 back later but with nothing left to re-type by hand. The report arrives ten references at a time: a hundred subreddits take
@@ -701,11 +701,11 @@ with `/off`, which, forgotten, is one quiet feed for ever. Then:
   reading) — with how long ago its last successful cycle was and,
   under it, how many times it has been restarted and how long it has been up
   since (only once it has been: before that it is the process's uptime), and
-  the last error. Then, what the source says about itself: Reddit how many
-  subreddits it reads, how long ago everything was read up to (⚠️ past the
-  hour that is alerted), how far behind Reddit the archive is when that is
-  over a quarter of an hour, the hidden posts waiting for a second look, and
-  today's rounds, requests, new posts and hidden ones; Hacker News
+  the last error. Then, what the source says about itself: Reddit why it
+  is not read, when it is not (no money, no key, the day's budget), how many
+  subreddits it reads at which pace, how late posts came over the last day,
+  today's reads, calls and new posts, what they cost of the budget and
+  Monid's balance ([reddit.md](reddit.md#in-the-bot)); Hacker News
   whether this month's thread was found for each of `HN_THREADS` (⚠️ from the
   5th when it was not) and today's polls and new posts; the job boards
   which of `BOARDS` read and which do not, listings lost today, and today's

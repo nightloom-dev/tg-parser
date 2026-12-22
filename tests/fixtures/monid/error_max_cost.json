@@ -1,0 +1,5 @@
+{
+ "code": 400,
+ "message": "Estimated cost $0.0006 is above maxCost $0.0004",
+ "errorCode": "MAX_COST_EXCEEDED"
+}

@@ -942,22 +942,25 @@ OPS_LABELS = {
     "reddit": (
         ("poll", "опросов"),
         ("poll_fail", "неудачных"),
-        ("requests", "запросов к архиву"),
+        ("requests", "запросов"),
+        ("usd_micro", "потрачено"),
         ("fetched", "постов получено"),
         ("fresh", "новых"),
+        ("off", "сабреддитов отключено, не находятся"),
+        # Of the Arctic Shift reader, while it was the one that is on.
         ("late", "архив прочитал позже"),
         ("removed", "скрыто Reddit"),
         ("approved", "одобрено позже"),
         ("foreign", "не из того сабреддита"),
         ("gap", "разрывов, посты потеряны"),
+        ("stale", "старых пропущено"),
         # Kept for the days of the Atom-feed reader: its pages, the job
-        # subreddits' narrow feed, the posts too old to be new, and before
-        # paging, a listing that turned over faster than it was read.
+        # subreddits' narrow feed, and before paging, a listing that turned
+        # over faster than it was read.
         ("pages", "страниц"),
         ("jobs_pass", "проходов узкой ленты"),
         ("jobs_fail", "неудачных проходов узкой ленты"),
         ("jobs_late", "найдено узкой лентой"),
-        ("stale", "старых пропущено"),
         ("short", "выдача короче интервала"),
     ),
     "hn": (
@@ -992,6 +995,9 @@ ERROR_LABELS = {
     "timeout": "таймаут", "net": "сеть", "notfeed": "не лента", "redirect": "редирект",
     "fatal": "отказ", "error": "прочее", "imap": "IMAP", "other": "не почтовые",
     "notjson": "не JSON", "parse": "не разобрать",
+    # Monid's, by the call: its own failure told from the provider's behind it.
+    "monid": "сбой Monid", "408": "провайдер не успел", "failed": "вызов сорвался",
+    "slow": "не дождались ответа", "refused": "маршрут отказал", "price": "дороже лимита",
 }
 # How far back orders themselves survive (store.prune_seen), which is not how
 # far back the counters go. Anything derived from `orders` — the top stack —
@@ -1506,10 +1512,12 @@ def _day(bucket: str) -> str:
     return f"{bucket[8:10]}.{bucket[5:7]}"
 
 
-def _ops(platform: str, ops: dict[str, int]) -> list[tuple[str, int]]:
-    """The platform's own counters: polls, cycles, then errors by kind."""
-    return [(label, ops[kind]) for kind, label in OPS_LABELS.get(platform, ())
-            if ops.get(kind)] + [
+def _ops(platform: str, ops: dict[str, int]) -> list[tuple[str, int | str]]:
+    """The platform's own counters: polls, cycles, then errors by kind. Money
+    is counted in millionths of a dollar, the counters being whole numbers,
+    and shown in dollars."""
+    return [(label, f"${ops[kind] / 1e6:.2f}" if kind == "usd_micro" else ops[kind])
+            for kind, label in OPS_LABELS.get(platform, ()) if ops.get(kind)] + [
         (f"ошибка: {ERROR_LABELS.get(kind[4:], kind[4:])}", n)
         for kind, n in sorted(ops.items(), key=lambda kv: -kv[1])
         if kind.startswith("err:")
@@ -2692,15 +2700,13 @@ async def cmd_help(m: Message) -> None:
 
 # Between two sources of one /add: about the pace of typing them by hand. A
 # dozen username lookups or joins within a second is the burst Telegram floods
-# and bans for; a subreddit's check is one request to the archive.
+# and bans for; a subreddit's check is one call to Monid.
 ADD_GAP = 5.0
 # How many times one reference is tried while its source answers "not now"
 # (registry.Later), and the pause before the n-th retry is n times the gap.
-# Retried right away rather than after the rest of the list: Reddit's throttle
-# refused every other check of a pasted list when subreddits were checked on
-# Reddit itself, and the Arctic Shift archive answers a busy moment with a 422
-# that is gone in seconds. A wait the source named replaces the pause when it
-# is the longer one.
+# Retried right away rather than after the rest of the list: what a subreddit
+# is checked through answers a busy moment with an error that is gone in
+# seconds. A wait the source named replaces the pause when it is the longer one.
 ADD_TRIES = 3
 ADD_RETRY_GAP = 30.0
 # References per message of a long /add's report. A list of a hundred
@@ -2769,7 +2775,7 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
     if len(refs) == 1:
         note = asyncio.create_task(_say_later(
             m, ADD_NOTE_AFTER,
-            "Проверяю - Reddit отвечает не чаще раза в минуту, ответ придёт в течение пары минут.",
+            "Проверяю, ответ придёт в течение пары минут.",
         ))
         try:
             reply = await _add_patiently(refs[0], ADD_TRIES, m)
@@ -2779,8 +2785,8 @@ async def cmd_add(m: Message, command: CommandObject) -> None:
         return
     await m.answer(
         f"Добавляю {len(refs)} по одному, итог - частями по {ADD_REPORT_EVERY}. "
-        "Сабреддиты проверяются раз в ~75с, так что их пачка займёт часы. "
-        "Что не проверилось сразу (Reddit притормаживает, читатель переподключается), "
+        "На каждый уходит от нескольких секунд до минуты. "
+        "Что не проверилось сразу (источник не отвечает, читатель переподключается), "
         "повторю сам. Если бот перезапустится посреди пачки, пришли её ещё раз: "
         "уже добавленные ответят «уже в списке» без запроса к Reddit."
     )

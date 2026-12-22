@@ -39,6 +39,7 @@ from src.tgparser.core.config import cfg
 from src.tgparser.delivery import billing, heartbeat
 from src.tgparser.delivery import telegram as bot
 from src.tgparser.sources.mail import adapter as mail
+from src.tgparser.sources.reddit import monid
 from src.tgparser.sources.telegram import adapter as reader
 from tests.helpers import other_database, patched
 from tests.test_eval import _eval_module
@@ -88,7 +89,7 @@ def _start(sources: list[str]) -> list[collections.abc.Coroutine]:
     with patched(cfg, "sources", sources), patched(store, "connect", store.conn), \
             patched(entry, "serve", serve), patched(reader, "SESSION", "session"), \
             patched(mail, "USER", "reader@example.com"), patched(mail, "PASSWORD", "x"), \
-            patched(mail, "_li_arm", lambda: None):
+            patched(mail, "_li_arm", lambda: None), patched(monid, "KEY", "x"):
         asyncio.run(entry.main())
     return jobs
 

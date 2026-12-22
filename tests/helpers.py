@@ -329,7 +329,7 @@ def subreddits(*names: str, at: int = 0):
 
     def clear():
         for table in ("reddit_subs", "reddit_cursor", "reddit_held", "reddit_read",
-                      "reddit_lost"):
+                      "reddit_lost", "reddit_polls", "reddit_seen"):
             conn.execute(f"DELETE FROM {table}")
         conn.commit()
 

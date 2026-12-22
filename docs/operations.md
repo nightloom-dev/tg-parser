@@ -400,7 +400,7 @@ The `journal` table keeps one row per post, whatever became of it:
 
 | Outcome | Meaning |
 |---|---|
-| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`; the media type in `note`, and `album:<id>` for a picture whose caption may sit on another message of its album), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post too old to be new (`too_old`, `before_added`; the Atom reader's), a job board's listing up before the board was first read (`before_added`), listed by the board only once too old, under a date before a clean read that did not show it (`listed_late`), or shown too late to read after the board could not be read (`too_old`, a loss, counted and alerted), one Reddit hid when the archive read it (`removed`; why in `note` — `reddit` for the spam filter, `moderator`, `deleted`, …, and the row turns `queued` if a moderator approves it later). Once per post, and never for one the claim ledger shows was read |
+| `skipped` | a source turned it away before the queue: a Telegram message with no text (`no_text`; the media type in `note`, and `album:<id>` for a picture whose caption may sit on another message of its album), a forum letter whose subject reads as a contractor's (`self_promo`) or that names no topic, a subreddit post new by its id and no news (`before_added`, `listed_late`, or `too_old`, a loss, counted and alerted — [which is which](reddit.md#a-read)), a job board's listing up before the board was first read (`before_added`), listed by the board only once too old, under a date before a clean read that did not show it (`listed_late`), or shown too late to read after the board could not be read (`too_old`, a loss, counted and alerted), one Reddit hid when it was read (`removed`; why in `note`: `removed` or `deleted`, and from the archive `reddit` for the spam filter, `moderator`, …; the row turns `queued` if it is shown later). Once per post, and never for one the claim ledger shows was read |
 | `queued`, `passed` | waiting for stage 1, or through it and waiting for stage 2 |
 | `stage1` | stage 1 said no |
 | `not_order` | stage 2: nobody offering work at all |
@@ -426,7 +426,8 @@ nothing.
 
 `scripts/dump_all.py` writes the whole of it to `journal.jsonl`, the prompts
 to `prompts.json`, and with `--hn`, `--mail` and `--reddit` checks those
-feeds the way it checks every chat: each post the platform shows now, with
+feeds the way it checks every chat (Reddit's in the Arctic Shift archive, which has
+nothing after 2026-12-17): each post the platform shows now, with
 what production did with it — `missed` is one nobody read (the script's
 docstring has the rest). The job boards have no such check: a board shows only
 its latest listings, which `scripts/boardprobe.py` reads, and what it no longer

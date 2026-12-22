@@ -46,6 +46,7 @@ One package per platform. What a source owes the core, field by field, is in
 | Package | Doc |
 |---|---|
 | `telegram/` | [reading modes](../../../docs/sources.md#reading-modes-telegram), [the access_hash](../../../docs/sources.md#why-telegram-sources-store-an-access_hash) |
-| `reddit/`, `hn/` | [reddit.md](../../../docs/reddit.md), [hn.md](../../../docs/hn.md) |
+| `reddit/`: `poller.py` reads through Monid (`provider.py`, `monid.py`); `adapter.py` and `arctic.py`, the archive's reader, are off by `REDDIT_PROVIDER` | [reddit.md](../../../docs/reddit.md) |
+| `hn/` | [hn.md](../../../docs/hn.md) |
 | `boards/` | [boards.md](../../../docs/boards.md) — which boards and why only those |
 | `mail/`, `mail/linkedin.py`, `mail/auth.py` (Gmail's DKIM verdict both rest on) | [forum job boards](../../../docs/mail.md#forum-job-boards-by-mail), [LinkedIn job alerts](../../../docs/mail.md#linkedin-job-alerts-by-mail) |

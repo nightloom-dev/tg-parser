@@ -29,7 +29,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `delivery/groups.py`, the `groups` and `takes` tables | [bot.md](docs/bot.md#team-a-feed-into-a-group), [billing.md](docs/billing.md#team-a-groups-plan) |
 | `delivery/heartbeat.py` | [operations.md](docs/operations.md#watched-from-outside) |
 | `sources/telegram/`, `scripts/login.py` | [sources.md](docs/sources.md#reading-modes-telegram) |
-| `sources/reddit/` | [reddit.md](docs/reddit.md) |
+| `sources/reddit/`, `scripts/redditprobe.py` | [reddit.md](docs/reddit.md) |
 | `sources/hn/`, `scripts/hnprobe.py` | [hn.md](docs/hn.md) |
 | `sources/boards/`, `scripts/boardprobe.py` | [boards.md](docs/boards.md) |
 | `sources/mail/`, `scripts/mailprobe.py` | [mail.md](docs/mail.md) |

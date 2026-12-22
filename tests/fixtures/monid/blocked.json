@@ -1,0 +1,12 @@
+{
+ "runId": "01FIXTURE0000000000000001",
+ "provider": "anyapi",
+ "endpoint": "/reddit.subreddit_posts",
+ "status": "BLOCKED",
+ "reason": "Daily budget of $2.00 reached: $2.00 spent today, this run needs $0.0003.",
+ "cost": {
+  "value": 0,
+  "currency": "USD"
+ },
+ "createdAt": "2026-12-22T18:57:58.767Z"
+}
