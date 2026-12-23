@@ -23,7 +23,7 @@ any of them. Its reader is still here, switched off
 | `MONID_API_KEY` | — | required with `monid`: the bot does not start without it. Made at [app.monid.ai](https://app.monid.ai/access/api-keys) and shown there once; scopes `runs:create` and `runs:get`, and `wallet:read` for the balance. Never logged: errors are quoted with it cut out, and redirects are not followed |
 | `REDDIT_PRIORITY` | — | subreddits always read at the fastest pace, and the only ones read past the day's budget; they have to be on the list as well |
 | `DAILY_BUDGET_USD` | `2` | dollars a day the calls may cost ([the budget](#what-it-costs)) |
-| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new; shorter than the 7-day claim retention and at least 12h, four intervals of the slowest tier |
+| `REDDIT_MAX_AGE` | `259200` | oldest post, in seconds, still read as new; shorter than the 7-day claim retention and at least 24h, four intervals of the slowest tier |
 
 **The key goes into the production `.env` before the deploy.** The self-check
 does not need one and passes without it; the bot then refuses to start,
@@ -117,24 +117,29 @@ the row leaves only once an admin got the message.
 
 | Tier | Subreddits | Read every |
 |---|---|---|
-| 1 | `REDDIT_PRIORITY`, and the best of the rest up to 20 | 10 min |
-| 2 | the next 80 | 1h |
-| 3 | all the others | 3h |
+| 1 | `REDDIT_PRIORITY`, and the best of the rest up to 20 | 20 min |
+| 2 | the next 80 | 2h |
+| 3 | all the others | 6h |
 
 The best are the ones that brought the most orders and vacancies in 30 days,
 then the most doubtful posts, then the most posts of any kind; ranked again
-once a day and whenever the list changes. A subreddit so busy that two pages of
-new posts would pile up in its interval is read sooner, never faster than every
-10 minutes. One moved to a faster tier is read at once, and one switched off
-leaves its place to the next. Each interval is up to a tenth longer or shorter by chance
-(`JITTER`), and a first or late read is due again anywhere in its interval, so
-that the calls spread out rather than come in a burst.
+once a day and whenever the list changes. A subreddit so busy that a page and a
+half of new posts would pile up in its interval is read sooner, never faster
+than every 20 minutes: by its busiest hour of about the last day, not by the
+last read, or a quiet night would put the next one off until half the morning
+is below the third page. Over about 2500 posts a day even 20 minutes are too
+long at the peak; what is lost then is told. One moved to a faster tier is read
+at once, and one switched off leaves its place to the next. Each interval is up
+to a tenth longer or shorter by chance (`JITTER`), and a first or late read is
+due again anywhere in its interval, so that the calls spread out rather than
+come in a burst.
 
 ### What it costs
 
 A call is $0.0003. Two hundred and fifty subreddits in these tiers come to
-2880 + 1920 + 1200 = 6000 calls, $1.80 a day, about $54 a month: what reading
-all of them hourly costs. A page after the first is a call of its own. What is
+1440 + 960 + 600 = 3000 calls, $0.90 a day, about $27 a month: what reading
+all of them every two hours costs. Half these intervals (`poller.TIERS`) are
+twice the price. A page after the first is a call of its own. What is
 planned and what was spent are both in `/status`, and
 `test_a_day_of_polling_costs_what_was_planned` runs a day of it by a false
 clock.

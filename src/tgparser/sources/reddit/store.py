@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS reddit_polls (
                                    -- when others were deleted, and is not new
     next_at      INTEGER NOT NULL, -- when it is due
     span         INTEGER,          -- seconds a page of the listing covers
+    busiest      REAL,             -- the same at its busiest hour of late,
+                                   -- which is what it is read by
     misses       INTEGER NOT NULL DEFAULT 0,  -- "no such subreddit" in a row
     off_at       INTEGER           -- given up on after those; /add reads it again
 ) WITHOUT ROWID;
@@ -234,7 +236,8 @@ def known(ids: list[str]) -> set[str]:
 
 
 def read(name: str, *, at: int, next_at: int, posts: list[tuple[str, int | None]],
-         newest: int | None, span: int | None, since: int | None = None,
+         newest: int | None, span: int | None, busiest: float | None = None,
+         since: int | None = None,
          lost: tuple[int, int] | None = None) -> bool:
     """A subreddit read to the end of what is new there, all of it in one
     transaction: the posts seen, (id, how old it was or None), how far it is
@@ -253,14 +256,14 @@ def read(name: str, *, at: int, next_at: int, posts: list[tuple[str, int | None]
             " ON CONFLICT(id) DO UPDATE SET at = excluded.at",
             [(post_id, name, at, at, lag) for post_id, lag in posts])
         db.execute(
-            "INSERT INTO reddit_polls (name, polled_at, last_created, since, next_at, span)"
-            " VALUES (?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET"
+            "INSERT INTO reddit_polls (name, polled_at, last_created, since, next_at, span,"
+            " busiest) VALUES (?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET"
             " polled_at = excluded.polled_at, next_at = excluded.next_at,"
             " last_created = NULLIF(MAX(COALESCE(last_created, 0),"
             " COALESCE(excluded.last_created, 0)), 0),"
             " since = COALESCE(excluded.since, since), span = COALESCE(excluded.span, span),"
-            " misses = 0, off_at = NULL",
-            (name, at, newest, since, next_at, span))
+            " busiest = COALESCE(excluded.busiest, busiest), misses = 0, off_at = NULL",
+            (name, at, newest, since, next_at, span, busiest))
         # The archive reader's cursor too: how far the subreddit is read, for
         # /status, and where that reader goes on from if it is switched back.
         db.execute("INSERT INTO reddit_cursor (name, at) VALUES (?,?)"

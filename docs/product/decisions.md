@@ -1120,8 +1120,10 @@ task gave.
   in the code, switched off by `REDDIT_PROVIDER`, not removed.
 - **Subreddits are read at three paces, not all alike.** — One call reads one
   subreddit (several in one are refused, measured), so the pace is the price:
-  20 every ten minutes, 80 hourly and the rest every three hours cost what all
-  of them hourly do, $1.80 a day for 250. Who is fast is decided by the orders
+  20 every twenty minutes, 80 every two hours and the rest every six, $0.90 a
+  day for 250. The owner took these over twice as fast for twice the price
+  (2026-12-23): an order comes up to twenty minutes late from a subreddit that
+  matters and hours late from a quiet one. Who is fast is decided by the orders
   of the last 30 days and by `REDDIT_PRIORITY`. Change: `poller.TIERS`.
 - **The first read of a subreddit delivers nothing**, on the day of the switch
   too. — What was written while the archive stood still is told as a loss, in

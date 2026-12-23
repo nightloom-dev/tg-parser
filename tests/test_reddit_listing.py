@@ -6,6 +6,7 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import math
 import random
 import time
 from collections import Counter
@@ -513,9 +514,9 @@ def test_the_subreddits_that_bring_orders_are_read_the_most_often():
             assert Counter(ranks.values()) == {0: 20, 1: 80, 2: 150}
             assert ranks["sub249"] == 0, "named in REDDIT_PRIORITY: always"
             assert ranks["sub200"] == 0 and ranks["sub000"] == 0 and ranks["sub029"] == 1
-            assert source._paces() == {600.0: 20, 3600.0: 80, 10800.0: 150}
-            # 20 a ten minutes, 80 an hour, 150 a three hours: 6000 calls.
-            assert abs(source._projection() - 1.80) < 1e-6, source._projection()
+            assert source._paces() == {1200.0: 20, 7200.0: 80, 21600.0: 150}
+            # 20 a twenty minutes, 80 a two hours, 150 a six: 3000 calls.
+            assert abs(source._projection() - 0.90) < 1e-6, source._projection()
         many = tuple(names[:25])
         with patched(poller, "PRIORITY", many):
             ranks = source_for(FakeReddit())._tiers(reddit_store.subreddits())
@@ -525,14 +526,73 @@ def test_the_subreddits_that_bring_orders_are_read_the_most_often():
 
 def test_a_busy_subreddit_is_read_before_its_pages_run_over():
     pace = poller.ListingSource._pace
-    assert pace(2, None) == 10800 and pace(2, 50000) == 10800
-    assert pace(2, 1800) == 3600, "two pages of new posts at most"
-    assert pace(2, 60) == 600 == pace(0, 60), "and never faster than the fastest"
+    assert pace(2, None) == 21600 and pace(2, 50000) == 21600
+    assert pace(2, 2400) == 3600, "a page and a half of new posts at most"
+    assert pace(2, 60) == 1200 == pace(0, 60), "and never faster than the fastest"
     # A route that gives a hundred posts covers four of the main one's pages.
     now = time.time()
     rows = [item(f"p{n}", now - 60 * n) for n in range(100)]
     assert poller._span(rows, "c") == 60 * 25 and poller._span(rows[:25], "c") == 60 * 25
     assert poller._span(rows[:10], None) is None, "the whole of a short listing"
+
+
+def test_a_busy_subreddit_loses_nothing_after_a_quiet_night():
+    """Five hundred posts a day, nine times as close together at noon as at
+    midnight, in the slowest tier: read by the pace of the night, the first
+    read of the day would come when half the morning is below the third page."""
+    start = 1_800_000_000.0
+    clock = [start]
+    fake_time = SimpleNamespace(time=lambda: clock[0], strftime=time.strftime,
+                                localtime=time.localtime)
+    posts, at = [], start - 86400
+    while at < start + 3 * 86400:
+        at += 86400 / 500 / (1 + 0.8 * math.sin(2 * math.pi * (at - start) / 86400))
+        posts.append(item(f"n{len(posts)}", at))
+
+    class DayAndNight(FakeReddit):
+        async def fetch_new(self, subs, cursor=None):
+            self.listings = {"forhire": [p for p in posts if p["created_utc"] <= clock[0]]}
+            return await super().fetch_new(subs, cursor)
+
+    got: Counter[str] = Counter()
+
+    async def sink(post):
+        got[post.external_id] += 1
+        return True
+
+    random.seed(7)
+    slowest = (poller.Tier(0, 1200.0), poller.Tier(0, 7200.0), poller.Tier(None, 21600.0))
+    with (reddit_of("forhire", at=int(start)), patched(poller, "time", fake_time),
+          patched(poller, "TIERS", slowest)):
+        api = DayAndNight()
+        source = source_for(api)
+
+        async def days():
+            while clock[0] < start + 3 * 86400:
+                await _rounds(source, api, sink)
+                clock[0] += 60
+
+        asyncio.run(days())
+        assert not reddit_store.losses() and set(got.values()) == {1}
+        assert len(got) > 1400, len(got)
+        assert len(api.asked) < 3 * 40, "and not by reading it as often as the first tier"
+
+
+def test_one_burst_does_not_keep_a_quiet_subreddit_fast():
+    row = {"busiest": 60.0, "polled_at": 0}
+    least = poller.TIERS[0].every / poller.SPANS
+    assert poller._busiest(90000, row, 1200) == least, "no shorter than makes a difference"
+    assert poller._busiest(None, row, 1200) is None, "the whole of a short listing"
+    assert poller._busiest(90000, {"busiest": None, "polled_at": 0}, 1200) == 90000
+    assert poller._busiest(500, {"busiest": 9000.0, "polled_at": 0}, 1200) == least
+    now, span, reads = 0.0, least, 0
+    while (every := poller.ListingSource._pace(2, span)) < poller.TIERS[2].every:
+        span = poller._busiest(90000, {"busiest": span, "polled_at": now}, now + every)
+        now, reads = now + every, reads + 1
+    assert 2 * 86400 < now < 4 * 86400 and reads < 90, (now / 86400, reads)
+    # A clock that jumped years ahead, or back, breaks nothing.
+    assert poller._busiest(90000, {"busiest": 9000.0, "polled_at": 1}, 2e9) == 90000
+    assert poller._busiest(90000, {"busiest": 9000.0, "polled_at": 2000000000}, 0) == 9000
 
 
 def test_reads_are_spread_over_the_interval():
@@ -542,8 +602,8 @@ def test_reads_are_spread_over_the_interval():
         with patched(poller, "PRIORITY", ("forhire",)):
             usual = [source._due("forhire", now, None) - now for _ in range(200)]
             spread = [source._due("forhire", now, None, spread=True) - now for _ in range(200)]
-        assert 535 <= min(usual) < 580 and 620 < max(usual) <= 661
-        assert min(spread) < 250 and max(spread) > 450 and max(spread) <= 600
+        assert 1070 <= min(usual) < 1160 and 1240 < max(usual) <= 1321
+        assert min(spread) < 500 and max(spread) > 900 and max(spread) <= 1200
 
 
 def test_the_poller_reads_side_by_side_and_stops_clean():
@@ -1019,12 +1079,12 @@ def test_the_poller_says_how_it_is_doing():
         go(source, api)
         ids()
         assert "последний пост 2м назад" in source.describe()[0], source.describe()
-        assert "раз в 10м" in source.describe()[0]
+        assert "раз в 20м" in source.describe()[0]
         lines = source.vitals()
         text = "\n".join(lines)
         assert "p50 2м · p95 20м · постов 2" in text, text
         assert "сегодня: опросов 4 · вызовов 4 · новых постов 2" in text, text
-        assert "потрачено сегодня $0.00 из $2.00" in text and "опрос: 2 раз в 10м" in text
+        assert "потрачено сегодня $0.00 из $2.00" in text and "опрос: 2 раз в 20м" in text
         assert not any("⚠️" in line for line in lines), text
         assert "Monid" in source.legend()[0] and "/add r/имя" in source.legend()[0]
 
@@ -1115,13 +1175,13 @@ def test_a_day_of_polling_costs_what_was_planned():
 
         planned = asyncio.run(day())
         cost = len(api.asked) * PRICE
-        assert abs(planned - 1.80 / 5) < 0.01, planned
+        assert abs(planned - 0.90 / 5) < 0.01, planned
         assert abs(cost / planned - 1) < 0.15, (cost, planned)
         assert set(got.values()) == {1}, "no post twice"
-        # Every post of the day but those of the last three hours, which the
+        # Every post of the day but those of the last hours, which the
         # slowest tier has yet to come for.
         missed = [f"{sub}x{h}" for sub in names
-                  for h in range(int(start // 3600) + 1, int((start + 86400) // 3600) - 4)
+                  for h in range(int(start // 3600) + 1, int((start + 86400) // 3600) - 8)
                   if f"{sub}x{h}" not in got]
         assert not missed, missed[:5]
         assert not reddit_store.losses()

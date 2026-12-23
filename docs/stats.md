@@ -263,7 +263,7 @@ larger than its whole; under that the block gives the count, or «-»
   more than 5 minutes, an hour and six hours from post to reader (`lag:*`
   above), every place together and each on its own — as shares from
   `MIN_BASE` cards, as counts under it. A quiet subreddit is read every
-  three hours and LinkedIn comes in a digest letter, so their rows are slower
+  six hours and LinkedIn comes in a digest letter, so their rows are slower
   by what they are, and a row getting slower than itself is the thing to watch;
 * **the groups** on Team, when there are any (`store.group_counts`): how
   many were bound to a chat, whose feed goes there now, the ones the bot was

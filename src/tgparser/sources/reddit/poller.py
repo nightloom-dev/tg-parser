@@ -9,7 +9,7 @@ down the listing until it meets a post it knows.
 
 Every call costs the same whether anything is new or not, and takes one
 subreddit, so how often each is read is the whole price. The subreddits that
-bring orders are read every ten minutes, the rest hourly or every three hours,
+bring orders are read every twenty minutes, the rest every two hours or six,
 ranked again each day (TIERS), and a day's spending has a ceiling
 (DAILY_BUDGET_USD).
 
@@ -24,6 +24,7 @@ import math
 import os
 import random
 import re
+import sqlite3
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterable
@@ -76,15 +77,18 @@ class Tier(NamedTuple):
 
 
 # How often a subreddit is read, by how many useful posts it brought in
-# RANK_DAYS. Two hundred and fifty of them come to 6000 calls a day, $1.80:
-# what reading every one of them hourly costs, with the ones that matter six
-# times sooner.
-TIERS = (Tier(20, 600.0), Tier(80, 3600.0), Tier(None, 3 * 3600.0))
+# RANK_DAYS. Two hundred and fifty of them come to 3000 calls a day, $0.90:
+# what reading every one of them every two hours costs, with the ones that
+# matter six times sooner. Half these intervals are twice the price.
+TIERS = (Tier(20, 1200.0), Tier(80, 2 * 3600.0), Tier(None, 6 * 3600.0))
 RANK_DAYS = 30
 # A busy subreddit is read before SPANS pages of new posts have piled up,
 # whatever its tier: a read gives up after PAGES, and what is below is lost.
-# Never faster than the fastest tier.
-SPANS = 2
+# Never faster than the fastest tier. By its busiest hour of about the last
+# BUSY_FOR seconds, not by the last read: after a quiet night the next one would
+# be due when half the day's posts are already below the third page.
+SPANS = 1.5
+BUSY_FOR = 86400.0
 PAGES = 3
 # Each interval is this much longer or shorter, by chance, so that the calls
 # spread over it instead of coming in a burst; a first read, or one that is
@@ -108,9 +112,10 @@ HOLD = (60.0, 900.0)
 # Counted only while no more subreddits were missing than found over PROOF
 # seconds: a provider that finds little or nothing has not lost them all. A page
 # further down that is not there is asked for as many times before it is
-# believed.
+# believed. PROOF is longer than the fastest interval, or on a short list no
+# other subreddit would have been read within it.
 MISSES = 3
-PROOF = 900.0
+PROOF = 1.5 * TIERS[0].every
 # How long a post is remembered by its id after a page last showed it: as long
 # as the core remembers it was handed over.
 SEEN_FOR = store.CLAIM_KEEP
@@ -269,12 +274,12 @@ class ListingSource(RedditSource):
         return ranks
 
     @staticmethod
-    def _pace(tier: int, span: int | None) -> float:
+    def _pace(tier: int, span: float | None) -> float:
         """Seconds between two reads of a subreddit whose page covers `span`."""
         every = TIERS[tier].every
         return min(every, max(TIERS[0].every, SPANS * span)) if span else every
 
-    def _every(self, sub: str, span: int | None) -> float:
+    def _every(self, sub: str, span: float | None) -> float:
         ranks = self._tiers(reddit_store.subreddits())
         return self._pace(ranks.get(sub, len(TIERS) - 1), span)
 
@@ -282,7 +287,7 @@ class ListingSource(RedditSource):
         """{subreddit: seconds between two reads}, of the ones that are read."""
         subs, polls = reddit_store.subreddits(), reddit_store.polls()
         ranks = self._tiers(subs)
-        return {sub: self._pace(ranks[sub], polls[sub]["span"] if sub in polls else None)
+        return {sub: self._pace(ranks[sub], polls[sub]["busiest"] if sub in polls else None)
                 for sub in subs if sub not in polls or not polls[sub]["off_at"]}
 
     def _paces(self) -> dict[float, int]:
@@ -300,7 +305,7 @@ class ListingSource(RedditSource):
             total += 86400 / every * pages
         return total * monid.PRICE
 
-    def _due(self, sub: str, now: float, span: int | None, spread: bool = False) -> int:
+    def _due(self, sub: str, now: float, span: float | None, spread: bool = False) -> int:
         """When a subreddit read at `now` is read again. `spread`: anywhere in
         its interval, for the first read and one that came late — two hundred
         subreddits read in one burst would go on being due in one."""
@@ -691,9 +696,11 @@ class ListingSource(RedditSource):
             lost = (saw_to, max(oldest, too_old if expired else 0))
         elif expired and too_old > read_to:
             lost = (read_to, too_old)
-        late = now - row["next_at"] > self._every(sub, span) / 2
+        busiest = _busiest(span, row, now)
+        late = now - row["next_at"] > self._every(sub, busiest) / 2
         if reddit_store.read(sub, at=int(now), posts=list(seen.items()), newest=newest,
-                             span=span, next_at=self._due(sub, now, span, spread=late),
+                             span=span, busiest=busiest,
+                             next_at=self._due(sub, now, busiest, spread=late),
                              lost=lost) and lost:
             store.bump_platform(NAME, "gap")
             log.error("r/%s: posts written %s to %s were not read: more of them than %d pages,"
@@ -716,7 +723,8 @@ class ListingSource(RedditSource):
                 pipeline.skipped(post, "before_added")
         written = reddit_store.read(
             sub, at=int(now), next_at=self._due(sub, now, span, spread=True), newest=newest,
-            span=span, posts=[(item["id"], None) for item in rows if not item["removed"]],
+            span=span, busiest=span,
+            posts=[(item["id"], None) for item in rows if not item["removed"]],
             # The whole of a short listing: nothing can slide into it.
             since=rows[-1]["created_utc"] if rows and page.cursor else 0, lost=lost)
         if written and lost:
@@ -1054,6 +1062,16 @@ def _span(rows: list[dict], cursor: str | None) -> int | None:
     # The last by its place, not by its age: a pinned post is older than any.
     covered = max(item["created_utc"] for item in rows) - rows[-1]["created_utc"]
     return max(1, round(covered / (len(rows) - 1) * monid.PAGE))
+
+
+def _busiest(span: int | None, row: sqlite3.Row, now: float) -> float | None:
+    """The span a subreddit is read by: the shortest of late, forgotten bit by
+    bit over BUSY_FOR. None shorter than the fastest pace can answer, which
+    would only take longer to forget after one burst."""
+    if span is None or not row["busiest"]:
+        return span
+    since = max(0.0, now - (row["polled_at"] or now))
+    return max(min(span, row["busiest"] * (1 + since / BUSY_FOR)), TIERS[0].every / SPANS)
 
 
 def _quantile(ordered: list[int], share: float) -> int:
