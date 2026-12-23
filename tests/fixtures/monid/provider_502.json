@@ -1,0 +1,40 @@
+{
+ "runId": "01FIXTURE0000000000000000",
+ "provider": "anyapi",
+ "endpoint": "/reddit.subreddit_posts",
+ "tag": "reddit-poll",
+ "tenantId": "main",
+ "status": "COMPLETED",
+ "input": {
+  "body": {
+   "limit": 100,
+   "route": "albatross",
+   "sort": "new",
+   "subreddit": "forhire"
+  }
+ },
+ "providerResponse": {
+  "httpStatus": 502,
+  "error": {
+   "error": "all providers failed",
+   "code": "provider_failure"
+  }
+ },
+ "price": {
+  "type": "PER_UNIT_MATRIX",
+  "amount": {
+   "value": 0.0003,
+   "currency": "USD"
+  }
+ },
+ "cost": {
+  "value": 0,
+  "currency": "USD"
+ },
+ "resultCount": 1,
+ "billedUnits": 1,
+ "createdAt": "2026-12-22T18:57:58.767Z",
+ "startedAt": "2026-12-22T18:57:59.071Z",
+ "completedAt": "2026-12-22T18:58:01.365Z",
+ "output": null
+}

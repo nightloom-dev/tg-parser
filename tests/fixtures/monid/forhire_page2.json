@@ -1,0 +1,349 @@
+{
+ "runId": "01FIXTURE0000000000000000",
+ "provider": "anyapi",
+ "endpoint": "/reddit.subreddit_posts",
+ "tag": "reddit-poll",
+ "tenantId": "main",
+ "status": "COMPLETED",
+ "input": {
+  "body": {
+   "limit": 100,
+   "route": "albatross",
+   "sort": "new",
+   "subreddit": "forhire"
+  }
+ },
+ "providerResponse": {
+  "httpStatus": 200
+ },
+ "price": {
+  "type": "PER_UNIT_MATRIX",
+  "amount": {
+   "value": 0.0003,
+   "currency": "USD"
+  }
+ },
+ "cost": {
+  "value": 0.0003,
+  "currency": "USD"
+ },
+ "resultCount": 1,
+ "billedUnits": 1,
+ "createdAt": "2026-12-22T18:57:58.767Z",
+ "startedAt": "2026-12-22T18:57:59.071Z",
+ "completedAt": "2026-12-22T18:58:01.365Z",
+ "output": {
+  "data": {
+   "nextCursor": "cur_page3",
+   "posts": [
+    {
+     "id": "fx023",
+     "title": "[For Hire] Data entry and spreadsheet cleanup",
+     "author": "redditor_023",
+     "score": 1,
+     "numComments": 0,
+     "url": "https://www.reddit.com/r/forhire/comments/fx023/post_023/",
+     "permalink": "/r/forhire/comments/fx023/post_023/",
+     "createdUtc": 1797918588,
+     "subreddit": "forhire",
+     "upvoteRatio": 1,
+     "authorId": "au023",
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate."
+    },
+    {
+     "id": "fx024",
+     "title": "[For Hire] Backend engineer, Go & Python | $25/hr",
+     "author": "redditor_024",
+     "score": 1,
+     "numComments": 0,
+     "url": "https://www.reddit.com/r/forhire/comments/fx024/post_024/",
+     "permalink": "/r/forhire/comments/fx024/post_024/",
+     "createdUtc": 1797917849,
+     "subreddit": "forhire",
+     "upvoteRatio": 1,
+     "authorId": "au024",
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate."
+    },
+    {
+     "id": "fx025",
+     "title": "[For Hire] Logo and brand designer",
+     "author": "redditor_025",
+     "score": 1,
+     "numComments": 0,
+     "url": "https://www.reddit.com/r/forhire/comments/fx025/post_025/",
+     "permalink": "/r/forhire/comments/fx025/post_025/",
+     "createdUtc": 1797914957,
+     "subreddit": "forhire",
+     "upvoteRatio": 1,
+     "authorId": "au025",
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate."
+    },
+    {
+     "author": "redditor_026",
+     "createdUtc": 1797907376,
+     "id": "fx026",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx026/post_026/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Video editor for short clips",
+     "url": "https://www.reddit.com/r/forhire/comments/fx026/post_026/"
+    },
+    {
+     "author": "redditor_027",
+     "createdUtc": 1797903451,
+     "id": "fx027",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx027/post_027/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[FOR HIRE] Proofreader and translator",
+     "url": "https://www.reddit.com/r/forhire/comments/fx027/post_027/"
+    },
+    {
+     "author": "redditor_028",
+     "createdUtc": 1797901560,
+     "id": "fx028",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx028/post_028/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Operations assistant, remote",
+     "url": "https://www.reddit.com/r/forhire/comments/fx028/post_028/"
+    },
+    {
+     "author": "redditor_029",
+     "createdUtc": 1797889144,
+     "id": "fx029",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx029/post_029/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[Hiring] AI integrations for small businesses",
+     "url": "https://www.reddit.com/r/forhire/comments/fx029/post_029/"
+    },
+    {
+     "author": "redditor_030",
+     "createdUtc": 1797888494,
+     "id": "fx030",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx030/post_030/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[Hiring] Web developer, WordPress and Shopify | $30/hr",
+     "url": "https://www.reddit.com/r/forhire/comments/fx030/post_030/"
+    },
+    {
+     "author": "redditor_031",
+     "createdUtc": 1797887359,
+     "id": "fx031",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx031/post_031/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Mobile app development, Flutter",
+     "url": "https://www.reddit.com/r/forhire/comments/fx031/post_031/"
+    },
+    {
+     "author": "redditor_032",
+     "createdUtc": 1797882321,
+     "id": "fx032",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx032/post_032/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Full stack developer | SaaS MVPs | $15/hr",
+     "url": "https://www.reddit.com/r/forhire/comments/fx032/post_032/"
+    },
+    {
+     "author": "redditor_033",
+     "createdUtc": 1797875901,
+     "id": "fx033",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx033/post_033/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[FOR HIRE] Data entry and spreadsheet cleanup",
+     "url": "https://www.reddit.com/r/forhire/comments/fx033/post_033/"
+    },
+    {
+     "author": "redditor_034",
+     "createdUtc": 1797873411,
+     "id": "fx034",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx034/post_034/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Backend engineer, Go & Python | $25/hr",
+     "url": "https://www.reddit.com/r/forhire/comments/fx034/post_034/"
+    },
+    {
+     "author": "redditor_035",
+     "createdUtc": 1797872988,
+     "id": "fx035",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx035/post_035/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Logo and brand designer",
+     "url": "https://www.reddit.com/r/forhire/comments/fx035/post_035/"
+    },
+    {
+     "author": "redditor_036",
+     "createdUtc": 1797870913,
+     "id": "fx036",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx036/post_036/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Video editor for short clips",
+     "url": "https://www.reddit.com/r/forhire/comments/fx036/post_036/"
+    },
+    {
+     "author": "redditor_037",
+     "createdUtc": 1797868258,
+     "id": "fx037",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx037/post_037/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Proofreader and translator",
+     "url": "https://www.reddit.com/r/forhire/comments/fx037/post_037/"
+    },
+    {
+     "author": "redditor_038",
+     "createdUtc": 1797867265,
+     "id": "fx038",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx038/post_038/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Operations assistant, remote",
+     "url": "https://www.reddit.com/r/forhire/comments/fx038/post_038/"
+    },
+    {
+     "author": "redditor_039",
+     "createdUtc": 1797867099,
+     "id": "fx039",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx039/post_039/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] AI integrations for small businesses",
+     "url": "https://www.reddit.com/r/forhire/comments/fx039/post_039/"
+    },
+    {
+     "author": "redditor_040",
+     "createdUtc": 1797866990,
+     "id": "fx040",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx040/post_040/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Web developer, WordPress and Shopify | $30/hr",
+     "url": "https://www.reddit.com/r/forhire/comments/fx040/post_040/"
+    },
+    {
+     "author": "redditor_041",
+     "createdUtc": 1797866550,
+     "id": "fx041",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx041/post_041/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Mobile app development, Flutter",
+     "url": "https://www.reddit.com/r/forhire/comments/fx041/post_041/"
+    },
+    {
+     "author": "redditor_042",
+     "createdUtc": 1797865719,
+     "id": "fx042",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx042/post_042/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Full stack developer | SaaS MVPs | $15/hr",
+     "url": "https://www.reddit.com/r/forhire/comments/fx042/post_042/"
+    },
+    {
+     "author": "redditor_043",
+     "createdUtc": 1797865639,
+     "id": "fx043",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx043/post_043/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[For Hire] Data entry and spreadsheet cleanup",
+     "url": "https://www.reddit.com/r/forhire/comments/fx043/post_043/"
+    },
+    {
+     "author": "redditor_044",
+     "createdUtc": 1797865398,
+     "id": "fx044",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx044/post_044/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[Hiring] Backend engineer, Go & Python | $25/hr",
+     "url": "https://www.reddit.com/r/forhire/comments/fx044/post_044/"
+    },
+    {
+     "author": "redditor_045",
+     "createdUtc": 1797860237,
+     "id": "fx045",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx045/post_045/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[FOR HIRE] Logo and brand designer",
+     "url": "https://www.reddit.com/r/forhire/comments/fx045/post_045/"
+    },
+    {
+     "author": "redditor_046",
+     "createdUtc": 1797859905,
+     "id": "fx046",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx046/post_046/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[for hire] Video editor for short clips",
+     "url": "https://www.reddit.com/r/forhire/comments/fx046/post_046/"
+    },
+    {
+     "author": "redditor_047",
+     "createdUtc": 1797859179,
+     "id": "fx047",
+     "numComments": 0,
+     "permalink": "/r/forhire/comments/fx047/post_047/",
+     "score": 1,
+     "selftext": "Budget is <$500 & paid weekly.\n\n**What is needed**\n\n* A landing page\n* A contact form\n\nExamples: [portfolio](https://example.com/work)\n\nDM me with your rate.",
+     "subreddit": "forhire",
+     "title": "[HIRING] Proofreader and translator",
+     "url": "https://www.reddit.com/r/forhire/comments/fx047/post_047/"
+    }
+   ]
+  },
+  "found": true
+ }
+}

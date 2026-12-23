@@ -1,4 +1,6 @@
-"""Reddit, read out of the Arctic Shift archive.
+"""Reddit, read out of the Arctic Shift archive — and, in build(), who it is
+read through: this reader is off unless REDDIT_PROVIDER=arctic, and the one
+that is on, poller.py, is built on what is here.
 
 Nothing about the selection is Reddit-specific: posts go into the same queue
 the Telegram chats feed, so they meet the same stage-1 classifier, the same
@@ -61,6 +63,10 @@ def _subreddit_name(raw: str) -> str:
 _VALID_NAME = re.compile(r"^[a-z0-9][a-z0-9_]{1,20}$")
 
 # --- settings ----------------------------------------------------------------
+# Who Reddit is read through. `monid` is poller.py, by the call; `arctic` is the
+# reader in this module, free, and off since Arctic Shift stopped taking in new
+# posts on 2026-12-17: kept whole, for the day it starts again.
+PROVIDER = os.environ.get("REDDIT_PROVIDER", "").strip().lower() or "monid"
 # Seconds between the starts of two rounds: how late an order may reach the
 # operator, on top of the ~15s the archive takes to read it. A round is a
 # request per subreddit at least, so under a minute reads as a minute — raised,
@@ -957,15 +963,18 @@ class RedditSource:
                 lines.append(f"…и ещё {len(rows) - 10}")
             self._handed.update(row["rowid"] for row in rows)
             told = await self._owed.tell(
-                "🚨 <b>Reddit: часть постов потеряна</b>\n"
-                f"Эти сабреддиты не читались дольше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}),"
-                " и посты, написанные тогда, уже не читаются как новые:\n" + "\n".join(lines)
+                f"🚨 <b>Reddit: часть постов потеряна</b>\n{self._lost_text()}\n"
+                + "\n".join(lines)
             )
         else:
             told = await self._owed.tell()
         if told and self._handed:
             reddit_store.told(sorted(self._handed))
             self._handed.clear()
+
+    def _lost_text(self) -> str:
+        return (f"Эти сабреддиты не читались дольше REDDIT_MAX_AGE ({registry.span(MAX_AGE)}),"
+                " и посты, написанные тогда, уже не читаются как новые:")
 
     def _check_missing(self, subs: dict[str, int], now: float) -> None:
         """Name, once and a day after the start, every subreddit that has been on
@@ -992,4 +1001,11 @@ def _when(at: float) -> str:
 
 def build() -> RedditSource:
     reddit_store.install()
-    return RedditSource()
+    if PROVIDER == "arctic":
+        return RedditSource()
+    if PROVIDER == "monid":
+        # Imported here: it is built on this module.
+        from .poller import ListingSource
+
+        return ListingSource()
+    raise SystemExit(f"REDDIT_PROVIDER={PROVIDER!r}: there is `monid` and `arctic`")

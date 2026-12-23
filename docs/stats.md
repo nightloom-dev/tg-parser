@@ -38,21 +38,23 @@ per message; per-source request counts would be meaningless. The gap between `ch
 saves; the gap between `smart` and `orders` is what the classifier lets through
 by design, since it is tuned for recall.
 
-Some numbers belong to a platform and to none of its feeds: a Reddit poll
-covers every subreddit at once, and a failed IMAP login is no forum's. Those go
+Some numbers belong to a platform and to none of its feeds: what Reddit's calls
+cost is the platform's, and a failed IMAP login is no forum's. Those go
 into the same table under the bare platform name — `reddit`, `mail`, no colon —
 through `store.bump_platform`, and every per-feed report leaves them out:
 
 | Platform | Metric | Meaning |
 |---|---|---|
-| `reddit` | `poll`, `poll_fail`, `requests` | rounds made, the ones that left a subreddit unread (whatever stopped them), and requests to the archive, `/add` checks included |
-| `reddit` | `err:<kind>` | every failed request by what it was — `busy` (the archive's 422), `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries and `/add` checks included |
+| `reddit` | `poll`, `poll_fail`, `requests` | reads of a subreddit, the ones that failed, and calls to Monid, `/add` checks included. With the archive reader a poll is a round over all of them, and `poll_fail` one that left a subreddit unread |
+| `reddit` | `usd_micro` | what the calls cost, in millionths of a dollar; shown in dollars. What `DAILY_BUDGET_USD` is held against |
+| `reddit` | `err:<kind>` | every failed request by what it was — the provider's: `5xx`, `408`, `failed` (a run that ended so), `busy` (its 429), `refused` (its other 4xx), `notjson`; Monid's own: `429`, `monid` (a 5xx), `timeout`, `net`, `slow` (a run not finished in a minute), `price` (over `maxCost`), `fatal`; and `missing`, nothing found where something was to be — retries and `/add` checks included. For the archive `busy` was its 422 |
 | `reddit` | `fetched`, `fresh` | posts received, read twice included, and new posts queued |
-| `reddit` | `late` | new posts written before their subreddit's cursor: ones the archive read only after the subreddit was read past them, found by the ten-minute look back or the hourly six-hour sweep |
-| `reddit` | `removed`, `approved` | posts Reddit hid when the archive read them, journalled once each, and hidden ones delivered after a moderator approved them |
-| `reddit` | `foreign` | posts the archive gave for another subreddit than the one asked for; not read |
-| `reddit` | `gap` | subreddits whose cursor was older than `REDDIT_MAX_AGE` when they were read again, and lost what was written in between; alerted every time, with the times |
-| `reddit` | `pages`, `stale`, `short`, `jobs_pass`, `jobs_fail`, `jobs_late` | the Atom reader's, kept for the days it counted them: pages read, posts too old to be new, a listing that turned over faster than it was read, and the job subreddits' narrow feed |
+| `reddit` | `stale`, `off` | posts new by their id and too old to be news (why, in the journal), and subreddits switched off after three times not found. The Atom reader counted `stale` too |
+| `reddit` | `late` | the archive reader's: new posts written before their subreddit's cursor: ones the archive read only after the subreddit was read past them, found by the ten-minute look back or the hourly six-hour sweep |
+| `reddit` | `removed`, `approved` | posts Reddit hid when they were read, journalled once each, and, the archive reader's, hidden ones delivered after a moderator approved them |
+| `reddit` | `foreign` | posts given for another subreddit than the one asked for; not read |
+| `reddit` | `gap` | subreddits that lost posts written between two reads: more than three pages of them, or older than `REDDIT_MAX_AGE` when read again; alerted every time, with the times |
+| `reddit` | `pages`, `short`, `jobs_pass`, `jobs_fail`, `jobs_late` | the Atom reader's, kept for the days it counted them: pages read, a listing that turned over faster than it was read, and the job subreddits' narrow feed |
 | `hn` | `poll`, `poll_fail` | polls made, and the ones that came back with nothing |
 | `hn` | `err:<kind>` | every failed request by what it was — `429`, `5xx`, `timeout`, `net`, `notjson`, `fatal` — retries included |
 | `hn` | `fetched`, `fresh` | comments received, replies included, and new posts queued |
@@ -260,9 +262,9 @@ larger than its whole; under that the block gives the count, or «-»
 * **the speed of the feed**, when a card was counted: how many cards took no
   more than 5 minutes, an hour and six hours from post to reader (`lag:*`
   above), every place together and each on its own — as shares from
-  `MIN_BASE` cards, as counts under it. Reddit is read out of an archive and
-  LinkedIn out of a digest letter, so their rows are slower by what they
-  are, and a row getting slower than itself is the thing to watch;
+  `MIN_BASE` cards, as counts under it. A quiet subreddit is read every
+  six hours and LinkedIn comes in a digest letter, so their rows are slower
+  by what they are, and a row getting slower than itself is the thing to watch;
 * **the groups** on Team, when there are any (`store.group_counts`): how
   many were bound to a chat, whose feed goes there now, the ones the bot was
   removed from or may not write in, the ones paid for and not added yet; and

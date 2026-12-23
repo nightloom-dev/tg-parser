@@ -1,0 +1,43 @@
+{
+ "runId": "01FIXTURE0000000000000000",
+ "provider": "anyapi",
+ "endpoint": "/reddit.subreddit_posts",
+ "tag": "reddit-poll",
+ "tenantId": "main",
+ "status": "COMPLETED",
+ "input": {
+  "body": {
+   "limit": 100,
+   "route": "albatross",
+   "sort": "new",
+   "subreddit": "forhire"
+  }
+ },
+ "providerResponse": {
+  "httpStatus": 200
+ },
+ "price": {
+  "type": "PER_UNIT_MATRIX",
+  "amount": {
+   "value": 0.0003,
+   "currency": "USD"
+  }
+ },
+ "cost": {
+  "value": 0,
+  "currency": "USD"
+ },
+ "resultCount": 1,
+ "billedUnits": 1,
+ "createdAt": "2026-12-22T18:57:58.767Z",
+ "startedAt": "2026-12-22T18:57:59.071Z",
+ "completedAt": "2026-12-22T18:58:01.365Z",
+ "output": {
+  "found": false,
+  "data": null,
+  "reason": "not_found",
+  "reasonDetail": {
+   "message": "The source returned nothing for this input. AnyAPI answers `not_found` for all of these: the end of a paged list, a target that does not exist or is private, deleted or restricted, and a source that missed it."
+  }
+ }
+}

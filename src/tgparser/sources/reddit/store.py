@@ -1,5 +1,5 @@
-"""The subreddit list, how far each one is read, and the posts Reddit hides.
-Reddit's own state, on the core's connection.
+"""The subreddit list, how far each one is read, the posts seen there and the
+ones Reddit hides. Reddit's own state, on the core's connection.
 
 The list is managed from the bot — /add r/x and /remove r/x — exactly like
 Telegram's chat list, and for the same reason: which feeds are worth reading is
@@ -63,6 +63,42 @@ CREATE TABLE IF NOT EXISTS reddit_read (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     at INTEGER NOT NULL
 );
+
+-- The listing poller's, from here on (poller.py): the reader that asks for a
+-- subreddit's newest page rather than for what was written since a moment.
+
+-- What it knows of each subreddit. No row: never read by it, so its first page
+-- is only written down.
+CREATE TABLE IF NOT EXISTS reddit_polls (
+    name         TEXT PRIMARY KEY,
+    polled_at    INTEGER,          -- when its last whole read began
+    last_created INTEGER,          -- the newest post ever seen there
+    since        INTEGER,          -- the oldest post of its first page: one
+                                   -- written before it slid into the listing
+                                   -- when others were deleted, and is not new
+    next_at      INTEGER NOT NULL, -- when it is due
+    span         INTEGER,          -- seconds a page of the listing covers
+    busiest      REAL,             -- the same at its busiest hour of late,
+                                   -- which is what it is read by
+    misses       INTEGER NOT NULL DEFAULT 0,  -- "no such subreddit" in a row
+    off_at       INTEGER           -- given up on after those; /add reads it again
+) WITHOUT ROWID;
+
+-- Every post seen on a page, by its id, which is all that tells a new post
+-- from an old one: a moderator may let a post through hours after it was
+-- written, and it takes its place in the listing by when it was written. Kept
+-- for a week after it was last seen, not first: on a quiet subreddit the same
+-- page stands for months.
+CREATE TABLE IF NOT EXISTS reddit_seen (
+    id       TEXT PRIMARY KEY,
+    name     TEXT NOT NULL,
+    first_at INTEGER NOT NULL,
+    at       INTEGER NOT NULL,     -- last seen on a page
+    lag      INTEGER               -- how old it was when first seen; NULL for
+                                   -- one that was only written down
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reddit_seen_at ON reddit_seen (at);
+CREATE INDEX IF NOT EXISTS reddit_seen_lag ON reddit_seen (first_at) WHERE lag IS NOT NULL;
 """
 
 
@@ -88,6 +124,8 @@ def remove(name: str) -> bool:
     cur = db.execute("DELETE FROM reddit_subs WHERE name=?", (name,))
     db.execute("DELETE FROM reddit_cursor WHERE name=?", (name,))
     db.execute("DELETE FROM reddit_held WHERE name=?", (name,))
+    db.execute("DELETE FROM reddit_polls WHERE name=?", (name,))
+    db.execute("DELETE FROM reddit_seen WHERE name=?", (name,))
     db.commit()
     return cur.rowcount > 0
 
@@ -179,4 +217,98 @@ def forget(before: int) -> None:
     """Hidden posts written before `before`: too old to be read as new now."""
     db = store.conn()
     db.execute("DELETE FROM reddit_held WHERE created < ?", (before,))
+    db.commit()
+
+
+# --- the listing poller's ------------------------------------------------------
+
+def polls() -> dict[str, sqlite3.Row]:
+    """{name: what is known of it}, of the subreddits read at least once or
+    asked for in vain."""
+    return {row["name"]: row for row in store.conn().execute("SELECT * FROM reddit_polls")}
+
+
+def known(ids: list[str]) -> set[str]:
+    """Which of these posts were seen before."""
+    marks = ",".join("?" * len(ids))
+    return {row["id"] for row in store.conn().execute(
+        f"SELECT id FROM reddit_seen WHERE id IN ({marks})", ids)}
+
+
+def read(name: str, *, at: int, next_at: int, posts: list[tuple[str, int | None]],
+         newest: int | None, span: int | None, busiest: float | None = None,
+         since: int | None = None,
+         lost: tuple[int, int] | None = None) -> bool:
+    """A subreddit read to the end of what is new there, all of it in one
+    transaction: the posts seen, (id, how old it was or None), how far it is
+    read, when it is due again and the stretch the read could not reach. A
+    restart in the middle finds either none of it, and reads the page again,
+    or the whole.
+
+    `since` is given by the first read only. False, and nothing written, for a
+    subreddit /remove took off the list while it was read."""
+    db = store.conn()
+    if not db.execute("SELECT 1 FROM reddit_subs WHERE name = ?", (name,)).fetchone():
+        return False
+    try:
+        db.executemany(
+            "INSERT INTO reddit_seen (id, name, first_at, at, lag) VALUES (?,?,?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET at = excluded.at",
+            [(post_id, name, at, at, lag) for post_id, lag in posts])
+        db.execute(
+            "INSERT INTO reddit_polls (name, polled_at, last_created, since, next_at, span,"
+            " busiest) VALUES (?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET"
+            " polled_at = excluded.polled_at, next_at = excluded.next_at,"
+            " last_created = NULLIF(MAX(COALESCE(last_created, 0),"
+            " COALESCE(excluded.last_created, 0)), 0),"
+            " since = COALESCE(excluded.since, since), span = COALESCE(excluded.span, span),"
+            " busiest = COALESCE(excluded.busiest, busiest), misses = 0, off_at = NULL",
+            (name, at, newest, since, next_at, span, busiest))
+        # The archive reader's cursor too: how far the subreddit is read, for
+        # /status, and where that reader goes on from if it is switched back.
+        db.execute("INSERT INTO reddit_cursor (name, at) VALUES (?,?)"
+                   " ON CONFLICT(name) DO UPDATE SET at = excluded.at", (name, at))
+        if lost:
+            db.execute("INSERT INTO reddit_lost (name, since, until) VALUES (?,?,?)",
+                       (name, int(lost[0]), int(lost[1])))
+    except BaseException:
+        db.rollback()
+        raise
+    db.commit()
+    return True
+
+
+def again(name: str, next_at: int) -> None:
+    """When to ask again after a read that failed. Nothing else moves."""
+    db = store.conn()
+    db.execute("INSERT INTO reddit_polls (name, next_at) SELECT ?, ?"
+               " WHERE EXISTS (SELECT 1 FROM reddit_subs WHERE name = ?)"
+               " ON CONFLICT(name) DO UPDATE SET next_at = excluded.next_at",
+               (name, next_at, name))
+    db.commit()
+
+
+def missed(name: str, next_at: int, limit: int) -> bool:
+    """One more "no such subreddit" in a row. True when it was the `limit`-th
+    and the subreddit is not read any more."""
+    again(name, next_at)
+    db = store.conn()
+    db.execute("UPDATE reddit_polls SET misses = misses + 1 WHERE name = ?", (name,))
+    cur = db.execute("UPDATE reddit_polls SET off_at = ? WHERE name = ? AND misses >= ?"
+                     " AND off_at IS NULL", (store.now(), name, limit))
+    db.commit()
+    return cur.rowcount > 0
+
+
+def lags(since: int) -> list[int]:
+    """How old each post first seen since then was, the freshest first."""
+    return [int(row["lag"]) for row in store.conn().execute(
+        "SELECT lag FROM reddit_seen WHERE lag IS NOT NULL AND first_at >= ? ORDER BY lag",
+        (since,))]
+
+
+def prune(before: int) -> None:
+    """Posts not seen on a page since `before`."""
+    db = store.conn()
+    db.execute("DELETE FROM reddit_seen WHERE at < ?", (before,))
     db.commit()
