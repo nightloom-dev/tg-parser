@@ -598,7 +598,8 @@ def _outage(exc: BaseException) -> bool:
     certain kind above, or the kind that usually is and can be one request's
     doing — the model or route not there (404), a timeout, a 5xx, a dropped
     connection. Everything else refuses this request alone."""
-    if _certain(exc) or isinstance(exc, openai.APIConnectionError):  # timeouts included
+    # The SDK's timeouts are connection errors; TimeoutError is _request's own.
+    if _certain(exc) or isinstance(exc, (openai.APIConnectionError, TimeoutError)):
         return True
     return isinstance(exc, openai.APIStatusError) and (
         exc.status_code in (404, 408) or exc.status_code >= 500
@@ -613,7 +614,7 @@ def _brief(exc: BaseException) -> str:
     """What a model's last failure was, in a word, for /status and the alerts."""
     if isinstance(exc, openai.APIStatusError):
         return str(exc.status_code)
-    if isinstance(exc, openai.APITimeoutError):
+    if isinstance(exc, (openai.APITimeoutError, TimeoutError)):
         return "таймаут"
     if isinstance(exc, openai.APIConnectionError):
         return "нет связи"
@@ -962,7 +963,11 @@ async def _request(
         if not gate.json_mode:
             call.pop("response_format", None)
         try:
-            resp = await client(one.provider).chat.completions.create(**call)
+            # The SDK's own timeout is the wait between two bytes, and a
+            # provider can hold a connection open with blanks while the model
+            # says nothing (OpenRouter does): this one is for the whole call.
+            async with asyncio.timeout(cfg.providers[one.provider].timeout):
+                resp = await client(one.provider).chat.completions.create(**call)
         except Exception as exc:
             if "response_format" in call and _no_json_mode(exc):
                 gate.json_mode = False

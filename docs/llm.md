@@ -118,8 +118,9 @@ minutes. New posts keep arriving and wait in the queue; once the model
 answers, the backlog is read oldest first.
 
 **Anything else sets the post aside, and evidence decides whose fault it
-was.** A 5xx, 404, 408, a timeout or a dropped connection (after three in a
-row), a refusal such as a 400 or a moderation 403, an answer with no JSON,
+was.** A 5xx, 404, 408, a timeout (`LLM_TIMEOUT`, for the whole call: a
+connection kept open with blanks is no answer) or a dropped connection (after
+three in a row), a refusal such as a 400 or a moderation 403, an answer with no JSON,
 an empty answer, or an object without the keys asked for — none of them is a
 verdict. The post goes back to the queue with a `not_before`, and its
 stage-2 slot is free for the others meanwhile. What happens next depends on
