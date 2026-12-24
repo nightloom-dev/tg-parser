@@ -170,9 +170,21 @@ CREATE TABLE IF NOT EXISTS payments (
     at       INTEGER NOT NULL,             -- opened
     done     INTEGER,                      -- paid, or given up on
     stars    INTEGER,                      -- its sum in Telegram Stars; NULL in crypto
-    charge   TEXT                          -- Telegram's id of the Stars paid on it
+    charge   TEXT,                         -- Telegram's id of the Stars paid on it
+    promo    TEXT                          -- the promo code its sum is with
 );
 CREATE INDEX IF NOT EXISTS payments_open ON payments (status);
+
+-- The promo codes (users.PromoCode). Who spent one is read from `payments`,
+-- never counted here; who applied one and has not bought yet, from
+-- `users.promo`.
+CREATE TABLE IF NOT EXISTS promo_codes (
+    code    TEXT PRIMARY KEY,
+    percent INTEGER NOT NULL,
+    uses    INTEGER NOT NULL,
+    until   INTEGER NOT NULL,
+    at      INTEGER NOT NULL
+) WITHOUT ROWID;
 
 -- `targets`, the group topics an older version posted into with /bind, is no
 -- longer made or read: cards go to DM subscribers only. A database that has
@@ -561,6 +573,8 @@ def connect() -> sqlite3.Connection:
         ("payments", "group_id", "INTEGER"),
         ("payments", "stars", "INTEGER"),
         ("payments", "charge", "TEXT"),
+        ("payments", "promo", "TEXT"),
+        ("users", "promo", "TEXT"),
         ("groups", "forum", "INTEGER NOT NULL DEFAULT 0"),
         ("groups", "thread", "INTEGER"),
         ("groups", "thread_name", "TEXT"),
@@ -1385,30 +1399,33 @@ def group_counts(first_day: str, last_day: str) -> dict[str, int]:
 # --- payments ----------------------------------------------------------------
 
 def payment_open(user_id: int, plan: str, months: int, usd: int,
-                 group_id: int | None = None, stars: int | None = None) -> int:
+                 group_id: int | None = None, stars: int | None = None,
+                 promo: str | None = None) -> int:
     """An invoice about to be asked of the provider: its id, which is the
     provider's order id too, so a retry never makes a second one. A group's
     plan is for the group `group_id`, or with None for a new one. With
-    `stars`, it is paid in Telegram Stars, that many."""
+    `stars`, it is paid in Telegram Stars, that many. `promo` is the promo
+    code the sum is with."""
     with _db:
         return _db.execute(
-            "INSERT INTO payments (user_id, group_id, plan, months, usd, stars, at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (user_id, group_id, plan, months, usd, stars, now())).lastrowid or 0
+            "INSERT INTO payments (user_id, group_id, plan, months, usd, stars, promo, at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (user_id, group_id, plan, months, usd, stars, promo, now())).lastrowid or 0
 
 
 def payment_waiting(user_id: int, plan: str, months: int, since: int,
-                    group_id: int | None = None, stars: bool = False) -> sqlite3.Row | None:
-    """The user's open invoice for the same plan, term and group made since
-    `since`, in Stars or not as `stars` says, if any: a second tap shows it
+                    group_id: int | None = None, stars: bool = False,
+                    promo: str | None = None) -> sqlite3.Row | None:
+    """The user's open invoice for the same plan, term, group and promo code
+    made since `since`, in Stars or not as `stars` says, if any: a second tap shows it
     again rather than asking the provider for another. One in Stars that
     Telegram was told yes to is not shown again: it is never told yes twice
     (payment_checkout)."""
     return _db.execute(
         "SELECT * FROM payments WHERE user_id = ? AND plan = ? AND months = ? AND status = 'open'"
         " AND group_id IS ? AND invoice IS NOT NULL AND at >= ? AND (stars IS NOT NULL) = ?"
-        " AND COALESCE(detail, '') != 'checkout' ORDER BY id DESC LIMIT 1",
-        (user_id, plan, months, group_id, since, stars)).fetchone()
+        " AND promo IS ? AND COALESCE(detail, '') != 'checkout' ORDER BY id DESC LIMIT 1",
+        (user_id, plan, months, group_id, since, stars, promo)).fetchone()
 
 
 def payments_open(user_id: int, since: int) -> int:
@@ -1418,6 +1435,61 @@ def payments_open(user_id: int, since: int) -> int:
     return _db.execute(
         "SELECT COUNT(*) FROM payments WHERE status = 'open' AND user_id = ? AND at > ?"
         " AND stars IS NULL", (user_id, since)).fetchone()[0]
+
+
+def promo_codes(but: int = 0, code: str | None = None) -> list[users.PromoCode]:
+    """Every promo code, or the one `code`, the newest first, each with how
+    many people have spent it. An open invoice holds its payer's place, so a
+    code never sells to more than it was made for; a refund does not give the
+    place back. `but`: the user whose own place is not counted."""
+    return [users.PromoCode(*row) for row in _db.execute(
+        "SELECT code, percent, uses, until, (SELECT COUNT(DISTINCT user_id) FROM payments"
+        " WHERE promo = code AND status IN ('open', 'paid', 'refunded') AND user_id != ?)"
+        " FROM promo_codes WHERE ? IS NULL OR code = ? ORDER BY at DESC, code", (but, code, code))]
+
+
+def promo_code(code: str, but: int = 0) -> users.PromoCode | None:
+    return next(iter(promo_codes(but, code)), None)
+
+
+def promo_set(code: str, percent: int, uses: int, until: int) -> None:
+    """/promo: a code made, or one there is given other terms - who has spent
+    it stays counted. Stopped, it is one whose end is now."""
+    with _db:
+        _db.execute("INSERT INTO promo_codes (code, percent, uses, until, at) VALUES (?,?,?,?,?)"
+                    " ON CONFLICT (code) DO UPDATE SET percent = excluded.percent,"
+                    " uses = excluded.uses, until = excluded.until",
+                    (code, percent, uses, until, now()))
+
+
+def promo_spent(user_id: int, code: str) -> bool:
+    """Whether the user has bought with this code already."""
+    return _db.execute("SELECT 1 FROM payments WHERE user_id = ? AND promo = ?"
+                       " AND status IN ('paid', 'refunded') LIMIT 1",
+                       (user_id, code)).fetchone() is not None
+
+
+def promo_apply(user_id: int, code: str | None) -> None:
+    """The code the user's next purchase is with, in place of any before it."""
+    with _db:
+        _db.execute("UPDATE users SET promo = ? WHERE user_id = ?", (code, user_id))
+
+
+def promo_of(user_id: int) -> users.PromoCode | None:
+    """The code the user applied, while it still sells to them."""
+    row = _db.execute("SELECT promo FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    code = promo_code(row["promo"], but=user_id) if row and row["promo"] else None
+    return code if code and code.live else None
+
+
+def promo_lapsed(user_id: int) -> str | None:
+    """The code the user applied, if it has ended or run out since: taken
+    off them, and named, once, so they can be told."""
+    row = _db.execute("SELECT promo FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    if not row or not row["promo"] or promo_of(user_id):
+        return None
+    promo_apply(user_id, None)
+    return row["promo"]
 
 
 def payment_invoice(payment_id: int, invoice: str, url: str | None) -> None:
@@ -1618,6 +1690,9 @@ def pay(payment_id: int, notice: Callable[[users.User], dict], detail: str = "",
                 (detail[:300], at, payment_id, "expired" if late else "open")).rowcount == 0:
             return None
         _hears(row["user_id"], own_feed=not for_group)
+        # The code is spent: one purchase each.
+        _db.execute("UPDATE users SET promo = NULL WHERE user_id = ? AND promo = ?",
+                    (row["user_id"], row["promo"]))
         term = users.TERMS[row["months"]] * users.DAY
         plan, until = users.extend(before[0], before[1], row["plan"], term, at)
         if waits:
@@ -1931,7 +2006,7 @@ def forget(user_id: int) -> dict[str, int] | None:
         if found["legacy"]:
             _db.execute("DELETE FROM subscribers WHERE user_id = ?", (user_id,))
         if found["banned"]:
-            _db.execute("UPDATE users SET name = NULL, username = NULL, settings = '{}',"
+            _db.execute("UPDATE users SET name = NULL, username = NULL, promo = NULL, settings = '{}',"
                         " active = joined WHERE user_id = ?", (user_id,))
         else:
             _db.execute("DELETE FROM users WHERE user_id = ?", (user_id,))

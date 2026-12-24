@@ -36,6 +36,7 @@
 | `/plan <id\|@username\|chat id> [plan] [days]` | DM | admin | a user's plan and when it ends, shown or set — for `days`, or with no end; a group's by its chat id (negative), which takes a group's plan only; a group's plan for a person makes a new group of theirs and DMs them the link that adds the bot; a plan that is not in `users.plans()` is refused with the list (see [billing.md](billing.md#the-admins)) |
 | `/invoice <number>` | DM | admin | one invoice, by the number every notice about money tells its payer to name to support (`17`, `#17` or `№17`): the payer with their `/user_<id>`, plan, term and sum — and the group, for Team — the status with the provider's last word, when it was opened and paid or closed, and the order id and uuid Heleket's cabinet finds it by — or, in Telegram Stars, its payload and Telegram's id of the payment; never the payment page's link (see [The owner's view](#the-owners-view)) |
 | `/refund <number>` | DM | admin | the Telegram Stars paid on an invoice back to its payer, and the invoice marked `refunded`; the plan they bought is left as it is, for `/plan` to set (see [billing.md](billing.md#the-admins)) |
+| `/promo [code percent people DD.MM.YYYY HH:MM]` | DM | admin | the promo codes: every one with its percent, its end, the time left and how many people have taken it; with terms, a code made, or the one of that name given these; `/promo <code> стоп` ends it now (see [billing.md](billing.md)) |
 | `/broadcast <text>` | DM | admin | a message to every user: a preview first, exactly as they will get it, saying whom it reaches — paused users and those who have not finished setup included — with «📣 Отправить» and «Отмена»; a report when it has gone out |
 | 📨 «Отписал» on a card | anywhere | anyone | mark that you wrote to the client: your own mark, on your own card only — the button turns into «✅ Отписал», nobody else's card changes and no name is shown; `/stats` and `/me` count it; tap again to take it back |
 | 🚫 «Блок» on a card | anywhere | admin | on an admin's own card only: the author is a bot, nothing they post on that platform is read from now on, and every admin's card of theirs says who blocked them; «🔓 Разблокировать» lifts it |
@@ -610,6 +611,14 @@ the confirmation with what was done, by the id alone, so the admin's chat keeps
 no name either; the log line has the counts and the admin, and nothing of who
 it was. By id it also finds someone who never pressed `/start` — a group's
 member who pressed «Беру». An admin is refused: their rows are the team's work.
+
+**`/promo`** — the promo codes, the newest first: percent, until when, how long
+is left, how many places of how many are taken. `/promo XMAS50 50 100
+31.12.2026 23:59` makes one: 50% off for a hundred people until that minute, by
+the bot's clock (`RECAP_TZ`, Moscow's unless set), which the answer repeats
+with the time left. The same word again changes its terms and keeps count of
+who has spent it; `/promo XMAS50 стоп` ends it now. What a code does for its
+user is in [billing.md](billing.md).
 
 **`/plan <id|@username> [plan] [days]`** shows a user's plan and when it
 ends, or sets it to one of `users.plans()` — for `days` (1 to 3650), or with

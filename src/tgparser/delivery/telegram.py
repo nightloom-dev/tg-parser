@@ -2565,6 +2565,7 @@ ADMIN_COMMANDS = (
     ("plan", "id | @username | -chat id [план [дней]] - тариф: free, plus, pro; группе - team"),
     ("invoice", "номер - счёт по номеру: кто, за что, статус, заказ в Heleket или Stars"),
     ("refund", "номер - вернуть звёзды, которыми оплачен счёт в Telegram Stars"),
+    ("promo", "[код процент людей ДД.ММ.ГГГГ ЧЧ:ММ | код стоп] - промокоды на скидку"),
     ("broadcast", "текст - рассылка всем пользователям, сначала предпросмотр"),
 )
 
@@ -4123,6 +4124,43 @@ async def cmd_refund(m: Message, command: CommandObject) -> None:
     # What became of it billing.refund logs itself; its answer is the admin's.
     log.info("/refund %s by %s", row["id"], m.from_user.id)
     await m.answer(await billing.refund(bot, row))
+
+
+@dp.message(Command("promo"))
+async def cmd_promo(m: Message, command: CommandObject) -> None:
+    """The promo codes: all of them; one made or given other terms, its end to
+    the minute by the bot's clock (RECAP_TZ); or one stopped. A discount and
+    not a plan given: /plan does that."""
+    if not await _admin_only(m):
+        return
+    words = (command.args or "").split()
+    if not words:
+        await m.answer(texts.promo_list(store.promo_codes()))
+        return
+    code = users.code_word(words[0])
+    if code and len(words) == 2 and words[1].lower() in ("стоп", "stop"):
+        if (found := store.promo_code(code)) is None:
+            await m.answer(texts.promo_unknown(code))
+            return
+        until = min(found.until, store.now())
+        percent, uses = found.percent, found.uses
+    else:
+        try:
+            percent, uses = int(words[1].rstrip("%")), int(words[2])
+            end = datetime.strptime(" ".join(words[3:]), "%d.%m.%Y %H:%M")
+            until = int(end.replace(tzinfo=config.tz()).timestamp())
+        except (ValueError, IndexError, OverflowError):
+            percent = uses = until = 0
+        if not (code and 1 <= percent <= 99 and 1 <= uses <= 10**6):
+            await m.answer(texts.promo_usage())
+            return
+        if until <= store.now():
+            await m.answer(texts.PROMO_PAST + html.escape(" ".join(words[3:])))
+            return
+    store.promo_set(code, percent, uses, until)
+    log.info("promo code %s: -%s%% for %s until %s, by %s", code, percent, uses, until,
+             m.from_user.id)
+    await m.answer(texts.promo_shown(store.promo_code(code)))
 
 
 # Callback data of the broadcast preview's buttons: `bc:<broadcast id>:<1 to

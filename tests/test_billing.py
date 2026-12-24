@@ -155,6 +155,139 @@ def test_cyber_week_prices_hold_until_their_end():
             assert store.payment(row["id"])["usd"] == 2, "the invoice keeps its sum"
 
 
+@contextlib.contextmanager
+def _code(word: str, percent: int = 50, uses: int = 100, left: int = 3600):
+    """A promo code that runs for `left` seconds, and none after."""
+    store.promo_set(word, percent, uses, store.now() + left)
+    try:
+        yield
+    finally:
+        with store.conn() as db:
+            db.execute("DELETE FROM promo_codes WHERE code = ?", (word,))
+
+
+def test_a_promo_code_takes_its_percent_off_one_purchase():
+    """Sent to the bot in any case, a code shows every plan at its price, the
+    old one beside it, and the invoice is for it, in dollars and in Stars; paid
+    once, it is spent, and the plans are at PRICES again."""
+    with nobody(8121), _code("XMAS50"):
+        set_up(8121)
+        store.set_plan(8121, "free")
+        phone = Phone(8121)
+        phone.send("/tariff")
+        assert texts.CODE_HINT in phone.text(), phone.text()
+        phone.send(" xmas50 ")
+        screen, code = phone.text(), store.promo_of(8121)
+        assert texts.code_line(code) in screen and texts.CODE_HINT not in screen, screen
+        assert "$10 (было $20)" in screen and "$24.5 (было $49)" in screen, screen
+        with texts.use("en"):
+            assert "$10 (was $20)" in texts.plans_screen(store.user(8121), True, code)
+        assert users.price("plus", 1, code) == 5 and users.stars("pro", 1, 50, code) == 500
+        for tap in (texts.plan_button("pro", code), texts.buy_button("pro", 1, code)):
+            assert phone.tap(tap) == "" or not cfg.stars_per_usd
+        row = asyncio.run(billing.open_invoice(store.user(8121), "pro", 1))
+        assert (row["usd"], row["promo"]) == (10, "XMAS50"), dict(row)
+        assert asyncio.run(billing.open_invoice(store.user(8121), "pro", 1))["id"] == row["id"], \
+            "a second tap shows the same invoice"
+        told: list[str] = []
+        with _admins(lambda text: _keep(told, text)):
+            asyncio.run(billing.settle(row, "paid"))
+        assert "промокод XMAS50" in told[-1] and "$10" in told[-1], told
+        assert store.user(8121).plan == "pro"
+        phone.send("/tariff")
+        assert "было" not in phone.text() and store.promo_of(8121) is None
+        assert phone.send("XMAS50") == [texts.code_spent("XMAS50")], "one purchase each"
+        after = asyncio.run(billing.open_invoice(store.user(8121), "pro", 3))
+        assert (after["usd"], after["promo"]) == (50, None), dict(after)
+
+
+async def _keep(told: list[str], text: str) -> None:
+    told.append(text)
+
+
+def test_a_promo_code_sells_to_no_more_people_than_it_is_for():
+    """An open invoice holds a place until it is closed; the one who holds it
+    still has the code, and the next is told it is over."""
+    with nobody(8122, 8123), _code("ONE", uses=1):
+        for who in (8122, 8123):
+            set_up(who)
+            store.set_plan(who, "free")
+            Phone(who).send("one")
+            assert store.promo_of(who), "typing it takes no place"
+        first = asyncio.run(billing.open_invoice(store.user(8122), "plus", 1))
+        assert first["usd"] == 5 and store.promo_of(8122), "its own place"
+        assert store.promo_of(8123) is None and store.promo_code("ONE").taken == 1
+        late = asyncio.run(billing.open_invoice(store.user(8123), "plus", 1))
+        assert (late["usd"], late["promo"]) == (10, None)
+        store.payment_close(first["id"], "expired", "never paid")
+        assert store.promo_code("ONE").taken == 0, "an invoice not paid gives its place back"
+
+
+def test_a_promo_code_that_ended_is_said_before_an_invoice_is_opened():
+    with nobody(ADMIN, 8124), _code("SHORT"):
+        set_up(ADMIN)
+        store.set_plan(ADMIN, "free")
+        phone = Phone(ADMIN)
+        phone.send("short")
+        code = store.promo_of(ADMIN)
+        phone.tap(texts.plan_button("plus", code))
+        store.promo_set("SHORT", 50, 100, store.now() - 1)
+        assert phone.tap(texts.buy_button("plus", 1, code)) == texts.code_ended("SHORT")
+        assert phone.alerts[-1] and not _open(ADMIN), "no invoice for twice the button's sum"
+        assert texts.buy_button("plus", 1) in phone.labels(), phone.labels()
+        assert store.promo_lapsed(ADMIN) is None, "said once"
+        # Someone not set up yet keeps it for later, and the setup goes on.
+        store.promo_set("SHORT", 50, 100, store.now() + 60)
+        new = Phone(8124)
+        said = new.send("SHORT")
+        assert said[0] == texts.code_line(store.promo_of(8124)) and len(said) == 2, said
+        store.promo_set("SHORT", 50, 100, store.now() - 1)
+        assert Phone(ADMIN).send("SHORT") == [texts.code_ended("SHORT")]
+
+
+def test_stars_are_refused_for_a_code_already_spent():
+    """Two invoices opened with one code: once one is paid, Telegram is told
+    no for the other."""
+    with nobody(8125), _code("TWICE"), patched(cfg, "stars_per_usd", 50):
+        set_up(8125)
+        store.set_plan(8125, "free")
+        phone = Phone(8125)
+        phone.send("twice")
+        rows = [asyncio.run(billing.open_invoice(store.user(8125), "plus", m, bot=phone.bot))
+                for m in (1, 3)]
+        assert [(r["stars"], r["promo"]) for r in rows] == [(250, "TWICE"), (625, "TWICE")]
+        assert phone.checkout(rows[0]["invoice"], 250)[0]
+        store.pay(rows[0]["id"], billing._paid, "test")
+        assert phone.checkout(rows[1]["invoice"], 625) == (False, texts.STARS_GONE)
+
+
+def test_promo_makes_shows_and_stops_a_code():
+    admin = Phone(ADMIN)
+    try:
+        (none,) = admin.send("/promo")
+        assert "пока нет" in none and texts.promo_usage() in none, none
+        for bad in ("XMAS50", "XMAS50 50", "XMAS50 0 10 31.12.2099 23:59", "XMAS50 100 10 31.12.2099 23:59",
+                    "XMAS50 50 0 31.12.2099 23:59", "XMAS50 50 10 31.12.2099", "x 50 10 31.12.2099 23:59",
+                    "XMAS50 50 10 завтра"):
+            assert admin.send(f"/promo {bad}") == [texts.promo_usage()], bad
+        assert "уже прошло" in admin.send("/promo XMAS50 50 10 31.12.2020 23:59")[0]
+        assert store.promo_codes() == []
+        (made,) = admin.send("/promo xmas50 50% 10 31.12.2099 23:47")
+        assert made.startswith("🎁 <b>XMAS50</b>: -50%, занято 0 из 10, до 31.12.2099 23:47 МСК"), made
+        assert store.promo_code("XMAS50").live
+        # The end is to the minute, by the bot's own clock: Moscow's.
+        assert store.promo_code("XMAS50").until == 4102433220
+        assert "занято 0 из 20" in admin.send("/promo XMAS50 30 20 31.12.2099 10:00")[0]
+        assert store.promo_code("XMAS50").percent == 30 and len(store.promo_codes()) == 1
+        (stopped,) = admin.send("/promo XMAS50 стоп")
+        assert stopped.startswith("⏹") and "закончился" in stopped, stopped
+        assert not store.promo_code("XMAS50").live
+        assert admin.send("/promo NOPE стоп") == [texts.promo_unknown("NOPE")]
+    finally:
+        with store.conn() as db:
+            db.execute("DELETE FROM promo_codes")
+
+
 def test_an_invoice_is_paid_once_and_releases_what_waited():
     with nobody(8001):
         set_up(8001)

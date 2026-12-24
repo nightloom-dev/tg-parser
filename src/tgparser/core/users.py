@@ -69,6 +69,7 @@ matching takes either alike and never asks which it is.
 
 import json
 import logging
+import re
 import time
 from dataclasses import asdict, dataclass, field, replace
 
@@ -415,16 +416,48 @@ def on_sale() -> bool:
     return time.time() < SALE_UNTIL
 
 
-def price(plan: str, months: int) -> float:
+@dataclass(frozen=True)
+class PromoCode:
+    """A word that takes `percent` off one purchase of any plan, for `uses`
+    people, until `until`. An admin makes it with /promo; a user applies it by
+    sending it to the bot (store.promo_of). Not PROMO_UNTIL's Pro for
+    everybody, which needs no word."""
+
+    code: str      # as code_word reads it
+    percent: int
+    uses: int
+    until: int     # unix time
+    # The people it is spent by: who paid with it, or can yet - their invoice
+    # with it is still open.
+    taken: int = 0
+
+    @property
+    def live(self) -> bool:
+        return time.time() < self.until and self.taken < self.uses
+
+
+def code_word(text: str | None) -> str | None:
+    """A promo code as it is kept - in capitals, whatever the user typed - or
+    None for a text that cannot be one."""
+    word = (text or "").strip().upper()
+    return word if re.fullmatch(r"[A-Z\u0410-\u042f\u04010-9_-]{3,32}", word) else None
+
+
+def price(plan: str, months: int, code: PromoCode | None = None) -> float:
     """What a term of a plan is sold for now, in US dollars: SALE's while it
-    runs, PRICES' otherwise. KeyError for a term not sold, as PRICES."""
-    return SALE.get((plan, months), PRICES[(plan, months)]) if on_sale() else PRICES[(plan, months)]
+    runs, PRICES' otherwise, less what `code` takes off. KeyError for a term
+    not sold, as PRICES."""
+    usd = SALE.get((plan, months), PRICES[(plan, months)]) if on_sale() else PRICES[(plan, months)]
+    if code is None:
+        return usd
+    usd = round(usd * (100 - code.percent) / 100, 2)
+    return int(usd) if usd == int(usd) else usd
 
 
-def stars(plan: str, months: int, rate: int) -> int:
+def stars(plan: str, months: int, rate: int, code: PromoCode | None = None) -> int:
     """A term's price in Telegram Stars at `rate` Stars a dollar
     (STARS_PER_USD): its dollars now (`price`), turned into whole Stars."""
-    return max(1, round(price(plan, months) * rate))
+    return max(1, round(price(plan, months, code) * rate))
 
 
 def plans() -> tuple[str, ...]:

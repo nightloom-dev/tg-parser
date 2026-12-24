@@ -443,6 +443,29 @@ which plans are on offer stay `PRICES`'. An invoice keeps the sum it was
 opened with, paid before or after the end. The self-check runs with it off
 (`test_pipeline.py`), and one check turns it on.
 
+**Promo codes** (the owner, 2026-12-24). A word that takes a percent off one
+purchase of any plan and term, for so many people, until a moment set to the
+minute: a row of `promo_codes`, made, changed and stopped with
+[`/promo`](bot.md). A user sends the word to the bot as a
+message, in any case (`account.unknown`); it is kept in `users.promo`, and
+every screen with a price then shows the new one beside the old, with the code
+and its end above. /tariff says how a code is applied while one runs. It comes
+off `users.price`, so off a sale's price too while there is one, in dollars and
+in Stars alike; `extend` and what is on offer stay `PRICES`'.
+
+- **A place is taken by a payment, or by an invoice still open, never by the
+  typing** (`store.promo_codes`): a code cannot sell to more people than it is
+  for, and an invoice nobody paid gives its place back. A refund does not.
+- **Once each.** The payment clears `users.promo`, and the word sent again is
+  answered that it is spent. Of two invoices opened with one code, Stars are
+  refused for the second (`billing._payable`); crypto that comes for it anyway
+  buys what it was opened for.
+- **An invoice keeps its sum** when the code ends before it is paid. A tap on
+  a screen drawn before the end opens none: the code is said to have ended and
+  the screen is drawn again at the full prices (`store.promo_lapsed`).
+- The invoice names the code (`payments.promo`): `/invoice` and the admins'
+  message about a payment say it.
+
 ## Team: a group's plan
 
 Team is for a Telegram group: up to seven profiles, every card at once and

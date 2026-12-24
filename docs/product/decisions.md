@@ -1151,3 +1151,16 @@ task gave.
   sources and `/me`, and sends no message about it. — A user finds it where
   they look at their feed; nobody is written to about a plan. The owner can
   `/broadcast` it.
+
+## Promo codes (2026-12-24)
+
+- **A code takes a percent off one purchase of any plan, for a set number of
+  people and until a set minute.** — Asked for by the owner, for Christmas
+  first. Change: `/promo`, no deploy.
+- **It is sent to the bot as a message.** — No button or screen to find: the
+  word is all a post about it has to say, with "send it to the bot".
+- **A place is taken by a payment or an open invoice, not by typing the word.**
+  — Counted at the typing, a hundred curious people would end a code nobody
+  bought with. Change: `store.promo_codes`.
+- **One purchase each, of any plan and any term.** — Asked for by the owner as
+  "any plan"; a year at half price is the most a code can give away.

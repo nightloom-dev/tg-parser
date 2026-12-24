@@ -724,16 +724,35 @@ def _held(user: users.User) -> str:
     return f"{name} plan until {_day(user.paid_until)}"
 
 
-def plans_screen(user: users.User, offers: bool) -> str:
+def code_line(code: users.PromoCode) -> str:
+    return (f"🎁 <b>Promo code {code.code}:</b> {code.percent}% off one purchase of any plan, "
+            f"until {_day(code.until)} {_clock(code.until, MSK)}.")
+
+
+CODE_HINT = "🎁 Have a promo code? Send it to me as a message."
+
+
+def code_ended(code: str) -> str:
+    return f"The promo code {code} no longer works."
+
+
+def code_spent(code: str) -> str:
+    return f"You have already used the promo code {code}: it is for one purchase."
+
+
+def plans_screen(user: users.User, offers: bool, code: users.PromoCode | None = None,
+                 hint: bool = False) -> str:
     """/tariff, the first of two steps: where the user stands, what each plan
     gives and costs a month, and - when `offers` - that a plan's button below
     leads to its terms."""
     lines = [f"<b>{TARIFF}</b>", plan_line(user), ""]
+    if code or hint:
+        lines += [code_line(code) if code else CODE_HINT, ""]
     if users.on_sale():
         lines[2:2] = [SALE_LINE, ""]
     for key in users.plans():
         group = " per group" if users.allows(key).group else ""
-        price = f" · {cost(key)} a month{group}" if (key, 1) in users.PRICES else ""
+        price = f" · {cost(key, 1, code)} a month{group}" if (key, 1) in users.PRICES else ""
         lines.append(f"<b>{plan_name(key)}</b> - {plan_gives(key)}{price}")
     lines += ["", "A profile is a section (gigs or jobs), a niche and filters."]
     if offers:
@@ -743,18 +762,19 @@ def plans_screen(user: users.User, offers: bool) -> str:
     return "\n".join(lines)
 
 
-def plan_button(plan: str) -> str:
+def plan_button(plan: str, code: users.PromoCode | None = None) -> str:
     """A plan on /tariff: the button that opens its terms."""
-    return f"{plan_name(plan)} - {money(users.price(plan, 1))} a month"
+    return f"{plan_name(plan)} - {money(users.price(plan, 1, code))} a month"
 
 
-def terms_screen(plan: str) -> str:
+def terms_screen(plan: str, code: users.PromoCode | None = None) -> str:
     """The second step: the plan chosen, what it gives, and that the buttons
     below are its terms, each with its sum."""
     gives = plan_gives(plan)
     return "\n".join([
         f"<b>{TARIFF}: {plan_name(plan)}</b>", "",
         f"{gives[:1].upper()}{gives[1:]}.", "",
+        *([code_line(code), ""] if code else []),
         f"Pick a term. {term_days()} {pay_ways()} The term is added to the one you "
         "have, and when you move from Plus to Pro I convert the days left by price. "
         "What you buy during the trial starts after it.",
@@ -782,10 +802,10 @@ def _term(months: int) -> str:
     return f"{months} {_plural(months, 'month', 'months')}"
 
 
-def buy_button(plan: str, months: int) -> str:
+def buy_button(plan: str, months: int, code: users.PromoCode | None = None) -> str:
     """A term of a plan and its sum - in Stars first while they are sold.
     The plan is not named: the button stands on that plan's own screen."""
-    usd, stars = money(users.price(plan, months)), _stars(plan, months)
+    usd, stars = money(users.price(plan, months, code)), _stars(plan, months, code)
     return f"{_term(months)} - " + (f"{stars_sum(stars)} ({usd})" if stars else usd)
 
 
@@ -937,8 +957,8 @@ def started_now(user: users.User) -> str:
 NOTHING_WAITS = "It's on already - here are the plans."
 
 
-def cost(plan: str, months: int = 1) -> str:
-    now, was = users.price(plan, months), users.PRICES[(plan, months)]
+def cost(plan: str, months: int = 1, code: users.PromoCode | None = None) -> str:
+    now, was = users.price(plan, months, code), users.PRICES[(plan, months)]
     return money(now) if now == was else f"{money(now)} (was {money(was)})"
 SALE_LINE = "🔥 <b>Cyber Week:</b> lower prices until the end of December 6."
 
@@ -997,11 +1017,11 @@ def _title(group: users.User) -> str:
     return f"“{html.escape(group.name)}”" if group.name else "new group"
 
 
-def team_screen(has_groups: bool) -> str:
+def team_screen(has_groups: bool, code: users.PromoCode | None = None) -> str:
     """What the group's plan is, how it is connected, and what it costs."""
     terms = _group_terms()
     plan = terms[0][0] if terms else users.DEFAULT_PLAN
-    prices = " · ".join(buy_button(p, m) for p, m in terms)
+    prices = " · ".join(buy_button(p, m, code) for p, m in terms)
     return "\n".join([
         f"<b>👥 {plan_name(plan)} - a feed into a Telegram group</b>", "",
         f"Cards go to your Telegram group instead of your private chat: {_profiles(plan)}, "
@@ -1009,7 +1029,7 @@ def team_screen(has_groups: bool) -> str:
         "and the others see who.",
         "One person pays - the group's owner; the price is per group. Your own plan "
         "stays as it is.", "",
-        f"<b>Price:</b> {prices}", term_days(), "",
+        f"<b>Price:</b> {prices}", *([code_line(code)] if code else []), term_days(), "",
         "1. Pay with a button below.",
         f"2. Tap “{GROUP_ADD}” and pick a group - the link works once.",
         "3. I'll set the group's feed up as your first profile right away. You and the "
@@ -1081,7 +1101,8 @@ def groups_screen(groups: list[users.User]) -> str:
     return "\n".join(lines)
 
 
-def group_plans_screen(group: users.User, offered: bool = True) -> str:
+def group_plans_screen(group: users.User, offered: bool = True,
+                       code: users.PromoCode | None = None) -> str:
     """A group's plan and what renewing it costs - or, for a plan given with
     no end (`offered` False), that there is nothing to renew."""
     terms = _group_terms()
@@ -1089,9 +1110,10 @@ def group_plans_screen(group: users.User, offered: bool = True) -> str:
     head = [f"<b>💳 Team for the group {_title(group)}</b>", group_plan_line(group), ""]
     if not offered:
         return "\n".join([*head, "The plan has no end date - there is nothing to renew."])
-    prices = " · ".join(buy_button(p, m) for p, m in terms)
+    prices = " · ".join(buy_button(p, m, code) for p, m in terms)
     return "\n".join([
-        *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Price:</b> {prices}", "",
+        *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Price:</b> {prices}",
+        *([code_line(code)] if code else []), "",
         f"{term_days()} {pay_ways()} The term is added to the one the group has; "
         "your own plan stays as it is.",
     ])

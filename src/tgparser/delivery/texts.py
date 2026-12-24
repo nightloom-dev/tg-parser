@@ -30,6 +30,7 @@ an admin's card carries - stay with the code that draws them in telegram.py.
 import html
 import sqlite3
 import sys
+import time
 import types
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
@@ -135,11 +136,12 @@ def money(amount: int) -> str:
     return f"${amount:,}".replace(",", " ")
 
 
-def cost(plan: str, months: int = 1) -> str:
-    """A term's price as a screen shows it: «$10», or on sale (users.SALE)
-    the price before it beside it, «$2 (было $10)» (the owner, 2026-11-30).
+def cost(plan: str, months: int = 1, code: users.PromoCode | None = None) -> str:
+    """A term's price as a screen shows it: «$10», or on sale (users.SALE) or
+    with a promo code the price before it beside it, «$2 (было $10)» (the
+    owner, 2026-11-30).
     A button shows `money(users.price(…))` alone."""
-    now, was = users.price(plan, months), users.PRICES[(plan, months)]
+    now, was = users.price(plan, months, code), users.PRICES[(plan, months)]
     return money(now) if now == was else f"{money(now)} (было {money(was)})"
 
 
@@ -148,11 +150,11 @@ def stars_sum(amount: int) -> str:
     return f"{amount:,} ⭐".replace(",", " ")
 
 
-def _stars(plan: str, months: int) -> int | None:
+def _stars(plan: str, months: int, code: users.PromoCode | None = None) -> int | None:
     """A term's price in Telegram Stars, or None while Stars sell nothing
     (STARS_PER_USD 0)."""
     rate = config.cfg.stars_per_usd
-    return users.stars(plan, months, rate) if rate > 0 else None
+    return users.stars(plan, months, rate, code) if rate > 0 else None
 
 
 def _crypto() -> bool:
@@ -727,16 +729,38 @@ def _held(user: users.User) -> str:
     return f"Тариф {name} до {_day(user.paid_until)}"
 
 
-def plans_screen(user: users.User, offers: bool) -> str:
+def code_line(code: users.PromoCode) -> str:
+    """The promo code a user applied: what it takes off, and until when."""
+    return (f"🎁 <b>Промокод {code.code}:</b> скидка {code.percent}% на одну покупку любого "
+            f"тарифа, до {_day(code.until)} {_clock(code.until, MSK)}.")
+
+
+# On /tariff while a promo code runs and this user has not applied one.
+CODE_HINT = "🎁 Есть промокод? Отправь его мне сообщением."
+
+
+def code_ended(code: str) -> str:
+    return f"Промокод {code} больше не действует."
+
+
+def code_spent(code: str) -> str:
+    return f"Промокод {code} у тебя уже сработал: он на одну покупку."
+
+
+def plans_screen(user: users.User, offers: bool, code: users.PromoCode | None = None,
+                 hint: bool = False) -> str:
     """/tariff, the first of two steps: where the user stands, what each plan
-    gives and costs a month, and - when `offers` - that a plan's button below
-    leads to its terms."""
+    gives and costs a month - at the promo code's price once one is applied,
+    and with `hint` how one is - and, when `offers`, that a plan's button
+    below leads to its terms."""
     lines = [f"<b>{TARIFF}</b>", plan_line(user), ""]
+    if code or hint:
+        lines += [code_line(code) if code else CODE_HINT, ""]
     if users.on_sale():
         lines[2:2] = [SALE_LINE, ""]
     for key in users.plans():
         group = " за группу" if users.allows(key).group else ""
-        price = f" · {cost(key)} в месяц{group}" if (key, 1) in users.PRICES else ""
+        price = f" · {cost(key, 1, code)} в месяц{group}" if (key, 1) in users.PRICES else ""
         lines.append(f"<b>{plan_name(key)}</b> - {plan_gives(key)}{price}")
     lines += ["", "Профиль - это раздел (заказы или вакансии), ниша и фильтры."]
     if offers:
@@ -745,12 +769,12 @@ def plans_screen(user: users.User, offers: bool) -> str:
     return "\n".join(lines)
 
 
-def plan_button(plan: str) -> str:
+def plan_button(plan: str, code: users.PromoCode | None = None) -> str:
     """A plan on /tariff: the button that opens its terms."""
-    return f"{plan_name(plan)} - {money(users.price(plan, 1))} в месяц"
+    return f"{plan_name(plan)} - {money(users.price(plan, 1, code))} в месяц"
 
 
-def terms_screen(plan: str) -> str:
+def terms_screen(plan: str, code: users.PromoCode | None = None) -> str:
     """The second step: the plan chosen, what it gives, and that the buttons
     below are its terms, each with its sum. Where the user stands is the
     first step's to say: two plans named here would read as one."""
@@ -758,6 +782,7 @@ def terms_screen(plan: str) -> str:
     return "\n".join([
         f"<b>{TARIFF} {plan_name(plan)}</b>", "",
         f"{gives[:1].upper()}{gives[1:]}.", "",
+        *([code_line(code), ""] if code else []),
         f"Выбери срок. {term_days()} {pay_ways()} Срок прибавится к текущему, "
         "а при переходе с Plus на Pro оставшиеся дни пересчитаю по цене. "
         "Купленное на пробном периоде начнётся после него.",
@@ -789,11 +814,11 @@ def _term(months: int) -> str:
     return {1: "1 месяц", 3: "3 месяца", 12: "12 месяцев"}.get(months, f"{months} мес.")
 
 
-def buy_button(plan: str, months: int) -> str:
+def buy_button(plan: str, months: int, code: users.PromoCode | None = None) -> str:
     """A term of a plan and its sum - in Stars first while they are sold,
     since the button opens an invoice in them. The plan is not named: the
     button stands on that plan's own screen."""
-    usd, stars = money(users.price(plan, months)), _stars(plan, months)
+    usd, stars = money(users.price(plan, months, code)), _stars(plan, months, code)
     return f"{_term(months)} - " + (f"{stars_sum(stars)} ({usd})" if stars else usd)
 
 
@@ -1049,11 +1074,11 @@ def _group_terms() -> list[tuple[str, int]]:
     return [(plan, months) for plan, months in users.PRICES if users.allows(plan).group]
 
 
-def team_screen(has_groups: bool) -> str:
+def team_screen(has_groups: bool, code: users.PromoCode | None = None) -> str:
     """What the group's plan is, how it is connected, and what it costs."""
     terms = _group_terms()
     plan = terms[0][0] if terms else users.DEFAULT_PLAN
-    prices = " · ".join(buy_button(p, m) for p, m in terms)
+    prices = " · ".join(buy_button(p, m, code) for p, m in terms)
     return "\n".join([
         f"<b>👥 {plan_name(plan)} - лента в Telegram-группу</b>", "",
         f"Карточки приходят не в личку, а в вашу Telegram-группу: {_profiles(plan)}, "
@@ -1061,7 +1086,7 @@ def team_screen(has_groups: bool) -> str:
         "остальные видят, кто.",
         "Платит один человек - владелец группы, цена за группу. Твой личный тариф "
         "от этого не меняется.", "",
-        f"<b>Цена:</b> {prices}", term_days(), "",
+        f"<b>Цена:</b> {prices}", *([code_line(code)] if code else []), term_days(), "",
         "1. Оплати кнопкой ниже.",
         f"2. Нажми «{GROUP_ADD}» и выбери группу - ссылка одноразовая.",
         "3. Ленту группы сразу настрою как твой первый профиль. Поменять её можешь ты "
@@ -1133,7 +1158,8 @@ def groups_screen(groups: list[users.User]) -> str:
     return "\n".join(lines)
 
 
-def group_plans_screen(group: users.User, offered: bool = True) -> str:
+def group_plans_screen(group: users.User, offered: bool = True,
+                       code: users.PromoCode | None = None) -> str:
     """A group's plan and what renewing it costs - or, for a plan given with
     no end (`offered` False), that there is nothing to renew."""
     terms = _group_terms()
@@ -1141,9 +1167,10 @@ def group_plans_screen(group: users.User, offered: bool = True) -> str:
     head = [f"<b>💳 Team для группы {_title(group)}</b>", group_plan_line(group), ""]
     if not offered:
         return "\n".join([*head, "Тариф без срока - продлевать нечего."])
-    prices = " · ".join(buy_button(p, m) for p, m in terms)
+    prices = " · ".join(buy_button(p, m, code) for p, m in terms)
     return "\n".join([
-        *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Цена:</b> {prices}", "",
+        *head, f"{plan_name(plan)}: {plan_gives(plan)}.", f"<b>Цена:</b> {prices}",
+        *([code_line(code)] if code else []), "",
         f"{term_days()} {pay_ways()} Срок прибавится к текущему; личный тариф не меняется.",
     ])
 
@@ -1974,6 +2001,8 @@ def invoice_html(row: sqlite3.Row, payer: users.User | None, group: users.User |
         f"Открыт: {_when(row['at'], year=True)}"
         + (f" · {closed}: {_when(row['done'], year=True)}" if closed and row["done"] else ""),
     ]
+    if row["promo"]:
+        lines.append(f"Промокод: {row['promo']}")
     if row["detail"]:
         lines.append(f"Последний ответ: <code>{html.escape(row['detail'][:300])}</code>")
     if str(row["invoice"] or "").startswith("stub-"):
@@ -2228,14 +2257,55 @@ def plan_set(user: users.User, changed: bool) -> str:
     return f"✅ План {who(user)}: <b>{html.escape(user.plan)}</b>{_plan_term(user)}."
 
 
+def promo_usage() -> str:
+    """How /promo is typed, with the clock its end is read by."""
+    return ("Так: /promo код процент сколько-людей до-какого - создать или поменять, например "
+            "<code>/promo XMAS50 50 100 31.12.2026 23:59</code>. Время - по часам бота, "
+            f"сейчас {_clock(time.time(), MSK)}. /promo код стоп - остановить.\n\n"
+            "Скидка - на одну покупку любого тарифа. Место занимает оплата или открытый счёт, "
+            "а не ввод кода. Код - от 3 до 32 букв и цифр, процент - от 1 до 99.")
+
+
+PROMO_PAST = "Это время уже прошло: "
+
+
+def _promo_end(code: users.PromoCode) -> str:
+    """«до 31.12.2026 23:59 МСК, осталось 7 д. 2 ч.», or that it has gone by."""
+    end = f"{_day(code.until)} {_clock(code.until, MSK)}"
+    left = int(code.until - time.time())
+    if left <= 0:
+        return f"закончился {end}"
+    days, hours, minutes = left // 86400, left % 86400 // 3600, left % 3600 // 60
+    return f"до {end}, осталось " + (f"{days} д. {hours} ч." if days else f"{hours} ч. {minutes} мин.")
+
+
+def promo_shown(code: users.PromoCode) -> str:
+    """One promo code to the admins: its terms, and how many people are left."""
+    mark = "🎁" if code.live else "⏹"
+    return (f"{mark} <b>{code.code}</b>: -{code.percent}%, занято {code.taken} из {code.uses}, "
+            f"{_promo_end(code)}")
+
+
+def promo_list(codes: list[users.PromoCode]) -> str:
+    shown = [promo_shown(c) for c in codes] or ["Промокодов пока нет."]
+    return "\n".join([*shown, "", promo_usage()])
+
+
+def promo_unknown(code: str) -> str:
+    return f"Промокода {html.escape(code[:32])} нет. Все - /promo."
+
+
 def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id: int,
-                  late: bool = False, told: bool = True, stars: int | None = None) -> str:
-    """To the admins: a plan paid for - in Telegram Stars, `stars` of them;
+                  late: bool = False, told: bool = True, stars: int | None = None,
+                  promo: str | None = None) -> str:
+    """To the admins: a plan paid for - in Telegram Stars, `stars` of them,
+    with the promo code `promo`;
     `late`, after its invoice ran out and was closed unpaid - and whether
     its payer can be told so: not when they blocked the bot."""
     paid = f"{stars_sum(stars)} (${usd})" if stars else f"${usd}"
     return (f"💳 Оплата: {who(user)} ({user.id}) - {plan_name(plan)} на {months} мес., "
-            f"{paid}, счёт #{payment_id}. Теперь{_plan_term(user)} {plan_name(user.plan)}."
+            f"{paid}{f', промокод {promo}' if promo else ''}, счёт #{payment_id}. "
+            f"Теперь{_plan_term(user)} {plan_name(user.plan)}."
             + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан"
                + (", пользователю написано." if told else ".") if late else "")
             + ("" if told else " Сообщить об этом пользователю не выйдет: он заблокировал бота."))

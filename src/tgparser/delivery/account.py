@@ -582,9 +582,10 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "plan":
         # Two steps: a button a plan on offer here, its terms on its own screen.
-        offers = offered(user)
-        text = texts.plans_screen(user, bool(offers))
-        rows = [[_button(texts.plan_button(name), EDIT, "go", f"plan.{name}")]
+        offers, code = offered(user), store.promo_of(user.id)
+        text = texts.plans_screen(user, bool(offers), code,
+                                  code is None and any(c.live for c in store.promo_codes()))
+        rows = [[_button(texts.plan_button(name, code), EDIT, "go", f"plan.{name}")]
                 for name in dict.fromkeys(name for name, _ in offers)]
         if user.next_plan:
             rows.insert(0, [start_now_button(user)])
@@ -592,12 +593,12 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
                  [_button(texts.TO_MENU, EDIT, "go", "menu")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen.startswith("plan."):
-        name = screen[5:]
-        rows = [[InlineKeyboardButton(text=texts.buy_button(name, months),
+        name, code = screen[5:], store.promo_of(user.id)
+        rows = [[InlineKeyboardButton(text=texts.buy_button(name, months, code),
                                       callback_data=f"{BUY}{name}:{months}")]
                 for sold, months in offered(user) if sold == name]
         rows.append([_button(texts.TO_PLANS, EDIT, "go", "plan")])
-        return texts.terms_screen(name), InlineKeyboardMarkup(inline_keyboard=rows)
+        return texts.terms_screen(name, code), InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "groups":
         groups = store.groups_of(user.id)
         rows = [[_button(texts.group_button(g), _edit(g), "go", "menu")] for g in groups]
@@ -605,9 +606,10 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
                  [_button(texts.TO_MENU, EDIT, "go", "menu")]]
         return texts.groups_screen(groups), InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "addgroup":
-        rows = _team_buttons(0)
+        code = store.promo_of(user.id)
+        rows = _team_buttons(0, code)
         rows.append([_button(texts.TO_PLANS, EDIT, "go", "plan")])
-        return (texts.team_screen(bool(store.groups_of(user.id))),
+        return (texts.team_screen(bool(store.groups_of(user.id)), code),
                 InlineKeyboardMarkup(inline_keyboard=rows))
     elif screen == "me":
         spans, kept = own_numbers(user)
@@ -646,10 +648,10 @@ def _group_screen(group: users.User, screen: str) -> tuple[str, InlineKeyboardMa
         return texts.topic_screen(group), InlineKeyboardMarkup(
             inline_keyboard=[[_button(texts.TO_MENU, edit, "go", "menu")]])
     if screen == "plan":
-        offered = bool(group_offered(group))
-        rows = _team_buttons(group.group) if offered else []
+        offered, code = bool(group_offered(group)), store.promo_of(group.owner)
+        rows = _team_buttons(group.group, code) if offered else []
         rows.append([_button(texts.TO_MENU, edit, "go", "menu")])
-        return (texts.group_plans_screen(group, offered),
+        return (texts.group_plans_screen(group, offered, code),
                 InlineKeyboardMarkup(inline_keyboard=rows))
     text, rows = texts.group_head(group), []
     # The link a payment gave, while unused and Team runs; a group the bot
@@ -676,10 +678,11 @@ def _group_screen(group: users.User, screen: str) -> tuple[str, InlineKeyboardMa
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _team_buttons(group_id: int) -> list[list[InlineKeyboardButton]]:
+def _team_buttons(group_id: int, code: users.PromoCode | None
+                  ) -> list[list[InlineKeyboardButton]]:
     """A button a term of a group's plan: for the group `group_id`, or with 0
-    a new one."""
-    return [[InlineKeyboardButton(text=texts.buy_button(plan, months),
+    a new one, at its payer's promo code's price."""
+    return [[InlineKeyboardButton(text=texts.buy_button(plan, months, code),
                                   callback_data=f"{TEAM_BUY}{group_id}:{plan}:{months}")]
             for plan, months in group_offers()]
 
@@ -1332,9 +1335,29 @@ async def cmd_stop(m: Message) -> None:
                    reply_markup=shortcuts(user))
 
 
+async def _apply_code(m: Message, user: users.User, code: users.PromoCode) -> None:
+    """A promo code sent to the bot: the plans at its prices, or why it does
+    nothing. Someone not set up yet has nothing to buy a plan for: the code is
+    kept for them, and the setup goes on."""
+    if store.promo_spent(user.id, code.code):
+        await m.answer(texts.code_spent(code.code))
+    elif not code.live:
+        await m.answer(texts.code_ended(code.code))
+    else:
+        store.promo_apply(user.id, code.code)
+        log.info("user %s applied the promo code %s", user.id, code.code)
+        if user.set_up:
+            await _send_screen(m, user, EDIT, "plan")
+            return
+        await m.answer(texts.code_line(code))
+    if not user.set_up:
+        await _send_setup(m, user)
+
+
 async def unknown(m: Message) -> None:
     """Whatever a user writes in the DM that no command takes: free text, a
-    sticker, a mistyped command. Nobody reads it, so instead of silence the
+    sticker, a mistyped command - but for a promo code, which is sent just so
+    (_apply_code). Nobody reads the rest, so instead of silence the
     bot says where things are — someone not set up yet gets the setup, as
     /settings would give them; someone set up, whether their feed is on —
     «почему ничего не приходит?» is what a paused user writes — and the
@@ -1342,6 +1365,10 @@ async def unknown(m: Message) -> None:
     router); a banned user never gets this far (the Gate)."""
     who = m.from_user
     user = store.user(who.id)
+    word = users.code_word(m.text)
+    if word and (code := store.promo_code(word, but=who.id)) is not None:
+        await _apply_code(m, user or _join(who), code)
+        return
     if user is None or not user.set_up:
         await _send_setup(m, _join(who))
         return

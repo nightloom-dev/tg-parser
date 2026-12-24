@@ -332,16 +332,22 @@ async def open_invoice(user: users.User, plan: str, months: int, group: int | No
     or with None a new one. None when the provider would not make one:
     closed `failed`, and the admins told. TooMany when the user has
     OPEN_MOST in crypto open already."""
+    # The promo code the user applied. Nothing is awaited between reading it
+    # and the invoice written down, which takes a place of it (promo_codes):
+    # two taps at once cannot both take the last one.
+    code = store.promo_of(user.id)
+    word = code.code if code else None
     # A second tap within an invoice's life shows the same one again.
     if (waiting := store.payment_waiting(user.id, plan, months,
                                          int(time.time()) - LIFETIME + 300, group,
-                                         stars=bot is not None)) is not None:
+                                         stars=bot is not None, promo=word)) is not None:
         return waiting
     if bot is not None:
-        return await _open_stars(bot, user, plan, months, group)
+        return await _open_stars(bot, user, plan, months, group, code)
     if store.payments_open(user.id, int(time.time()) - LIFETIME) >= OPEN_MOST:
         raise TooMany
-    payment_id = store.payment_open(user.id, plan, months, users.price(plan, months), group)
+    payment_id = store.payment_open(user.id, plan, months, users.price(plan, months, code), group,
+                                    promo=word)
     if not live():
         store.payment_invoice(payment_id, f"{STUB}{payment_id}", None)
         return store.payment(payment_id)
@@ -359,17 +365,17 @@ async def open_invoice(user: users.User, plan: str, months: int, group: int | No
     return store.payment(payment_id)
 
 
-async def _open_stars(bot: Bot, user: users.User, plan: str, months: int,
-                      group: int | None) -> sqlite3.Row | None:
+async def _open_stars(bot: Bot, user: users.User, plan: str, months: int, group: int | None,
+                      code: users.PromoCode | None) -> sqlite3.Row | None:
     """An invoice in Telegram Stars, written down and then its link asked of
     Telegram. The payload the link carries is the order id — the row's id
     and when it was made — which names it again when Telegram asks about the
     payment and sends it. Its name and what it is for are in the payer's
     language: the tap is theirs. None when Telegram would not make it:
     closed `failed`, and the admins told."""
-    price = users.stars(plan, months, cfg.stars_per_usd)
-    payment_id = store.payment_open(user.id, plan, months, users.price(plan, months), group,
-                                    stars=price)
+    price = users.stars(plan, months, cfg.stars_per_usd, code)
+    payment_id = store.payment_open(user.id, plan, months, users.price(plan, months, code), group,
+                                    stars=price, promo=code.code if code else None)
     row = store.payment(payment_id)
     title = texts.stars_title(plan, months)
     try:
@@ -405,7 +411,7 @@ async def settle(row: sqlite3.Row, detail: str, late: bool = False) -> users.Use
     await _owed.tell(texts.payment_alert(user, row["plan"], row["months"], row["usd"],
                                          row["id"], late,
                                          payer is not None and payer.takes_messages,
-                                         row["stars"]))
+                                         row["stars"], row["promo"]))
     return user
 
 
@@ -699,8 +705,9 @@ def _payable(row: sqlite3.Row | None, user_id: int, currency: str, amount: int) 
     """Why Telegram is told no for these Stars, a key of _REFUSED — "" for
     yes: an invoice of this bot's in Stars, for its sum, still open and
     within its hour, its payer's own and not banned; for a group's plan,
-    a group still theirs. Whatever store.pay would refuse later is refused
-    here, before anything is taken."""
+    a group still theirs; with a promo code, one its payer has not bought with
+    since. Whatever store.pay would refuse later is refused here, before
+    anything is taken."""
     if row is None or currency != XTR or amount != row["stars"]:
         return "gone"
     if row["user_id"] != user_id:
@@ -710,7 +717,8 @@ def _payable(row: sqlite3.Row | None, user_id: int, currency: str, amount: int) 
         return "banned"
     group = store.group(row["group_id"]) if row["group_id"] else None
     if payer is None or row["status"] != "open" or time.time() - row["at"] > LIFETIME \
-            or row["group_id"] and (group is None or group.owner != user_id):
+            or row["group_id"] and (group is None or group.owner != user_id) \
+            or row["promo"] and store.promo_spent(user_id, row["promo"]):
         return "gone"
     return ""
 
@@ -1039,7 +1047,17 @@ async def _sell(q: CallbackQuery, user: users.User, plan: str, months: int,
     """A term checked, and how it is paid: in Stars while they are sold — a
     button in crypto that Heleket no longer takes too — in crypto while
     Heleket is set up, and with neither a user is told payment comes soon
-    and an admin gets a test invoice."""
+    and an admin gets a test invoice. A promo code that ended since the screen
+    was drawn is said to have, over the same screen at its full prices, rather
+    than an invoice opened for more than the button showed."""
+    if (ended := store.promo_lapsed(user.id)) is not None:
+        await account.answer_tap(q, texts.code_ended(ended), alert=True)
+        if group is not None:
+            await account._show(q, *account.render(store.group(group), account.EDIT, "plan"))
+        else:
+            screen = "addgroup" if users.allows(plan).group else f"plan.{plan}"
+            await account._show(q, *account.render(user, account.EDIT, screen))
+        return
     if stars_on() and not (crypto and live()):
         await _invoice(q, user, plan, months, group, q.bot)
     elif live() or user.id in account.ADMINS:
