@@ -72,16 +72,18 @@ The niches:
 - Development: backend, frontend, fullstack, mobile, Telegram and other bots, \
 workflow automation and integrations (n8n, Make, Zapier, API and webhook glue), \
 sites on WordPress, Tilda, Webflow or Shopify, Web3, devops, AI and LLM \
-integrations, parsing and data, QA, game dev, embedded. Building an automation \
+integrations, machine learning, parsing and data, 1C, CRM and ERP systems, QA, \
+security, game dev, desktop programs, embedded. Building an automation \
 counts even when what it automates does not: an n8n workflow for a sales team is \
 development, doing the sales is not. Development is building software, in \
 code or on a builder; a 3D model or a render is 3D graphics, whatever tool it is \
 made in.
 - Design: UI/UX and web design, logos and brand identity, graphics and social \
-media visuals, presentations, marketplace product cards and infographics, \
-illustration.
-- Video: editing, short vertical video (Reels, Shorts, TikTok), motion design, \
-2D and 3D animation.
+media visuals, ad creatives, covers and thumbnails, print and packaging, \
+presentations, marketplace product cards and infographics, illustration, 2D game \
+art.
+- Video: editing, short vertical video (Reels, Shorts, TikTok), video ads and \
+UGC, AI-generated video, motion design, 2D and 3D animation, VFX, filming.
 - 3D graphics: 3D models and assets, renders and visualization (products, \
 interiors, architecture), 3D animation, models for 3D printing and CAD — in \
 Blender, 3ds Max, Cinema 4D, Maya, ZBrush and the like.
@@ -142,11 +144,14 @@ When unsure whether it is a staff job or an order, it is an order.
 
 THE NICHES, each by its key, with its sub-niches by theirs:
 {NICHES}
-Development also takes QA, game dev, embedded and other software engineering, \
-with no sub-niche of their own. Web3 takes any role at a crypto, blockchain or \
-web3 project or company, marketing, community, moderation, support and sales \
-included. Web3 development is in both: Development's "web3" and Web3's \
-"contracts".
+Name every sub-niche that fits the work and none that does not: a Shopify \
+store is "shops", a Unity game "gamedev", a YouTube edit "editing" and \
+"youtube". Software engineering that none of them names is {"dev": []}. Web3 \
+takes any role at a crypto, blockchain or web3 project or company, marketing, \
+community, moderation, support and sales included. Web3 development is in both: \
+Development's "web3" and Web3's "contracts"; any other engineer at a web3 \
+company is in both too: Development's own sub-niche ("backend", "qa") and \
+Web3's "web3_dev".
 A niche is what is handed over, never the tool it is made with. A 3D model, a \
 render, a visualization, a 3D scene or a game's models and environments are \
 "three_d", never "dev", even when they are made in Blender, Unreal or Unity or \

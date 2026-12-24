@@ -13,10 +13,10 @@ default plan's limits).
 
 | Plan | Profiles | Cards | Price |
 |---|---|---|---|
-| `free` | 1 | at most 3 a day, each 2 hours late | $0 |
-| `plus` | up to 2 | every one, at once | $10 a month, $25 for 3, $100 for 12 |
-| `pro` | up to 5 | every one, at once | $20 a month, $50 for 3, $200 for 12 |
-| `team` | up to 7 | every one, at once, into a Telegram group | $49 a month, $129 for 3, $490 for 12, per group |
+| `free` | 1 | at most 3 a day, each 2 hours late, without Reddit | $0 |
+| `plus` | up to 2 | every one but Reddit's, at once | $10 a month, $25 for 3, $100 for 12 |
+| `pro` | up to 5 | every one, Reddit's too, at once | $20 a month, $50 for 3, $200 for 12 |
+| `team` | up to 7 | every one, Reddit's too, at once, into a Telegram group | $49 a month, $129 for 3, $490 for 12, per group |
 
 In Telegram Stars a price is its dollars times `STARS_PER_USD`, whole
 (`users.stars`): at the default 50, Plus's month is 500 ⭐ and Team's year
@@ -27,7 +27,8 @@ owner's to set between the two. 0 sells nothing in Stars.
 
 Every plan has every filter. What a plan allows is `users.PLANS` — an
 `Allows` of `profiles`, `filters`, `delay` (seconds), `daily` (cards a day,
-`None` for no limit) and `group` (a group's plan, not a person's) — read
+`None` for no limit), `closed` (places whose posts the plan does not get) and
+`group` (a group's plan, not a person's) — read
 through `users.allows(plan)` and nowhere else;
 a plan nobody knows is `free`'s. The prices are `users.PRICES`, keyed by
 (plan, months), and a term's days `users.TERMS` (30, 90, 365). A new plan is
@@ -37,6 +38,19 @@ the hint past a plan's last profile, the note under the sections — is
 Plus and Pro by name (what an upgrade recounts) and are read again then. The self-check
 holds every module but `users.py` to never comparing a plan's name;
 `users.ends(plan)` says whether a plan runs out — all but the default one.
+
+**Reddit is on Pro and Team** (`Allows.closed`; the owner, 2026-12-24): it is
+the one source read through an API paid by the call
+([reddit.md](reddit.md)). A post that came from Reddit alone reaches nobody on
+Free or Plus, the trial included; one seen in another place too, a repost's
+place included, reaches them from there. It is held back in the matching
+(`match.PLAN`, after every filter of the user's), so it takes none of Free's
+three cards. What a plan has none of is said where it matters: the greeting,
+the plans' lines, the sources' screen — which has no button for such a place —
+and `/me`, which counts the week's posts that would have fitted («За 7 дней ещё
+N карточек под твои настройки было только на Reddit»). A user who goes from
+Pro to Plus keeps their choice of sources; with nothing left of it but Reddit
+it is not held to, so the feed does not end (`match.why_not`).
 
 **The trial.** A user who presses «Готово» for the first time gets `plus` for
 5 days (`users.TRIAL_PLAN`, `TRIAL_DAYS`, `store.finish_setup`): from that

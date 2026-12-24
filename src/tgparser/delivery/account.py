@@ -504,10 +504,15 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
                              tag, "reg", "-")])
     elif screen == "src":
         # As the countries: everything comes until a place is left out.
+        # A place the plan does not get has no button here: nothing to leave
+        # out, and a line under the screen says which plans do.
+        closed = [p for p in places() if p in user.allows.closed]
         text = _heading(user, mode, screen, texts.TITLES["src"]) + "\n\n" + texts.PLACES_BODY
+        if closed:
+            text += "\n\n" + texts.closed_note(closed)
         rows = _grid([(texts.place_button(p, False), _button(
             texts.place_button(p, p in s.exclude_places), tag, "src", p,
-            int(p not in s.exclude_places))) for p in places()])
+            int(p not in s.exclude_places))) for p in places() if p not in closed])
     elif screen == "sum":
         # The setup's last screen and the filters' hub: «Готово» first, then
         # each filter as a button — answered already by its default, and
@@ -990,14 +995,14 @@ def _change(user: users.User, verb: str, args: list[str], data: str) -> tuple[st
         return _landed(user, mode, "fmt")
     if verb == "src" and len(args) == 2 and allow.filters and args[0] in texts.PLACES:
         place, out = args[0], _on(args[1])
-        if out and place not in places():
-            # A button of a screen drawn when this host read it, or one made
-            # up: left out now, it would take effect, unseen, the day it is
+        if out and (place not in places() or place in allow.closed):
+            # A button of a screen drawn when this host read it or the plan
+            # had it, or one made up: left out now, it would take effect, unseen, the day it is
             # read again. Putting a place back is harmless either way.
             raise _Stale(place)
         # Every place left out is no feed at all, which the feed's switch
         # says and this screen must not: the last one stays.
-        last = out and not set(places()) - set(s.exclude_places) - {place}
+        last = out and not set(places()) - set(allow.closed) - set(s.exclude_places) - {place}
         if not last:
             users.set_place(s, place, out)
             _save(user, s)

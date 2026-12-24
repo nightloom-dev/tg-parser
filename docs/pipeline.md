@@ -7,10 +7,14 @@ and has two sections, orders and vacancies. Copywriting, SMM, targeting, SEO and
 marketing are not niches: posts about them are turned away for everyone —
 unless they are for a crypto, blockchain or web3 project or company, where
 Web3 takes any role. Web3's sub-niches are roles (smart contracts and
-blockchain, marketing and growth, community and moderation, BD and sales,
-research and analytics, product, operations and the rest), since its listings
+blockchain, other engineering, marketing and growth, community and moderation,
+BD and sales, research, trading, product, support, legal, finance, HR,
+operations and the rest), since its listings
 come mostly from the crypto job boards ([boards.md](boards.md)); web3
-development is filed under both Development's `web3` and Web3's `contracts`.
+development is filed under both Development's `web3` and Web3's `contracts`,
+and any other engineer at a web3 company under Development's own sub-niche and
+Web3's `web3_dev`. The roles that Development or Design could claim too carry
+`web3_` in their key, since a bare sub-niche says its niche.
 A niche is what is handed over, not the tool it is made with: a model, a
 render, a visualization or a game's models made in Blender, 3ds Max or Unity
 are 3D (`three_d`), never development, which is building software, in code or
@@ -18,13 +22,21 @@ on a builder — a Blender add-on, a game's logic, a three.js viewer, as much as
 an n8n workflow or a Tilda site. Stage 2's prompt says so, and stage 1's names
 3D as a niche of its own and a render as 3D whatever its tool; before 3D was a
 niche, renders reached the developers. Its sub-niches' keys say 3D
-(`models3d`, `viz3d`, `anim3d`, `print3d`): a bare "print" or "models" a model
+(`models3d`, `assets3d`, `viz3d`, `anim3d`, `print3d`…): a bare "print" or "models" a model
 writes under Design or Development is no sub-niche of 3D, and does not move
 the post there. 3D animation is Video's `animation` as well as 3D's `anim3d`,
 and the code files it under both (`niches.ALSO`), so the video readers who
 picked animation before keep it; animation alone may be 2D and brings no 3D
 with it, but `animation` named under 3D is `anim3d`. Video named with no
 sub-niche stays any sub-niche of it.
+
+A sub-niche cut out of an older one (Shopify stores out of `cms`, YouTube out of
+`editing`) is in `niches.SPLIT`, and a profile narrowed to the older one was
+given the new ones once (`store._split_subs`, marked by `PRAGMA user_version`),
+so nobody lost posts to a finer catalog. The next split needs its own step
+there. A sub-niche that was nowhere before (`gamedev`, `qa`) is added to
+nobody's narrowed profile: its posts named no sub-niche until then, and went to
+every reader of the niche.
 
 ## The two gates
 
@@ -386,6 +398,7 @@ plan matches them on (the oldest first, as many as it allows;
 | country | the post's `country` is not one the user left out; a post that names none passes |
 | currency | the post's `currency` is not one the user left out; a post that names none passes |
 | region | the post's `only_from` is `[]`, or names the user's `home_region`. A user who said nothing (`null`) is kept from a post only when it takes nobody but a one-country region's — "US only", "Canada only" — whose country they left out |
+| plan | some place the post came from, and not one the user left out, is one their plan gets (`Allows.closed`: Reddit is on Pro and Team, [billing.md](billing.md#the-plans)). Not a filter of theirs, and so named last: a post is held back by the plan only when it fitted everything they chose |
 
 The place, the budget, the salary, the format, the country and the region
 filters apply only when the user's plan has them (`users.allows`). `match.why_not` names the first

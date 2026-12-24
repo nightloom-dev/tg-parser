@@ -1131,3 +1131,23 @@ task gave.
 - **At the day's budget the priority subreddits go on, at 120% nothing does.**
   — A runaway day is capped at $2.40; the price of a call is never accepted
   higher by the code. Change: `DAILY_BUDGET_USD`, `monid.MAX_COST`.
+
+## Finer sub-niches, and Reddit on Pro and Team (2026-12-24)
+
+- **Sixty-three sub-niches in place of thirty-one**: games, QA, security,
+  desktop, embedded, 1C and ERP, online stores and more in Development, and the
+  same kind of split in the other four. — Asked for by the owner. A game or a
+  test job named no sub-niche before and went to every developer. Change:
+  `niches.CATALOG`.
+- **A profile narrowed to an old sub-niche gets what was cut out of it, once.**
+  — Whoever picked sites on CMS had Shopify stores in it. Entirely new
+  sub-niches are added to nobody. Change: `niches.SPLIT`, `store._split_subs`.
+- **Reddit's posts go to Pro and Team only**, not to Free, Plus or the trial. —
+  Asked for by the owner: it is the one source paid by the call. Change:
+  `closed` in `users.PLANS`.
+- **A post seen on Reddit and somewhere else still reaches everybody.** — What
+  is closed is the place, not the order; it costs nothing to read elsewhere.
+- **The bot says what is behind the plan**, in the greeting, the plans, the
+  sources and `/me`, and sends no message about it. — A user finds it where
+  they look at their feed; nobody is written to about a plan. The owner can
+  `/broadcast` it.

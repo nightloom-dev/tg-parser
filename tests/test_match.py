@@ -179,7 +179,8 @@ def test_why_not_names_the_first_filter_a_post_fails():
         (_settings(exclude_places=["reddit"], min_budget_usd=1000), _post(), "place"),
     ]
     for settings, payload, expected in cases:
-        assert match.why_not(settings, payload, places=["reddit"]) == expected, (settings, payload)
+        assert match.why_not(settings, payload, users.allows("pro"), places=["reddit"]) \
+            == expected, (settings, payload)
         assert expected in (None, match.SECTION, match.NICHE) or expected in match.FILTERS
 
 
@@ -230,7 +231,7 @@ def test_a_place_left_out_keeps_its_posts_from_the_user():
     came from two, the second a repost, by both or by neither."""
     no_reddit = _settings(exclude_places=["reddit"])
     user = users.User(id=1, settings=no_reddit, set_up=True)
-    other = users.User(id=2, settings=_settings(), set_up=True)
+    other = users.User(id=2, settings=_settings(), set_up=True, plan="pro")
     assert match.why_not(no_reddit, _post(), places=["reddit"]) == "place"
     assert not match.wants(user, _post(), ["reddit"]) and match.wants(user, _post(), ["hn"])
     assert match.wants(user, _post()), "no place named, none left out"
@@ -242,6 +243,35 @@ def test_a_place_left_out_keeps_its_posts_from_the_user():
         exclude_places=["reddit", "telegram"])), _post(), ["reddit", "telegram"])
     assert match.fits(no_reddit, _post(), users.Allows(filters=False), ["reddit"]), \
         "a plan without filters is not held to it either"
+
+
+def test_reddit_s_posts_go_to_pro_and_team_alone():
+    """A place a plan does not get (users.Allows.closed) keeps its posts from
+    the plan's users, and says so only of what they would have had: a filter
+    of their own is named first. A post seen in a place they get too, a
+    repost's included, is theirs, unless they left that one out."""
+    def user(plan: str, **settings) -> users.User:
+        return users.User(id=1, settings=_settings(**settings), set_up=True, plan=plan)
+
+    for plan, gets in (("free", False), ("plus", False), ("pro", True), ("team", True)):
+        assert match.wants(user(plan), _post(), ["reddit"]) is gets, plan
+        assert match.wants(user(plan), _post(), ["hn"]), plan
+        assert match.wants(user(plan), _post(), ["reddit", "telegram"]), \
+            f"{plan}: seen in Telegram too"
+        assert match.wants(user(plan), _post()), "no place named, none closed"
+        assert (match.why_not_user(user(plan), _post(), ["reddit"]) == match.PLAN) is not gets
+    plus = user("plus", exclude_places=["telegram"], min_budget_usd=1000)
+    assert match.why_not_user(plus, _post(budget_usd=2000), ["reddit", "telegram"]) == match.PLAN, \
+        "Telegram is left out, and Reddit is what is left of it"
+    assert match.why_not_user(plus, _post(), ["reddit"]) == "budget", "their own filter first"
+    # Everything read but Reddit left out, back when their plan had it: held
+    # to it, the feed would end, so the choice of places is not.
+    only_reddit = user("plus", exclude_places=["telegram"])
+    read = ["telegram", "reddit"]
+    assert match.wants(only_reddit, _post(), ["telegram"], read)
+    assert match.why_not_user(only_reddit, _post(), ["reddit"], read) == match.PLAN
+    assert not match.wants(user("pro", exclude_places=["telegram"]), _post(), ["telegram"], read)
+    assert users.paid_places() == ["reddit"] and users.opens("reddit") == ["pro", "team"]
 
 
 def test_what_a_card_counts_as_for_its_user():
@@ -329,7 +359,7 @@ def test_a_profile_that_keeps_none_of_the_places_read_is_held_to_none():
     """Every place this host reads left out — SOURCES shrank to them — is no
     place filter at all, so a choice made when more were read cannot end a
     feed; one place kept is held to as usual."""
-    s = _settings(exclude_places=["reddit"])
-    assert match.why_not(s, _post(), places=["reddit"], read=["reddit"]) is None
-    assert match.why_not(s, _post(), places=["reddit"], read=["reddit", "telegram"]) == "place"
-    assert match.why_not(s, _post(), places=["reddit"]) == "place", "no list read, held to it"
+    s, pro = _settings(exclude_places=["reddit"]), users.allows("pro")
+    assert match.why_not(s, _post(), pro, places=["reddit"], read=["reddit"]) is None
+    assert match.why_not(s, _post(), pro, places=["reddit"], read=["reddit", "telegram"]) == "place"
+    assert match.why_not(s, _post(), pro, places=["reddit"]) == "place", "no list read, held to it"

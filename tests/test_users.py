@@ -1172,6 +1172,42 @@ def test_the_places_screen_takes_only_what_this_host_reads():
             assert not bot._spread([user])[2]["places"]
 
 
+def test_reddit_is_said_to_be_on_pro_and_team_where_a_plan_has_none():
+    """On Plus the places' screen has no Reddit to leave out and names the
+    plans that have it, a button for it from before is stale, and /me says
+    how many posts it had for them; on Pro it is a place as any other."""
+    from src.tgparser.delivery import texts_en
+
+    note = "👽 Reddit - на тарифах Pro и Team."
+    button = texts.place_button("reddit", False)
+    rows = [{"id": n, "payload": json.dumps(dict(MATCHED, source=source))}
+            for n, source in enumerate(("reddit:forhire", "reddit:forhire", "hn:whoishiring"))]
+    with nobody(6166), patched(store, "orders_since", lambda at: rows):
+        set_up(6166)
+        phone = Phone(6166)
+        for plan, has in (("plus", False), ("pro", True)):
+            store.set_plan(6166, plan)
+            phone.send("/settings")
+            phone.tap(texts.PARTS["src"])
+            assert (button in phone.labels()) is has and (note in phone.text()) is not has, plan
+            (me,) = phone.send("/me")
+            assert ("ещё 2 карточки под твои настройки были только на Reddit" in me) is not has
+            assert (note in me) is not has and "фильтры скрыли" not in me
+            _, kept = account.own_numbers(store.user(6166))
+            assert ("не их тариф 2" in texts.reach_line(kept)) is not has
+        store.set_plan(6166, "plus")
+        assert phone.press("u:e:src:reddit:1") == texts.STALE
+        assert store.user(6166).settings.exclude_places == []
+        # Reddit is not what is left to them once the rest is out.
+        with patched(account, "places", lambda: ["telegram", "reddit"]):
+            assert phone.press("u:e:src:telegram:1") == texts.LAST_PLACE
+    assert note in texts.greeting() and "все карточки, кроме Reddit, сразу" in texts.greeting()
+    assert "including Reddit" in texts_en.plan_gives("pro") and \
+        "except Reddit" in texts_en.plan_gives("plus") and \
+        "without Reddit" in texts_en.plan_gives("free")
+    assert "Reddit is on the Pro and Team plans." in texts_en.greeting()
+
+
 def test_every_order_does_not_parse_every_reader_s_settings_again():
     """Every order's fan-out reads every reader who gets cards
     (store.active_users), and parsing each profile's settings afresh was two

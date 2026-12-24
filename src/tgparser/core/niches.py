@@ -15,6 +15,11 @@ validation and the bot read it from here. Copywriting, SMM, targeting, SEO and
 marketing are not niches; stage 2 rejects them as `not_niche` — except for a
 crypto, blockchain or web3 project, where Web3 takes any role.
 
+A sub-niche of Web3 that names a role other niches have too starts with
+`web3_`: a key says whose it is wherever it stands (`clean` moves it to its
+own niche), and a bare "support" or "product" under Development would send a
+staff job at any software company to Web3's readers.
+
 Web3's sub-niches are roles, not technologies: its listings come mostly from
 the crypto job boards, where a developer is one role of many, and a user picks
 the roles they are after. Web3 development is filed under both Development
@@ -57,57 +62,115 @@ CATALOG: tuple[Niche, ...] = (
         Sub("backend", "Бэкенд", "servers, APIs, databases"),
         Sub("fullstack", "Фулстек", "a web application front to back"),
         Sub("mobile", "Мобильные приложения", "iOS, Android, Flutter, React Native"),
+        Sub("desktop", "Десктоп", "desktop programs, browser extensions, plugins and add-ons"),
+        Sub("gamedev", "Геймдев",
+            "a game's code and logic: Unity, Unreal, Godot, Roblox, Minecraft, game servers, mods"),
         Sub("bots", "Боты", "Telegram, WhatsApp and other chat bots"),
         Sub("automation", "Автоматизация и интеграции",
             "n8n, Make, Zapier, API and webhook glue, CRM integrations, scripts that automate work"),
         Sub("cms", "Сайты на CMS и no-code",
-            "WordPress, Tilda, Webflow, Shopify, Bitrix and other site builders"),
+            "WordPress, Tilda, Webflow, Bitrix, Bubble and other site and app builders"),
+        Sub("shops", "Интернет-магазины",
+            "online stores on any platform: Shopify, WooCommerce, OpenCart, Magento, their "
+            "themes, apps and checkout"),
+        Sub("erp", "1С, CRM и ERP",
+            "1C, Salesforce, SAP, Microsoft Dynamics, Odoo, Workday, ServiceNow: development "
+            "and setup"),
         Sub("web3", "Web3", "smart contracts, dApps, crypto"),
         Sub("devops", "DevOps и серверы", "servers, deployment, CI/CD, cloud, administration"),
-        Sub("ai", "AI и LLM", "LLM and ChatGPT integrations, AI agents, machine learning"),
-        Sub("parsing", "Парсинг и данные", "scrapers, data collection and processing"),
+        Sub("security", "Безопасность", "security engineering, pentests, code and smart contract "
+            "audits, malware cleanup"),
+        Sub("qa", "Тестирование", "QA, manual testing, test automation"),
+        Sub("embedded", "Embedded и IoT",
+            "firmware, microcontrollers, Arduino, Raspberry Pi, robotics, drones, electronics"),
+        Sub("ai", "AI и LLM", "LLM and ChatGPT integrations, AI agents, RAG, prompts, voice AI"),
+        Sub("ml", "ML и Data Science",
+            "models trained or tuned: machine learning, data science, computer vision, "
+            "recommendations, MLOps"),
+        Sub("parsing", "Парсинг", "scrapers, collecting data from sites"),
+        Sub("data", "Данные и BI",
+            "data engineering and analytics: ETL, warehouses, SQL reports, dashboards, "
+            "Power BI, Excel"),
+        Sub("lead", "Тимлиды и архитекторы",
+            "tech and team leads, engineering managers, CTOs, software architects, system "
+            "analysts"),
     )),
     Niche("design", "Дизайн", "visual design", "🎨", (
-        Sub("uiux", "UI/UX и веб-дизайн", "interfaces and web design: sites, apps, Figma mockups"),
+        Sub("uiux", "UI/UX и интерфейсы",
+            "interfaces of apps, dashboards and services, UX research, design systems, Figma"),
+        Sub("webdesign", "Дизайн сайтов", "the look of a site: landing pages, stores, redesigns"),
         Sub("brand", "Логотипы и фирменный стиль", "logos, brand identity, brand books"),
         Sub("graphics", "Графика и визуал для соцсетей",
-            "banners, social media visuals, covers, print"),
+            "social media visuals, banners and graphic design of no narrower kind"),
+        Sub("adcreative", "Рекламные креативы", "static ads: creatives, ad banners"),
+        Sub("covers", "Обложки и превью",
+            "YouTube thumbnails, covers of books, music, podcasts and videos"),
+        Sub("packaging", "Печать и упаковка",
+            "print and packaging: flyers, brochures, menus, labels, clothing and merch"),
         Sub("presentations", "Презентации", "slide decks"),
         Sub("marketplace", "Карточки для маркетплейсов",
             "product cards and infographics for Wildberries, Ozon and other marketplaces"),
-        Sub("illustration", "Иллюстрации", "drawings, characters, stickers"),
+        Sub("illustration", "Иллюстрации",
+            "drawings, characters, comics, book illustrations, stickers, tattoos"),
+        Sub("gameart", "Арт для игр",
+            "2D game art: sprites, pixel art, characters, backgrounds, icons, game interfaces"),
     )),
     Niche("video", "Видео", "video production", "🎬", (
-        Sub("editing", "Монтаж", "cutting and editing footage, YouTube videos"),
+        Sub("editing", "Монтаж", "cutting and editing footage, whatever its format"),
         Sub("shorts", "Короткие вертикальные видео", "Reels, Shorts, TikTok"),
+        Sub("youtube", "YouTube и длинные видео",
+            "long videos: YouTube, vlogs, documentaries, lectures and courses"),
+        Sub("podcasts", "Подкасты", "podcasts, interviews, webinars, streams"),
+        Sub("videoads", "Реклама и UGC", "video ads, promos, UGC, product and brand videos"),
+        Sub("aivideo", "AI-видео",
+            "video generated with AI: Sora, Veo, Runway, Kling, HeyGen, AI avatars"),
         Sub("motion", "Моушн-дизайн", "animated graphics, explainer animation"),
         Sub("animation", "Анимация",
             "2D and 3D animation: animated characters, scenes, cartoons"),
+        Sub("vfx", "VFX и цвет", "visual effects, compositing, colour grading"),
+        Sub("filming", "Съёмка", "filming: videographers, camera operators, directors"),
     )),
     Niche("three_d", "3D-графика",
           "3D graphics: models, renders and 3D animation, in Blender, 3ds Max, Cinema 4D, "
           "Maya, ZBrush, Houdini and the like", "🧊", (
-        Sub("models3d", "Моделирование и ассеты",
-            "3D models and assets: characters, props, game models and environments, "
-            "sculpting, retopology, texturing"),
+        Sub("models3d", "Моделирование", "3D models of any kind, texturing, retopology"),
+        Sub("assets3d", "Ассеты для игр",
+            "game models: props, weapons, environments, levels, low poly, Unity and Unreal assets"),
+        Sub("chars3d", "Персонажи", "3D characters and creatures: sculpting, avatars, rigging"),
         Sub("viz3d", "Визуализация и рендеры",
-            "renders and visualization: product shots, interiors, exteriors, architecture"),
+            "renders and visualization of any kind, product shots included"),
+        Sub("interior3d", "Интерьеры и архитектура",
+            "renders and models of interiors, exteriors, buildings and landscapes"),
         Sub("anim3d", "3D-анимация", "3D animation of products, characters and scenes"),
-        Sub("print3d", "3D-печать и CAD",
-            "models for 3D printing, CAD and engineering models: SolidWorks, Fusion 360, КОМПАС"),
+        Sub("print3d", "3D-печать", "models for 3D printing, STL files"),
+        Sub("cad", "CAD и чертежи",
+            "engineering models and drawings: SolidWorks, AutoCAD, Fusion 360, Revit, КОМПАС"),
     )),
     Niche("crypto", "Web3", "any role at a crypto, blockchain or web3 project or company", "🪙", (
         Sub("contracts", "Смарт-контракты и блокчейн",
             "smart contracts, Solidity, Rust, dApps, protocols, blockchain and node engineering"),
+        Sub("web3_dev", "Разработка",
+            "other engineering at a web3 company: frontend, backend, mobile, DevOps, security, "
+            "QA, data, AI"),
         Sub("growth", "Маркетинг и рост",
             "marketing, growth, content, KOLs and social media for a crypto project"),
         Sub("community", "Комьюнити и модерация",
             "community management, moderation, ambassadors, Discord and Telegram communities"),
-        Sub("bizdev", "BD и продажи", "business development, partnerships, sales, exchange listings"),
+        Sub("bizdev", "BD и продажи",
+            "business development, partnerships, sales, account management, exchange listings"),
         Sub("research", "Аналитика и ресёрч",
-            "research, tokenomics, on-chain and market analytics, trading"),
-        Sub("operations", "Продукт, операции и другое",
-            "product, operations, support, HR, legal and any other role at a web3 company"),
+            "research, tokenomics, on-chain and market analytics"),
+        Sub("web3_trading", "Трейдинг", "traders, market making, quantitative strategies"),
+        Sub("web3_product", "Продукт и проекты",
+            "product, project and program management at a web3 company"),
+        Sub("web3_support", "Поддержка", "customer support at a web3 company"),
+        Sub("web3_legal", "Юристы и комплаенс",
+            "legal, compliance, AML and KYC, risk, licensing at a web3 company"),
+        Sub("web3_finance", "Финансы",
+            "finance, accounting, treasury, tax, payroll at a web3 company"),
+        Sub("web3_hr", "HR и рекрутинг", "HR, people, recruiting at a web3 company"),
+        Sub("operations", "Операции и другое",
+            "operations, administration and any other role at a web3 company"),
     )),
 )
 
@@ -123,6 +186,26 @@ ALSO: dict[str, str] = {"anim3d": "animation"}
 # ["animation"]} is 3D animation, and read as Video's alone it would leave
 # every reader of 3D without it.
 _BACK: dict[tuple[str, str], str] = {(_OWNER[sub], twin): sub for sub, twin in ALSO.items()}
+# The sub-niches cut out of older ones on 2026-12-24: old key -> the new ones.
+# A profile narrowed to an old one asked for the whole of what it was then, so
+# it takes the new ones too, once (store._split_subs); from there each is
+# turned on and off on its own.
+SPLIT: dict[str, tuple[str, ...]] = {
+    "cms": ("shops",),
+    "ai": ("ml",),
+    "parsing": ("data",),
+    "uiux": ("webdesign",),
+    "graphics": ("adcreative", "covers", "packaging"),
+    "illustration": ("gameart",),
+    "editing": ("youtube", "podcasts", "videoads", "vfx"),
+    "shorts": ("videoads",),
+    "models3d": ("assets3d", "chars3d"),
+    "viz3d": ("interior3d",),
+    "print3d": ("cad",),
+    "research": ("web3_trading",),
+    "operations": ("web3_dev", "web3_product", "web3_support", "web3_legal", "web3_finance",
+                   "web3_hr"),
+}
 # A key as a model may spell it from the label shown beside it: a key starts
 # with a letter, and "3D graphics" reads as "3d".
 _SPELLED: dict[str, str] = {"3d": "three_d"}

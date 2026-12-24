@@ -13,7 +13,7 @@ def test_the_catalog_is_the_visions_table():
     A key is stored with every order and every user's settings: ASCII, and
     unique across the whole catalog, so a sub-niche alone says its niche."""
     assert [n.key for n in niches.CATALOG] == ["dev", "design", "video", "three_d", "crypto"]
-    assert [len(n.subs) for n in niches.CATALOG] == [11, 6, 4, 4, 6]
+    assert [len(n.subs) for n in niches.CATALOG] == [21, 11, 10, 8, 13]
     keys = [n.key for n in niches.CATALOG] + [s.key for n in niches.CATALOG for s in n.subs]
     assert len(keys) == len(set(keys)), "a key twice"
     assert all(re.fullmatch(r"[a-z][a-z0-9_]*", k) for k in keys), keys
@@ -92,6 +92,14 @@ def test_3d_is_a_niche_and_its_animation_is_video_s_too():
     assert niches.clean({"3D": []}) == {"three_d": []}
     assert niches.clean(["3d/viz3d", "3d"]) == {"three_d": ["viz3d"]}
     assert niches.label("three_d", "viz3d") == "Визуализация и рендеры"
+
+
+def test_the_sub_niches_cut_out_of_older_ones_stay_in_their_niche():
+    """SPLIT gives a profile narrowed to an old sub-niche the ones cut out of
+    it: each a key of the catalog, of the same niche and not the old one."""
+    for old, new in niches.SPLIT.items():
+        assert new and old not in new
+        assert all(niches._OWNER[key] == niches._OWNER[old] for key in new), old
 
 
 def test_a_card_names_its_niche():

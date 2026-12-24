@@ -10,7 +10,7 @@
 | `/start <token>` | group | anyone | sent by Telegram when the bot is added by a Team payment's link: binds the group to that payment and says so; with no token or one used up, how a feed is connected — or, in a group bound already, that it is (see [Team](#team-a-feed-into-a-group)) |
 | `/settings` | group | anyone | who sets the group's feed up — its owner and its admins — with a button to its settings in the DM; in a group with no feed, how one is connected |
 | `/here` | group | its owner, its admins | in a group with topics, the feed goes to the topic it is sent in — sent in General, back to General; in a group with none, that there are none |
-| `/me` | DM | anyone | their own numbers: the cards that came and their own «Отписал» («📨 Отклики») today, in the last 7 and 30 days and in all, a line a range; the last week by section, niche and where they came from; what their own filters kept from them this week; and before any of it that the feed is paused or stopped, if it is, with the button that turns it on; «⚙️ Настройки» under it (see [stats.md](stats.md)) |
+| `/me` | DM | anyone | their own numbers: the cards that came and their own «Отписал» («📨 Отклики») today, in the last 7 and 30 days and in all, a line a range; the last week by section, niche and where they came from; what their own filters kept from them this week, and how many posts their plan did (Reddit's, on Free and Plus); and before any of it that the feed is paused or stopped, if it is, with the button that turns it on; «⚙️ Настройки» under it (see [stats.md](stats.md)) |
 | `/pause`, `/resume` | DM | anyone | no cards for now, settings kept, the bot's rare news still coming — and the answer says that what is found meanwhile is not sent afterwards / new cards again (`/resume` undoes `/stop` too). `/pause` after `/stop` changes nothing and says the feed is stopped already. On a plan with an end date the answer adds that the plan runs on until that day, its days not frozen (`texts.plan_runs`) |
 | `/stop` | DM | anyone | nothing at all, settings kept — the menu says «не присылать ничего, даже новости бота», and `/pause`'s own answer names it, so the two are not taken for each other; `/resume` brings them back, and so does `/start`, which leaves a pause from before in place. On a plan with an end date the answer says until when it runs, as `/pause`'s does: a stopped user is not sent the reminder the day before it ends |
 | `/support`, `/paysupport` | anywhere | anyone | whom to write to — the team by name (`SUPPORT_CONTACT`, the team's own @x0Naezo and @unwinned when unset), a «Написать @…» button that opens each one's chat, what to write about — a payment, with its invoice number — and that these are the only accounts, that payment is only the invoice `/tariff` makes, and that they never ask for money in a private message, passwords, codes or access; under it, in the DM, «⚙️ Настройки» once set up and «🚀 Настроить ленту» before. The same screen as «🛟 Поддержка» in `/settings`. `/paysupport` is the same command: Telegram's terms for bots that sell (§6.2.1 of the Bot Developer Terms) want it answered. It makes nobody a user |
@@ -138,7 +138,9 @@ leads back to it) or, after setup, from the menu:
   one screen where a tap takes something away;
 * **the sources** («📡 Источники») to leave out, none by default, the same
   way («🚫 Reddit - больше не присылаю», «👽 Reddit - снова присылаю»): only
-  the places this host reads (`telegram._places`, from what each source
+  the places this host reads and the user's plan gets (Reddit is on Pro and
+  Team, which the screen says to the others: «👽 Reddit - на тарифах Pro и
+  Team.»; `telegram._places`, from what each source
   says it reads, `registry.reads`: the mailbox brings the forums, and
   LinkedIn too unless `MAIL_LINKEDIN=0`), and the last one left is answered
   «Нужен хотя бы один источник - сначала верни другой». A button to leave

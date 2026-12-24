@@ -34,6 +34,11 @@ the same keys and codes, so the comparison is direct:
               region's (users.ONE_COUNTRY: "US only") whose country the user
               left out is kept from them
 
+  plan        some place the post came from, of those the user keeps, is one
+              their plan gets (`users.Allows.closed`: Reddit's posts are not
+              every plan's). Asked last, so what it keeps back is what the
+              user would have had on a plan that gets that place
+
 The place, the budget, the salary, the format, the country and the region
 filters apply only when the user's plan has them (`users.allows`). `why_not`
 names the first of these a post fails, in the order above, for one profile,
@@ -89,8 +94,9 @@ def _dollars(payload: dict) -> int | float | None:
 
 
 # What keeps a post from a user, as `why_not` names it: the first filter it
-# fails. The ones a user set themselves and can loosen are FILTERS.
-SECTION, NICHE = "section", "niche"
+# fails. The ones a user set themselves and can loosen are FILTERS; PLAN is
+# loosened by another plan alone.
+SECTION, NICHE, PLAN = "section", "niche", "plan"
 FILTERS = ("place", "budget", "no_budget", "salary", "no_salary", "format", "country",
            "currency", "only_from")
 
@@ -99,7 +105,7 @@ def why_not(settings: users.Settings, payload: dict,
             allows: users.Allows | None = None, places: Collection[str] = (),
             read: Collection[str] = ()) -> str | None:
     """The first filter of `settings`, one profile, the post fails — SECTION,
-    NICHE or one of FILTERS — on a plan that allows `allows` (the default
+    NICHE, one of FILTERS or PLAN — on a plan that allows `allows` (the default
     plan's when None), for a post that came from `places` on a host that
     reads `read`; None when it is one of those they ask for. Pure: the
     user's state and the post's tier are `wants`' and `deliverable`'s."""
@@ -110,11 +116,21 @@ def why_not(settings: users.Settings, payload: dict,
     if not any(_niche_fits(settings.niches[n], subs)
                for n, subs in niches_of(payload).items() if n in settings.niches):
         return NICHE
-    if not allows.filters:
-        return None
-    kept = set(read) - set(settings.exclude_places) if read else {None}
-    if places and kept and set(places) <= set(settings.exclude_places):
+    closed = set(allows.closed)
+    out = set(settings.exclude_places) if allows.filters else set()
+    if read and not set(read) - out - closed:
+        # Nothing this host reads is left to them: their choice of places is
+        # not held to, rather than ending the feed.
+        out = set()
+    if places and set(places) <= out:
         return "place"
+    if allows.filters and (failed := _filtered(settings, payload, section)):
+        return failed
+    return PLAN if places and set(places) <= out | closed else None
+
+
+def _filtered(settings: users.Settings, payload: dict, section: str) -> str | None:
+    """The first of the filters on what the post itself says that it fails."""
     usd = _dollars(payload)
     if section == "order":
         if usd is None and not settings.show_no_budget:
@@ -156,7 +172,7 @@ def fits(settings: users.Settings, payload: dict, allows: users.Allows | None = 
 
 # The reasons in the order why_not tries them: the further one got, the
 # closer the post came to being sent.
-_ORDER = (SECTION, NICHE, *FILTERS)
+_ORDER = (SECTION, NICHE, *FILTERS, PLAN)
 
 
 def why_not_user(user: users.User, payload: dict, places: Collection[str] = (),

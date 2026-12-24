@@ -753,6 +753,24 @@ def test_settings_from_before_profiles_become_the_first_profile_once():
         assert store.user(8013).settings.sections == ["order"]
 
 
+def test_a_profile_narrowed_before_the_catalog_was_cut_finer_keeps_its_posts():
+    """Whoever picked "scraping and data" gets data engineering too, once: a
+    sub-niche they turn off afterwards stays off, and a whole niche needs
+    nothing."""
+    def niches_of(user_id: int) -> list[dict]:
+        return [s.niches for _, s in store.user(user_id).profiles]
+
+    with nobody(8016):
+        set_up(8016, users.Settings(sections=["order"], niches={"dev": ["bots", "parsing"]}))
+        store.add_profile(8016, users.Settings(sections=["order"], niches={"video": users.ALL}), 5)
+        store.conn().execute("PRAGMA user_version = 0")
+        store._split_subs()
+        assert niches_of(8016) == [{"dev": ["bots", "parsing", "data"]}, {"video": users.ALL}]
+        store.save_settings(8016, users.Settings(sections=["order"], niches={"dev": ["parsing"]}))
+        store._split_subs()
+        assert niches_of(8016)[0] == {"dev": ["parsing"]}, "once a database"
+
+
 def test_a_profile_s_button_changes_that_profile_alone():
     with nobody(8015):
         set_up(8015, users.Settings(sections=["order"], niches={"dev": users.ALL}))

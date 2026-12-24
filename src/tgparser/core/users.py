@@ -54,7 +54,8 @@ country is a line here and nothing else.
 What a plan allows is decided by `allows` and nowhere else, and what it costs
 by `PRICES`: `free` — one profile, three cards a day, each two hours late;
 `plus` — two profiles, every card as it comes; `pro` — five profiles; `team` —
-seven, for a Telegram group rather than a person (`Allows.group`). A new
+seven, for a Telegram group rather than a person (`Allows.group`). Reddit's
+posts go to `pro` and `team` alone (`Allows.closed`). A new
 user gets `plus` for TRIAL_DAYS when they finish the setup; a paid plan runs
 until `paid_until`, and is `free` again after it (delivery/billing.py) — or
 the plan bought on the trial that waited for it (`waits`).
@@ -360,6 +361,9 @@ class Allows:
     delay: int = 0
     # Cards a day at most; None is no limit.
     daily: int | None = None
+    # Places (telegram._place) whose posts the plan does not get. A post seen
+    # in another place too still comes from there.
+    closed: tuple[str, ...] = ()
     # A group's plan: bought for a Telegram group, whose feed goes there, and
     # never a person's. A group gets cards only on a plan that says so.
     group: bool = False
@@ -370,8 +374,10 @@ DEFAULT_PLAN = "free"
 # until they are known to read another.
 DEFAULT_LANG = "ru"
 PLANS: dict[str, Allows] = {
-    "free": Allows(profiles=1, delay=2 * 3600, daily=3),
-    "plus": Allows(profiles=2),
+    # Reddit is read through an API paid by the call, so it comes with the
+    # dearer plans only (the owner, 2026-12-24).
+    "free": Allows(profiles=1, delay=2 * 3600, daily=3, closed=("reddit",)),
+    "plus": Allows(profiles=2, closed=("reddit",)),
     "pro": Allows(profiles=5),
     "team": Allows(profiles=7, group=True),
 }
@@ -437,6 +443,17 @@ def more_profiles(n: int) -> list[tuple[int, str]]:
         if not a.group and a.profiles > n:
             more.setdefault(a.profiles, plan)
     return sorted(more.items())
+
+
+def paid_places() -> list[str]:
+    """The places some plan does not get (`Allows.closed`)."""
+    return list(dict.fromkeys(place for a in PLANS.values() for place in a.closed))
+
+
+def opens(place: str) -> list[str]:
+    """The plans that get the posts of `place`, cheapest first: where a user
+    whose plan does not is pointed."""
+    return [plan for plan, a in PLANS.items() if place not in a.closed]
 
 
 def allows(plan: str | None) -> Allows:

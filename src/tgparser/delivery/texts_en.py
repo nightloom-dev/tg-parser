@@ -19,10 +19,12 @@ here.
 """
 
 import html
+from collections.abc import Collection, Iterable
 from datetime import datetime
 
 from ..core import config, facts, users
 from ..core import niches as catalog
+from ..core.match import PLAN
 # What has no words in it is texts.py's own, so the two languages cannot drift
 # apart on a mark, a number or a state's key.
 from .texts import (  # noqa: F401 - the public ones are read through this module too
@@ -38,6 +40,7 @@ from .texts import (  # noqa: F401 - the public ones are read through this modul
     PAUSED_STATE,
     SAMPLE_HOURS,
     STOPPED_STATE,
+    UNCAPPED,
     _applies,
     _clock,
     _crypto,
@@ -74,37 +77,69 @@ NICHE_NAMES: dict[str, str] = {
     "backend": "Backend",
     "fullstack": "Full stack",
     "mobile": "Mobile apps",
+    "desktop": "Desktop",
+    "gamedev": "Game dev",
     "bots": "Bots",
     "automation": "Automation and integrations",
     "cms": "CMS and no-code sites",
+    "shops": "Online stores",
+    "erp": "CRM and ERP systems",
     "web3": "Web3",
     "devops": "DevOps and servers",
+    "security": "Security",
+    "qa": "QA and testing",
+    "embedded": "Embedded and IoT",
     "ai": "AI and LLMs",
-    "parsing": "Scraping and data",
+    "ml": "ML and data science",
+    "parsing": "Web scraping",
+    "data": "Data and BI",
+    "lead": "Tech leads, architects",
     "design": "Design",
-    "uiux": "UI/UX and web design",
+    "uiux": "UI/UX and interfaces",
+    "webdesign": "Web design",
     "brand": "Logos and brand identity",
     "graphics": "Graphics and social media",
+    "adcreative": "Ad creatives",
+    "covers": "Covers, thumbnails",
+    "packaging": "Print and packaging",
     "presentations": "Presentations",
     "marketplace": "Marketplace listings",
     "illustration": "Illustration",
+    "gameart": "Game art",
     "video": "Video",
     "editing": "Editing",
     "shorts": "Short vertical videos",
+    "youtube": "YouTube and long videos",
+    "podcasts": "Podcasts",
+    "videoads": "Ads and UGC",
+    "aivideo": "AI video",
     "motion": "Motion design",
     "animation": "Animation",
+    "vfx": "VFX and colour",
+    "filming": "Filming",
     "three_d": "3D graphics",
-    "models3d": "Modelling and assets",
+    "models3d": "Modelling",
+    "assets3d": "Game assets",
+    "chars3d": "Characters",
     "viz3d": "Renders and visualization",
+    "interior3d": "Interiors and architecture",
     "anim3d": "3D animation",
-    "print3d": "3D printing and CAD",
+    "print3d": "3D printing",
+    "cad": "CAD and drawings",
     "crypto": "Web3",
     "contracts": "Smart contracts and blockchain",
+    "web3_dev": "Engineering",
     "growth": "Marketing and growth",
     "community": "Community and moderation",
     "bizdev": "BD and sales",
     "research": "Research and analytics",
-    "operations": "Product, ops and other",
+    "web3_trading": "Trading",
+    "web3_product": "Product and projects",
+    "web3_support": "Support",
+    "web3_legal": "Legal and compliance",
+    "web3_finance": "Finance",
+    "web3_hr": "HR and recruiting",
+    "operations": "Operations and other",
 }
 
 # A country's name, by Market.country.
@@ -247,7 +282,7 @@ def greeting() -> str:
     return (
         "👋 <b>Hi! I look for fresh gigs and jobs for freelancers and send them "
         "as soon as I find them.</b>\n\n"
-        f"I read {READS} and filter out ads, CVs and spam.\n\n"
+        f"I read {READS} and filter out ads, CVs and spam.{_closed_after()}\n\n"
         f"Niches: {_niche_list()}.\n\n"
         f"🎁 The first {users.TRIAL_DAYS} days are a free {plan_name(users.TRIAL_PLAN)} trial: "
         f"{_feed(users.TRIAL_PLAN)}. {_after_trial(users.TRIAL_PLAN)}.\n\n"
@@ -606,12 +641,35 @@ def _day(at: float) -> str:
     return f"{when.day} {_MONTHS[when.month - 1]} {when.year}"
 
 
+def _place_names(places: Iterable[str]) -> str:
+    return ", ".join(PLACES[p][1] for p in places)
+
+
+def closed_note(closed: Collection[str]) -> str:
+    """“👽 Reddit is on the Pro and Team plans.”: the places a plan does not
+    get, each with the plans that do; empty when it gets every one."""
+    return "\n".join(f"{PLACES[p][0]} {PLACES[p][1]} is on the "
+                     f"{' and '.join(map(plan_name, users.opens(p)))} plans."
+                     for p in closed)
+
+
+def _closed_after() -> str:
+    """The trial's closed_note, as a line under what the greeting reads."""
+    note = closed_note(users.allows(users.TRIAL_PLAN).closed)
+    return f"\n{note}" if note else ""
+
+
 def _feed(plan: str) -> str:
-    """How many cards a plan gives and how soon: “up to 3 cards a day,
-    delayed by 2 hours”."""
+    """How many cards a plan gives, whether with the places that are not
+    every plan's, and how soon: “up to 3 cards a day, without Reddit, delayed
+    by 2 hours”."""
     a = users.allows(plan)
     cards = "all cards" if a.daily is None else \
         f"up to {a.daily} {_plural(a.daily, 'card', 'cards')} a day"
+    if a.closed:
+        cards += f"{' except' if a.daily is None else ', without'} {_place_names(a.closed)}"
+    elif paid := users.paid_places():
+        cards += f", including {_place_names(paid)}"
     hours = a.delay // 3600
     delay = "right away" if not a.delay else \
         f"delayed by {hours} {_plural(hours, 'hour', 'hours')}"
@@ -894,7 +952,8 @@ def ended_notice(plan: str) -> str:
 def capped_notice(daily: int) -> str:
     return (f"The {plan_name(users.DEFAULT_PLAN)} plan has {daily} "
             f"{_plural(daily, 'card', 'cards')} a day, and today's are used up: I won't "
-            "send anything else that fits until tomorrow. On Plus - everything, right away.")
+            f"send anything else that fits until tomorrow. On {plan_name(UNCAPPED)} - "
+            f"{_feed(UNCAPPED)}.")
 
 
 # --- a group's feed: the Team plan ------------------------------------------
@@ -1385,6 +1444,8 @@ def me_html(spans: list[tuple[int, dict[str, int]]], kept: dict[str, int] | None
         lines += ["", ME_EMPTY_OFF if off else ME_EMPTY]
     if held := kept_lines(kept or {}, settings):
         lines += ["", *held, KEPT_ASK]
+    if beyond := beyond_line(kept or {}):
+        lines += ["", beyond]
     return "\n".join(lines)
 
 
@@ -1446,6 +1507,19 @@ def _breakdown(days: int, numbers: dict[str, int]) -> list[str]:
     if places:
         lines.append("Sources: " + " · ".join(places))
     return lines
+
+
+def beyond_line(kept: dict[str, int]) -> str:
+    """How many posts of the last KEPT_DAYS fit everything the user set and
+    came only from a place their plan does not get (match.PLAN), and which
+    plans do; empty when there were none."""
+    if not (n := kept.get(PLAN, 0)):
+        return ""
+    paid = users.paid_places()
+    return (f"In the last {KEPT_DAYS} {_plural(KEPT_DAYS, 'day', 'days')} {n} more "
+            f"{_plural(n, 'card that fits', 'cards that fit')} your settings "
+            f"{_plural(n, 'was', 'were')} only on {_place_names(paid)}.\n"
+            f"{closed_note(paid)} To change your plan - /tariff.")
 
 
 def kept_lines(kept: dict[str, int], s: users.Settings | None) -> list[str]:

@@ -19,6 +19,7 @@ from collections.abc import Callable, Collection, Iterable
 from datetime import datetime, timedelta
 
 from . import config, users
+from . import niches as catalog
 from .config import cfg
 
 log = logging.getLogger(__name__)
@@ -573,6 +574,7 @@ def connect() -> sqlite3.Connection:
     _db.commit()
     _carry_over_subscribers()
     _settings_to_profiles()
+    _split_subs()
     return _db
 
 
@@ -590,6 +592,31 @@ def _settings_to_profiles() -> None:
             " AND user_id NOT IN (SELECT user_id FROM profiles) ORDER BY user_id")
     if cur.rowcount > 0:
         log.info("%d user(s)' settings moved into their first profile", cur.rowcount)
+
+
+def _split_subs() -> None:
+    """A profile narrowed to sub-niches the catalog has since cut finer takes
+    the new ones too (niches.SPLIT), so nobody loses a card to a finer list:
+    whoever picked "scraping and data" gets data engineering as before. Once
+    a database, marked by its user_version: a new one the user turns off
+    afterwards stays off."""
+    if _db.execute("PRAGMA user_version").fetchone()[0] >= 1:
+        return
+    moved = 0
+    with _db:
+        for row in _db.execute("SELECT id, settings FROM profiles").fetchall():
+            s = users.Settings.from_json(row["settings"])
+            before = s.to_json()
+            for niche, subs in s.niches.items():
+                if subs != users.ALL:
+                    new = [n for old in subs for n in catalog.SPLIT.get(old, ())]
+                    s.niches[niche] = list(dict.fromkeys([*subs, *new]))
+            if s.to_json() != before:
+                _db.execute("UPDATE profiles SET settings=? WHERE id=?", (s.to_json(), row["id"]))
+                moved += 1
+        _db.execute("PRAGMA user_version = 1")
+    if moved:
+        log.info("%d profile(s) given the sub-niches cut out of theirs", moved)
 
 
 def _carry_over_subscribers() -> None:

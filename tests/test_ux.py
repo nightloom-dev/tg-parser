@@ -290,9 +290,11 @@ def _first_run(w: _Walk) -> Phone:
     a.tap(texts.PART_TO_SUMMARY)
     w.tap(a, texts.PARTS["src"], "Источники: никто не исключён",
           f"«{texts.PART_TO_SUMMARY}», затем «{texts.PARTS['src']}»")
-    w.tap(a, texts.place_button("reddit", False), "Источники: исключён один")
+    w.tap(a, texts.place_button("hn", False), "Источники: исключён один")
     # Every place but Telegram left out, then Telegram: it stays, and says why.
-    for place in list(texts.PLACES)[2:]:
+    # Reddit has no button on this plan, and is not what is left to them.
+    assert texts.place_button("reddit", False) not in a.labels()
+    for place in list(texts.PLACES)[3:]:
         a.tap(texts.place_button(place, False))
     w.tap(a, texts.place_button("telegram", False), "Источники: последний исключить нельзя",
           "исключил все, кроме Telegram, затем тап по нему")
@@ -889,7 +891,7 @@ def test_the_owner_s_numbers_add_up():
     stopped = sum(int(n) for n in re.findall(r" (\d+)(?: ·|$)", stops or ""))
     assert int(new) == int(re.search(r"новых (\d+)", week).group(1))
     assert int(done) + stopped == int(new), (done, stops, new)
-    rows = re.findall(r"^(.+?) · (\d+) · (\d+) · (—|\d+%)$", week, re.M)
+    rows = re.findall(r"^(.+?) · (\d+) · (\d+) · (-|\d+%)$", week, re.M)
     assert len(rows) >= 3
     for label, cards, marks, share in rows:
         cards, marks = int(cards), int(marks)

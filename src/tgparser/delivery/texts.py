@@ -31,13 +31,14 @@ import html
 import sqlite3
 import sys
 import types
-from collections.abc import Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 
 from ..core import config, facts, users
 from ..core import niches as catalog
+from ..core.match import PLAN
 
 # --- the sections, as every screen names them --------------------------------
 
@@ -215,7 +216,7 @@ def greeting() -> str:
     return (
         "👋 <b>Привет! Я ищу свежие заказы и вакансии для фрилансеров и присылаю "
         "их, как только нахожу.</b>\n\n"
-        f"Читаю {READS}, отсеиваю рекламу, резюме и спам.\n\n"
+        f"Читаю {READS}, отсеиваю рекламу, резюме и спам.{_closed_after()}\n\n"
         f"Ниши: {_niche_list()}.\n\n"
         f"🎁 Первые {users.TRIAL_DAYS} дней - пробный {plan_name(users.TRIAL_PLAN)}, бесплатно: "
         f"{_feed(users.TRIAL_PLAN)}. {_after_trial(users.TRIAL_PLAN)}.\n\n"
@@ -638,12 +639,36 @@ def _clock(at: float, msk: str) -> str:
             + (f":{rest:02d}" if rest else ""))
 
 
+def _place_names(places: Iterable[str]) -> str:
+    return ", ".join(PLACES[p][1] for p in places)
+
+
+def closed_note(closed: Collection[str]) -> str:
+    """«👽 Reddit - на тарифах Pro и Team.»: the places a plan does not get
+    (users.Allows.closed), each with the plans that do; empty when it gets
+    every one."""
+    return "\n".join(f"{PLACES[p][0]} {PLACES[p][1]} - на тарифах "
+                     f"{' и '.join(map(plan_name, users.opens(p)))}." for p in closed)
+
+
+def _closed_after() -> str:
+    """The trial's closed_note, as a line under what the greeting reads: a
+    place named there and not sent on the trial is said to be so."""
+    note = closed_note(users.allows(users.TRIAL_PLAN).closed)
+    return f"\n{note}" if note else ""
+
+
 def _feed(plan: str) -> str:
-    """How many cards a plan gives and how soon: «до 3 карточек в день, с
+    """How many cards a plan gives, whether with the places that are not
+    every plan's, and how soon: «до 3 карточек в день, без Reddit, с
     задержкой 2 ч»."""
     a = users.allows(plan)
     cards = "все карточки" if a.daily is None else \
         f"до {a.daily} {plural(a.daily, 'карточки', 'карточек', 'карточек')} в день"
+    if a.closed:
+        cards += f", {'кроме' if a.daily is None else 'без'} {_place_names(a.closed)}"
+    elif paid := users.paid_places():
+        cards += f", включая {_place_names(paid)}"
     delay = "сразу" if not a.delay else f"с задержкой {a.delay // 3600} ч"
     return f"{cards}, {delay}"
 
@@ -968,10 +993,15 @@ def ended_notice(plan: str) -> str:
             f"{plan_gives(users.DEFAULT_PLAN)}. Вернуть - кнопкой ниже.")
 
 
+# The plan the notice of a spent day points at: the cheapest with no limit.
+UNCAPPED = "plus"
+
+
 def capped_notice(daily: int) -> str:
     return (f"На тарифе {plan_name(users.DEFAULT_PLAN)} - {daily} "
             f"{plural(daily, 'карточка', 'карточки', 'карточек')} в день, на сегодня они "
-            "кончились: новое подходящее до завтра не пришлю. На Plus - всё и сразу.")
+            f"кончились: новое подходящее до завтра не пришлю. На {plan_name(UNCAPPED)} - "
+            f"{_feed(UNCAPPED)}.")
 
 
 # --- a group's feed: the Team plan ------------------------------------------
@@ -1513,6 +1543,8 @@ def me_html(spans: list[tuple[int, dict[str, int]]], kept: dict[str, int] | None
         lines += ["", ME_EMPTY_OFF if off else ME_EMPTY]
     if held := kept_lines(kept or {}, settings):
         lines += ["", *held, KEPT_ASK]
+    if beyond := beyond_line(kept or {}):
+        lines += ["", beyond]
     return "\n".join(lines)
 
 
@@ -1575,6 +1607,19 @@ def _breakdown(days: int, numbers: dict[str, int]) -> list[str]:
     if places:
         lines.append("Откуда: " + " · ".join(places))
     return lines
+
+
+def beyond_line(kept: dict[str, int]) -> str:
+    """How many posts of the last KEPT_DAYS fit everything the user set and
+    came only from a place their plan does not get (match.PLAN), and which
+    plans do; empty when there were none."""
+    if not (n := kept.get(PLAN, 0)):
+        return ""
+    paid = users.paid_places()
+    return (f"За {KEPT_DAYS} {plural(KEPT_DAYS, 'день', 'дня', 'дней')} ещё {n} "
+            f"{plural(n, 'карточка', 'карточки', 'карточек')} под твои настройки "
+            f"{plural(n, 'была', 'были', 'было')} только на {_place_names(paid)}.\n"
+            f"{closed_note(paid)} Сменить тариф - /tariff.")
 
 
 def kept_lines(kept: dict[str, int], s: users.Settings | None) -> list[str]:
@@ -1846,13 +1891,16 @@ FITS = "fits"
 def reach_line(kept: dict[str, int]) -> str:
     """For /user alone: of the last days' posts, how many fit this user's
     settings as they are now, how many are of a section or a niche they did
-    not choose, how many a filter of theirs kept back - the first thing to
-    read when someone says nothing comes and no filter is to blame."""
-    filtered = sum(n for key, n in kept.items() if key not in (FITS, "section", "niche"))
+    not choose, how many a filter of theirs kept back and how many came from
+    a place their plan does not get - the first thing to read when someone
+    says nothing comes and no filter is to blame."""
+    filtered = sum(n for key, n in kept.items()
+                   if key not in (FITS, "section", "niche", PLAN))
+    beyond = f" · не их тариф {kept[PLAN]}" if kept.get(PLAN) else ""
     week = f"{KEPT_DAYS} {plural(KEPT_DAYS, 'день', 'дня', 'дней')}"
     return (f"Посты за {week} против нынешних настроек: подошло бы {kept.get(FITS, 0)} · "
             f"не их раздел или ниша {kept.get('section', 0) + kept.get('niche', 0)} · "
-            f"отсеяли фильтры {filtered}")
+            f"отсеяли фильтры {filtered}{beyond}")
 
 
 # The invoices /user lists, the newest first; /invoice shows any one whole.

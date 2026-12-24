@@ -28,11 +28,11 @@ sub-niches the user picks from:
 
 | Niche | Sub-niches |
 |---|---|
-| Development | frontend; backend; fullstack; mobile apps; bots; automation and integrations (n8n, Make, Zapier, APIs); sites on CMS and no-code (WordPress, Tilda, Webflow, Shopify); Web3; DevOps and servers; AI and LLM; parsing and data |
-| Design | UI/UX and web design; logo and brand identity; graphics and social media visuals; presentations; marketplace cards and infographics; illustration |
-| Video | editing; short vertical video (Reels, Shorts, TikTok); motion design; animation, 2D and 3D |
-| Web3 | any role at a crypto project: smart contracts and blockchain; marketing and growth; community and moderation; BD and sales; research and analytics; product, operations and the rest |
-| 3D graphics | modelling and assets; renders and visualization (products, interiors, architecture); 3D animation, which is Video's animation too; 3D printing and CAD |
+| Development | frontend; backend; fullstack; mobile apps; desktop programs and browser extensions; games; bots; automation and integrations (n8n, Make, Zapier, APIs); sites on CMS and no-code (WordPress, Tilda, Webflow); online stores (Shopify, WooCommerce); 1C, CRM and ERP; Web3; DevOps and servers; security; QA and testing; embedded and electronics; AI and LLM; machine learning; parsing; data engineering and analytics; architecture and team lead |
+| Design | UI/UX and apps; web design; logo and brand identity; graphics and social media visuals; ad creatives; covers and thumbnails; print and packaging; presentations; marketplace cards and infographics; illustration; 2D game art |
+| Video | editing; short vertical video (Reels, Shorts, TikTok); YouTube; podcasts and interviews; ads and UGC; AI-generated video; motion design; animation, 2D and 3D; VFX and colour; filming |
+| Web3 | any role at a crypto project: smart contracts and blockchain; the project's other engineering; marketing and growth; community and moderation; BD and sales; research and analytics; trading and market making; product and projects; support; legal and compliance; finance; HR; operations and the rest |
+| 3D graphics | modelling; game assets and environments; characters; renders and product visualization; interiors and architecture; 3D animation, which is Video's animation too; 3D printing; CAD and engineering |
 
 The catalog lives in the code and changes by commit. More niches come later,
 together with the chats that carry them, which the owner adds with `/add`.
@@ -137,9 +137,10 @@ statistics, the alerts. On top of that:
 
 ## The subscription
 
-Three plans: Free (one profile, three cards a day, two hours late), Plus (one
-profile, everything at once, $10 a month) and Pro (up to five profiles, $20),
-cheaper for three and twelve months; a new user gets Plus for five days. A
+Three plans: Free (one profile, three cards a day, two hours late), Plus (up to
+two profiles, everything at once, $10 a month) and Pro (up to five profiles, $20),
+cheaper for three and twelve months; a new user gets Plus for five days.
+Reddit's posts come with Pro and Team only (2026-12-24). A
 profile is a section, a niche and the filters. Paid in Telegram Stars, or in
 crypto through Heleket.
 One place in the product decides what a plan allows. How it works is in
