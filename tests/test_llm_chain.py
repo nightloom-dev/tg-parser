@@ -111,6 +111,30 @@ def test_a_free_model_that_is_down_is_gone_around_at_the_first_failure():
             assert paused() == [FREE], failure
 
 
+def test_a_call_that_never_ends_is_a_timeout_however_alive_its_connection():
+    """24.12: OpenRouter kept a call to a free model open with blanks for ten
+    minutes and more. The SDK's timeout counts from the last byte, so it never
+    came, and the posts behind that call waited with it."""
+    calls = []
+
+    async def create(link, **kw):
+        calls.append(link)
+        if link == FREE:
+            await asyncio.sleep(30)
+        return answered('{"ids": []}')
+
+    nim = cfg.providers["nim"]
+    cfg.providers["nim"] = nim._replace(timeout=0.05)
+    try:
+        with chain_of(create):
+            assert asyncio.run(asyncio.wait_for(llm._json_call(CHAIN, "s", "u"), 5)) == {"ids": []}
+            assert calls == [FREE, PAID], "the next model answers the same call"
+            assert paused() == [FREE], "and the silent one rests like any that is down"
+    finally:
+        cfg.providers["nim"] = nim
+    assert llm._brief(TimeoutError()) == "таймаут"
+
+
 def test_a_refusal_moves_the_request_on_and_pauses_nobody():
     """A 400 is about the request — a context too long for the free model, say.
     The paid one gets that request; the free one keeps everybody else's."""
