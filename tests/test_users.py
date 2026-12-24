@@ -1586,11 +1586,12 @@ def test_users_see_their_commands_and_admins_theirs_too():
         "the three that turn the feed off and on together, /help last"
     assert not set(names) & {n for n, _ in bot.ADMIN_COMMANDS}
 
-    published = {}
+    published, said = {}, {}
 
-    async def set_my_commands(commands, scope=None):
-        published[type(scope).__name__ + str(getattr(scope, "chat_id", ""))] = \
-            [c.command for c in commands]
+    async def set_my_commands(commands, scope=None, language_code=None):
+        where = type(scope).__name__ + str(getattr(scope, "chat_id", ""))
+        published[where] = [c.command for c in commands]
+        said[where, language_code] = commands[-1].description
 
     import types as _types
     with patched(bot, "bot", _types.SimpleNamespace(set_my_commands=set_my_commands)):
@@ -1598,6 +1599,9 @@ def test_users_see_their_commands_and_admins_theirs_too():
     assert published["BotCommandScopeAllPrivateChats"] == names
     assert published["BotCommandScopeAllGroupChats"] == ["settings", "here", "help"]
     assert published["BotCommandScopeChat7"] == names + [n for n, _ in bot.ADMIN_COMMANDS]
+    for scope in ("BotCommandScopeAllPrivateChats", "BotCommandScopeAllGroupChats"):
+        assert said[scope, None] == "what I can do", "English for a Telegram in any language"
+        assert {said[scope, code] for code in account.READ_RUSSIAN} == {"что я умею"}
 
 
 def test_help_says_what_the_bot_does_in_russian():

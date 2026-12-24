@@ -62,6 +62,8 @@ def test_a_paid_term_carries_over_what_is_left():
         and not users.ends(None)
     for (plan, months), usd in users.PRICES.items():
         assert plan in users.PLANS and months in users.TERMS and usd > 0
+        # A week is a week and a half of the month, to a whole or a half dollar.
+        assert months or abs(usd - users.PRICES[(plan, 1)] * 10.5 / 30) < 0.5, (plan, usd)
 
 
 def test_a_dearer_plan_bought_on_the_trial_waits_for_it():
@@ -140,8 +142,8 @@ def test_cyber_week_prices_hold_until_their_end():
         with patched(users, "SALE_UNTIL", time.time() + 3600):
             assert users.price("plus", 1) == 2 and users.price("pro", 3) == 17.5
             assert users.stars("team", 1, 50) == 750
-            assert texts.buy_button("pro", 3) == "3 месяца - 875 ⭐ ($17.5)" or \
-                texts.buy_button("pro", 3) == "3 месяца - $17.5", texts.buy_button("pro", 3)
+            assert texts.buy_button("pro", 3) == "3 месяца - 875 ⭐ ($17.50)" or \
+                texts.buy_button("pro", 3) == "3 месяца - $17.50", texts.buy_button("pro", 3)
             screen = texts.plans_screen(store.user(8111), True)
             assert texts.SALE_LINE in screen and "$2 (было $10)" in screen, screen
             with texts.use("en"):
@@ -175,11 +177,11 @@ def test_a_promo_code_takes_its_percent_off_one_purchase():
         store.set_plan(8121, "free")
         phone = Phone(8121)
         phone.send("/tariff")
-        assert texts.CODE_HINT in phone.text(), phone.text()
+        assert texts.CODE_BUTTON in phone.labels(), phone.labels()
         phone.send(" xmas50 ")
         screen, code = phone.text(), store.promo_of(8121)
-        assert texts.code_line(code) in screen and texts.CODE_HINT not in screen, screen
-        assert "$10 (было $20)" in screen and "$24.5 (было $49)" in screen, screen
+        assert texts.code_line(code) in screen and texts.CODE_BUTTON not in phone.labels(), screen
+        assert "$10 (было $20)" in screen and "$24.50 (было $49)" in screen, screen
         with texts.use("en"):
             assert "$10 (was $20)" in texts.plans_screen(store.user(8121), True, code)
         assert users.price("plus", 1, code) == 5 and users.stars("pro", 1, 50, code) == 500
@@ -199,6 +201,67 @@ def test_a_promo_code_takes_its_percent_off_one_purchase():
         assert phone.send("XMAS50") == [texts.code_spent("XMAS50")], "one purchase each"
         after = asyncio.run(billing.open_invoice(store.user(8121), "pro", 3))
         assert (after["usd"], after["promo"]) == (50, None), dict(after)
+
+
+def test_a_button_on_every_screen_that_sells_asks_for_a_promo_code():
+    """While a code runs that the user has not used: tapped, Telegram's own
+    field for the answer opens; a word that is no code is said to be none and
+    asked for again, in the language it was asked in, or in the other."""
+    with nobody(8126):
+        set_up(8126)
+        store.set_plan(8126, "free")
+        phone = Phone(8126)
+        phone.send("/tariff")
+        assert texts.CODE_BUTTON not in phone.labels(), "no code runs"
+        with _code("GIFT"):
+            phone.send("/tariff")
+            first = phone.last
+            for tap in (None, texts.plan_button("pro"), texts.TO_PLANS, texts.TEAM_BUTTON):
+                assert tap is None or phone.tap(tap) == ""
+                assert phone.labels().count(texts.CODE_BUTTON) == 1, (tap, phone.labels())
+            assert phone.tap(texts.CODE_BUTTON) == "" and phone.last != first
+            asked, field = phone.screens[phone.last]
+            assert asked == texts.CODE_ASK and field.force_reply
+            assert field.input_field_placeholder == texts.CODE_FIELD
+            assert phone.send("GIFFT", reply_to=asked) == [texts.CODE_UNKNOWN]
+            assert phone.screens[phone.last][1].force_reply, "and asked again"
+            with texts.use("en"):
+                english = texts.CODE_ASK
+            assert phone.send("что?", reply_to=english) == [texts.CODE_UNKNOWN]
+            assert phone.send("что?", reply_to="другое") != [texts.CODE_UNKNOWN]
+            assert "$10 (было $20)" in phone.send("gift", reply_to=texts.CODE_UNKNOWN)[0]
+            assert texts.CODE_BUTTON not in phone.labels(), "applied"
+            store.pay(asyncio.run(billing.open_invoice(store.user(8126), "plus", 0))["id"],
+                      billing._paid, "test")
+            phone.send("/tariff")
+            assert texts.CODE_BUTTON not in phone.labels(), "spent"
+
+
+def test_a_week_is_sold_to_try_a_plan():
+    with nobody(8127), _code("WEEK"):
+        set_up(8127)
+        store.set_plan(8127, "free")
+        phone = Phone(8127)
+        phone.send("/tariff")
+        phone.tap(texts.plan_button("pro"))
+        assert phone.labels()[0] == texts.buy_button("pro", 0) and "1 неделя" in phone.labels()[0]
+        assert "$7" in phone.labels()[0], phone.labels()
+        with patched(cfg, "stars_per_usd", 50):
+            row = asyncio.run(billing.open_invoice(store.user(8127), "pro", 0, bot=phone.bot))
+            assert (row["months"], row["usd"], row["stars"]) == (0, 7, 350), dict(row)
+            assert "Pro на 1 неделю" in billing.invoice_screen(row)[0]
+        told: list[str] = []
+        with _admins(lambda text: _keep(told, text)):
+            asyncio.run(billing.settle(row, "paid"))
+        assert "Pro на 1 неделю, " in told[-1], told
+        user = store.user(8127)
+        assert user.plan == "pro" and abs(user.paid_until - store.now() - 7 * DAY) < 60
+        with texts.use("en"):
+            assert texts.buy_button("plus", 0).startswith("1 week - ")
+        phone.send("week")
+        assert users.price("team", 0, store.promo_of(8127)) == 8.5
+        group = asyncio.run(billing.open_invoice(user, "team", 0))
+        assert store.pay(group["id"], billing._paid, "test").allows.group
 
 
 async def _keep(told: list[str], text: str) -> None:
@@ -978,9 +1041,10 @@ def test_a_plan_is_chosen_first_and_its_term_next():
         assert "$10 в месяц" in phone.text() and "$49 в месяц за группу" in phone.text()
 
         assert phone.tap(texts.plan_button("pro")) == ""
-        assert phone.labels() == [texts.buy_button("pro", m) for m in (1, 3, 12)] + [
+        assert phone.labels() == [texts.buy_button("pro", m) for m in (0, 1, 3, 12)] + [
             texts.TO_PLANS], "the plan's terms, each with its sum"
-        assert phone.labels()[:3] == ["1 месяц - 1 000 ⭐ ($20)", "3 месяца - 2 500 ⭐ ($50)",
+        assert phone.labels()[:4] == ["1 неделя - 350 ⭐ ($7)", "1 месяц - 1 000 ⭐ ($20)",
+                                      "3 месяца - 2 500 ⭐ ($50)",
                                       "12 месяцев - 10 000 ⭐ ($200)"], "in Stars, and in dollars"
         assert "звёздами Telegram (Stars)" in phone.text()
         with patched(cfg, "stars_per_usd", 0):
@@ -1013,7 +1077,7 @@ def test_the_stub_sells_to_admins_alone_with_a_test_invoice():
         user = Phone(user_id)
         user.send("/tariff")
         user.tap(texts.plan_button("plus"))
-        assert user.labels()[:3] == [texts.buy_button("plus", m) for m in (1, 3, 12)]
+        assert user.labels()[:4] == [texts.buy_button("plus", m) for m in (0, 1, 3, 12)]
         assert user.tap(texts.buy_button("plus", 1)) == \
             texts.pay_soon(account.support_team()) and user.alerts[-1], \
             "a user is told payment comes soon"

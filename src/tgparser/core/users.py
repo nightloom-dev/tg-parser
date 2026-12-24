@@ -391,13 +391,15 @@ TRIAL_PLAN, TRIAL_DAYS = "plus", 5
 # they hold, its end and what /tariff sells stay as they are, and a group's
 # plan is its own. Past it, nothing is left of it.
 PROMO_PLAN, PROMO_UNTIL = "pro", 1795698000
-# (plan, months): US dollars. A month is 30 days, a year 365.
-PRICES: dict[tuple[str, int], int] = {
-    ("plus", 1): 10, ("plus", 3): 25, ("plus", 12): 100,
-    ("pro", 1): 20, ("pro", 3): 50, ("pro", 12): 200,
-    ("team", 1): 49, ("team", 3): 129, ("team", 12): 490,
+# (plan, months): US dollars. A month is 30 days, a year 365, and 0 months is
+# a week: to try a plan for, at what a week and a half of its month costs (the
+# owner, 2026-12-24), so a month is still the better buy.
+PRICES: dict[tuple[str, int], float] = {
+    ("plus", 0): 3.5, ("plus", 1): 10, ("plus", 3): 25, ("plus", 12): 100,
+    ("pro", 0): 7, ("pro", 1): 20, ("pro", 3): 50, ("pro", 12): 200,
+    ("team", 0): 17, ("team", 1): 49, ("team", 3): 129, ("team", 12): 490,
 }
-TERMS = {1: 30, 3: 90, 12: 365}
+TERMS = {0: 7, 1: 30, 3: 90, 12: 365}
 # Cyber Week (the owner, 2026-11-30): what a term is sold for until SALE_UNTIL,
 # 2026-12-07 00:00 Kyiv time (22:00 UTC the day before), PRICES again after
 # it by itself. The 3 and 12 months keep PRICES' ratio to the month. Only

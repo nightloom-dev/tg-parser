@@ -575,13 +575,16 @@ class Phone:
         with patched(bot, "bot", self.bot):
             asyncio.run(bot.dp.feed_update(self.bot, update))
 
-    def send(self, text: str, entities: list | None = None) -> list[str]:
+    def send(self, text: str, entities: list | None = None,
+             reply_to: str | None = None) -> list[str]:
         """What the bot answered to it. `entities`: its bold, links and the
-        rest, as Telegram hands them over."""
+        rest, as Telegram hands them over. `reply_to`: the text of the bot's
+        message it answers."""
         before = len(self.sent)
+        asked = Message(message_id=2, date=0, chat=self.chat, text=reply_to) if reply_to else None
         self._feed(Update(update_id=1, message=Message(
             message_id=1, date=datetime.now(UTC), chat=self.chat, from_user=self.who, text=text,
-            entities=entities)))
+            entities=entities, reply_to_message=asked)))
         return self.sent[before:]
 
     def checkout(self, payload: str, amount: int, currency: str = "XTR") -> tuple[bool, str | None]:
@@ -607,7 +610,7 @@ class Phone:
 
     def buttons(self, message_id: int | None = None) -> list:
         _, markup = self.screens[message_id or self.last]
-        return [b for row in (markup.inline_keyboard if markup else []) for b in row]
+        return [b for row in getattr(markup, "inline_keyboard", None) or [] for b in row]
 
     def labels(self, message_id: int | None = None) -> list[str]:
         return [b.text for b in self.buttons(message_id)]
@@ -677,6 +680,7 @@ def forget_users(*user_ids: int) -> None:
     store.conn().executemany("DELETE FROM users WHERE user_id = ?", [(u,) for u in user_ids])
     store.conn().executemany("DELETE FROM profiles WHERE user_id = ?", [(u,) for u in user_ids])
     store.conn().executemany("DELETE FROM payments WHERE user_id = ?", [(u,) for u in user_ids])
+    store.conn().executemany("DELETE FROM groups WHERE owner = ?", [(u,) for u in user_ids])
     store.conn().executemany("DELETE FROM outbox WHERE chat_id = ?", [(u,) for u in user_ids])
     store.conn().commit()
 

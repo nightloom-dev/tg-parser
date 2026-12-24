@@ -66,6 +66,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramFor
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     CallbackQuery,
+    ForceReply,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -153,12 +154,12 @@ async def _no_menu(_: int) -> None:
 
 
 # One chat's command menu, published in its user's language (telegram.py):
-# called when that language is not the default's, or has just changed.
+# called on /start and when that language has just changed.
 menu: Callable[[int], Awaitable[None]] = _no_menu
 
 # The languages of Telegram whose users are first written to in Russian: its
 # own and its neighbours', who read it. Everyone else starts in English.
-_READ_RUSSIAN = ("ru", "uk", "be", "kk")
+READ_RUSSIAN = ("ru", "uk", "be", "kk")
 
 
 def speaks(code: str | None) -> str:
@@ -168,7 +169,7 @@ def speaks(code: str | None) -> str:
     and in the settings."""
     if not code:
         return texts.DEFAULT_LANG
-    return texts.DEFAULT_LANG if code.partition("-")[0].lower() in _READ_RUSSIAN else "en"
+    return texts.DEFAULT_LANG if code.partition("-")[0].lower() in READ_RUSSIAN else "en"
 
 
 def _join(who: Any) -> users.User:
@@ -583,13 +584,12 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
     elif screen == "plan":
         # Two steps: a button a plan on offer here, its terms on its own screen.
         offers, code = offered(user), store.promo_of(user.id)
-        text = texts.plans_screen(user, bool(offers), code,
-                                  code is None and any(c.live for c in store.promo_codes()))
+        text = texts.plans_screen(user, bool(offers), code)
         rows = [[_button(texts.plan_button(name, code), EDIT, "go", f"plan.{name}")]
                 for name in dict.fromkeys(name for name, _ in offers)]
         if user.next_plan:
             rows.insert(0, [start_now_button(user)])
-        rows += [[_button(texts.TEAM_BUTTON, EDIT, "go", "addgroup")],
+        rows += [[_button(texts.TEAM_BUTTON, EDIT, "go", "addgroup")], *_code_row(user.id),
                  [_button(texts.TO_MENU, EDIT, "go", "menu")]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen.startswith("plan."):
@@ -597,7 +597,7 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         rows = [[InlineKeyboardButton(text=texts.buy_button(name, months, code),
                                       callback_data=f"{BUY}{name}:{months}")]
                 for sold, months in offered(user) if sold == name]
-        rows.append([_button(texts.TO_PLANS, EDIT, "go", "plan")])
+        rows += [*_code_row(user.id), [_button(texts.TO_PLANS, EDIT, "go", "plan")]]
         return texts.terms_screen(name, code), InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "groups":
         groups = store.groups_of(user.id)
@@ -607,8 +607,8 @@ def render(user: users.User, mode: str, screen: str) -> tuple[str, InlineKeyboar
         return texts.groups_screen(groups), InlineKeyboardMarkup(inline_keyboard=rows)
     elif screen == "addgroup":
         code = store.promo_of(user.id)
-        rows = _team_buttons(0, code)
-        rows.append([_button(texts.TO_PLANS, EDIT, "go", "plan")])
+        rows = [*_team_buttons(0, code), *_code_row(user.id),
+                [_button(texts.TO_PLANS, EDIT, "go", "plan")]]
         return (texts.team_screen(bool(store.groups_of(user.id)), code),
                 InlineKeyboardMarkup(inline_keyboard=rows))
     elif screen == "me":
@@ -649,7 +649,7 @@ def _group_screen(group: users.User, screen: str) -> tuple[str, InlineKeyboardMa
             inline_keyboard=[[_button(texts.TO_MENU, edit, "go", "menu")]])
     if screen == "plan":
         offered, code = bool(group_offered(group)), store.promo_of(group.owner)
-        rows = _team_buttons(group.group, code) if offered else []
+        rows = [*_team_buttons(group.group, code), *_code_row(group.owner)] if offered else []
         rows.append([_button(texts.TO_MENU, edit, "go", "menu")])
         return (texts.group_plans_screen(group, offered, code),
                 InlineKeyboardMarkup(inline_keyboard=rows))
@@ -687,6 +687,15 @@ def _team_buttons(group_id: int, code: users.PromoCode | None
             for plan, months in group_offers()]
 
 
+def _code_row(user_id: int) -> list[list[InlineKeyboardButton]]:
+    """The button that asks for a promo code (on_ask_code), under what is sold:
+    while one runs that this user has neither applied nor spent."""
+    if store.promo_of(user_id) or not any(c.live and not store.promo_spent(user_id, c.code)
+                                          for c in store.promo_codes(but=user_id)):
+        return []
+    return [[InlineKeyboardButton(text=texts.CODE_BUTTON, callback_data=ASK_CODE)]]
+
+
 def group_offers() -> list[tuple[str, int]]:
     """The group's plans on sale, (plan, months) in PRICES' order."""
     return [(plan, months) for plan, months in users.PRICES if users.allows(plan).group]
@@ -708,6 +717,8 @@ TEAM_BUY = "pay:grp:"
 # invoice in Stars (billing.invoice_screen). Without it, in Stars while they
 # are sold — and a button drawn before there were Stars has nothing there.
 CRYPTO = ":c"
+# And the one that asks for a promo code, on every screen that sells.
+ASK_CODE = "pay:code"
 
 
 def start_now_button(user: users.User) -> InlineKeyboardButton:
@@ -1182,11 +1193,10 @@ async def cmd_start(m: Message, command: CommandObject) -> None:
         return
     who = m.from_user
     user = _join(who)
-    if user.lang != texts.DEFAULT_LANG:
-        # The menu beside the message box, in their language too: Telegram
-        # keeps one of a chat's own once told, and /start is where a command
-        # added since reaches it.
-        await menu(user.id)
+    # The menu beside the message box, in their language too: Telegram keeps
+    # one of a chat's own once told, and /start is where a command added since
+    # reaches it.
+    await menu(user.id)
     # Digits short of SQLite's integers: a link anyone can type is no crash.
     if (ref := command.args or "").startswith("g") and ref[1:].isascii() \
             and ref[1:].isdigit() and len(ref) <= 19:
@@ -1335,6 +1345,30 @@ async def cmd_stop(m: Message) -> None:
                    reply_markup=shortcuts(user))
 
 
+async def _ask_code(chat_id: int, bot: Any, text: str) -> None:
+    """`text`, with Telegram's own field for the answer open under it: a bot
+    has no other to put on a screen."""
+    await bot.send_message(chat_id, text, reply_markup=ForceReply(
+        input_field_placeholder=texts.CODE_FIELD))
+
+
+@router.callback_query(F.data == ASK_CODE)
+async def on_ask_code(q: CallbackQuery) -> None:
+    await answer_tap(q)
+    await _ask_code(q.from_user.id, q.bot, texts.CODE_ASK)
+
+
+def _asked_code(m: Message) -> bool:
+    """Whether a message answers _ask_code's. Read from what it replies to,
+    in either language, so nothing about the question is kept."""
+    asked = m.reply_to_message.text if m.reply_to_message else None
+    for lang in texts.LANGS if asked else ():
+        with texts.use(lang):
+            if asked in (texts.CODE_ASK, texts.CODE_UNKNOWN):
+                return True
+    return False
+
+
 async def _apply_code(m: Message, user: users.User, code: users.PromoCode) -> None:
     """A promo code sent to the bot: the plans at its prices, or why it does
     nothing. Someone not set up yet has nothing to buy a plan for: the code is
@@ -1356,8 +1390,9 @@ async def _apply_code(m: Message, user: users.User, code: users.PromoCode) -> No
 
 async def unknown(m: Message) -> None:
     """Whatever a user writes in the DM that no command takes: free text, a
-    sticker, a mistyped command - but for a promo code, which is sent just so
-    (_apply_code). Nobody reads the rest, so instead of silence the
+    sticker, a mistyped command - but for a promo code, sent just so or in
+    answer to «🎁 Ввести промокод» (_apply_code), and a word sent there that is
+    none. Nobody reads the rest, so instead of silence the
     bot says where things are — someone not set up yet gets the setup, as
     /settings would give them; someone set up, whether their feed is on —
     «почему ничего не приходит?» is what a paused user writes — and the
@@ -1368,6 +1403,9 @@ async def unknown(m: Message) -> None:
     word = users.code_word(m.text)
     if word and (code := store.promo_code(word, but=who.id)) is not None:
         await _apply_code(m, user or _join(who), code)
+        return
+    if _asked_code(m):
+        await _ask_code(who.id, m.bot, texts.CODE_UNKNOWN)
         return
     if user is None or not user.set_up:
         await _send_setup(m, _join(who))

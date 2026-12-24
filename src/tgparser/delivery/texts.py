@@ -131,9 +131,10 @@ def checked(label: str, chosen: bool) -> str:
     return f"{CHOSEN} {label}" if chosen else label
 
 
-def money(amount: int) -> str:
-    """«$1 000»: the sign first, the thousands apart."""
-    return f"${amount:,}".replace(",", " ")
+def money(amount: float) -> str:
+    """«$1 000», «$3.50»: the sign first, the thousands apart, cents only
+    where there are any."""
+    return (f"${amount:,.0f}" if amount == int(amount) else f"${amount:,.2f}").replace(",", " ")
 
 
 def cost(plan: str, months: int = 1, code: users.PromoCode | None = None) -> str:
@@ -735,8 +736,14 @@ def code_line(code: users.PromoCode) -> str:
             f"тарифа, до {_day(code.until)} {_clock(code.until, MSK)}.")
 
 
-# On /tariff while a promo code runs and this user has not applied one.
-CODE_HINT = "🎁 Есть промокод? Отправь его мне сообщением."
+# Where plans are sold, while a promo code runs that this user has not used:
+# the button, what it asks, the empty field's own words (64 characters at
+# most), and the answer to a word that is no code. What asks is found again by
+# its text (account._asked_code): no markup in either.
+CODE_BUTTON = "🎁 Ввести промокод"
+CODE_ASK = "🎁 Напиши промокод сюда - и цены станут со скидкой."
+CODE_FIELD = "Промокод"
+CODE_UNKNOWN = "Такого промокода нет. Проверь, как он написан, и отправь ещё раз."
 
 
 def code_ended(code: str) -> str:
@@ -747,15 +754,13 @@ def code_spent(code: str) -> str:
     return f"Промокод {code} у тебя уже сработал: он на одну покупку."
 
 
-def plans_screen(user: users.User, offers: bool, code: users.PromoCode | None = None,
-                 hint: bool = False) -> str:
+def plans_screen(user: users.User, offers: bool, code: users.PromoCode | None = None) -> str:
     """/tariff, the first of two steps: where the user stands, what each plan
-    gives and costs a month - at the promo code's price once one is applied,
-    and with `hint` how one is - and, when `offers`, that a plan's button
-    below leads to its terms."""
+    gives and costs a month - at the promo code's price once one is applied -
+    and, when `offers`, that a plan's button below leads to its terms."""
     lines = [f"<b>{TARIFF}</b>", plan_line(user), ""]
-    if code or hint:
-        lines += [code_line(code) if code else CODE_HINT, ""]
+    if code:
+        lines += [code_line(code), ""]
     if users.on_sale():
         lines[2:2] = [SALE_LINE, ""]
     for key in users.plans():
@@ -764,7 +769,7 @@ def plans_screen(user: users.User, offers: bool, code: users.PromoCode | None = 
         lines.append(f"<b>{plan_name(key)}</b> - {plan_gives(key)}{price}")
     lines += ["", "Профиль - это раздел (заказы или вакансии), ниша и фильтры."]
     if offers:
-        lines.append("Выбери тариф кнопкой ниже - срок и сумма на следующем шаге.")
+        lines.append("Выбери тариф кнопкой ниже - срок (от недели) и сумма на следующем шаге.")
     lines.append(f"Ленту в группу - «{TEAM_BUTTON}»: личный тариф от этого не меняется.")
     return "\n".join(lines)
 
@@ -811,7 +816,13 @@ def term_days() -> str:
 
 
 def _term(months: int) -> str:
-    return {1: "1 месяц", 3: "3 месяца", 12: "12 месяцев"}.get(months, f"{months} мес.")
+    return {0: "1 неделя", 1: "1 месяц", 3: "3 месяца",
+            12: "12 месяцев"}.get(months, f"{months} мес.")
+
+
+def _for_term(months: int) -> str:
+    """«на 1 неделю»: a term as an invoice says it."""
+    return "на " + _term(months).replace("неделя", "неделю")
 
 
 def buy_button(plan: str, months: int, code: users.PromoCode | None = None) -> str:
@@ -830,7 +841,7 @@ def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float
     which are offered is the owner's Heleket setting. An exchange takes its
     withdrawal fee out of the sum sent, and what arrives short buys nothing
     by itself: said before it is paid, not after."""
-    head = f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {_term(months)} - {money(usd)}</b>"
+    head = f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} {_for_term(months)} - {money(usd)}</b>"
     if test:
         return (f"{head}\n\n🧪 Оплата ещё не подключена - это тестовый счёт. Кнопка ниже "
                 "проводит его так, будто деньги пришли.")
@@ -847,7 +858,7 @@ def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float
 
 
 def pay_button(usd: int) -> str:
-    return f"💳 Оплатить ${usd}"
+    return f"💳 Оплатить {money(usd)}"
 
 
 def stars_invoice_text(plan: str, months: int, usd: int, stars: int, payment_id: int,
@@ -859,7 +870,7 @@ def stars_invoice_text(plan: str, months: int, usd: int, stars: int, payment_id:
     paid. With `crypto`, that the button under it pays in crypto instead.
     Telegram asks a bot to say that its own support does not help with a
     bot's purchases: whom to write to is said with it."""
-    head = (f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} на {_term(months)} - "
+    head = (f"🧾 <b>Счёт №{payment_id}: {plan_name(plan)} {_for_term(months)} - "
             f"{stars_sum(stars)}</b>")
     return (f"{head}\n\nОплата звёздами Telegram (Stars), счёт действует до "
             f"{_clock(until, MSK)}.\n\n"
@@ -953,7 +964,7 @@ def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
     short of the sum (`wrong_amount`), held or returned by the provider, a
     refund of it that failed, or paid and not settled. The admins are told too
     (payment_trouble), and the number is what support finds it by."""
-    why = {"wrong_amount": f"Пришло меньше ${usd}: скорее всего, биржа вычла из суммы свою "
+    why = {"wrong_amount": f"Пришло меньше {money(usd)}: скорее всего, биржа вычла из суммы свою "
                            "комиссию за вывод.\n\n",
            "refund_fail": "Платёжный сервис пытался вернуть платёж, и возврат не прошёл.\n\n",
            "paid": "", "paid_over": ""}.get(
@@ -1957,7 +1968,7 @@ def _invoice_status(row: sqlite3.Row) -> str:
 
 
 def _invoice_what(row: sqlite3.Row, group: users.User | None) -> str:
-    """«Pro на 12 мес., $200», and for a group's plan the group: by its
+    """«Pro на 12 месяцев, $200», and for a group's plan the group: by its
     name, or one not added yet - or one no longer the payer's, erased or
     taken over by another's link."""
     where = ""
@@ -1965,8 +1976,9 @@ def _invoice_what(row: sqlite3.Row, group: users.User | None) -> str:
         where = (f", группа {_title(group)}" if group and group.name else
                  ", новая группа" if group or row["group_id"] is None else
                  ", группа, уже не его")
-    paid = (f"{stars_sum(row['stars'])} (${row['usd']})" if row["stars"] else f"${row['usd']}")
-    return f"{plan_name(row['plan'])} на {row['months']} мес., {paid}{where}"
+    paid = (f"{stars_sum(row['stars'])} ({money(row['usd'])})" if row["stars"]
+            else money(row["usd"]))
+    return f"{plan_name(row['plan'])} {_for_term(row['months'])}, {paid}{where}"
 
 
 def invoices_lines(rows: list[sqlite3.Row], count: int,
@@ -2302,8 +2314,8 @@ def payment_alert(user: users.User, plan: str, months: int, usd: int, payment_id
     with the promo code `promo`;
     `late`, after its invoice ran out and was closed unpaid - and whether
     its payer can be told so: not when they blocked the bot."""
-    paid = f"{stars_sum(stars)} (${usd})" if stars else f"${usd}"
-    return (f"💳 Оплата: {who(user)} ({user.id}) - {plan_name(plan)} на {months} мес., "
+    paid = f"{stars_sum(stars)} ({money(usd)})" if stars else money(usd)
+    return (f"💳 Оплата: {who(user)} ({user.id}) - {plan_name(plan)} {_for_term(months)}, "
             f"{paid}{f', промокод {promo}' if promo else ''}, счёт #{payment_id}. "
             f"Теперь{_plan_term(user)} {plan_name(user.plan)}."
             + (" Платёж подтвердился уже после того, как счёт истёк: тариф выдан"
@@ -2552,6 +2564,8 @@ COMMANDS = (
 )
 # Telegram cuts a description in its menu about here.
 COMMAND_CHARS = 40
+# To anyone else's command of an admin.
+ADMIN_ONLY = "Эта команда только для админов. /help - что доступно всем."
 # The commands a group sees in its menu.
 GROUP_COMMANDS = (("settings", "кто настраивает ленту группы"),
                   ("here", "лента группы - в эту ветку"), ("help", "что я умею"))

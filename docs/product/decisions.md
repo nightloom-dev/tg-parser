@@ -1157,10 +1157,20 @@ task gave.
 - **A code takes a percent off one purchase of any plan, for a set number of
   people and until a set minute.** — Asked for by the owner, for Christmas
   first. Change: `/promo`, no deploy.
-- **It is sent to the bot as a message.** — No button or screen to find: the
-  word is all a post about it has to say, with "send it to the bot".
+- **It is sent to the bot as a message, or typed after «🎁 Ввести промокод» on
+  the screens that sell.** — The word is all a post about it has to say, and
+  whoever is about to pay looks for where to put it (the button, asked for by
+  the owner the same day). No button while no code runs: it would send people
+  looking for one.
 - **A place is taken by a payment or an open invoice, not by typing the word.**
   — Counted at the typing, a hundred curious people would end a code nobody
   bought with. Change: `store.promo_codes`.
 - **One purchase each, of any plan and any term.** — Asked for by the owner as
   "any plan"; a year at half price is the most a code can give away.
+
+## A plan for a week (2026-12-24)
+
+- **Every plan is sold for a week too: Plus $3.50, Pro $7, Team $17.** — Asked
+  for by the owner, so that people can try the dearer plans; the price is a week
+  and a half of the plan's month, so the month stays the better buy. Change:
+  `users.PRICES`.

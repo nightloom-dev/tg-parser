@@ -14,9 +14,9 @@ default plan's limits).
 | Plan | Profiles | Cards | Price |
 |---|---|---|---|
 | `free` | 1 | at most 3 a day, each 2 hours late, without Reddit | $0 |
-| `plus` | up to 2 | every one but Reddit's, at once | $10 a month, $25 for 3, $100 for 12 |
-| `pro` | up to 5 | every one, Reddit's too, at once | $20 a month, $50 for 3, $200 for 12 |
-| `team` | up to 7 | every one, Reddit's too, at once, into a Telegram group | $49 a month, $129 for 3, $490 for 12, per group |
+| `plus` | up to 2 | every one but Reddit's, at once | $3.50 a week, $10 a month, $25 for 3, $100 for 12 |
+| `pro` | up to 5 | every one, Reddit's too, at once | $7 a week, $20 a month, $50 for 3, $200 for 12 |
+| `team` | up to 7 | every one, Reddit's too, at once, into a Telegram group | $17 a week, $49 a month, $129 for 3, $490 for 12, per group |
 
 In Telegram Stars a price is its dollars times `STARS_PER_USD`, whole
 (`users.stars`): at the default 50, Plus's month is 500 ⭐ and Team's year
@@ -31,8 +31,11 @@ Every plan has every filter. What a plan allows is `users.PLANS` — an
 `group` (a group's plan, not a person's) — read
 through `users.allows(plan)` and nowhere else;
 a plan nobody knows is `free`'s. The prices are `users.PRICES`, keyed by
-(plan, months), and a term's days `users.TERMS` (30, 90, 365). A new plan is
-a line in each and a name in `texts.PLAN_NAMES`; where more profiles are —
+(plan, months), and a term's days `users.TERMS` (7, 30, 90, 365); 0 months is
+the week, sold to try a plan for at what a week and a half of its month costs.
+Heleket takes no invoice under $1 in USDT or USDC (`/payment/services`,
+2026-12-24): Plus's week at half price is $1.75.
+A new plan is a line in each and a name in `texts.PLAN_NAMES`; where more profiles are —
 the hint past a plan's last profile, the note under the sections — is
 `users.more_profiles`, in both languages; a few lines of `texts.py` still name
 Plus and Pro by name (what an upgrade recounts) and are read again then. The self-check
@@ -449,7 +452,11 @@ minute: a row of `promo_codes`, made, changed and stopped with
 [`/promo`](bot.md). A user sends the word to the bot as a
 message, in any case (`account.unknown`); it is kept in `users.promo`, and
 every screen with a price then shows the new one beside the old, with the code
-and its end above. /tariff says how a code is applied while one runs. It comes
+and its end above. While a code runs that the user has not used, every screen
+that sells has «🎁 Ввести промокод» (`account.ASK_CODE`): it opens Telegram's
+own reply field, a bot having no other, and a word sent there that is no code
+is said to be none and asked for again. What was asked is read from the message
+replied to, so nothing is kept. It comes
 off `users.price`, so off a sale's price too while there is one, in dollars and
 in Stars alike; `extend` and what is on offer stay `PRICES`'.
 

@@ -161,7 +161,7 @@ CREATE TABLE IF NOT EXISTS payments (
     user_id  INTEGER NOT NULL,
     group_id INTEGER,
     plan     TEXT NOT NULL,
-    months   INTEGER NOT NULL,
+    months   INTEGER NOT NULL,             -- users.TERMS' key: 0 is a week
     usd      INTEGER NOT NULL,
     invoice  TEXT,                         -- the provider's id of it
     url      TEXT,                         -- where it is paid

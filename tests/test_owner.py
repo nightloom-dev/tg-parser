@@ -741,9 +741,9 @@ def test_user_lists_the_invoices_and_where_the_plan_came_from():
         head = lines.index("<b>Счета</b>")
         assert [line.split(" ")[1] for line in lines[head + 1:head + 4]] == [
             f"#{waiting}", f"#{paid}", f"#{gone}"], "the newest first"
-        for number, said in ((waiting, ("Plus на 3 мес.", "$25", "открыт")),
-                             (paid, ("Pro на 12 мес.", "$200", "оплачен")),
-                             (gone, ("Plus на 1 мес.", "$10", "истёк", "cancel"))):
+        for number, said in ((waiting, ("Plus на 3 месяца", "$25", "открыт")),
+                             (paid, ("Pro на 12 месяцев", "$200", "оплачен")),
+                             (gone, ("Plus на 1 месяц", "$10", "истёк", "cancel"))):
             (row,) = [line for line in lines if line.startswith(f"• #{number} ")]
             assert all(part in row for part in said), (said, row)
             assert texts._when(store.payment(number)["at"], year=True) in row, row
@@ -773,7 +773,7 @@ def test_invoice_finds_one_by_the_number_its_payer_names():
         for typed in (f"{paid}", f"#{paid}", f"№{paid}"):
             (text,) = admin.send(f"/invoice {typed}")
             for said in (f"#{paid}", "Анна", f"<code>{target}</code>", f"/user_{target}",
-                         "Pro на 12 мес.", "$200", "оплачен", "paid_over",
+                         "Pro на 12 месяцев", "$200", "оплачен", "paid_over",
                          f"tgparser-{paid}-{row['at']}", "uuid-9602",
                          texts._when(row["at"], year=True), texts._when(row["done"], year=True)):
                 assert said in text, (typed, said, text)

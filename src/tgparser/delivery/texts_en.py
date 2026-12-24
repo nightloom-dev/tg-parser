@@ -729,7 +729,10 @@ def code_line(code: users.PromoCode) -> str:
             f"until {_day(code.until)} {_clock(code.until, MSK)}.")
 
 
-CODE_HINT = "🎁 Have a promo code? Send it to me as a message."
+CODE_BUTTON = "🎁 Enter a promo code"
+CODE_ASK = "🎁 Type your promo code here - the prices will change to the discounted ones."
+CODE_FIELD = "Promo code"
+CODE_UNKNOWN = "There is no such promo code. Check the spelling and send it again."
 
 
 def code_ended(code: str) -> str:
@@ -740,14 +743,13 @@ def code_spent(code: str) -> str:
     return f"You have already used the promo code {code}: it is for one purchase."
 
 
-def plans_screen(user: users.User, offers: bool, code: users.PromoCode | None = None,
-                 hint: bool = False) -> str:
+def plans_screen(user: users.User, offers: bool, code: users.PromoCode | None = None) -> str:
     """/tariff, the first of two steps: where the user stands, what each plan
     gives and costs a month, and - when `offers` - that a plan's button below
     leads to its terms."""
     lines = [f"<b>{TARIFF}</b>", plan_line(user), ""]
-    if code or hint:
-        lines += [code_line(code) if code else CODE_HINT, ""]
+    if code:
+        lines += [code_line(code), ""]
     if users.on_sale():
         lines[2:2] = [SALE_LINE, ""]
     for key in users.plans():
@@ -756,7 +758,8 @@ def plans_screen(user: users.User, offers: bool, code: users.PromoCode | None = 
         lines.append(f"<b>{plan_name(key)}</b> - {plan_gives(key)}{price}")
     lines += ["", "A profile is a section (gigs or jobs), a niche and filters."]
     if offers:
-        lines.append("Pick a plan below - you'll choose the term and see the price next.")
+        lines.append("Pick a plan below - you'll choose the term (a week or longer) and see "
+                     "the price next.")
     lines.append(f"For a team's group chat, see “{TEAM_BUTTON}” - it doesn't change your "
                  "own plan.")
     return "\n".join(lines)
@@ -799,7 +802,7 @@ def term_days() -> str:
 
 
 def _term(months: int) -> str:
-    return f"{months} {_plural(months, 'month', 'months')}"
+    return f"{months} {_plural(months, 'month', 'months')}" if months else "1 week"
 
 
 def buy_button(plan: str, months: int, code: users.PromoCode | None = None) -> str:
@@ -828,7 +831,7 @@ def invoice_text(plan: str, months: int, usd: int, payment_id: int, until: float
 
 
 def pay_button(usd: int) -> str:
-    return f"💳 Pay ${usd}"
+    return f"💳 Pay {money(usd)}"
 
 
 def stars_invoice_text(plan: str, months: int, usd: int, stars: int, payment_id: int,
@@ -907,7 +910,7 @@ def paid_notice(user: users.User) -> str:
 
 
 def payment_trouble_notice(payment_id: int, usd: int, status: str) -> str:
-    why = {"wrong_amount": f"Less than ${usd} arrived: most likely the exchange took its "
+    why = {"wrong_amount": f"Less than {money(usd)} arrived: most likely the exchange took its "
                            "withdrawal fee out of the sum.\n\n",
            "refund_fail": "The payment service tried to return the payment, and the refund "
                           "failed.\n\n",
@@ -1596,6 +1599,7 @@ COMMANDS = (
     ("paysupport", "a question about a payment"),
     ("help", "what I can do"),
 )
+ADMIN_ONLY = "This command is for admins only. /help - what everyone can use."
 # The commands a group sees in its menu.
 GROUP_COMMANDS = (("settings", "who sets up the group's feed"),
                   ("here", "send the group's feed to this topic"), ("help", "what I can do"))

@@ -219,6 +219,46 @@ def test_a_group_reads_its_owner_s_language():
             "and in the other once the owner switches"
 
 
+def test_what_the_walk_does_not_reach_is_in_english_too():
+    """A promo code from its button to the invoice, a week of a plan, and the
+    answer to an admin's command."""
+    with nobody(9306):
+        set_up(9306)
+        store.set_plan(9306, "free")
+        store.set_lang(9306, "en")
+        store.promo_set("LANGS", 50, 5, store.now() + 3600)
+        phone, seen = Phone(9306, lang="en"), []
+
+        def look() -> None:
+            seen.extend([phone.text(), phone.toasts[-1] if phone.toasts else "", *(
+                label for label in phone.labels() if label != texts.language_button("en"))])
+
+        with texts.use("en"):
+            code, week = texts.CODE_BUTTON, texts.buy_button("plus", 0)
+            ask, none = texts.CODE_ASK, texts.CODE_UNKNOWN
+            plus, halved = texts.plan_button("plus"), store.promo_code("LANGS", but=9306)
+            half = texts.plan_button("plus", halved)
+        phone.send("/tariff")
+        look()
+        phone.tap(plus)
+        assert week in phone.labels() and "1 week" in week, phone.labels()
+        look()
+        phone.tap(code)
+        look()
+        assert phone.text() == ask and phone.send("what?", reply_to=ask) == [none]
+        look()
+        phone.send("langs", reply_to=none)
+        look()
+        phone.tap(half)
+        look()
+        seen += [*phone.send("/stats"), *phone.send("/promo")]
+        assert seen[-1] == texts_en.ADMIN_ONLY
+        for said in seen:
+            assert not _CYRILLIC.search(said) and not _DASH.search(said), said
+        with store.conn() as db:
+            db.execute("DELETE FROM promo_codes WHERE code = 'LANGS'")
+
+
 def test_every_screen_in_english_is_held_to_the_bar():
     """The walk through every screen (tests/test_ux.py), by people whose
     Telegram is in English: the rules that are not about Russian words hold,

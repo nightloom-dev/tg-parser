@@ -223,7 +223,7 @@ async def _admin_only(m: Message) -> bool:
     group other users' names, plans and numbers, /last the admins' cards. So
     in a group nothing is shown and nothing done, only where it works."""
     if not is_admin(m):
-        await m.answer("Эта команда только для админов. /help - что доступно всем.")
+        await m.answer(texts.ADMIN_ONLY)
         return False
     if m.chat.type != ChatType.PRIVATE:
         await m.answer("Команды админов работают только в личке со мной.")
@@ -2610,14 +2610,22 @@ async def _publish_commands() -> None:
     Without this there is no hint when you type `/` and no menu button, so the
     only way to learn a command was to be told it. Admins get their own list per
     chat scope — a group-wide admin list would advertise them to everyone there.
+
+    Whoever has no menu of their own yet (_menu_of) and everyone in a group is
+    shown the one for the language their Telegram is in: Russian for those
+    account.speaks takes to read it, English, the one for no language, for the
+    rest.
     """
-    public = [BotCommand(command=n, description=d) for n, d in PUBLIC_COMMANDS]
     try:
-        await bot.set_my_commands(public, scope=BotCommandScopeAllPrivateChats())
-        await bot.set_my_commands(
-            [BotCommand(command=n, description=d) for n, d in texts.GROUP_COMMANDS],
-            scope=BotCommandScopeAllGroupChats(),
-        )
+        for lang, codes in (("en", (None,)), ("ru", account.READ_RUSSIAN)):
+            with texts.use(lang):
+                menus = [(texts.COMMANDS, BotCommandScopeAllPrivateChats()),
+                         (texts.GROUP_COMMANDS, BotCommandScopeAllGroupChats())]
+            for code in codes:
+                for commands, scope in menus:
+                    await bot.set_my_commands(
+                        [BotCommand(command=n, description=d) for n, d in commands],
+                        scope=scope, language_code=code)
     except TelegramAPIError:
         # A menu is not worth failing startup over.
         log.warning("could not publish the command menu", exc_info=True)
@@ -2628,20 +2636,17 @@ async def _publish_commands() -> None:
 
 async def _menu_of(user_id: int) -> None:
     """One chat's own command menu: the users' commands in its user's
-    language, and for an admin theirs after them. A user who reads the
-    default language has none of their own — the menu of every private chat
-    is theirs — so one left from another language is taken away.
+    language, and for an admin theirs after them. The menu of every private
+    chat goes by the language of a user's Telegram, which need not be the one
+    they picked here.
 
     ponytail: a chat's menu is published when its user picks a language or
     sends /start, never to every user at startup; a command added later
-    reaches those menus then. Publish to `users.lang != default` at startup
-    if that proves too late."""
+    reaches those menus then. Publish to every user at startup if that proves
+    too late."""
     lang, admin = store.lang(user_id), user_id in ADMINS
     scope = BotCommandScopeChat(chat_id=user_id)
     try:
-        if lang == texts.DEFAULT_LANG and not admin:
-            await bot.delete_my_commands(scope=scope)
-            return
         with texts.use(lang):
             commands = [*texts.COMMANDS, *(ADMIN_COMMANDS if admin else ())]
         await bot.set_my_commands(

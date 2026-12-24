@@ -43,7 +43,8 @@
 | 🙋 «Беру» on a group's card | group | anyone in it | take the order: the first tap wins, the card shows «✋ Взял: <имя>» to everyone, a tap by anyone else is told who has it, and the one who took it lets it go with the same button (see [«Беру»](#беру-a-groups-card-taken)) |
 
 The list is published to Telegram's own command menu at startup
-(`set_my_commands`), in three scopes: everyone in a DM sees the users'
+(`set_my_commands`), in Russian for a Telegram in `ru`, `uk`, `be` or `kk` and
+in English for every other, in three scopes: everyone in a DM sees the users'
 commands (`PUBLIC_COMMANDS`, worded in `texts.COMMANDS`, with `/stop` beside
 `/pause` and `/resume`, `/support`, `/paysupport` and `/help` last), a group sees
 `/settings`, `/here` and `/help` (`texts.GROUP_COMMANDS`), and each id in `ADMIN_IDS` gets the users' commands and theirs in

@@ -179,7 +179,7 @@ def test_team_is_paid_once_by_an_admin_under_the_stub_and_bound_by_its_link():
         owner.send("/tariff")
         assert texts.TEAM_BUTTON in owner.labels()
         owner.tap(texts.TEAM_BUTTON)
-        assert owner.labels() == [texts.buy_button("team", m) for m in (1, 3, 12)] + [
+        assert owner.labels() == [texts.buy_button("team", m) for m in (0, 1, 3, 12)] + [
             texts.TO_PLANS]
         assert "$49" in owner.text() and "$129" in owner.text() and "$490" in owner.text()
         owner.tap(texts.buy_button("team", 1))
