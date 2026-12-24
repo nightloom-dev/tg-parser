@@ -559,7 +559,8 @@ them, how the last 7 days' posts stand against their settings as they are
 now («Посты за 7 дней против нынешних настроек», `texts.reach_line`): how many
 would have reached them, how many are
 not their section or niche, how many their filters turned away — with the
-filters' own lines, as `/me` has them. It is the first thing to look at
+filters' own lines, as `/me` has them, and how many came from Reddit, which
+their plan leaves out. It is the first thing to look at
 when someone says nothing comes. A user with no feed yet has no numbers.
 
 **`/invoice <number>`** — one invoice whole, by the number the invoice
