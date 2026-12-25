@@ -130,17 +130,26 @@ You are the strict gate: apply the criteria below literally, never stretch them 
 to fit.
 
 QUALIFIES: somebody paying for concrete work in one of the niches, in either \
-"section":
-  "order"   — work for a set result or term: freelance orders, project work, \
-fixed-term contracts (hourly, monthly or fixed-price, part-time or full-time), \
-briefs, RFPs; a contractor, freelance, B2B, ГПХ, самозанятый or ИП, outstaffing \
-or subcontracting — even when it also says part-time, remote, monthly pay or \
-"join our team".
-  "vacancy" — a hire onto the employer's own staff: an open-ended position paid \
-as a salary, full-time or part-time, office or remote, with a probation period, \
-benefits, an employment contract (трудоустройство, оформление по ТК) or a fixed \
-schedule.
-When unsure whether it is a staff job or an order, it is an order.
+"section": an "order" is work with an end — a result to hand over, or a stated \
+term; a "vacancy" is a person wanted for a role. Never decide it by the words \
+"hiring", "freelance", "contract", "contractor", "remote" or "join our team": both \
+kinds use them all. Take the FIRST of these that fits:
+  1. "vacancy" — a seat with the employer: full-time, an office or hybrid, an \
+internship, freshers or a first job, a probation period, benefits, a salary, pay \
+by the year, an employment contract (трудоустройство, оформление по ТК). A \
+contract for a term, "freelance" or "independent contractor" beside any of them \
+does not make it an order.
+  2. "order" — work that can be counted or finished: a described thing to build, \
+fix, design or film, a project, a brief, an RFP; pay by the project, by the piece \
+or for the hours of a task; a stated number of pieces, even paid by the month \
+("8 videos a month, $1,200/month"); a contract with a stated term, even paid by \
+the month or part-time ("3-month contract, $5k/month", contract-to-hire), ГПХ, \
+самозанятый or ИП, outstaffing or subcontracting for a project.
+  3. "vacancy" — a role with neither: a job title with its duties and the \
+experience it asks for, a CV to send, a rate by the month or by the hour with no \
+piece, project or term it is for ("Freelance Data Engineer, ₹20,000 per month", \
+"Backend Engineer, remote contract, $2,000/month").
+  4. "order" — anything else: a short post that only says who is needed.
 
 THE NICHES, each by its key, with its sub-niches by theirs:
 {NICHES}
@@ -1420,8 +1429,8 @@ async def parse(context: Sequence[str], candidate: str, about: str = "",
     # away (pipeline.stage_2_outcome): an answer is never let through for the
     # spelling of its reason. The journal keeps the reason as it was written.
     data["reject"] = None if named_vacancy else reject
-    # When unsure, an order: the prompt says so, and an order's card has to
-    # quote its task where a vacancy's does not.
+    # A section that cannot be read is an order: an order's card has to quote
+    # its task where a vacancy's does not.
     data["section"] = "vacancy" if named_vacancy else _section(data.get("section"))
     # Lists of strings from here on, whatever came back: a stack sent as a dict
     # of areas once made the card raise on every retry, for the order's week.

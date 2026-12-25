@@ -800,6 +800,18 @@ def test_both_gates_read_every_niche_orders_and_vacancies():
         "a vacancy is a section, not a reason"
 
 
+def test_stage_2_does_not_take_the_word_freelance_for_an_order():
+    """The definition once called any contract, freelance or monthly-paid work
+    an order, and an order when unsure: "Freelance Data Engineer (Fresher),
+    ₹15,000-20,000 per month" came as one. What decides is an end to the work,
+    and the seat with an employer is asked about before it."""
+    rule = llm.PARSE_PROMPT.split("QUALIFIES:", 1)[1].split("THE NICHES", 1)[0]
+    assert "Never decide it by the words" in rule
+    assert all(f'"{word}"' in rule for word in ("freelance", "contract", "remote"))
+    assert "it is an order" not in rule.lower(), "nothing is an order by default of doubt"
+    assert rule.index('1. "vacancy"') < rule.index('2. "order"') < rule.index('3. "vacancy"')
+
+
 def test_stage_2_says_on_is_order_s_own_line_that_a_vacancy_is_one():
     """Beside `"section": "order" | "vacancy"`, a model reads `is_order` as
     "an order, not a vacancy" and answers false for a staff vacancy, which

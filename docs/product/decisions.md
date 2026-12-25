@@ -1184,3 +1184,14 @@ task gave.
   it still holds. Whoever takes only orders gets nothing from LinkedIn now.
   Change: `vacancy=` in `sources/mail/linkedin.py` and the job-alert lines of
   stage 2's prompt.
+
+## A role with no result and no term is a vacancy (2026-12-25)
+
+- **An order has an end: a result, a number of pieces or a stated term. A role
+  with none of them is a vacancy, also when the post says "freelance",
+  "contract" or "remote".** — Asked for by the owner after "Freelance Data
+  Engineer (Fresher), ₹15,000–20,000 per month" came as an order. Stage 2's
+  prompt used to call any contract, freelance or monthly-paid work an order,
+  and an order when unsure; on Reddit those words stand in vacancies just as
+  often. A contract for three months or eight videos a month stay orders, paid
+  monthly or not. Change: QUALIFIES in `llm.PARSE_PROMPT`.

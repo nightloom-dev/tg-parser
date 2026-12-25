@@ -52,8 +52,9 @@ The rule that no site whose terms forbid scripts is read stays.
 ## What a user gets
 
 * **Two sections, «Заказы» and «Вакансии».** Each profile is one of them,
-  with one niche; a Pro user keeps up to five profiles. An order is work for a set result or term — a project, fixed price,
-  hourly, a contract. A vacancy is a hire onto the employer's staff.
+  with one niche; a Pro user keeps up to five profiles. An order is work with an end: a result to hand over, a number of
+  pieces, or a contract with a stated term. A vacancy is a person wanted for
+  a role, one called freelance or contract too when it names neither.
 * **Niches and sub-niches**, chosen with buttons from the catalog. Nothing is
   typed: there is no free-text profile.
 * **Filters**, also buttons:

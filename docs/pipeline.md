@@ -47,11 +47,15 @@ every role outside them. Stage 2 sees one message with its context on the
 expensive model, so it is where the criteria belong. Besides what the card
 shows, it returns:
 
-* `section` — `order`, work for a set result or term (a project, fixed price,
-  hourly, a contract, ГПХ, B2B, outstaffing, even part-time and paid monthly),
-  or `vacancy`, a hire onto the employer's own staff (an open-ended salaried
-  position, full-time or part-time, office or remote). When unsure, it is an
-  order, and an answer with a section the code does not know is read as one —
+* `section` — `order`, work with an end: a result to hand over, a stated
+  number of pieces ("8 videos a month"), pay by the project or the piece, or a
+  contract with a stated term, even paid by the month; or `vacancy`, a person
+  wanted for a role: a seat with the employer (full-time, an office, an
+  internship, a salary), or a role with neither a result nor a term, paid by
+  the month or the hour. The words "freelance", "contract" and "remote" decide
+  nothing: vacancies on Reddit use them as often as orders. A short post that
+  only says who is needed is an order, and an answer with a section the code
+  does not know is read as one —
   after case, spaces, a list and the Russian «вакансия» or «заказ» are read
   as the word they spell, so "Vacancy" is a vacancy.
 
