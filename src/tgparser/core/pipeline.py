@@ -455,6 +455,10 @@ async def _handle(post: Post) -> None:
             raise NoVerdict(f"{type(exc).__name__}: {exc}") from exc
         # Once the verdict is in, not before a call that may wait out a night.
         store.bump(post.source, "smart")
+    # The prompt says the same of a job alert's listing; this is for the model
+    # that reads a contract title as an order all the same.
+    if payload and post.vacancy and not payload.get("reject"):
+        payload.update(section="vacancy", tier="v")
     answer = llm.last_answer.get() or {}
     outcome, reason = stage_2_outcome(payload)
     # The whole answer, the tier and the verbatim quote included: "why did this
@@ -493,7 +497,7 @@ async def _handle(post: Post) -> None:
     if not payload.get("country") and (country := store.feed_country(post.source)):
         payload["country"] = country
         payload["country_from"] = "feed"
-    # A contract or a vacancy that is only a title: its card says the rest is
+    # An order or a vacancy that is only a title: its card says the rest is
     # behind the link, rather than show a description stage 2 could only have
     # guessed.
     # Ours to write, never the answer's: it decides what the card hides.

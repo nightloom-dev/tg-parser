@@ -53,6 +53,10 @@ class Post:
     # source says so, since only it knows; what such a post is worth is the
     # pipeline's call (pipeline.stage_2_outcome).
     title_only: bool = False
+    # The feed lists jobs and nothing else, as LinkedIn does: whatever stage 2
+    # makes of a title that says contract, the post is a vacancy. The source
+    # says so, since only it knows; the pipeline holds the answer to it.
+    vacancy: bool = False
 
     @property
     def platform(self) -> str:

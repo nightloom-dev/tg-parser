@@ -5,6 +5,7 @@ Run through test_pipeline.py at the repo root.
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import sqlite3
 
@@ -171,17 +172,21 @@ def test_linkedin_post_tells_stage_2_it_is_title_only():
     assert posts and all("job alert" in p.about for p in posts)
     assert "POSTED IN says it came from a job alert" in llm.PARSE_PROMPT
     assert all(p.title_only for p in posts), "and the pipeline that there is nothing else"
-    assert not post("telegram:-1", "1", "нужен бот", "l").title_only, "which no other post is"
+    assert "always a vacancy" in llm.PARSE_PROMPT and all(p.vacancy for p in posts), \
+        "LinkedIn has no orders, and both the prompt and the pipeline are told so"
+    other = post("telegram:-1", "1", "нужен бот", "l")
+    assert not other.title_only and not other.vacancy, "which no other post is"
 
 
-def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
+def test_linkedin_listing_is_always_a_vacancys_card():
     """A LinkedIn alert's listing is a title, a company and a place, and
     linkedin.com is not read. For someone looking for a job the link is the
-    point, so a staff vacancy from it is a vacancy's card like any other —
-    it used to be rejected as `title_only` — and says its description is
-    behind the link. A contract title still makes an order's card, which
-    quotes the listing rather than stage 2's guess. Two employers' listings
-    for one role stay two cards."""
+    point, so it is a vacancy's card like any other — it used to be rejected
+    as `title_only` — and says its description is behind the link. A contract
+    title is a vacancy too, even where stage 2 calls it an order; from any
+    other feed the same title is an order's card, which quotes the listing
+    rather than stage 2's guess. Two employers' listings for one role stay
+    two cards."""
     jobs = (
         ("4610000001", "Automation Engineer", "Acme Robotics", "London, United Kingdom", ()),
         ("4610000002", "n8n Developer", "Globex", "United Kingdom",
@@ -192,6 +197,12 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
     verdict, alert, listings = li_examine(li_letter(jobs, alert="6100001"))
     assert verdict == "ok" and len(listings) == 4
     source, elsewhere = alert.source, "telegram:-1006100"
+    # A job board's listing with no text: only a title as well, but the board
+    # has orders, so stage 2's word on it stands.
+    board = dataclasses.replace(
+        listings[2], source=elsewhere, external_id="bare", vacancy=False,
+        text="Contract n8n Developer – 6 months\nHooli\nUnited Kingdom", author="Hooli",
+        author_id="hooli", url="https://example.invalid/jobs/1")
     staff = post(elsewhere, "go", "нужен Go-разработчик в штат, офис в Берлине",
                  "https://t.me/c/61/1")
     guessed = "Настроить сценарии n8n для CRM и сдать их с документацией."
@@ -227,7 +238,7 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
 
     async def go():
         drain()
-        for one in (*listings, staff):
+        for one in (*listings, board, staff):
             assert await pipeline.sink(one)
         worker = asyncio.create_task(pipeline.run())
         await _settle(lambda: not queued(source) and not queued(elsewhere))
@@ -239,24 +250,26 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
     got = {p.external_id: journalled(source, p.external_id) for p in listings}
     vacancies, contract = (got["4610000001"], got["4610000002"]), got["4610000003"]
     rival = got["4610000004"]
+    bare = journalled(elsewhere, "bare")
     for row in vacancies:
         assert (row["outcome"], row["reason"]) == ("order", None), row
         assert row["order_id"], row
     assert contract["outcome"] == "order" and contract["order_id"], contract
     assert rival["outcome"] == "order" and rival["order_id"] != contract["order_id"], \
         "the same answer about another company's listing is not a repost"
+    assert bare["outcome"] == "order" and bare["order_id"], bare
     other = journalled(elsewhere, "go")
     assert other["outcome"] == "order" and other["order_id"], other
     assert sorted(sent) == sorted(
         [*(row["order_id"] for row in vacancies), contract["order_id"], rival["order_id"],
-         other["order_id"]]), sent
+         bare["order_id"], other["order_id"]]), sent
 
     today = store.day()
     counted = store.stats_between(today, today)
-    assert counted[source].get("vacancies") == 2 and "rej:title_only" not in counted[source], \
+    assert counted[source].get("vacancies") == 4 and "rej:title_only" not in counted[source], \
         counted[source]
-    assert counted[source].get("orders") == 2 and "dupes" not in counted[source], counted[source]
-    assert counted[elsewhere].get("vacancies") == 1
+    assert "orders" not in counted[source] and "dupes" not in counted[source], counted[source]
+    assert counted[elsewhere].get("vacancies") == 1 and counted[elsewhere].get("orders") == 1
     assert ("вакансия без описания (старая причина)", 3) in bot._rejects(
         {"rej:title_only": 3}), "older days' counters still read"
 
@@ -270,11 +283,16 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
     assert texts.TITLE_ONLY in shown and guessed not in shown, shown
     assert "<blockquote" not in shown, "the listing is not quoted: the card says all of it"
 
-    card = json.loads(store.get_order(contract["order_id"])["payload"])
+    hired = json.loads(store.get_order(contract["order_id"])["payload"])
+    assert (hired["section"], hired["tier"]) == ("vacancy", "v"), \
+        "a contract on LinkedIn is a vacancy whatever stage 2 called it"
+    assert "\n💼 Вакансия" in bot.render(hired, [listings[2].url]), hired
+
+    card = json.loads(store.get_order(bare["order_id"])["payload"])
     assert card["title_only"] is True and card["tier"] == "a", card
-    assert card["description"] == listings[2].text, \
+    assert card["description"] == board.text, \
         "what the card quotes is the listing, not the guess"
-    shown = bot.render(card, ["https://www.linkedin.com/jobs/view/4610000003/"])
+    shown = bot.render(card, [board.url])
     assert texts.TITLE_ONLY in shown and guessed not in shown, shown
     assert "<blockquote" not in shown, "the listing is not quoted: the card says all of it"
     assert shown.startswith("<b>n8n-разработчик на контракт</b>"), shown
@@ -305,7 +323,6 @@ def test_linkedin_staff_vacancy_with_only_a_title_is_a_vacancys_card():
 
 
 def dataclasses_asdict(post: Post) -> dict:
-    import dataclasses
     return dataclasses.asdict(post)
 
 

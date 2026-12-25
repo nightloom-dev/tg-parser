@@ -239,18 +239,17 @@ the title.
 
 So both gates judge such a post by its title. Stage 1 does not see the `about`
 line, and its prompt says it outright: a listing of only a title, a company and
-a place is judged by the title alone. Stage 2 reads a contract, freelance,
-day-rate or fixed-term title as an order and any other IT title as a vacancy,
-never takes the missing description for `no_task` or for a reason to set
+a place is judged by the title alone. Stage 2 reads every one of them as a
+vacancy, a contract, freelance, day-rate or fixed-term title too, never takes the missing description for `no_task` or for a reason to set
 `is_order` false, and writes the card's title and description from the title,
 the company and the place.
 
 Every such post is `title_only`, and what that means is the pipeline's to
-decide. A staff vacancy from it is a vacancy's card (see [Tiers](pipeline.md#tiers)):
+decide. It is a vacancy's card (see [Tiers](pipeline.md#tiers)):
 for someone looking for a job the link is the point, and LinkedIn alerts are
 most of the vacancies. It used to be dropped as `title_only`, when the feed
-was for orders. A contract, freelance or fixed-term title makes an order's
-card, since the title alone says there is paid work. What stage 2 wrote as
+was for orders. It is `vacancy` as well: LinkedIn has no orders, so the card
+stays a vacancy's even when a model takes a contract title for one. What stage 2 wrote as
 its description from three lines is the title again or a guess, so the
 listing's own lines replace it. The card does not quote them — the title, the
 company and the place are on it already — and says the rest is behind the

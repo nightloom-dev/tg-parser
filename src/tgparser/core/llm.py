@@ -241,8 +241,8 @@ keeps is_order true and carries a "reject" instead. A business owner asking how 
 or whom to hire to build their own product, or to make their design or video, is \
 a client, not a question: is_order true.
 A job listing of only a title, a company and a place (POSTED IN says it came \
-from a job alert) is judged by its title: a contract, freelance, day-rate or \
-fixed-term title is an order, any other title in the niches a vacancy. Its \
+from a job alert) is judged by its title and is always a vacancy, one whose \
+title says contract, freelance, day-rate or fixed-term too. Its \
 missing description is never "no_task" and never makes is_order false; title and \
 description are then written from the title, the company and the place.
 Write title, description and red_flags in Russian whatever the language of the \
@@ -371,8 +371,8 @@ def tier(data: dict, haystack: str, title_only: bool = False) -> str:
     money" post names no work to cite, so it lands in b no matter how
     confident the wording was. A vacancy needs no quote, as it never did: its
     role is the work, and a title-only listing has nothing else to quote. Nor
-    does an order that is only a title (Post.title_only, a LinkedIn listing
-    whose title says contract or freelance), for the same reason: the prompt
+    does an order that is only a title (Post.title_only, a job board's
+    listing with no text), for the same reason: the prompt
     rules a bare role out as a quote, so it could never be anything but b,
     which reaches nobody.
     """

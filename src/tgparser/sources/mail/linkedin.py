@@ -272,6 +272,9 @@ def posts(alert: Alert, jobs: list[Job], sent_at: int) -> list[Post]:
             # The letter has no description and linkedin.com is not read: a
             # staff vacancy from here would be a card with nothing to act on.
             title_only=True,
+            # LinkedIn has no orders, the owner's rule: a contract there is a
+            # job for months that an employer or its agency fills.
+            vacancy=True,
             raw={"title": first.title, "job_ids": list(dict.fromkeys(j.job_id for j in same)),
                  "alert": alert.id},
         ))

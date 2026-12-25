@@ -138,12 +138,12 @@ marketing with building or rebuilding the site, for the build; stage 2 then
 weighs it like any other.
 
 An answer with no title, stack and description — a Hacker News post that
-hires for several roles, or a LinkedIn contract that is only a role, a company
+hires for several roles, or a LinkedIn listing that is only a role, a company
 and a place, reads that way to some models — is still delivered: the card's
 title is the post's first line with a word in it (cut at 100 characters), or
 none, and the card is titled by its section in its reader's language, when no
 line has a word; its description is the post itself, and both are the post's
-own words for a reader in English too, whatever English the model wrote (a LinkedIn contract's card adds the note
+own words for a reader in English too, whatever English the model wrote (a LinkedIn listing's card adds the note
 in [LinkedIn job alerts](mail.md#linkedin-job-alerts-by-mail)). Such a card
 is folded only by the hash of its text, never by the fuzzy pass: three lines
 of a listing are mostly its role, and two employers hiring for one role would
@@ -190,8 +190,11 @@ is the point. Until vacancies were a section it was rejected as `title_only`
 instead: from 5 to 10 October, LinkedIn's first days, such vacancies were 211
 of the 217 cards its alerts made, in a feed that was for orders. Older days'
 counters still hold `rej:title_only`, which `/stats` labels as an old reason.
-A contract that is only a title is an order's card, as it was: tier A with no
-quote, since its title holds nothing to quote but the role, which the prompt
+LinkedIn is taken to have no orders at all (`Post.vacancy`): a listing whose
+title says contract or freelance is a vacancy too, by stage 2's prompt and,
+where a model reads it as an order all the same, by the pipeline. A contract
+that is only a title on a job board is an order's card, as it was: tier A with
+no quote, since its title holds nothing to quote but the role, which the prompt
 rules out as one (`llm.tier`), and tier B would reach nobody.
 
 ## What is read out of a post

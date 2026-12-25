@@ -1174,3 +1174,13 @@ task gave.
   for by the owner, so that people can try the dearer plans; the price is a week
   and a half of the plan's month, so the month stays the better buy. Change:
   `users.PRICES`.
+
+## LinkedIn is vacancies only (2026-12-25)
+
+- **Every LinkedIn listing is a vacancy, a contract or freelance title too.** —
+  Asked for by the owner: there are no orders on LinkedIn, and a contract there
+  is a job for months that an employer or its agency fills. This replaces M2's
+  "a title-only contract is still an order's card" for LinkedIn; on a job board
+  it still holds. Whoever takes only orders gets nothing from LinkedIn now.
+  Change: `vacancy=` in `sources/mail/linkedin.py` and the job-alert lines of
+  stage 2's prompt.
