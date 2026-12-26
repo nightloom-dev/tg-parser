@@ -122,6 +122,49 @@ def test_a_join_counts_whatever_becomes_of_the_chat():
             forget_joins()
 
 
+def test_an_added_chat_has_its_country_from_its_history():
+    """/add reads the chat's last messages for the country they give away, so
+    the first order from it already has one, and says when they give none. Not
+    one of them goes to the pipeline: the cursor is at the newest."""
+    from types import SimpleNamespace
+
+    from telethon.tl import types as tl
+
+    said = {"vk_chat": "реклама в ВК", "quiet_chat": "нужен дизайнер"}
+
+    class Client:
+        def is_connected(self):
+            return True
+
+        async def get_entity(self, value):
+            return tl.Channel(id=list(said).index(value) + 555001, title=value,
+                              photo=tl.ChatPhotoEmpty(), date=None, access_hash=1,
+                              username=value)
+
+        async def get_messages(self, entity, limit):
+            return [SimpleNamespace(id=n, sender_id=n, raw_text=said[entity.username])
+                    for n in range(40, 0, -1)][:limit]
+
+    source = reader.TelegramSource()
+    source._client = Client()
+    keys = []
+    try:
+        assert "Страна: RU" in asyncio.run(source.add("vk_chat"))
+        quiet = asyncio.run(source.add("quiet_chat"))
+        assert "не понять" in quiet and "/geo telegram:-1000000555002" in quiet, quiet
+        assert "Страна: RU" in asyncio.run(source.add("vk_chat")), "added again, looked at again"
+        rows = [reader._find_local(name) for name in said]
+        keys = [reader.source_key(row["tg_id"]) for row in rows]
+        assert [row["cursor"] for row in rows] == [40, 40]
+        assert [store.feed_country(key) for key in keys] == ["RU", None]
+    finally:
+        for name in said:
+            if (row := reader._find_local(name)) is not None:
+                tg_store.remove_source(row["tg_id"])
+        for key in keys:
+            store.set_feed_country(key, None)
+
+
 def test_ref_parsing():
     assert reader._parse_ref("https://t.me/+AbCdEf") == ("invite", "AbCdEf")
     assert reader._parse_ref("t.me/joinchat/XyZ") == ("invite", "XyZ")

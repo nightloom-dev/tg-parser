@@ -55,6 +55,9 @@ BACKLOG_PAUSE = 1.0
 # Messages a sweep reads of a live chat in one request; it pages on while one
 # comes back full.
 SWEEP_PAGE = 50
+# Messages of a chat just added read for the country they give away: where one
+# in fifty does, five people who did take a few hundred.
+HISTORY = 1000
 # Mass-joining in a short window is the classic spam signature. Sources that
 # are publicly readable never count against this — they are not joined.
 MAX_JOINS_PER_DAY = int(os.environ.get("MAX_JOINS_PER_DAY", "3"))
@@ -753,6 +756,23 @@ class TelegramSource:
 
     # --- source management, called from bot commands ------------------------
 
+    async def _country(self, entity) -> str:
+        """The end of /add's answer: which country the chat is from, by its
+        last messages, so that its first order already has one. Adding a chat
+        again looks once more."""
+        tg_id = utils.get_peer_id(entity)
+        try:
+            messages = await self.client.get_messages(entity, limit=HISTORY)
+        except RPCError as exc:
+            log.warning("history of %s not read for its country: %s", tg_id, type(exc).__name__)
+            messages = []
+        country = await pipeline.learn_country(source_key(tg_id), [
+            (_sender_id({"tg_id": tg_id}, m) or str(m.id), m.raw_text or "", None)
+            for m in reversed(messages)])
+        return (f" Страна: {country}." if country else
+                " Страну по его сообщениям не понять. Если заказы там из одной, задай её: "
+                f"/geo {source_key(tg_id)} RU")
+
     async def _register(self, entity, mode: str, latest) -> str:
         tg_id = utils.get_peer_id(entity)
         title = utils.get_display_name(entity) or str(tg_id)
@@ -765,11 +785,12 @@ class TelegramSource:
             if access_hash is not None:
                 tg_store.set_access_hash(tg_id, access_hash)
             log.info("chat %s (%s) is already on the list", title, tg_id)
-            return f"«{title}» уже в списке."
+            return f"«{title}» уже в списке." + await self._country(entity)
         # Start from now, so adding a source does not replay its whole history.
         tg_store.set_cursor(tg_id, latest[0].id if latest else 0)
         log.info("chat added: %s (%s), mode %s", title, tg_id, mode)
-        return f"Добавлен «{title}» ({'вступил, live' if mode == 'live' else 'опрос истории'})."
+        return (f"Добавлен «{title}» ({'вступил, live' if mode == 'live' else 'опрос истории'})."
+                + await self._country(entity))
 
     async def _add_by_invite(self, invite_hash: str) -> str:
         """Private invite link: readable only from inside, so it always means joining."""

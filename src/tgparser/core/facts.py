@@ -36,6 +36,8 @@ matching compares against each user's settings, with no model asked:
 """
 
 import re
+from collections import Counter
+from collections.abc import Iterable
 
 from . import niches as catalog
 
@@ -154,6 +156,11 @@ _COUNTRY_SIGNS = tuple((code, re.compile(rx, re.IGNORECASE | re.DOTALL)) for cod
            r"\bgetcourse\b|(?<!\d)(?:\+7|8)[\s(-]{0,2}9\d{2}[\s)-]{0,2}\d{3}|\w\.(?:ru|рф)\b"),
 ))
 _CYRILLIC = re.compile(r"[а-яёіїєґў]", re.IGNORECASE)
+# How many people have to give their country away before their feed is taken to
+# be from one, and what share of them has to be from the same. Not higher: a
+# Ukrainian post gives itself away far more often than a Russian one, so one
+# Ukrainian in five in a Russian chat is fewer than that among the silent.
+FEED_VOICES, FEED_SHARE = 5, 0.75
 # Where a post may take its performers from, by region: a user says which one
 # they live in (users.Settings.home_region), and a post that takes only other
 # regions' is not theirs to take. Regions rather than countries: posts say "US
@@ -329,12 +336,36 @@ def is_country(code: str) -> bool:
     return code in _REGION_OF
 
 
+def is_cyrillic(text: str) -> bool:
+    return _CYRILLIC.search(text) is not None
+
+
 def country_by_signs(text: str) -> str | None:
     """The country a Cyrillic post gives away without naming it, by
     `_COUNTRY_SIGNS`; None when nothing in it does, and for any other post."""
-    if not _CYRILLIC.search(text):
+    if not is_cyrillic(text):
         return None
     return next((code for code, rx in _COUNTRY_SIGNS if rx.search(text)), None)
+
+
+def country_of_feed(posts: Iterable[tuple[str, str, object]]) -> str | None:
+    """The country a feed's Cyrillic posts come from, out of its posts, the
+    oldest first: (who wrote it, the text, the country it names). "" when its
+    people are from different ones, None while too few of them have said.
+
+    People and not posts, each by the last country they gave: one ad posted
+    daily is one voice. Only a country `country_by_signs` can tell is an
+    answer, since any other is seen only where a post names it.
+    """
+    voices: dict[str, str] = {}
+    for who, text, named in posts:
+        if is_cyrillic(text) and (code := country_code(named) or country_by_signs(text)):
+            voices[who] = code
+    if len(voices) < FEED_VOICES:
+        return None
+    code, n = Counter(voices.values()).most_common(1)[0]
+    known = {code for code, _ in _COUNTRY_SIGNS}
+    return code if n >= FEED_SHARE * len(voices) and code in known else ""
 
 
 def regions_of(raw: object) -> list[str]:

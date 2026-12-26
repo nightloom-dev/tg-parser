@@ -328,16 +328,18 @@ CREATE TABLE IF NOT EXISTS sources_off (
     at       INTEGER NOT NULL
 ) WITHOUT ROWID;
 
--- A feed's country, set by an admin with /geo: what a post from it that
--- names no country of its own is taken to be from (pipeline._handle). For a
--- feed whose posts all are from one country — r/daily_techjobs_india — and
--- whose posts say so no more than "Hiring a Python dev, DM me" does: the model
--- reads the text alone. Keyed by Post.source, so any platform's feed can have
--- one; never pruned, and kept when the feed is removed, as /list shows it.
+-- A feed's country, set by an admin with /geo or, with no `by`, learned from
+-- the feed's own posts (pipeline.learn_country); '' is an admin's "none, and
+-- do not learn one". What a post from it that names no country of its own is
+-- taken to be from (pipeline._feed_country). For a feed whose posts all are
+-- from one country — r/daily_techjobs_india — and whose posts say so no more
+-- than "Hiring a Python dev, DM me" does: the model reads the text alone.
+-- Keyed by Post.source, so any platform's feed can have one; never pruned,
+-- and kept when the feed is removed, as /list shows it.
 CREATE TABLE IF NOT EXISTS feed_countries (
     source   TEXT PRIMARY KEY,
-    country  TEXT NOT NULL,      -- ISO 3166-1 alpha-2
-    by       INTEGER,            -- who set it: a Telegram user id
+    country  TEXT NOT NULL,      -- ISO 3166-1 alpha-2, or ''
+    by       INTEGER,            -- who set it: a Telegram user id; null: learned
     by_name  TEXT,
     at       INTEGER NOT NULL
 ) WITHOUT ROWID;
@@ -2602,26 +2604,54 @@ def sources_off() -> dict[str, dict]:
 
 def set_feed_country(source: str, country: str | None, by: int | None = None,
                      by_name: str | None = None) -> bool:
-    """Set the country of the feed `source` — an ISO 3166-1 alpha-2 code — or,
-    with None, take it away. True when that changed anything."""
+    """Set the country of the feed `source` as an admin does — an ISO 3166-1
+    alpha-2 code, or "" for none, whatever its posts say — or, with None,
+    forget it and leave it to them. True when that changed anything."""
     if country is None:
         cur = _db.execute("DELETE FROM feed_countries WHERE source = ?", (source,))
     else:
         cur = _db.execute(
             "INSERT INTO feed_countries (source, country, by, by_name, at) VALUES (?,?,?,?,?) "
             "ON CONFLICT (source) DO UPDATE SET country = excluded.country, by = excluded.by, "
-            "by_name = excluded.by_name, at = excluded.at WHERE country != excluded.country",
+            "by_name = excluded.by_name, at = excluded.at "
+            "WHERE country != excluded.country OR by IS NULL",
             (source, country, by, by_name, now()),
         )
     _db.commit()
     return cur.rowcount > 0
 
 
+def learn_feed_country(source: str, country: str) -> None:
+    """The country the feed's own posts gave away, "" for none: never over
+    what an admin set."""
+    if country:
+        _db.execute(
+            "INSERT INTO feed_countries (source, country, at) VALUES (?,?,?) "
+            "ON CONFLICT (source) DO UPDATE SET country = excluded.country, at = excluded.at "
+            "WHERE by IS NULL AND country != excluded.country", (source, country, now()))
+    else:
+        _db.execute("DELETE FROM feed_countries WHERE source = ? AND by IS NULL", (source,))
+    _db.commit()
+
+
 def feed_country(source: str) -> str | None:
-    """The country /geo set for `source`, or None."""
+    """The country /geo set for `source` or its posts gave away, or None."""
     row = _db.execute("SELECT country FROM feed_countries WHERE source = ?",
                       (source,)).fetchone()
-    return row["country"] if row else None
+    return row["country"] or None if row else None
+
+
+def feed_posts(source: str, limit: int = 3000) -> list[tuple[str, str, str | None]]:
+    """The newest `limit` posts the journal has from `source`, the oldest
+    first, as facts.country_of_feed reads them: who wrote it — its own id when
+    nobody is known — the text, and the country stage 2 read in it."""
+    return [tuple(row) for row in _db.execute(
+        "SELECT who, text, country FROM (SELECT id,"
+        " COALESCE(json_extract(post, '$.author_id'), external_id) AS who,"
+        " json_extract(post, '$.text') AS text,"
+        " json_extract(stage2, '$.answer.country') AS country"
+        " FROM journal WHERE source = ? ORDER BY id DESC LIMIT ?) ORDER BY id",
+        (source, limit))]
 
 
 def feed_countries() -> dict[str, dict]:

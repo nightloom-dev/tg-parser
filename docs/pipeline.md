@@ -323,11 +323,25 @@ letters. Russian alone says nothing, since half of Ukraine's clients write in
 it, and neither do flags or «РФ», which ads list and posts leave out («кроме
 РФ»). `country_from` is then `"signs"`.
 
-**A feed's country** fills the gap that is left: a post read from a feed
-an admin gave a country with `/geo` (`store.feed_countries`), which neither
-names a country nor gives one away, is taken to be from that country —
-`country` is set and `country_from` is `"feed"`. For a feed whose posts all
-are from one country and seldom say so: "Hiring a Python dev, DM me" from r/daily_techjobs_india
+**A feed's country** fills the gap that is left: a post that neither names a
+country nor gives one away is taken to be from its feed's
+(`store.feed_countries`) — `country` is set and `country_from` is `"feed"`.
+A feed gets one in two ways:
+
+- **From its own posts** (`pipeline.learn_country`, `facts.country_of_feed`):
+  the people whose Cyrillic posts name a country or give one away are counted,
+  each once, and when there are at least `FEED_VOICES` and `FEED_SHARE` of
+  them are from the same country, that is the feed's. Only for its Cyrillic
+  posts. Looked at once a day, out of the newest 3,000 posts in the journal,
+  by the first post that needs it; a chat just added is judged by its last
+  1,000 messages, before its first order. Two weeks of 26 chats: 11 got a
+  country, none of them a wrong one, most within a day; the rest have too few
+  posts that say.
+- **From an admin**, with `/geo`: for all of the feed's posts, and above what
+  they give away. `/geo <feed> -` is no country at all, `auto` leaves it to
+  the posts again.
+
+It is for a feed whose posts are from one country and seldom say so: "Hiring a Python dev, DM me" from r/daily_techjobs_india
 is India's, and reaches nobody who left India out. The post's own country
 always wins, and `country_from` is the pipeline's to write, never the
 answer's. Posts already stored keep what they had; `/list` shows each

@@ -61,6 +61,8 @@ _tasks: set[asyncio.Task] = set()
 # its last failed try (or when it was first taken). A row that fails again
 # after that number moved failed while the model answered others.
 _marks: dict[int, int] = {}
+# The day each feed's country was last looked for in its posts (_feed_country).
+_learned: dict[str, str] = {}
 
 # Strikes — failures while the model answered others — before a post is taken
 # to be the problem itself: stage 1 then passes it through, like any batch it
@@ -433,6 +435,35 @@ def _carded(post: Post, order_id: int, held: str | None = None) -> None:
     _journal(post, None, card=card)
 
 
+async def learn_country(source: str, posts: list | None = None) -> str | None:
+    """Work out which country a feed is from by what its posts give away — the
+    journal's, or `posts`, a new feed's history the journal has not seen — and
+    keep it. The feed's country after that, an admin's word first."""
+    if posts is None:
+        posts = store.feed_posts(source)
+    # Thousands of posts against every sign: up to a second or two, and not
+    # the event loop's.
+    country = await asyncio.to_thread(facts.country_of_feed, posts)
+    if country is not None:
+        store.learn_feed_country(source, country)
+    return store.feed_country(source)
+
+
+async def _feed_country(post: Post) -> str | None:
+    """The country of a post that does not say it, by its feed. An admin's
+    /geo is for all of the feed's posts; what was learned from the Cyrillic
+    ones is for those only, and is looked at again once a day."""
+    row = store.feed_countries().get(post.source)
+    if row and row["by"] is not None:
+        return row["country"] or None
+    if not facts.is_cyrillic(post.text):
+        return None
+    if _learned.get(post.source) != (today := store.day()):
+        await learn_country(post.source)
+        _learned[post.source] = today
+    return store.feed_country(post.source)
+
+
 async def _handle(post: Post) -> None:
     # Queued before its author was blocked. Before the repost check too: a
     # bot's copy must not add its link to somebody else's card.
@@ -490,15 +521,15 @@ async def _handle(post: Post) -> None:
     payload["posted_at"] = post.created_at
     # The model reads the country only where the post names it. Where it does
     # not, the post may still give it away — «таргет в ВК», a +380 number — and
-    # failing that a feed whose posts all are from one country says so once,
-    # with /geo: "Hiring a Python dev, DM me" from r/daily_techjobs_india.
+    # failing that its feed does: by /geo ("Hiring a Python dev, DM me" from
+    # r/daily_techjobs_india) or by what the rest of its posts give away.
     # Only then, the post's own word being the more exact. Ours to write, never
     # the answer's, so `country_from` is dropped first.
     payload.pop("country_from", None)
     if not payload.get("country"):
         if country := facts.country_by_signs(post.text):
             payload.update(country=country, country_from="signs")
-        elif country := store.feed_country(post.source):
+        elif country := await _feed_country(post):
             payload.update(country=country, country_from="feed")
     # An order or a vacancy that is only a title: its card says the rest is
     # behind the link, rather than show a description stage 2 could only have

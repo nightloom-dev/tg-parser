@@ -76,7 +76,19 @@ from aiogram.types import (
     RichTextBold,
 )
 
-from ..core import config, facts, llm, logs, match, niches, notify, registry, store, users
+from ..core import (
+    config,
+    facts,
+    llm,
+    logs,
+    match,
+    niches,
+    notify,
+    pipeline,
+    registry,
+    store,
+    users,
+)
 from ..core.config import cfg
 from . import account, billing, groups, outbox, texts
 
@@ -2837,7 +2849,8 @@ async def cmd_remove(m: Message, command: CommandObject) -> None:
 
 
 GEO_USAGE = ("Использование: /geo r/sub IN - страна источника для его постов, где страна "
-             "не названа; /geo r/sub - - снять; /geo - у каких источников задана. "
+             "не названа; /geo r/sub - - без страны; /geo r/sub auto - определять по его "
+             "постам, как у всех; /geo - у каких источников есть. "
              "Источник - как в /list: r/sub, ключ (reddit:sub, telegram:-100…) или название чата.")
 
 
@@ -2867,20 +2880,24 @@ def _feeds_named(ref: str) -> list[str]:
 
 
 def _geo_list() -> str:
-    """Every feed /geo gave a country, as a rich message."""
-    rows, titles = store.feed_countries(), source_titles()
+    """Every feed with a country, /geo's or its posts', as a rich message."""
+    titles = source_titles()
+    rows = {src: row for src, row in store.feed_countries().items()
+            if src in titles or row["by"] is not None}
     if not rows:
-        return ("<p>Ни у одного источника страна не задана: страна поста - только та, что "
+        return ("<p>Ни у одного источника страны нет: страна поста - только та, что "
                 f"названа в нём самом.</p><footer>{html.escape(GEO_USAGE)}</footer>")
     out = [f"<h3>🌐 Страна источника ({len(rows)})</h3>", _ul(
-        f"<b>{html.escape(titles.get(src) or src)}</b> - {html.escape(row['country'])}"
+        f"<b>{html.escape(titles.get(src) or src)}</b> - "
+        + (html.escape(row["country"]) or "без страны")
         + ("" if src in titles else " · источник удалён")
-        + f" · {html.escape(row['by_name'] or str(row['by'] or '-'))}"
+        + f" · {html.escape(row['by_name'] or str(row['by'] or 'по его постам'))}"
         + (f", {at}" if (at := _moment(row["at"])) else "")
         + f"<br><code>{html.escape(src)}</code>"
         for src, row in rows.items())]
     out.append("<footer>Пост из такого источника, где страна не названа, считается из этой "
-               "страны - и не придёт тем, кто её исключил. Снять: /geo &lt;источник&gt; -</footer>")
+               "страны - и не придёт тем, кто её исключил. Снять: /geo &lt;источник&gt; -, "
+               "определять по постам: /geo &lt;источник&gt; auto</footer>")
     return "".join(out)
 
 
@@ -2909,19 +2926,25 @@ async def cmd_geo(m: Message, command: CommandObject) -> None:
         return
     source = feeds[0]
     label = html.escape(source_titles().get(source) or source)
+    who = m.from_user
     if code == "-":
-        if store.set_feed_country(source, None):
+        if store.set_feed_country(source, "", who.id, who.full_name[:64]):
             await m.answer(f"🌐 {label}: страна снята. Страна его постов - только та, "
                            "что названа в них самих.")
         else:
-            await m.answer(f"У {label} страна и не была задана.")
+            await m.answer(f"У {label} страна и так снята.")
+        return
+    if code.lower() == "auto":
+        store.set_feed_country(source, None)
+        country = await pipeline.learn_country(source)
+        await m.answer(f"🌐 {label}: страна определяется по его постам. Сейчас - "
+                       f"{country or 'не понять'}.")
         return
     country = facts.country_code(code) if len(code) <= 32 else None
     if country is None or not facts.is_country(country):
         await m.answer(f"«{html.escape(code)}» - не страна. Нужен код из двух латинских букв: "
                        "IN, US, RU…")
         return
-    who = m.from_user
     if not store.set_feed_country(source, country, who.id, who.full_name[:64]):
         await m.answer(f"У {label} страна и так {country}.")
         return
@@ -3730,7 +3753,8 @@ async def cmd_list(m: Message, command: CommandObject) -> None:
         # The countries /geo gave this platform's feeds, under its last part:
         # a feed's line is the adapter's, and this is the core's to say.
         geo = {src: row["country"] for src, row in store.feed_countries().items()
-               if _platform(src) == name}
+               if _platform(src) == name and row["country"]
+               and (src in titles or row["by"] is not None)}
         if geo:
             legends = legends | {name: [*legends.get(name, []), "🌐 Страна источника (/geo): "
                                         + ", ".join(f"{html.escape(titles.get(src) or src)} "

@@ -168,6 +168,10 @@ that moves, a second apart; a flood wait or an error leaves it all for the
 next start rather than hurrying an account that a burst of requests can get
 banned.
 
+A chat just added is read back once, `HISTORY` messages, for the country they
+give away ([pipeline.md](pipeline.md#what-is-read-out-of-a-post)) and nothing
+else: none of them goes to the pipeline.
+
 ## Why Telegram sources store an access_hash
 
 Telegram addresses a channel by `(id, access_hash)`, and Telethon can only turn

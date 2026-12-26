@@ -1039,6 +1039,63 @@ def test_a_feed_s_country_covers_the_posts_that_name_none():
         store.set_feed_country(feed, None)
 
 
+def test_a_feed_s_country_is_learned_from_its_own_posts():
+    """Nobody has to set a country for a chat: once five of its people have
+    given one away, and most of them the same, its silent Cyrillic posts are
+    from there. One ad posted daily is one person, an English post is nobody's,
+    and /geo is above it: a country, «-» for none, «auto» to learn again."""
+    from src.tgparser.core import facts
+    from src.tgparser.core.models import Post
+
+    vk, silent = "реклама в ВК", "нужен дизайнер на лендинг"
+    people = [(str(n), vk, None) for n in range(5)]
+    assert facts.country_of_feed(people) == "RU"
+    assert facts.country_of_feed(people[:4] + [("0", vk, None)] * 50) is None, "four people"
+    assert facts.country_of_feed([*people, ("7", silent, None)]) == "RU", "silence is no vote"
+    assert facts.country_of_feed([*people, ("7", silent, "UA"), ("8", silent, "UA")]) == "", \
+        "five of seven is not one country"
+    assert facts.country_of_feed([(str(n), "Python dev, wildberries.ru", "RU")
+                                  for n in range(9)]) is None, "no Cyrillic, nothing to learn"
+    assert facts.country_of_feed([(str(n), silent, "DE") for n in range(9)]) == "", \
+        "a country only its name gives away is no guess for the silent"
+
+    feed = "geotest:learned"
+
+    def country(text: str) -> str | None:
+        return asyncio.run(pipeline._feed_country(Post(
+            source=feed, external_id="x", text=text, url="https://example.invalid/x")))
+
+    def geo(text: str) -> str:
+        m = Msg()
+        asyncio.run(bot.cmd_geo(m, args(text)))
+        return m.replies[-1]
+
+    with patched(bot, "source_titles", lambda: {feed: "Чат"}):
+        try:
+            assert country(silent) is None
+            for n in range(5):
+                pipeline._open(Post(source=feed, external_id=str(n), text=vk,
+                                    url=f"https://example.invalid/{n}", author_id=str(n)))
+            assert country(silent) is None, "looked at already today"
+            pipeline._learned.clear()
+            assert country(silent) == "RU" and country("Need a designer") is None
+            assert "RU" in geo("") and "по его постам" in geo("")
+
+            assert "- UA" in geo("Чат UA")
+            assert asyncio.run(pipeline.learn_country(feed)) == "UA", "the admin's stays"
+            assert country("Need a designer") == "UA", "and is for all its posts"
+            assert "страна снята" in geo("Чат -")
+            pipeline._learned.clear()
+            assert country(silent) is None, "none, whatever the posts say"
+            assert "Сейчас - RU" in geo("Чат auto") and country(silent) == "RU"
+            assert "- RU" in geo("Чат RU") and "по его постам" not in geo("")
+        finally:
+            store.set_feed_country(feed, None)
+            pipeline._learned.clear()
+            store.conn().execute("DELETE FROM journal WHERE source = ?", (feed,))
+            store.conn().commit()
+
+
 def test_geo_sets_a_feed_s_country_by_any_name_list_shows():
     """/geo finds a feed as /list names it — r/sub, its key, a chat's title
     or id — sets, changes and takes away its country, says which feeds share
@@ -1088,7 +1145,8 @@ def test_geo_sets_a_feed_s_country_by_any_name_list_shows():
             assert "Daily_TechJobs_India" not in m.replies[0], "another platform's feed"
 
             assert "страна снята" in geo("r/daily_techjobs_india -")
-            assert "не была задана" in geo("r/daily_techjobs_india -")
+            assert "и так снята" in geo("r/daily_techjobs_india -")
+            assert "без страны" in geo("")
             del titles["telegram:-1001"]
             assert "источник удалён" in geo(""), "a removed feed's country stays, said so"
             assert "страна снята" in geo("telegram:-1001 -"), "and can be taken away by its key"
