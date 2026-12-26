@@ -56,6 +56,8 @@ The platform-neutral middle: everything between a source handing over a
 - `pipeline.py` — the sink, batching, dedup, what reaches no chat, publish.
 - `llm.py` — stages 1 and 2 and their prompts; the fallback along each chain. Nothing
   is asked of a model about an order after stage 2.
+- `bots.py` — how likely a post's author is a bot, out of what the platform
+  says of the account and what the journal has of its posts.
 - `dedup.py` — text hash, stemmed word overlap, fuzzy match.
 - `registry.py` — the `Source` protocol, loading by name, the supervisor and `beat`,
   and the switch `/off` and `/on` turn (`switch`, `is_on`).

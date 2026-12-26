@@ -551,6 +551,16 @@ def _banned(ban: dict | None) -> str:
     return line + (f" · {at}" if (at := _moment(ban.get("at"))) else "")
 
 
+def _bot_line(payload: dict) -> str:
+    """«🤖 Вероятность, что автор - бот: 90% · нет @имени, новый аккаунт»: what
+    bots.judge made of whoever wrote the post. Empty where it was not asked."""
+    bot = payload.get("bot")
+    if not isinstance(bot, dict) or not isinstance(bot.get("chance"), int):
+        return ""
+    signs = ", ".join(texts.BOT_SIGNS[s] for s in bot.get("signs") or () if s in texts.BOT_SIGNS)
+    return texts.BOT_CHANCE.format(n=bot["chance"]) + (f" · {signs}" if signs else "")
+
+
 def _quote(text: str, room: int) -> str:
     """The post's own words, folded, in at most `room` UTF-16 units of HTML:
     cut with «…» when they do not fit, and nothing when what would fit is
@@ -649,7 +659,7 @@ def render(
     client = str(payload.get("client") or "").strip()
     if client.casefold() == str(payload.get("company") or "").strip().casefold():
         client = ""
-    foot = [f"👤 {e(client)}" if client else "", _where(payload)]
+    foot = [f"👤 {e(client)}" if client else "", _bot_line(payload), _where(payload)]
     opened = _open_link(links)
     if opened.startswith(_PRIVATE):
         foot.append(texts.PRIVATE_POST)

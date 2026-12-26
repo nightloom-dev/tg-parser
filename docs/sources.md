@@ -24,6 +24,7 @@ class MySource:
 | `about` | where it was posted — an HN thread's title, a forum board — shown to stage 2 as the setting, and never accepted as the `evidence` quote |
 | `raw` | the platform's payload, kept for debugging. Core never reads it |
 | `author_id` | who wrote it, as the platform tells people apart — Telegram's numeric sender id, the handle where that is the id. What [«Блок»](bot.md#блок-authors-whose-posts-are-not-read) is keyed by (`author_key`, `<platform>:<author_id>`); `None` where nobody can be told apart, and the card has no «Блок» |
+| `account` | what the platform says of the author's account, for [the bot estimate](pipeline.md#is-the-author-a-bot): `"program"` — it calls the account a bot itself, `"nameless"` — no public name to write to, `"new"` — one of its newest. `()` when there is nothing to note, `None` from a platform that says none of it: the card then has no estimate |
 
 The sink returns `False` when that `(source, external_id)` has been handled
 before, and is the only place the claim ledger is written — so dedup is not

@@ -1444,6 +1444,18 @@ def reposts(more: int, links_html: list[str]) -> str:
             + " · ".join(links_html) + (f" +{rest}" if rest > 0 else ""))
 
 
+# How likely whoever wrote the post is a bot, and what gave it away: the signs
+# of bots.judge. A guess, and worded as one.
+BOT_CHANCE = "🤖 Вероятность, что автор - бот: {n}%"
+BOT_SIGNS = {
+    "program": "это аккаунт бота в Telegram",
+    "nameless": "нет @имени",
+    "hidden": "невидимые символы в тексте",
+    "copies": "тот же текст у других аккаунтов",
+    "busy": "пишет слишком часто",
+    "new": "новый аккаунт",
+    "repeats": "повторяет один текст",
+}
 # A copy in a chat with no public name, as its link is named.
 PRIVATE_CHAT = "закрытый чат"
 # Under a card whose only link is into such a chat: the button opens nothing

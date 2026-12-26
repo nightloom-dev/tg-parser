@@ -57,6 +57,12 @@ class Post:
     # makes of a title that says contract, the post is a vacancy. The source
     # says so, since only it knows; the pipeline holds the answer to it.
     vacancy: bool = False
+    # What the platform says of the author's account, for bots.judge: "program"
+    # when it calls the account a bot itself, "nameless" when there is no
+    # public name to write to, "new" for one of its newest accounts. None from
+    # a platform that says none of it, and then the card guesses at nothing;
+    # () is an account with nothing to note.
+    account: tuple[str, ...] | None = None
 
     @property
     def platform(self) -> str:

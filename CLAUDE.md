@@ -20,6 +20,7 @@ root. `core/`, `sources/` and `delivery/` have a `CLAUDE.md` of their own.
 | `core/niches.py`, `core/facts.py` | [pipeline.md](docs/pipeline.md), and [docs/product/](docs/product/) for what users pick |
 | `core/match.py`, `core/users.py` | [pipeline.md](docs/pipeline.md#who-gets-a-post), [bot.md](docs/bot.md#users-setup-settings-and-who-gets-cards) |
 | `core/dedup.py` | [pipeline.md](docs/pipeline.md#reposts-and-duplicates) |
+| `core/bots.py` | [pipeline.md](docs/pipeline.md#is-the-author-a-bot) |
 | `core/store.py` | the doc of the table: [pipeline.md](docs/pipeline.md), [stats.md](docs/stats.md), [bot.md](docs/bot.md), [the journal](docs/operations.md#the-journal) |
 | `core/config.py`, `.env.example` | the doc of the setting's area |
 | `core/notify.py`, `core/logs.py` | [bot.md](docs/bot.md) |

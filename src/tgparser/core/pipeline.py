@@ -31,7 +31,7 @@ import re
 import time
 from collections import Counter
 
-from . import dedup, facts, llm, match, notify, store
+from . import bots, dedup, facts, llm, match, notify, store
 from .config import cfg
 from .models import Post
 
@@ -103,6 +103,8 @@ def _dump(post: Post) -> str:
 def _load(raw: str) -> Post:
     data = {k: v for k, v in json.loads(raw).items() if k in _POST_FIELDS}
     data["context"] = tuple(data.get("context") or ())
+    if data.get("account") is not None:
+        data["account"] = tuple(data["account"])
     return Post(**data)
 
 
@@ -546,6 +548,13 @@ async def _handle(post: Post) -> None:
     payload.pop("author", None)
     if post.author_key:
         payload["author"] = {"key": post.author_key, "name": post.author or post.author_id}
+    # Whether that author looks like a bot. Ours to write, never the answer's.
+    # ponytail: the read is a third of a second of the loop on a card from a
+    # chat, some twenty a day; an index on the author when there are hundreds.
+    payload.pop("bot", None)
+    if post.account is not None and (bot := bots.judge(
+            post, store.posts_near(post.platform, post.author_id))):
+        payload["bot"] = bot
     # Blocked while stage 2 was reading it: no card, and no link on anybody's.
     if _is_blocked(post):
         return

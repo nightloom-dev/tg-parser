@@ -219,6 +219,7 @@ cost the post its card. They are stored in the order's payload:
 | `budget_per` | `project`, `hour`, `day`, `week`, `month`, `year` or null | what the pay is per; `project` for a sum with no rate |
 | `currency` | ISO 4217 code or null | the currency of the pay: rubles are `RUB` |
 | `country` | ISO 3166 alpha-2 code or null | where the client or the job is, when the post says so; else the one its signs give away, else the feed's, from `/geo` |
+| `bot` | `{"chance": 5–99, "signs": [str, …]}` or absent | how likely the author is a bot, in per cent, and what gave it away ([below](#is-the-author-a-bot)) |
 | `country_from` | `"signs"`, `"feed"` or absent | where `country` comes from when the post does not name it: its signs, or its feed |
 | `only_from` | `[region, …]` of `facts.REGIONS` | the regions the performer must live in, when the post makes that a condition of taking the work (citizenship alone is none); `[]` when anyone may, or it cannot be told |
 | `work_format` | `remote`, `office`, `hybrid` or null | vacancies only |
@@ -371,6 +372,8 @@ between them:
    title says so instead («📭 Это только заголовок — описание по кнопке
    ниже»);
 3. the client — left out when it is the company the card already names —
+   then how likely its author is a bot and why, where the platform lets us
+   tell («🤖 Вероятность, что автор - бот: 90% · нет @имени, новый аккаунт»),
    then the platform, the feed and the time posted with its zone («👽 Reddit
    · r/forhire · 🕐 29.09 20:28 МСК»; any other `RECAP_TZ` is written as an
    offset, «UTC+5»). A card whose button leads into a chat with no public
@@ -400,6 +403,37 @@ the word. A feed's title that names its platform
 Everything a post or a model wrote is escaped. What only an admin's card
 says — why a doubtful card or one with no niche went to nobody, who blocked
 its author — is never on a user's.
+
+## Is the author a bot
+
+Chats are full of accounts that post orders nobody will pay for. The card
+says how likely its author is one, in per cent, with what gave it away, and
+that is all it does: no card is held back for it, and no user can filter on
+it.
+
+`bots.judge` sums what each sign is worth, and a chance is what the sum
+comes to. No model is asked. What it goes by:
+
+| Sign | On the card | Where from |
+|---|---|---|
+| `program` | это аккаунт бота в Telegram | the platform calls the account a bot: 99%, nothing else is looked at |
+| `nameless` | нет @имени | `Post.account`: no public name to write to |
+| `hidden` | невидимые символы в тексте | the post opens with zero-width characters, which is how a filter by words is dodged |
+| `copies` | тот же текст у других аккаунтов | another account posted half of the same words or more; two such accounts count twice |
+| `busy` | пишет слишком часто | `BUSY` posts or more in the journal, which keeps `JOURNAL_DAYS` days |
+| `new` | новый аккаунт | `Post.account`: on Telegram, a number past `NEW_ACCOUNT` |
+| `repeats` | повторяет один текст | one text `REPEATS` times or more |
+
+The author's own posts are all of theirs in the journal, orders or not; the
+others' are the ones stage 2 read (`store.posts_near`). A platform that says
+nothing of its accounts (`Post.account` is `None`) gets no estimate: today
+only Telegram does, and there a channel that posts as itself has none either.
+
+The weights are a fit over 155 authors of two weeks' orders in December 2026,
+told apart by hand: judged by weights fitted without them, 28 of 34 bots came
+out at 50% or more, and so did 2 of 120 people. Those labels are one reader's
+opinion. The bots it misses have one or two posts and an old account; the
+people it takes for bots repost one ad on a timer.
 
 ## Who gets a post
 

@@ -1367,6 +1367,16 @@ def reposts(more: int, links_html: list[str]) -> str:
             + " · ".join(links_html) + (f" +{rest}" if rest > 0 else ""))
 
 
+BOT_CHANCE = "🤖 Chance the author is a bot: {n}%"
+BOT_SIGNS = {
+    "program": "a Telegram bot account",
+    "nameless": "no @name",
+    "hidden": "invisible characters in the text",
+    "copies": "other accounts post the same text",
+    "busy": "posts too often",
+    "new": "new account",
+    "repeats": "repeats one text",
+}
 # A copy in a chat with no public name, as its link is named.
 # "Closed", since a "private chat" is the reader's own with the bot.
 PRIVATE_CHAT = "closed chat"

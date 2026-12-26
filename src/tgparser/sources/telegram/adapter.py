@@ -143,6 +143,28 @@ def _sender_id(source: sqlite3.Row, msg) -> str | None:
     return str(sender)
 
 
+# Telegram numbers accounts as they are made, so the number tells the newest.
+# ponytail: a fixed line; move it up once most people in the chats are past it.
+NEW_ACCOUNT = 8_000_000_000
+
+
+def _account(msg) -> tuple[str, ...] | None:
+    """Post.account: what the message says of its sender, with no request of
+    its own. None for a channel or a group that posts as itself: nobody is
+    behind it to be told from a bot."""
+    sender = getattr(msg, "sender", None)
+    if not isinstance(sender, types.User):
+        return None
+    if sender.bot:
+        return ("program",)
+    signs = []
+    if not (sender.username or sender.usernames):
+        signs.append("nameless")
+    if sender.id >= NEW_ACCOUNT:
+        signs.append("new")
+    return tuple(signs)
+
+
 def _peer(source: sqlite3.Row):
     """Rebuild an InputPeer from what the sources table stores.
 
@@ -424,6 +446,7 @@ class TelegramSource:
             url=link_for(source["tg_id"], source["username"], msg.id),
             author=_sender_handle(msg),
             author_id=_sender_id(source, msg),
+            account=_account(msg),
             created_at=int(msg.date.timestamp()) if getattr(msg, "date", None) else 0,
             context=context,
             raw={

@@ -2654,6 +2654,20 @@ def feed_posts(source: str, limit: int = 3000) -> list[tuple[str, str, str | Non
         (source, limit))]
 
 
+def posts_near(platform: str, author_id: str | None) -> list[tuple[str | None, str]]:
+    """(author_id, text) of what the journal has of `platform` that tells
+    whether this author is a bot (bots.judge): every post of theirs, and those
+    of others that stage 2 read. All that others wrote would be thirty times
+    the text to compare, and a copy of an order reads as an order too."""
+    return [tuple(row) for row in _db.execute(
+        "SELECT json_extract(post, '$.author_id') AS who, json_extract(post, '$.text')"
+        " FROM journal WHERE source >= ? AND source < ? AND post IS NOT NULL"
+        " AND (outcome IN ('order', 'dup', 'rejected', 'not_order')"
+        " OR json_extract(post, '$.author_id') = ?)",
+        # Every source of the platform, by the index: ";" is the next after ":".
+        (f"{platform}:", f"{platform};", author_id))]
+
+
 def feed_countries() -> dict[str, dict]:
     """{source: {country, by, by_name, at}} for every feed with a country."""
     return {row["source"]: dict(row)
