@@ -218,8 +218,8 @@ cost the post its card. They are stored in the order's payload:
 | `budget_usd` | whole dollars or null | that pay in US dollars, for a month of it when it is a rate |
 | `budget_per` | `project`, `hour`, `day`, `week`, `month`, `year` or null | what the pay is per; `project` for a sum with no rate |
 | `currency` | ISO 4217 code or null | the currency of the pay: rubles are `RUB` |
-| `country` | ISO 3166 alpha-2 code or null | where the client or the job is, when the post says so; else the feed's, from `/geo` |
-| `country_from` | `"feed"` or absent | `"feed"` when `country` is the feed's rather than the post's own |
+| `country` | ISO 3166 alpha-2 code or null | where the client or the job is, when the post says so; else the one its signs give away, else the feed's, from `/geo` |
+| `country_from` | `"signs"`, `"feed"` or absent | where `country` comes from when the post does not name it: its signs, or its feed |
 | `only_from` | `[region, …]` of `facts.REGIONS` | the regions the performer must live in, when the post makes that a condition of taking the work (citizenship alone is none); `[]` when anyone may, or it cannot be told |
 | `work_format` | `remote`, `office`, `hybrid` or null | vacancies only |
 | `location` | text or null | vacancies only, as written |
@@ -314,11 +314,20 @@ and Malta's letters), a word that says anywhere — since a condition misread
 keeps the card from the people it was for, and an extra card costs less than
 a lost order.
 
-**A feed's country** fills the gap the text leaves: a post read from a feed
-an admin gave a country with `/geo` (`store.feed_countries`), which names no
-country of its own, is taken to be from that country — `country` is set and
-`country_from` is `"feed"`. For a feed whose posts all are from one country
-and seldom say so: "Hiring a Python dev, DM me" from r/daily_techjobs_india
+**The signs of a country.** Most Telegram orders name no country, and a filter
+can only leave out one it knows. `facts.country_by_signs` reads it off what a
+Cyrillic post mentions anyway: services only one country works with (Яндекс,
+VK, Avito, Bitrix, GetCourse; Новая почта, monobank, ФОП; ЕРИП, Kufar), phone
+codes, sites in `.ru`, `.ua` and `.by`, hryvnias, Ukrainian and Belarusian
+letters. Russian alone says nothing, since half of Ukraine's clients write in
+it, and neither do flags or «РФ», which ads list and posts leave out («кроме
+РФ»). `country_from` is then `"signs"`.
+
+**A feed's country** fills the gap that is left: a post read from a feed
+an admin gave a country with `/geo` (`store.feed_countries`), which neither
+names a country nor gives one away, is taken to be from that country —
+`country` is set and `country_from` is `"feed"`. For a feed whose posts all
+are from one country and seldom say so: "Hiring a Python dev, DM me" from r/daily_techjobs_india
 is India's, and reaches nobody who left India out. The post's own country
 always wins, and `country_from` is the pipeline's to write, never the
 answer's. Posts already stored keep what they had; `/list` shows each

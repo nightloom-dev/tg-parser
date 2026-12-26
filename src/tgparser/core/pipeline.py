@@ -31,7 +31,7 @@ import re
 import time
 from collections import Counter
 
-from . import dedup, llm, match, notify, store
+from . import dedup, facts, llm, match, notify, store
 from .config import cfg
 from .models import Post
 
@@ -488,15 +488,18 @@ async def _handle(post: Post) -> None:
     # not when the card arrives, for a feed read late or with a lag.
     payload["source"] = post.source
     payload["posted_at"] = post.created_at
-    # A feed whose posts all are from one country says so once, with /geo,
-    # for the posts that do not: the model reads the text alone, and "Hiring
-    # a Python dev, DM me" from r/daily_techjobs_india names no country. Only
-    # where the post named none — its own word is the more exact. Ours to
-    # write, never the answer's, so `country_from` is dropped first.
+    # The model reads the country only where the post names it. Where it does
+    # not, the post may still give it away — «таргет в ВК», a +380 number — and
+    # failing that a feed whose posts all are from one country says so once,
+    # with /geo: "Hiring a Python dev, DM me" from r/daily_techjobs_india.
+    # Only then, the post's own word being the more exact. Ours to write, never
+    # the answer's, so `country_from` is dropped first.
     payload.pop("country_from", None)
-    if not payload.get("country") and (country := store.feed_country(post.source)):
-        payload["country"] = country
-        payload["country_from"] = "feed"
+    if not payload.get("country"):
+        if country := facts.country_by_signs(post.text):
+            payload.update(country=country, country_from="signs")
+        elif country := store.feed_country(post.source):
+            payload.update(country=country, country_from="feed")
     # An order or a vacancy that is only a title: its card says the rest is
     # behind the link, rather than show a description stage 2 could only have
     # guessed.

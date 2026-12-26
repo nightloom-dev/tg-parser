@@ -1002,7 +1002,7 @@ def test_a_feed_s_country_covers_the_posts_that_name_none():
     from tests.helpers import gibberish, wired
 
     feed, other = "geotest:india", "geotest:world"
-    said = {"named": "US", "unnamed": None, "elsewhere": None, "injected": None}
+    said = {"named": "US", "unnamed": None, "elsewhere": None, "injected": None, "given": None}
 
     async def parse(context, text, about="", title_only=False):
         kind = text.split()[0]
@@ -1016,15 +1016,19 @@ def test_a_feed_s_country_covers_the_posts_that_name_none():
     try:
         with patched(llm, "parse", parse), wired(sent):
             for n, (kind, source) in enumerate((("unnamed", feed), ("named", feed),
-                                                ("elsewhere", other), ("injected", other))):
+                                                ("elsewhere", other), ("injected", other),
+                                                ("given", feed))):
                 asyncio.run(pipeline._handle(Post(
-                    source=source, external_id=kind, text=f"{kind} {gibberish(900 + n)}",
+                    source=source, external_id=kind, text=f"{kind} {gibberish(900 + n)}"
+                    + (" реклама в ВК" if kind == "given" else ""),
                     url=f"https://example.invalid/{kind}")))
         payloads = {p["title"].split()[1]: p for p in
                     (json.loads(store.get_order(i)["payload"]) for i in sent)}
         assert (payloads["unnamed"]["country"], payloads["unnamed"]["country_from"]) == \
             ("IN", "feed")
         assert payloads["named"]["country"] == "US" and "country_from" not in payloads["named"]
+        assert (payloads["given"]["country"], payloads["given"]["country_from"]) == \
+            ("RU", "signs"), "what the post gives away is nearer than where it was posted"
         assert payloads["elsewhere"]["country"] is None
         assert "country_from" not in payloads["injected"], "the answer cannot say where it is from"
         no_india = users.Settings(sections=["order"], niches={"dev": users.ALL})

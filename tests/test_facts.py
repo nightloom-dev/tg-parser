@@ -347,3 +347,27 @@ def test_a_dollar_or_pound_sign_another_currency_writes_is_that_currency():
     assert facts.currency_of("A$ 1200") == "AUD" and facts.currency_of("AU$900") == "AUD"
     assert facts.currency_of("5000 канадских долларов") == "CAD"
     assert facts.to_usd(facts.amount_of("C$1000"), "CAD", "project") == 730
+
+
+def test_a_cyrillic_post_gives_its_country_away():
+    """Services, phone codes, sites and letters of one country are its sign;
+    the Russian language, a flag and a country left out are none."""
+    signs = facts.country_by_signs
+    for text in ("Нужен таргетолог, реклама в ВК", "Настроить Яндекс.Директ и Метрику",
+                 "Нужен бот, битрикс24 + amoCRM", "Дизайнер карточек для WB и Ozon",
+                 "Оплата на Сбер, берём самозанятых", "Маркетолог / Я.Директ",
+                 "Звоните: 8 (900) 000-00-00", "Переделать сайт example.ru"):
+        assert signs(text) == "RU", text
+    for text in ("Шукаю розробника телеграм бота", "Потрібна людина для сайту",
+                 "Нужен сайт, бюджет 5000 грн",
+                 "Лендинг, отправка Новой почтой, оплата на ФОП", "Пишите: +380 00 000 00 00",
+                 "Нужен бот, реклама в ВК, оплата на монобанк"):
+        assert signs(text) == "UA", text
+    for text in ("Нужен сайт, оплата через ЕРИП", "Таргет в ВК, тел. +375 29 000-00-00",
+                 "Шукаем дызайнера ў каманду", "Лендинг за 500 бел. руб"):
+        assert signs(text) == "BY", text
+    for text in ("Ищу разработчика, который сделает сайт для студии", "Я директор, ищу дизайнера",
+                 "Senior C++, удалённо (кроме РФ и РБ)", "Работаем с 🇷🇺 🇺🇦 🇰🇿",
+                 "Рaбoтa нa дoму, зaрплатa кaждую нeдeлю, oднa чужaя бyквa і",
+                 "Need a VK and Yandex ads expert, see example.ru", "Сборщик заказов, сберегаем время"):
+        assert signs(text) is None, text

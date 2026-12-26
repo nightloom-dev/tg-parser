@@ -132,6 +132,28 @@ _COUNTRY_ALIASES = {
     "CANADA": "CA", "КАНАДА": "CA", "AUSTRALIA": "AU", "АВСТРАЛИЯ": "AU",
     "INDIA": "IN", "ИНДИЯ": "IN", "UKRAINE": "UA", "POLAND": "PL", "ПОЛЬША": "PL",
 }
+# What gives away the country of a Cyrillic post that names none: services only
+# that country works with, its phone numbers and sites, its letters. The first
+# that matches wins, so Belarus and Ukraine come before Russia: a client in
+# Minsk mentions VK, one in Moscow never a ЕРИП. Ukrainian is told by two of
+# its letters, one being as often a spammer's look-alike. Russian on its own is
+# no sign at all: half of Ukraine's clients write in it. Nor are flags and
+# "РФ": ads list countries they serve, and a post may be leaving Russia out.
+_COUNTRY_SIGNS = tuple((code, re.compile(rx, re.IGNORECASE | re.DOTALL)) for code, rx in (
+    ("BY", r"ў|(?<!\d)\+?375[\s(-]{0,2}\d{2}|\bтк рб\b|\bерип\b|\bkufar\b|\bкуфар\w*|"
+           r"\bonliner\b|\bбел\.?\s?руб|\w\.by\b"),
+    ("UA", r"[іїєґ].*[іїєґ]|\bшукаю\b|\bпотріб\w*|\bгрн\b|\bгривн\w*|₴|\bфоп\b|"
+           r"(?<!\d)\+?38[\s(-]{0,2}0[\s(-]{0,2}\d{2}|"
+           r"\bприват ?банк\w*|\bмон[оo]банк\w*|\bmonobank\b|\bнов(?:а|ая) (?:пошта|почта)\b|"
+           r"\w\.ua\b"),
+    ("RU", r"яндекс\w*|\byandex\w*|\bя\.\s?директ\w*|\bвконтакте\b|\bвк\b|\bvk\b|"
+           r"\bавито\b|\bavito\b|\bwildberries\b|\bвайлдберр?из\w*|\bвб\b|\bwb\b|\bozon\b|"
+           r"\bозон\b|\bсбер(?:банк\w{0,2})?\b|\bтинькоф+\w*|\bт-банк\w*|\bсамозанят\w*|"
+           r"\bю-?(?:касс\w*|kassa|мани)\b|\brobokassa\b|\bробокасс\w*|\b2 ?гис\b|\brutube\b|"
+           r"\bрутуб\w*|\bгосуслуг\w*|\bбитрикс\w*|\bbitrix\w*|\bamo ?crm\b|\bгеткурс\w*|"
+           r"\bgetcourse\b|(?<!\d)(?:\+7|8)[\s(-]{0,2}9\d{2}[\s)-]{0,2}\d{3}|\w\.(?:ru|рф)\b"),
+))
+_CYRILLIC = re.compile(r"[а-яёіїєґў]", re.IGNORECASE)
 # Where a post may take its performers from, by region: a user says which one
 # they live in (users.Settings.home_region), and a post that takes only other
 # regions' is not theirs to take. Regions rather than countries: posts say "US
@@ -305,6 +327,14 @@ def is_country(code: str) -> bool:
     """Whether `code` is a country's ISO code, one REGIONS places: "EU" and
     "XX" are two letters, and no country."""
     return code in _REGION_OF
+
+
+def country_by_signs(text: str) -> str | None:
+    """The country a Cyrillic post gives away without naming it, by
+    `_COUNTRY_SIGNS`; None when nothing in it does, and for any other post."""
+    if not _CYRILLIC.search(text):
+        return None
+    return next((code for code, rx in _COUNTRY_SIGNS if rx.search(text)), None)
 
 
 def regions_of(raw: object) -> list[str]:
