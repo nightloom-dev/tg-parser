@@ -1,0 +1,4 @@
+{
+ "code": 400,
+ "message": "Unknown route for /reddit.subreddit_posts; one of: crawl4ai, backchannel, search1api, badger, scrapecreators"
+}

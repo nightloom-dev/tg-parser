@@ -1,7 +1,7 @@
 """Monid's client: what it asks, what it pays, and what it makes of every
 answer, against a server on this machine that answers from tests/fixtures/monid.
 
-The two pages of r/forhire, the backchannel one, the "not found" and the 502
+The two pages of r/forhire, the crawl4ai one, the "not found" and the 502
 are live answers of 2026-12-22 with ids, authors, titles and texts replaced:
 the repository is public, and their writers are people. The refusals of Monid
 itself are written after its documentation; only the 401 was seen live.
@@ -111,16 +111,16 @@ def test_monid_is_asked_for_the_new_posts_of_one_subreddit_at_a_price():
     """`hot` is what it gives unless told `new`; the price ceiling and a key
     of its own go with every call."""
     server = Server((200, fixture("forhire_page1")), (200, fixture("forhire_page2")))
-    (first, second), api = ask(server, None, "albatross:cur_page2")
+    (first, second), api = ask(server, None, "backchannel:cur_page2")
     assert server.asked[0] == {
         "provider": "anyapi", "endpoint": "/reddit.subreddit_posts", "maxCost": 0.0004,
         "tag": "reddit-poll", "input": {"body": {
-            "subreddit": "forhire", "sort": "new", "limit": 100, "route": "albatross"}}}
+            "subreddit": "forhire", "sort": "new", "limit": 100, "route": "backchannel"}}}
     assert server.asked[1]["input"]["body"]["cursor"] == "cur_page2", \
         "the next page is asked for with the token alone, on the route that gave it"
     assert len(set(server.keys)) == 2, "a new question goes under a new key"
     assert server.auth == {f"Bearer {KEY}"}
-    assert len(first.rows) == 25 and first.cursor == "albatross:cur_page2"
+    assert len(first.rows) == 25 and first.cursor == "backchannel:cur_page2"
     assert {r["id"] for r in first.rows} & {r["id"] for r in second.rows}, "the pages overlap"
     assert api.requests == 2 and not api.errors and abs(api.spent - 0.0006) < 1e-9
 
@@ -151,22 +151,22 @@ def test_monid_s_post_is_read_like_any_other_of_reddit_s():
 
 def test_monid_falls_back_to_the_next_route():
     """One more try at the main route after the provider's failure, under a new
-    key — the old one would only give the failed run back — then the next
-    route, then the last. The two dear and flaky ones are never asked."""
+    key — the old one would only give the failed run back — then the last.
+    The two dear and flaky ones are never asked."""
     down = (502, fixture("provider_502"))
     server = Server(down, down, (200, fixture("forhire_backchannel")))
     (page,), api = ask(server)
-    assert server.routes == ["albatross", "albatross", "backchannel"], server.routes
+    assert server.routes == ["backchannel", "backchannel", "crawl4ai"], server.routes
     assert len(set(server.keys)) == 3
-    assert len(page.rows) == 3 and page.cursor == "backchannel:cur_oD89", \
+    assert len(page.rows) == 3 and page.cursor == "crawl4ai:cur_oD89", \
         "and its next page is asked for on the same route"
     assert api.errors == {"5xx": 2} and abs(api.spent - 0.0003) < 1e-9, \
         "what failed was free, and the bill says so"
 
-    server = Server(down, down, down, down)
+    server = Server(down, down, down)
     exc, api = ask(server)
     assert isinstance(exc, ProviderError) and exc.kind == "5xx"
-    assert server.routes == ["albatross", "albatross", "backchannel", "crawl4ai"]
+    assert server.routes == ["backchannel", "backchannel", "crawl4ai"]
     assert not {"badger", "scrapecreators"} & {route for route, _ in monid.ROUTES}
 
     # A run that ended in time is not one that worked.
@@ -184,7 +184,7 @@ def test_monid_tells_its_own_refusal_from_the_provider_s():
     theirs = dict(fixture("provider_502"), providerResponse={"httpStatus": 401})
     server = Server((401, theirs), (200, fixture("forhire_backchannel")))
     (page,), api = ask(server)
-    assert server.routes == ["albatross", "backchannel"] and api.errors == {"refused": 1}
+    assert server.routes == ["backchannel", "crawl4ai"] and api.errors == {"refused": 1}
 
     for status, body, kind in (
             (401, fixture("error_401"), "key"),
@@ -204,7 +204,7 @@ def test_monid_s_limit_is_waited_out_under_the_same_key():
     server = Server((429, fixture("error_429"), {"Retry-After": "0.05"}),
                     (200, fixture("forhire_page1")))
     (page,), api = ask(server)
-    assert len(page.rows) == 25 and server.routes == ["albatross", "albatross"]
+    assert len(page.rows) == 25 and server.routes == ["backchannel", "backchannel"]
     assert len(set(server.keys)) == 1, "nothing ran, so it is the same request still"
     assert api.errors == {"429": 1} and abs(api.spent - 0.0003) < 1e-9
 
@@ -230,13 +230,13 @@ def test_monid_is_not_paid_twice_for_an_answer_that_got_lost():
         server = Server(5.0, (200, fixture("forhire_page1")))
         (page,), api = ask(server)
         assert len(page.rows) == 25 and len(set(server.keys)) == 1
-        assert server.routes == ["albatross", "albatross"] and api.errors == {"timeout": 1}
+        assert server.routes == ["backchannel", "backchannel"] and api.errors == {"timeout": 1}
         assert abs(api.spent - 0.0003) < 1e-9
 
         # Never heard of at all: booked at the most it may have cost.
         server = Server(5.0, 5.0, (200, fixture("forhire_backchannel")))
         (page,), api = ask(server)
-        assert server.routes == ["albatross", "albatross", "backchannel"]
+        assert server.routes == ["backchannel", "backchannel", "crawl4ai"]
         assert len(set(server.keys)) == 2
         assert abs(api.spent - (monid.MAX_COST + 0.0003)) < 1e-9, api.spent
 
@@ -276,7 +276,7 @@ def test_monid_s_own_failure_is_repeated_once_and_then_another_route():
     broken = (500, {"code": 500, "message": "oops", "errorCode": "INTERNAL_ERROR"})
     server = Server(broken, broken, (200, fixture("forhire_backchannel")))
     (page,), api = ask(server)
-    assert server.routes == ["albatross", "albatross", "backchannel"]
+    assert server.routes == ["backchannel", "backchannel", "crawl4ai"]
     assert server.keys[0] == server.keys[1] != server.keys[2]
     assert api.errors == {"monid": 2}
     assert abs(api.spent - 0.0004 - 0.0003) < 1e-9, \
@@ -299,7 +299,7 @@ def test_monid_s_lost_answer_is_repeated_whatever_came_before_it():
     with patched(monid, "TIMEOUT", 0.2):
         server = Server(limited, 0.6, (200, fixture("forhire_page1")))
         (_,), api = ask(server)
-    assert server.routes == ["albatross"] * 3 and len(set(server.keys)) == 1
+    assert server.routes == ["backchannel"] * 3 and len(set(server.keys)) == 1
     assert abs(api.spent - 0.0003) < 1e-9
 
 
@@ -316,15 +316,38 @@ def test_monid_never_raises_the_price_by_itself():
     served = (200, fixture("forhire_backchannel"))
     server = Server(dear, served, served)
     (_, _), api = ask(server, None, None)
-    assert server.routes == ["albatross", "backchannel", "backchannel"], \
+    assert server.routes == ["backchannel", "crawl4ai", "crawl4ai"], \
         "a route over the limit is left alone for an hour"
     assert {body["maxCost"] for body in server.asked} == {0.0004}
-    assert len(api.notes) == 1 and "albatross подорожал" in api.notes[0]
+    assert len(api.notes) == 1 and "backchannel подорожал" in api.notes[0]
 
-    server = Server(dear, dear, dear)
+    server = Server(dear, dear)
     exc, api = ask(server)
     assert isinstance(exc, Stopped) and exc.kind == "price", exc
-    assert server.routes == ["albatross", "backchannel", "crawl4ai"] and api.spent == 0
+    assert server.routes == ["backchannel", "crawl4ai"] and api.spent == 0
+
+
+def test_monid_dropping_a_route_does_not_stop_the_others():
+    """On 2026-12-28 `albatross` went from a provider's 502 to Monid's own 400,
+    which was read as a fault of the question: no other route was asked, and
+    Reddit was not read for hours."""
+    gone = (400, fixture("error_unknown_route"))
+    served = (200, fixture("forhire_backchannel"))
+    server = Server(gone, served, served)
+    pages, api = ask(server, None, None)
+    assert [len(page.rows) for page in pages] == [3, 3], pages
+    assert server.routes == ["backchannel", "crawl4ai", "crawl4ai"], \
+        "a route that is gone is left alone for an hour"
+    assert api.errors == {"noroute": 1} and abs(api.spent - 0.0006) < 1e-9
+    assert len(api.notes) == 1 and "backchannel больше нет" in api.notes[0]
+
+    exc, api = ask(Server(gone, gone))
+    assert isinstance(exc, Stopped), "with none left the admins are told"
+
+    # Any other 400 is the question's: asked of every route it would only fail.
+    server = Server((400, {"code": 400, "message": "subreddit is required"}))
+    exc, _ = ask(server)
+    assert exc.kind == "fatal" and len(server.asked) == 1
 
 
 def test_monid_says_a_subreddit_is_missing_only_when_two_routes_agree():
@@ -333,7 +356,7 @@ def test_monid_says_a_subreddit_is_missing_only_when_two_routes_agree():
     gone = (200, fixture("not_found"))
     server = Server(gone, gone)
     exc, api = ask(server, sub="nosuch")
-    assert isinstance(exc, NotFound) and server.routes == ["albatross", "backchannel"]
+    assert isinstance(exc, NotFound) and server.routes == ["backchannel", "crawl4ai"]
     assert api.spent == 0 and not api.errors
 
     server = Server(gone, (200, fixture("forhire_backchannel")))
@@ -346,8 +369,8 @@ def test_monid_says_a_subreddit_is_missing_only_when_two_routes_agree():
 
     # On a later page it is how the end of the list is said.
     server = Server(gone)
-    exc, _ = ask(server, "albatross:cur_page9")
-    assert isinstance(exc, NotFound) and server.routes == ["albatross"]
+    exc, _ = ask(server, "backchannel:cur_page9")
+    assert isinstance(exc, NotFound) and server.routes == ["backchannel"]
 
 
 def test_monid_follows_a_run_that_is_not_finished_at_once():
@@ -362,7 +385,7 @@ def test_monid_follows_a_run_that_is_not_finished_at_once():
         server = Server(accepted, (200, fixture("forhire_backchannel")),
                         runs=[(200, {"runId": "r7", "status": "RUNNING"})])
         (page,), api = ask(server)
-        assert server.routes == ["albatross", "backchannel"] and api.errors == {"slow": 1}
+        assert server.routes == ["backchannel", "crawl4ai"] and api.errors == {"slow": 1}
         assert abs(api.spent - (monid.MAX_COST + 0.0003)) < 1e-9, "it may yet be billed"
 
     # An error page has a `status` too, and is not the run's end: taken for it,
@@ -371,7 +394,7 @@ def test_monid_follows_a_run_that_is_not_finished_at_once():
                                     (500, {"status": "error"}),
                                     (200, fixture("forhire_page1"))])
     (page,), api = ask(server)
-    assert len(page.rows) == 25 and server.routes == ["albatross"]
+    assert len(page.rows) == 25 and server.routes == ["backchannel"]
     assert abs(api.spent - 0.0003) < 1e-9
 
     # A key that may start runs and not read them pays for nothing it can use.
@@ -384,7 +407,7 @@ def test_monid_s_answers_that_make_no_sense_are_failures():
         server = Server((200, body), (200, fixture("forhire_backchannel")))
         (page,), api = ask(server)
         assert len(page.rows) == 3 and api.errors == {"notjson": 1}, body
-        assert server.routes == ["albatross", "backchannel"]
+        assert server.routes == ["backchannel", "crawl4ai"]
 
     # Nothing in it is a date, and one post like it must not stop the rest.
     odd = fixture("forhire_page1")

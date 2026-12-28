@@ -161,7 +161,8 @@ clock.
 
 ### When a call fails
 
-The routes in order: `albatross` twice, `backchannel`, `crawl4ai`. `badger` and
+The routes in order: `backchannel` twice, `crawl4ai`. `albatross` was the first
+until Monid dropped it on 2026-12-28. `badger` and
 `scrapecreators` are not used: dearer, and they fail more. A cursor is good on
 the route that gave it, so a second page is asked of that one only.
 
@@ -171,9 +172,10 @@ the route that gave it, so a second page is asked of that one only.
 | `COMPLETED` | not a success yet: `providerResponse.httpStatus` is read |
 | the provider's 5xx or 408, a `FAILED` run | once more, with a new key, then the next route |
 | `found: false`, or the provider's 404 | the next route is asked; when it agrees, a miss. Three misses in a row and the subreddit is not read any more, the admins are told, and `/add` brings it back. Counted only while at least as many subreddits are found as are missing; else it is a failure of the provider, `err:missing` |
+| 400, `Unknown route` | Monid dropped the route: the admins are told once, it is not asked for an hour, the next route is |
 | 429 | everybody waits for `Retry-After`, an hour at most; up to a minute the same request is repeated after it |
 | a timeout, a dropped connection, Monid's own 5xx | the same request once more under the same `Idempotency-Key`, so it is not paid for twice; then the next route |
-| `BLOCKED`, 401, 403, 402, a 404 or 410 with Monid's own error code, every route over `maxCost` | **reading stops** and the admins are told why, again every day. Mend it, then `/off reddit` and `/on reddit`, or a restart |
+| `BLOCKED`, 401, 403, 402, a 404 or 410 with Monid's own error code, every route gone or over `maxCost` | **reading stops** and the admins are told why, again every day. Mend it, then `/off reddit` and `/on reddit`, or a restart |
 
 Every try is a run of its own and has a key of its own; only a repeat of a
 request nobody saw the end of goes under the same one.

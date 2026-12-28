@@ -1019,7 +1019,8 @@ ERROR_LABELS = {
     "notjson": "не JSON", "parse": "не разобрать",
     # Monid's, by the call: its own failure told from the provider's behind it.
     "monid": "сбой Monid", "408": "провайдер не успел", "failed": "вызов сорвался",
-    "slow": "не дождались ответа", "refused": "маршрут отказал", "price": "дороже лимита",
+    "slow": "не дождались ответа", "refused": "маршрут отказал", "noroute": "маршрут убран",
+    "price": "дороже лимита",
     "missing": "ничего не нашлось",
 }
 # How far back orders themselves survive (store.prune_seen), which is not how

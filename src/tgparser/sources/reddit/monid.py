@@ -4,10 +4,10 @@ Arctic Shift, the archive this source read before, has had no new posts since
 2026-12-17. Monid sells the same listing Reddit's own `/new` shows, by the
 call. Measured 2026-12-22, before a line of this was written:
 
-- A page is 24-25 posts whatever `limit` says on `albatross` and
-  `backchannel`; only `crawl4ai` gives the hundred it is asked for, in
-  15-24 seconds rather than 2-3, with the text flattened to one line and the
-  addresses of its links gone. So it is the last resort and not the first.
+- A page is 24-25 posts whatever `limit` says on `backchannel`; only
+  `crawl4ai` gives the hundred it is asked for, in 15-24 seconds rather than
+  2-3, with the text flattened to one line and the addresses of its links
+  gone. So it is the last resort and not the first.
 - One subreddit a request. `forhire+AskReddit` is "not found" on two routes
   and a 502 on the third.
 - r/AskReddit's newest post was 21 seconds old.
@@ -52,8 +52,11 @@ PRICE = 0.0003
 # The routes in the order they are tried, and how many times each: one more
 # try at the main one after a failure of the provider, then the next. Never
 # `badger` or `scrapecreators`: two to four times the price, and they fail one
-# call in six.
-ROUTES = (("albatross", 2), ("backchannel", 1), ("crawl4ai", 1))
+# call in six. `albatross` was the first until Monid dropped it on 2026-12-28.
+ROUTES = (("backchannel", 2), ("crawl4ai", 1))
+# What Monid's 400 says of a route it does not have (any more). It comes
+# without an errorCode, so the words are all there is to know it by.
+NO_ROUTE = "unknown route"
 # Posts on a page of the main route, whatever it is asked for.
 PAGE = 25
 LIMIT = 100
@@ -79,7 +82,7 @@ OWE_MAX = 3600.0
 # tried, and how often, less and less.
 RUN_WAIT = 60.0
 RUN_EVERY = (1.0, 8.0)
-# How long a route whose price went over MAX_COST is left alone.
+# How long a route that is gone, or costs more than MAX_COST, is left alone.
 DEAR_FOR = 3600.0
 
 _RUNNING = frozenset({"READY", "RUNNING", "STOPPING"})
@@ -133,7 +136,7 @@ class Monid:
         self._slots = asyncio.Semaphore(max(1, parallel))
         self._not_before = float("-inf")
         self._session: aiohttp.ClientSession | None = None
-        # Routes over MAX_COST, and until when they are not asked.
+        # Routes gone or over MAX_COST, and until when they are not asked.
         self._dear: dict[str, float] = {}
         self.errors: Counter[str] = Counter()
         self.requests = 0
@@ -189,7 +192,8 @@ class Monid:
                     raise
                 failed = exc
         if all(self._dear.get(route, 0.0) > _now() for route, _ in ROUTES):
-            raise Stopped(f"every route costs more than ${MAX_COST} a call now", kind="price")
+            raise Stopped(f"every route is gone or costs more than ${MAX_COST} a call now",
+                          kind="price")
         if failed is not None:
             raise failed
         raise missing or ProviderError(f"no route left for r/{sub}")
@@ -383,6 +387,19 @@ class Monid:
         if status < 400:
             # A page in front of the API, say: a moment, like the archive's.
             raise ProviderError(said, kind=self._fail("notjson"), status=status)
+        if status == 400 and NO_ROUTE in said.lower():
+            # The route and not the question: the next one may do.
+            self._fail("noroute")
+            route = str(body.get("route"))
+            known = route in self._dear
+            self._dear[route] = _now() + DEAR_FOR
+            log.error("route %s is gone: not asked for %.0f minutes: %s",
+                      route, DEAR_FOR / 60, said)
+            if not known:
+                self.notes.append(
+                    f"⚠️ <b>Reddit: маршрута {route} больше нет</b>\n"
+                    "Monid его убрал, читаю через остальные. Поправь ROUTES в monid.py.")
+            raise ProviderError(said, kind="noroute", status=status)
         # The question itself, asked of every route the same way.
         self._fail("fatal")
         raise ProviderError(said, kind="fatal", status=status)
