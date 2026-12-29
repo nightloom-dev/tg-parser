@@ -53,7 +53,9 @@ class NotFound(ProviderError):
 class Stopped(ProviderError):
     """Nothing more is read until a person does something: the balance is
     spent, the key is refused, a limit of the workspace is reached, the price
-    went up. Asking again costs money or changes nothing.
+    went up. Asking again costs money or changes nothing. The poller does ask
+    again, now and then, after a `price` or `retired`: those have passed by
+    themselves, and a call refused for them is free.
 
     `kind` is `balance`, `key`, `blocked`, `price` or `retired`; the message
     is the provider's own reason, for the alert.

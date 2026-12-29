@@ -175,7 +175,8 @@ the route that gave it, so a second page is asked of that one only.
 | 400, `Unknown route` | Monid dropped the route: the admins are told once, it is not asked for an hour, the next route is |
 | 429 | everybody waits for `Retry-After`, an hour at most; up to a minute the same request is repeated after it |
 | a timeout, a dropped connection, Monid's own 5xx | the same request once more under the same `Idempotency-Key`, so it is not paid for twice; then the next route |
-| `BLOCKED`, 401, 403, 402, a 404 or 410 with Monid's own error code, every route gone or over `maxCost` | **reading stops** and the admins are told why, again every day. Mend it, then `/off reddit` and `/on reddit`, or a restart |
+| `BLOCKED`, 401, 403, 402 | **reading stops** and the admins are told why, again every day. Mend it, then `/off reddit` and `/on reddit`, or a restart |
+| a 404 or 410 with Monid's own error code, every route gone or over `maxCost` | **reading stops**, the admins are told, and one read every 15 minutes asks again: refused, it is free. When it goes through everybody reads on and the admins hear of it. Monid lost the endpoint for some hours on 2026-12-29 |
 
 Every try is a run of its own and has a key of its own; only a repeat of a
 request nobody saw the end of goes under the same one.

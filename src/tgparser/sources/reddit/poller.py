@@ -108,6 +108,11 @@ RETRY_AFTER = 120.0
 # subreddit knocking by itself.
 STREAK = 10
 HOLD = (60.0, 900.0)
+# A stop that may pass by itself: Monid's catalogue lost the endpoint on
+# 2026-12-29 and had it back within hours. One read this often asks whether it
+# is there again, and Monid refuses such a call before it costs anything.
+PASSING = frozenset({"retired", "price"})
+RECHECK = 900.0
 # "No such subreddit" this many times in a row, and it is not read any more.
 # Counted only while no more subreddits were missing than found over PROOF
 # seconds: a provider that finds little or nothing has not lost them all. A page
@@ -186,8 +191,10 @@ class ListingSource(RedditSource):
         self._ranks: dict[str, int] = {}
         self._ranked_for: tuple | None = None
         # Why nothing is read until somebody does something: the provider's
-        # refusal. Until /off and /on, or a restart.
+        # refusal. Until /off and /on, or a restart; one that may pass
+        # (PASSING), until a read made at `_recheck` goes through.
         self._halted: Stopped | None = None
+        self._recheck = math.inf
         # Failures in a row: of each subreddit, and of all of them together
         # with until when they make everybody wait.
         self._fails: Counter[str] = Counter()
@@ -520,7 +527,8 @@ class ListingSource(RedditSource):
         async with self._provider() as api:
             self._reader = api
             self._busy.clear()
-            self._halted, self._streak, self._hold, self._holds = None, 0, 0.0, 0
+            self._halted, self._recheck = None, math.inf
+            self._streak, self._hold, self._holds = 0, 0.0, 0
             # Still refused, it is told at once: somebody just tried to mend it.
             self._told.pop("halted", None)
             self._began = self._new_at = time.time()
@@ -561,7 +569,9 @@ class ListingSource(RedditSource):
         """The subreddit due the most, the fastest tier first, or None: nothing
         is due, or nothing may be read now."""
         now = time.time()
-        if self._halted is not None or now < self._hold or api.owed() > 0:
+        if self._halted is not None and now < self._recheck:
+            return None
+        if now < self._hold or api.owed() > 0:
             return None
         # Read each time, so /add and /remove take effect at once.
         subs = reddit_store.subreddits()
@@ -580,7 +590,12 @@ class ListingSource(RedditSource):
             # held to less than `_due` may give it, it would be due for ever.
             if at <= now or at > now + TIERS[ranks[sub]].every * (1 + JITTER) + 1:
                 due.append((ranks[sub], at, sub))
-        return min(due)[2] if due else None
+        if not due:
+            return None
+        if self._halted is not None:
+            # This one read finds out for all the workers.
+            self._recheck = now + RECHECK
+        return min(due)[2]
 
     async def _visit(self, api: Provider, sink: Sink, sub: str) -> None:
         """One read of one subreddit, and what came of it. Only a bug raises."""
@@ -609,6 +624,8 @@ class ListingSource(RedditSource):
             self._streak = self._holds = 0
             self._answers[sub] = time.time(), True
             registry.beat(NAME)
+            if self._halted is not None and self._halted.kind in PASSING:
+                await self._resume()
         finally:
             self._count(api, tally)
 
@@ -826,12 +843,27 @@ class ListingSource(RedditSource):
             f" Вернуть, если откроется: /add r/{sub}. Убрать совсем: /remove r/{sub}")
 
     async def _halt(self, exc: Stopped) -> None:
-        """Nothing more is read, by any worker, until somebody acts."""
+        """Nothing more is read, by any worker, until somebody acts or, when
+        the reason may pass, until a recheck goes through."""
         if self._halted is not None:
-            return
+            if self._halted.kind not in PASSING or exc.kind in PASSING:
+                return
+            # The recheck met what does need somebody: news of its own.
+            self._told.pop("halted", None)
         self._halted = exc
+        self._recheck = time.time() + RECHECK if exc.kind in PASSING else math.inf
         log.error("reading stopped, %s: %s", exc.kind, exc)
         await self._flag("halted", True, _stopped(exc))
+
+    async def _resume(self) -> None:
+        """A recheck went through: everybody reads again."""
+        self._halted, self._recheck = None, math.inf
+        log.info("reading goes on: the recheck went through")
+        # What went unread meanwhile is the stop's doing, told already.
+        self._began = self._new_at = time.time()
+        self._late, self._late_told, self._late_at = {}, set(), -math.inf
+        await self._flag("halted", False, "", ok=(
+            "✅ <b>Reddit снова читается</b>\nMonid опять отвечает, пропущенное дочитываю."))
 
     async def _watch(self, api: Provider) -> None:
         while True:
@@ -1090,5 +1122,8 @@ def _why(exc: Stopped) -> str:
 def _stopped(exc: Stopped) -> str:
     return ("🚨 <b>Reddit не читается: поллер остановлен</b>\n"
             f"Причина: {_why(exc)}\n\n"
-            "Вызовов больше нет, деньги не тратятся. Когда исправишь: /off reddit, потом"
-            " /on reddit.")
+            + (f"Деньги не тратятся. Раз в {registry.span(RECHECK)} проверяю сам и включусь,"
+               " когда вернётся. Проверить сразу: /off reddit, потом /on reddit."
+               if exc.kind in PASSING else
+               "Вызовов больше нет, деньги не тратятся. Когда исправишь: /off reddit, потом"
+               " /on reddit."))

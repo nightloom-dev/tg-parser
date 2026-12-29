@@ -663,7 +663,7 @@ def test_the_poller_reads_side_by_side_and_stops_clean():
 
 def test_a_refusal_stops_the_poller_until_somebody_acts():
     for kind, words in (("balance", "кончились деньги"), ("key", "MONID_API_KEY"),
-                        ("blocked", "лимит рабочего пространства"), ("price", "дороже")):
+                        ("blocked", "лимит рабочего пространства")):
         with reddit_of("forhire", "webdev"), alerts() as told:
             api = FakeReddit({"forhire": [], "webdev": []},
                              fail={"forhire": Stopped("said <so>", kind=kind),
@@ -690,6 +690,45 @@ def test_a_refusal_stops_the_poller_until_somebody_acts():
 
             asyncio.run(asyncio.wait_for(on_again(), 10))
             assert len([t for t in told if "поллер остановлен" in t]) == 2, told
+
+
+def test_a_stop_that_passes_by_itself_is_asked_about_again():
+    for kind, words in (("retired", "убрал эндпоинт"), ("price", "дороже")):
+        with reddit_of("forhire", "webdev"), alerts() as told:
+            stop = Stopped("not found in registry", kind=kind)
+            api = FakeReddit({"forhire": [], "webdev": []}, fail={"forhire": stop, "webdev": stop})
+            source = source_for(api)
+            go(source, api)
+            assert len(api.asked) == 1 and len(told) == 1 and words in told[0], told
+            assert "проверяю сам" in told[0] and "/on reddit" in told[0]
+            assert source._recheck - time.time() > poller.RECHECK - 60
+
+            # Still gone: one read asks, the other workers wait, nobody is told twice.
+            source._recheck = 0.0
+            due_now()
+            go(source, api)
+            assert len(api.asked) == 2 and len(told) == 1 and source._halted is not None
+
+            # Back: that read goes through, and so does everybody after it.
+            api.fail.clear()
+            source._recheck = 0.0
+            due_now()
+            assert sorted(go(source, api)) == ["forhire", "webdev"]
+            assert source._halted is None and source._recheck == float("inf")
+            assert len(told) == 2 and "снова читается" in told[1], told
+            assert not any("остановлено" in line for line in source.vitals())
+
+            # A recheck that meets an empty wallet waits for somebody, and says so.
+            source._told.clear()
+            api.fail = {"forhire": stop, "webdev": stop}
+            due_now()
+            go(source, api)
+            api.fail = dict.fromkeys(api.fail, Stopped("no money", kind="balance"))
+            source._recheck = 0.0
+            due_now()
+            go(source, api)
+            assert source._halted.kind == "balance" and source._recheck == float("inf")
+            assert "кончились деньги" in told[-1] and len(told) == 4, told
 
 
 def test_a_subreddit_that_is_gone_is_switched_off_after_three_times():
