@@ -903,8 +903,17 @@ def paid_notice(user: users.User) -> str:
                 "the trial days left by price.")
     else:
         head = f"✅ <b>Payment received!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
-    return (head
-            + ("\nAdd profiles - /settings." if user.allows.profiles > 1 else "")
+    return head + _plan_next(user)
+
+
+def given_notice(user: users.User) -> str:
+    until = f" until {_day(user.paid_until)}" if user.paid_until else " with no end date"
+    return (f"🎁 <b>You've been given {plan_name(user.plan)}</b>{until}: {plan_gives(user.plan)}."
+            + _plan_next(user))
+
+
+def _plan_next(user: users.User) -> str:
+    return (("\nAdd profiles - /settings." if user.allows.profiles > 1 else "")
             + (f"\n\n⏸ Your feed is still paused - turn it on with the “{RESUME}” button "
                "below." if user.paused else ""))
 

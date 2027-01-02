@@ -270,11 +270,14 @@ def _paid(reader: users.User) -> dict:
         return body
 
 
-def given(group: users.User) -> dict:
-    """A Team group an admin gave with /plan: the message to its owner, with
-    the link that adds the bot to it."""
-    with texts.use(group.lang):
-        return message(texts.team_given_notice(group), "menu", group)
+def given(reader: users.User) -> dict:
+    """A plan an admin gave with /plan: the message to whoever holds it, in
+    their language. A Team group's goes to its owner, with the link that adds
+    the bot to it; a person's has the feed's switch while it is paused."""
+    with texts.use(reader.lang):
+        if reader.group:
+            return message(texts.team_given_notice(reader), "menu", reader)
+        return message(texts.given_notice(reader), "menu", switch=reader)
 
 
 def invoice_screen(row: sqlite3.Row) -> tuple[str, InlineKeyboardMarkup]:

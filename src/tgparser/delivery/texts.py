@@ -953,8 +953,19 @@ def paid_notice(user: users.User) -> str:
                 "пробного пересчитаю по цене.")
     else:
         head = f"✅ <b>Оплата получена!</b>\n\n{plan_line(user)}: {plan_gives(user.plan)}."
-    return (head
-            + ("\nДобавить профили - /settings." if user.allows.profiles > 1 else "")
+    return head + _plan_next(user)
+
+
+def given_notice(user: users.User) -> str:
+    """A plan given by an admin with /plan, to the person who now holds it."""
+    until = f" до {_day(user.paid_until)}" if user.paid_until else " без срока"
+    return (f"🎁 <b>Тебе выдан {plan_name(user.plan)}</b>{until}: {plan_gives(user.plan)}."
+            + _plan_next(user))
+
+
+def _plan_next(user: users.User) -> str:
+    """What to do with a plan just paid for or given."""
+    return (("\nДобавить профили - /settings." if user.allows.profiles > 1 else "")
             + (f"\n\n⏸ Лента пока на паузе - включить кнопкой «{RESUME}» ниже."
                if user.paused else ""))
 

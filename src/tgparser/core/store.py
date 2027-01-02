@@ -1096,12 +1096,15 @@ def ban(user_id: int, on: bool = True) -> bool:
     return set_flag(user_id, "banned", on)
 
 
-def set_plan(user_id: int, plan: str, until: int | None = None) -> bool:
+def set_plan(user_id: int, plan: str, until: int | None = None,
+             notice: Callable[[users.User], dict] | None = None) -> bool:
     """/plan: the plan, ending at `until` or never. True when either changed.
     Which plans there are is users.plans()'s, and what one allows
     users.allows()'s; nothing here reads the name. The end it set is kept
     (`given`), so that /user can tell a plan given from one paid for since
-    (plan_source)."""
+    (plan_source). With `notice`, a plan given — not the default one, which
+    ends it — queues notice(user) to whoever takes messages, in the same
+    transaction."""
     with _db:
         cur = _db.execute(
             "UPDATE users SET plan = ?, paid_until = ?, reminded = NULL, given = ?"
@@ -1109,6 +1112,9 @@ def set_plan(user_id: int, plan: str, until: int | None = None) -> bool:
             (plan, until, until if users.ends(plan) else None, user_id, plan, until))
         if cur.rowcount:
             _release(user_id, plan, now())
+            found = user(user_id)
+            if notice and found and users.ends(plan) and found.takes_messages:
+                _owe(user_id, "plan", notice(found))
     return cur.rowcount > 0
 
 

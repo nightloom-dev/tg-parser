@@ -4117,7 +4117,7 @@ async def cmd_plan(m: Message, command: CommandObject) -> None:
         changed = store.set_group_plan(user.group, plan, until)
         after = store.group(user.group)
     else:
-        changed = store.set_plan(user.id, plan, until)
+        changed = store.set_plan(user.id, plan, until, billing.given)
         after = store.user(user.id)
     if changed:
         log.info("%s %s: plan %s -> %s until %s, by %s", "group" if user.group else "user",

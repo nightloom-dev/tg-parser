@@ -629,7 +629,8 @@ plans, so no trial came to them, and the default plan holds their cards two
 hours and stops at three a day. A group's plan is `/plan <chat id> team
 [days]`, by the negative chat id `/user` of its owner shows; a group's plan
 goes to a group only and a person's to a person, and the default plan to a
-group stops its feed.
+group stops its feed. Whoever is given a plan is told of it, in their
+language.
 
 **`/broadcast <text>`** — the text after the command, its bold, italics and
 links kept (`Message.html_text`), up to 3800 characters. It is stored as a

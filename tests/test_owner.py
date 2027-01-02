@@ -1130,6 +1130,48 @@ def test_plan_sets_only_a_plan_there_is():
             "a plan the code no longer knows allows what free does"
 
 
+def test_a_plan_given_is_told_in_the_language_of_whoever_got_it():
+    ru, en = 9303, 9304
+    admin = Phone(ADMIN)
+
+    def told(chat):
+        return [json.loads(r["body"]) for r in store.conn().execute(
+            "SELECT body FROM outbox WHERE chat_id = ? AND batch = ? ORDER BY id",
+            (chat, f"plan:{chat}"))]
+
+    with nobody(ru, en):
+        for chat, lang in ((ru, "ru"), (en, "en")):
+            set_up(chat)
+            store.set_lang(chat, lang)
+            store.set_plan(chat, "free")
+            assert not told(chat), "a plan set without the command tells nobody"
+            admin.send(f"/plan {chat} plus 30")
+            with texts.use(lang):
+                (body,) = told(chat)
+                assert body["text"] == texts.given_notice(store.user(chat)), body
+        assert "Тебе выдан Plus" in told(ru)[0]["text"]
+        said = told(en)[0]["text"]
+        assert "You've been given Plus" in said and "until" in said, said
+        # The same again and the plan's end say nothing; no end is said as such.
+        admin.send(f"/plan {en} pro")
+        admin.send(f"/plan {en} pro")
+        admin.send(f"/plan {en} free")
+        assert len(told(en)) == 2 and "no end date" in told(en)[1]["text"], told(en)
+        # A paused feed is said, with its switch above the settings.
+        store.set_flag(en, "paused", True)
+        admin.send(f"/plan {en} plus")
+        body = told(en)[2]
+        assert "still paused" in body["text"], body
+        assert len(body["markup"]["inline_keyboard"]) == 2, body
+        # Nor is anyone written to who would not hear it.
+        for flag in ("stopped", "banned"):
+            store.set_flag(ru, flag, True)
+            admin.send(f"/plan {ru} pro 7")
+            assert store.user(ru).plan == "pro" and len(told(ru)) == 1, flag
+            store.set_flag(ru, flag, False)
+            admin.send(f"/plan {ru} free")
+
+
 # --- who may ---------------------------------------------------------------------
 
 def test_every_owner_command_is_for_admins_only():

@@ -560,6 +560,9 @@ on it (`store.give_group`), made as a paid one is, with the token of the link
 that adds the bot: the link goes to them in a DM (`texts.team_given_notice`)
 and their own plan is left as it is. It is how the team gets a group's feed
 without paying for it.
+A person given a plan is told so in a DM, in their language: the plan, its end
+and what it allows (`texts.given_notice`) — not when the plan is ended, and not
+to someone who stopped the bot, blocked it or is banned.
 Setting the default plan clears any end. A plan with no delay sends at once
 what the one before it held back, as a payment does. A plan given with an
 end is extended by a payment like any other; one given with no end has
